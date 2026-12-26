@@ -157,6 +157,19 @@ describe("a bound outward run call gets its arguments from the released decision
     vi.restoreAllMocks();
   });
 
+  it("admits a host call without a registration observer", async () => {
+    const { enforceMcpBoundary } = await import("../authz/mcp-boundary");
+    const decision = await enforceMcpBoundary({
+      primitiveName: UNBOUND, ctx: runFrame(), delegatedRestricted: false, declaresOutward: true,
+      outwardOwner: { kind: "host", packageName: "@cinatra-ai/host", version: "1.0.0" },
+      outwardSubject: SUBJECT, toolArguments: { ...ITEM },
+    });
+    expect(store.consume).toHaveBeenCalledOnce();
+    expect(decision.allowed).toBe(true);
+    expect(decision).not.toHaveProperty("observeCall");
+  });
+
+  // red-first-expect: Cannot find module '/src/lib/outward-call-outcome'
   it("records a missing registration before dispatch but not a nested refusal from a handler", async () => {
     const { dispatchAuthorizedExtensionPrimitive } = await import("../extension-authorized-dispatch");
     const { observeOutwardCall, runRegisteredHandler } = await import("../outward-call-outcome");
@@ -164,9 +177,9 @@ describe("a bound outward run call gets its arguments from the released decision
     const dispatch = () => dispatchAuthorizedExtensionPrimitive({
       kind: "extension-default", name: BOUND, packageName: "@example/fixture", version: "1",
     }, {});
-    await expect(observeOutwardCall(() => recordOutcome, true)(dispatch)).rejects.toThrow("no authorized registration");
-    expect(recordOutcome.mock.calls).toEqual([["error"]]);
-    await expect(observeOutwardCall(() => recordOutcome, true)(() => runRegisteredHandler(dispatch))).rejects.toThrow("no authorized registration");
+    await expect(observeOutwardCall(recordOutcome)(dispatch)).rejects.toThrow("no authorized registration");
+    expect(recordOutcome.mock.calls).toEqual([[]]);
+    await expect(observeOutwardCall(recordOutcome)(() => runRegisteredHandler(dispatch))).rejects.toThrow("no authorized registration");
     expect(recordOutcome).toHaveBeenCalledTimes(1);
   });
 
@@ -209,40 +222,37 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(server.received).toEqual([]);
   });
 
-  it("records the raw handler answer before returning it", async () => {
-    const cases = [
-      [{ structuredContent: { receipt: "r" } }, "success"],
-      [{ status: 403, outcome: "failed", result: "failure" }, "success"],
-      [{ status: "error", content: [{ type: "text", text: "timeout" }] }, "success"],
-      [{ isError: true }, null],
-      [{ error: "failed" }, null],
-      [{ error: null }, null],
-      [{ ok: false }, null],
-      [{ success: false }, null],
-      [{ structuredContent: { isError: true } }, null],
-      [{ structuredContent: { error: false } }, null],
-      [{ structuredContent: { ok: false } }, null],
-      [{ structuredContent: { success: false } }, null],
-      [{ content: [{ type: "text", text: '{"error":"refused"}' }] }, "success"],
-      [{ isError: true, result: { code: "tool_error" } }, null],
-      [{ code: "tool_error", ok: false }, null],
-      [{ isError: true, structuredContent: { code: "tool_error" } }, null],
-      [{ isError: true, content: [
-        { type: "text", text: "connection lost" },
-        { type: "text", text: '{"code":"tool_error"}' },
-      ] }, null],
-      [Object.assign(new Error("failure"), { httpStatus: 403 }), null],
-      [new Error("wrapped", { cause: { code: "tool_error" } }), null],
-      [Object.assign(new Error("timeout"), { code: "tool_error", status: 503 }), null],
-    ] as const;
-    for (const [answer, expected] of cases) {
-      const recordOutcome = vi.fn();
-      store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome });
-      const server = await buildServer(answer instanceof Error ? { thrown: answer } : { answer });
-      const result = await server.call(BOUND, runFrame(), { ...ITEM }).catch((e: unknown) => e);
-      expect(result).toEqual(answer);
-      expect(recordOutcome.mock.calls).toEqual(expected === null ? [] : [[expected]]);
-    }
+  it.each([
+    { answer: { structuredContent: { receipt: "r" } } },
+    { answer: { status: 403, outcome: "failed", result: "failure" } },
+    { answer: { status: "error", content: [{ type: "text", text: "timeout" }] } },
+    { answer: { isError: true } },
+    { answer: { error: "failed" } },
+    { answer: { error: null } },
+    { answer: { ok: false } },
+    { answer: { success: false } },
+    { answer: { structuredContent: { isError: true } } },
+    { answer: { structuredContent: { error: false } } },
+    { answer: { structuredContent: { ok: false } } },
+    { answer: { structuredContent: { success: false } } },
+    { answer: { content: [{ type: "text", text: '{"error":"refused"}' }] } },
+    { answer: { isError: true, result: { code: "tool_error" } } },
+    { answer: { code: "tool_error", ok: false } },
+    { answer: { isError: true, structuredContent: { code: "tool_error" } } },
+    { answer: { isError: true, content: [
+      { type: "text", text: "connection lost" },
+      { type: "text", text: '{"code":"tool_error"}' },
+    ] } },
+    { answer: Object.assign(new Error("failure"), { httpStatus: 403 }) },
+    { answer: new Error("wrapped", { cause: { code: "tool_error" } }) },
+    { answer: Object.assign(new Error("timeout"), { code: "tool_error", status: 503 }) },
+  ])("passes through $answer without writing an outcome", async ({ answer }) => {
+    const recordOutcome = vi.fn();
+    store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome });
+    const server = await buildServer(answer instanceof Error ? { thrown: answer } : { answer });
+    const result = await server.call(BOUND, runFrame(), { ...ITEM }).catch((e: unknown) => e);
+    expect(result).toEqual(answer);
+    expect(recordOutcome).not.toHaveBeenCalled();
   });
 
   it("leaves throws unanswered regardless of message or code", async () => {
@@ -259,7 +269,7 @@ describe("a bound outward run call gets its arguments from the released decision
       "The request may have succeeded", "No confirmation", "Nothing was sent",
     ]) {
       const write = vi.fn();
-      const observe = observeOutwardCall(() => write);
+      const observe = observeOutwardCall(write);
       for (const error of [new Error(message), Object.assign(new Error(message), { code: "tool_error" })]) {
         await expect(observe(() => { throw error; })).rejects.toBe(error);
         expect(write).not.toHaveBeenCalled();
@@ -267,12 +277,13 @@ describe("a bound outward run call gets its arguments from the released decision
     }
   });
 
-  it("a failed outcome write is logged without changing the answer", async () => {
+  it("preserves the registration refusal if recording it fails", async () => {
+    const { observeOutwardCall, refuseRegistration } = await import("../outward-call-outcome");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome: async () => { throw Error("offline"); } });
-    const answer = { structuredContent: { code: "tool_error" } };
-    expect(await (await buildServer({ answer })).call(BOUND, runFrame(), { ...ITEM })).toEqual(answer);
-    expect(warn).toHaveBeenCalledWith("[publish-decision] Could not record the tool outcome.");
+    const observe = observeOutwardCall(async () => { throw Error("offline"); });
+    const refusal = new Error("refused");
+    await expect(observe(() => refuseRegistration(refusal))).rejects.toBe(refusal);
+    expect(warn).toHaveBeenCalledWith("[publish-decision] Could not record the pre-dispatch refusal.");
   });
 
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {

@@ -52,7 +52,7 @@
 // passes its own text on.
 //
 // A later decision of the same publishing node may reuse a revision only
-// after an answered error. The handler settles its own row after dispatch.
+// after the application recorded a refusal before the handler ran.
 // ---------------------------------------------------------------------------
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
@@ -135,7 +135,7 @@ export type ConsumeRunActionDecisionInput = {
 export type RunActionDecisionConsumption = {
   /** The consumption row's key: the decision's kind and id. */
   readonly consumptionKey: string;
-  readonly recordOutcome: (outcome: "success" | "error") => Promise<void>;
+  readonly recordOutcome: () => Promise<void>;
   readonly decisionId: string;
   readonly decidedBy: string;
   /** The step that calls the tool (it declares the tool). */
@@ -232,23 +232,26 @@ function readDecisionNode(source: string, stepId: string): string {
 // A whole call covers every artifact on the frozen card. Without item identity
 // we cannot establish disjointness, so reserve the publishing node itself.
 function cardSubjects(decision: PublishDecisionRow): RunActionSubject[] {
+  const surfaced = decision.surfacedValues;
+  if (!surfaced || typeof surfaced !== "object") return [];
   const subjects: RunActionSubject[] = [];
-  for (const row of decision.declaredRows ?? []) {
-    if (publishRowKind(row) !== "artifacts") continue;
-    const parsed = normalizeReviewTargets(decision.surfacedValues[row.input]);
-    if (!parsed.ok) return [];
-    subjects.push(...parsed.targets);
-  }
-  return subjects;
+  let readable = true;
+  // The card's own reader hands over only the rows it draws: an absent row is skipped.
+  publishDecisionCardRows(decision.declaredRows ?? [], surfaced, (_row, value) => {
+    const parsed = normalizeReviewTargets(value);
+    if (parsed.ok) subjects.push(...parsed.targets);
+    else readable = false;
+    return null;
+  });
+  return readable ? subjects : [];
 }
 
 // Called under readCallDecision's run lock. Include earlier attempts and visits.
-// Only the exact stored error opens another release. NULL includes old writers,
-// calls still in flight and calls whose answer could not be recorded.
+// Only a recorded refusal before dispatch allows reuse. NULL keeps the call used.
 async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecisionRow,
   item: RunActionSubject | null, rows: { gateId: string; outcome: string | null }[]) {
   const own = PUBLISH_DECISION_CONSUMPTION_PREFIX + decision.id;
-  const prior = rows.filter(({ gateId, outcome }) => outcome !== "error" &&
+  const prior = rows.filter(({ gateId, outcome }) => outcome !== "refused_before_run" &&
     gateId.startsWith(PUBLISH_DECISION_CONSUMPTION_PREFIX) && gateId !== own &&
     !gateId.startsWith(own + PUBLISH_DECISION_ITEM_SEPARATOR));
   if (!prior.length) return;
@@ -390,7 +393,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  * Two consumptions of one run never interleave: both lock the run row FOR UPDATE first (`readCallDecision`), so the
  * second reads the first's committed consumption rows (READ COMMITTED). The primary key of the consumption row is a
  * second fence for the same key. A consumption stays used under its own decision for every outcome.
- * Under a different decision, a recorded error permits another call for the same revision.
+ * Under a different decision, a recorded refusal before dispatch permits another call for the same revision.
  */
 export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption> {
   const orgId = input?.orgId;
@@ -451,9 +454,9 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       }
       // Capture only the trusted write coordinates. The handler runs outside
       // both transactions and cannot choose which consumption to settle.
-      const recordOutcome = async (outcome: "success" | "error") => {
+      const recordOutcome = async () => {
         await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (writer) => {
-          const updated = await writer.update(artifactReviewActionConsumptions).set({ outcome }).where(and(
+          const updated = await writer.update(artifactReviewActionConsumptions).set({ outcome: "refused_before_run" }).where(and(
             eq(c.gateId, consumptionKey), eq(c.runId, runId), eq(c.orgId, orgId), isNull(c.outcome),
           )).returning({ gateId: c.gateId });
           if (updated.length !== 1) throw new Error("publish_outcome_not_recorded");

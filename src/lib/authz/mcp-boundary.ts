@@ -382,7 +382,9 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
       mode: "enforced", boundary: perimeter, via: "recorded_decision",
       consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
     });
-    return { ...decision, observeCall: observeOutwardCall(() => consumption.recordOutcome, req.outwardOwner?.kind !== "host") };
+    const owner = req.outwardOwner?.kind;
+    if (owner !== "extension-default" && owner !== "extension-versioned") return decision;
+    return { ...decision, observeCall: observeOutwardCall(consumption.recordOutcome) };
   } catch (err) {
     return refused(err);
   }

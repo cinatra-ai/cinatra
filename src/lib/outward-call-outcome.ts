@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type OutcomeWriter = (answer: "success" | "error") => Promise<void>;
+export type OutcomeWriter = () => Promise<void>;
 export type ObserveCall = <T>(invoke: () => T | Promise<T>) => Promise<T>;
 
 // Boot and route bundles must see the same registration check.
@@ -21,35 +21,21 @@ export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T
   return registration.run(undefined, async () => invoke());
 }
 
-function failed(value: unknown) {
-  if (value == null) return false;
-  const part = Object(value) as Record<string, unknown>;
-  return part.isError === true || part.ok === false || part.success === false || "error" in part;
-}
-
-async function record(writer: () => OutcomeWriter | undefined, outcome: "success" | "error", answer?: unknown) {
+export async function recordPreDispatchRefusal(write: OutcomeWriter | undefined) {
   try {
-    const write = writer();
-    if (!write || failed(answer) || failed((answer as { structuredContent?: unknown } | null)?.structuredContent)) return;
-    await write(outcome);
+    await write?.();
   } catch {
-    console.warn("[publish-decision] Could not record the tool outcome.");
+    console.warn("[publish-decision] Could not record the pre-dispatch refusal.");
   }
 }
 
-export function recordPreDispatchRefusal(write: OutcomeWriter | undefined) {
-  return record(() => write, "error");
-}
-
-export function observeOutwardCall(writer: () => OutcomeWriter | undefined, checksRegistration = false): ObserveCall {
+export function observeOutwardCall(write: OutcomeWriter): ObserveCall {
   return async (invoke) => {
-    const check: Check | undefined = checksRegistration ? { state: "checking" } : undefined;
+    const check: Check = { state: "checking" };
     try {
-      const answer = await registration.run(check, invoke);
-      await record(writer, "success", answer);
-      return answer;
+      return await registration.run(check, invoke);
     } catch (error) {
-      if (check?.state === "refused") await record(writer, "error");
+      if (check.state === "refused") await recordPreDispatchRefusal(write);
       throw error;
     }
   };

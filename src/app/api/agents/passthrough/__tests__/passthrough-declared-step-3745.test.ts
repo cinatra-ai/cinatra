@@ -118,11 +118,11 @@ describe("a connector's tool declared for a flow step", () => {
     expect(h.calls).toHaveLength(0);
   });
 
-  it("records the publishing answer on this route", async () => {
+  it("leaves the outcome empty after the handler returns", async () => {
     recordOutcome.mockClear();
     h.claim = "decision-1";
     expect((await call("write", "example_write", "decision-1")).status).toBe(200);
-    expect(recordOutcome).toHaveBeenCalledWith("success");
+    expect(recordOutcome).not.toHaveBeenCalled();
   });
 
   it("serves a \"read\" tool to the step that calls it, and refuses another step and a call without a source proof", async () => {

@@ -268,11 +268,15 @@ afterEach(() => {
 });
 
 describe("a sending call on the passthrough uses up its released decision once", () => {
-  it("records the publishing answer on this route", async () => {
+  it.each([
+    { markSend: false, fail: false, status: 200 },
+    { markSend: true, fail: true, status: 500 },
+  ])("leaves the outcome empty after handler dispatch (status $status)", async ({ markSend, fail, status }) => {
     recordOutcome.mockClear();
-    h.markSend = false;
-    expect((await call(SEND, "gate-task-1")).status).toBe(200);
-    expect(recordOutcome).toHaveBeenCalledWith("success");
+    h.markSend = markSend;
+    h.failNextSend = fail;
+    expect((await call(SEND, "gate-task-1")).status).toBe(status);
+    expect(recordOutcome).not.toHaveBeenCalled();
   });
 
   it("records the route's missing handler refusal after consumption", async () => {
@@ -280,7 +284,7 @@ describe("a sending call on the passthrough uses up its released decision once",
     h.missingHandler = true;
     expect((await call(SEND, "gate-task-1")).status).toBe(404);
     expect(h.consumed).toHaveLength(1);
-    expect(recordOutcome.mock.calls).toEqual([["error"]]);
+    expect(recordOutcome.mock.calls).toEqual([[]]);
     expect(h.sends).toHaveLength(0);
   });
 
@@ -291,13 +295,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(await response.json()).toEqual({ code: "action_already_used_in_run",
       error: "This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item." });
     expect(h.sends).toHaveLength(0);
-  });
-
-  it("leaves a throw after the handler spends its own release unknown", async () => {
-    recordOutcome.mockClear();
-    h.failNextSend = true;
-    expect((await call(SEND, "gate-task-1")).status).toBe(500);
-    expect(recordOutcome).not.toHaveBeenCalled();
   });
 
   it("refuses a second sending call under one released decision that comes with a new gate submission", async () => {

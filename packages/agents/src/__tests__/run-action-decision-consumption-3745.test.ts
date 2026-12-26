@@ -769,7 +769,7 @@ describe("the decision of the call's own visit (cinatra#3745)", () => {
 
   it("a delayed call of the first visit, after the second release, never uses the second visit's decision", async () => {
     await loadModule();
-    await (await consume(bound("decision-1"))).recordOutcome("error");
+    await (await consume(bound("decision-1"))).recordOutcome();
     h.tables.get(agentRunPublishDecisions)!.push(secondVisit());
     await expect(consume(bound("decision-1"))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
     expect(consumptions().map((c) => c.gateId)).toEqual(["publish_decision:decision-1"]);
@@ -902,7 +902,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     release(first.decision.id);
     const firstCall = await consume(visitCall(first.decision.id));
     expect(firstCall).toMatchObject({ decisionId: first.decision.id });
-    await firstCall.recordOutcome("error");
+    await firstCall.recordOutcome();
     await expect(consume(visitCall(first.decision.id))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
 
     const second = await park("publish-gate-task-2", { planJson: "plan-2" });
@@ -1158,17 +1158,17 @@ describe("the values a bound outward call takes from the released decision (cina
     }
 
     for (const make of [itemInput, wholeInput]) {
-      it.each(["success", "error", "missing", "legacy"] as const)(
-        `protects a revision across attempts and only retries an answered error (${make.name}, %s)`, async (ending) => {
+      it.each(["refused_before_run", "missing", "legacy"] as const)(
+        `protects a revision across attempts and only retries a refusal before dispatch (${make.name}, %s)`, async (ending) => {
           const first = await consume(make());
           if (ending === "legacy") delete consumptions()[0]!.outcome;
-          else if (ending !== "missing") await first.recordOutcome(ending);
-          expect(consumptions()[0]!.outcome ?? null).toBe(ending === "success" || ending === "error" ? ending : null);
+          else if (ending === "refused_before_run") await first.recordOutcome();
+          expect(consumptions()[0]!.outcome ?? null).toBe(ending === "refused_before_run" ? ending : null);
           const refusal = make === itemInput ? "action_bound_item_already_consumed" : "action_person_decision_already_consumed";
           expect(await codeOf(make())).toBe(refusal);
           const again = restart();
-          expect(await codeOf(make(again))).toBe(ending === "error" ? null : "action_already_used_in_run");
-          if (ending !== "error") {
+          expect(await codeOf(make(again))).toBe(ending === "refused_before_run" ? null : "action_already_used_in_run");
+          if (ending !== "refused_before_run") {
             expect(await codeOf(make === itemInput ? wholeInput(again) : itemInput(again))).toBe(
               "action_already_used_in_run");
           }
@@ -1183,11 +1183,10 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(codes).toContain("action_already_used_in_run");
     });
 
-    it("only the failed member of a mixed batch can be used again", async () => {
-      const first = await consume(itemInput({ subject: ITEMS[0] }));
+    it("only the item refused before dispatch can be retried in a mixed batch", async () => {
+      await consume(itemInput({ subject: ITEMS[0] }));
       const second = await consume(itemInput());
-      await second.recordOutcome("error");
-      await first.recordOutcome("success");
+      await second.recordOutcome();
       const again = restart();
       expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
       expect(await codeOf(itemInput(again))).toBeNull();
@@ -1200,6 +1199,17 @@ describe("the values a bound outward call takes from the released decision (cina
       const again = restart(row({ ...SURFACED, items: [ITEMS[0], changed] }));
       expect(await codeOf(itemInput({ ...again, subject: changed }))).toBeNull();
       expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
+    });
+
+    it("a whole card with an absent row keeps the filled revision used and admits its replacement", async () => {
+      const rows = [...ROWS, { kind: "artifacts", label: "Other", input: "other" }];
+      h.tables.set(agentRunPublishDecisions, [row({ items: [ITEM] }, rows)]);
+      await consume(wholeInput());
+      const changed = { ...ITEM, representationRevisionId: "rev-3" };
+      h.revisions.push({ id: "rev-3", orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" });
+      const again = restart(row({ items: [ITEM, changed] }, rows));
+      expect(await codeOf(itemInput(again))).toBe("action_already_used_in_run");
+      expect(await codeOf(itemInput({ ...again, subject: changed }))).toBeNull();
     });
 
     it("keeps an itemless step closed without closing another publishing step", async () => {
@@ -1222,10 +1232,9 @@ describe("the values a bound outward call takes from the released decision (cina
       const first = await consume(itemInput());
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       h.fail = Error("offline");
-      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
-      const answer = { code: "tool_error" };
+      const { recordPreDispatchRefusal } = await import("@/lib/outward-call-outcome");
       try {
-        expect(await observeOutwardCall(() => first.recordOutcome)(() => answer)).toBe(answer);
+        await recordPreDispatchRefusal(first.recordOutcome);
         expect(warn).toHaveBeenCalled();
       } finally {
         warn.mockRestore();
@@ -1234,25 +1243,19 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
     });
 
-    it("isError without a mark stays used", async () => {
-      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
-      const first = await consume(itemInput());
-      const answer = { isError: true, content: [{ type: "text", text: "failed" }] };
-      await observeOutwardCall(() => first.recordOutcome)(() => answer);
-      expect(consumptions()[0]!.outcome ?? null).toBeNull();
-      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
-    });
-
     it.each([
-      { form: "an object", answer: { code: "tool_error" } },
-      { form: "JSON text", answer: { content: [{ type: "text", text: '{"code":"tool_error"}' }] } },
-      { form: "structuredContent", answer: { structuredContent: { code: "tool_error" } } },
-    ])("keeps the item used on the next release when a peer returns tool_error in $form without isError", async ({ answer }) => {
-      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
-      const first = await consume(itemInput());
-      await observeOutwardCall(() => first.recordOutcome)(() => answer);
+      { answer: { structuredContent: { ok: false } } },
+      { answer: { isError: true, content: [{ type: "text", text: "failed" }] } },
+      { answer: { code: "tool_error" } },
+      { answer: { content: [{ type: "text", text: '{"code":"tool_error"}' }] } },
+      { answer: { structuredContent: { code: "tool_error" } } },
+    ])("keeps the item used after dispatch wraps $answer", async ({ answer }) => {
+      expect(await publish(() => answer)).toEqual({
+        content: [{ type: "text", text: JSON.stringify(answer) }],
+        structuredContent: answer,
+      });
+      expect(consumptions()[0]!.outcome).toBeNull();
       expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
-      expect(consumptions()[0]!.outcome).toBe("success");
     });
 
     async function publish(handler: () => unknown) {
@@ -1263,7 +1266,7 @@ describe("the values a bound outward call takes from the released decision (cina
       const registration = { name: BOUND_TOOL, packageName: boundAction.packageName, resolvedVersion: "1", handler };
       const live = vi.spyOn(registry, "listExtensionMcpTools").mockReturnValue([registration]);
       try {
-        return await observeOutwardCall(() => first.recordOutcome, true)(() =>
+        return await observeOutwardCall(first.recordOutcome)(() =>
           dispatchAuthorizedExtensionPrimitive({
             kind: "extension-default", name: registration.name, packageName: registration.packageName,
             version: registration.resolvedVersion, registration,
@@ -1287,7 +1290,7 @@ describe("the values a bound outward call takes from the released decision (cina
       const { recordPreDispatchRefusal } = await import("@/lib/outward-call-outcome");
       const release = await consume(itemInput());
       await recordPreDispatchRefusal(release.recordOutcome);
-      expect(consumptions()[0]!.outcome).toBe("error");
+      expect(consumptions()[0]!.outcome).toBe("refused_before_run");
       expect(await codeOf(itemInput())).toBe("action_bound_item_already_consumed");
       expect(await codeOf(itemInput(restart()))).toBeNull();
     });
@@ -1296,11 +1299,11 @@ describe("the values a bound outward call takes from the released decision (cina
       const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
       const { observeOutwardCall } = reload ? (await reloadOutcomes()).second : await import("@/lib/outward-call-outcome");
       const release = await consume(itemInput());
-      await expect(observeOutwardCall(() => release.recordOutcome, true)(() =>
+      await expect(observeOutwardCall(release.recordOutcome)(() =>
         dispatchAuthorizedExtensionPrimitive({
           kind: "extension-default", name: BOUND_TOOL, packageName: boundAction.packageName, version: "1",
         }, ITEM))).rejects.toThrow("no authorized registration");
-      expect(consumptions()[0]!.outcome).toBe("error");
+      expect(consumptions()[0]!.outcome).toBe("refused_before_run");
       expect(await codeOf(itemInput(restart()))).toBeNull();
     });
 
@@ -1317,7 +1320,7 @@ describe("the values a bound outward call takes from the released decision (cina
         }, ITEMS[0]);
         if (!released) return dispatch();
         const second = await consume(itemInput({ subject: ITEMS[0] }));
-        return observeOutwardCall(() => second.recordOutcome, true)(dispatch);
+        return observeOutwardCall(second.recordOutcome)(dispatch);
       })).rejects.toBe(failure);
       expect(sent).toEqual([ITEM]);
       expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(released ? [null, null] : [null]);
@@ -1344,16 +1347,16 @@ describe("the values a bound outward call takes from the released decision (cina
         const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
         const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
         const release = await consume(itemInput({ subject }));
-        const observe = observeOutwardCall(() => release.recordOutcome, true);
+        const observe = observeOutwardCall(release.recordOutcome);
         return (handler: () => unknown) => observe(() => dispatchPlannedExtensionMcpTool({
           expected: "default", tool: { name: BOUND_TOOL, packageName: boundAction.packageName, handler },
         }, subject));
       }
 
-      async function checkUsed(...outcomes: ("success" | null)[]) {
-        expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(outcomes);
+      async function checkUsed(count: number) {
+        expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(Array(count).fill(null));
         const again = restart(row(surfaced));
-        for (const subject of surfaced.items.slice(0, outcomes.length)) {
+        for (const subject of surfaced.items.slice(0, count)) {
           expect(await codeOf(itemInput({ ...again, subject }))).toBe("action_already_used_in_run");
         }
       }
@@ -1363,14 +1366,14 @@ describe("the values a bound outward call takes from the released decision (cina
           const call = await prepare(subject);
           await expect(call(refuse)).rejects.toBe(failure);
         }
-        await checkUsed(null, null);
+        await checkUsed(2);
       });
 
       it("keeps the caller used when it passes on the refusal", async () => {
         const outer = await prepare(a);
         const inner = await prepare(b);
         await expect(outer(() => inner(refuse))).rejects.toBe(failure);
-        await checkUsed(null, null);
+        await checkUsed(2);
       });
 
       it("keeps both items used when the callers use separate module copies", async () => {
@@ -1378,7 +1381,7 @@ describe("the values a bound outward call takes from the released decision (cina
         await reloadOutcomes();
         const inner = await prepare(b);
         await expect(outer(() => inner(refuse))).rejects.toBe(failure);
-        await checkUsed(null, null);
+        await checkUsed(2);
       });
 
       it.each(["error", "reason"])("keeps both items used when the outer throws a refusal returned in %s", async (field) => {
@@ -1388,7 +1391,7 @@ describe("the values a bound outward call takes from the released decision (cina
           const answer = await inner(() => ({ [field]: failure })) as Record<string, Error>;
           throw answer[field];
         })).rejects.toBe(failure);
-        await checkUsed(null, field === "error" ? null : "success");
+        await checkUsed(2);
       });
 
       it("keeps the caller used when it catches the refusal and throws the same object itself", async () => {
@@ -1398,7 +1401,7 @@ describe("the values a bound outward call takes from the released decision (cina
           await expect(inner(refuse)).rejects.toBe(failure);
           refuse();
         })).rejects.toBe(failure);
-        await checkUsed(null, null);
+        await checkUsed(2);
       });
 
       it("keeps both parallel children and their caller used", async () => {
@@ -1410,7 +1413,7 @@ describe("the values a bound outward call takes from the released decision (cina
           expect(second.status).toBe("rejected");
           if (first.status === "rejected") throw first.reason;
         })).rejects.toBe(failure);
-        await checkUsed(null, null, null);
+        await checkUsed(3);
       });
 
       it("keeps a late throw and a later independent throw used after the caller returns", async () => {
@@ -1426,26 +1429,23 @@ describe("the values a bound outward call takes from the released decision (cina
           await Promise.race([running, pending]);
           return { ok: true };
         });
-        expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(["success", null]);
+        expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual([null, null]);
         resume();
         await expect(pending).rejects.toBe(failure);
         const later = await prepare(c);
         await expect(later(refuse)).rejects.toBe(failure);
-        await checkUsed("success", null, null);
+        await checkUsed(3);
       });
     });
 
-    it("keeps a successful send used when toJSON throws tool_error", async () => {
-      const failure = Object.assign(new Error("serialization failed"), { code: "tool_error" });
-      await expect(publish(() => ({ toJSON() { throw failure; } }))).rejects.toBe(failure);
-      expect(consumptions()[0]!.outcome ?? null).toBeNull();
-      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
-    });
-
-    it("keeps the item used when the extension handler itself throws tool_error", async () => {
-      const failure = Object.assign(new Error("refused"), { code: "tool_error" });
-      await expect(publish(() => { throw failure; })).rejects.toBe(failure);
-      expect(consumptions()[0]!.outcome ?? null).toBeNull();
+    it.each(["handler", "serialization", "plain throw"])("keeps the item used after a %s failure", async (stage) => {
+      const failure = new Error("failed");
+      if (stage !== "plain throw") Object.assign(failure, { code: "tool_error" });
+      await expect(publish(() => {
+        if (stage === "serialization") return { toJSON() { throw failure; } };
+        throw failure;
+      })).rejects.toBe(failure);
+      expect(consumptions()[0]!.outcome).toBeNull();
       expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
     });
 
@@ -1453,24 +1453,15 @@ describe("the values a bound outward call takes from the released decision (cina
       const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
       const returned = await consume(itemInput({ subject: ITEMS[0] }));
       const thrown = await consume(itemInput());
-      await observeOutwardCall(() => returned.recordOutcome)(() => ({
+      await observeOutwardCall(returned.recordOutcome)(() => ({
         isError: true, structuredContent: { code: "tool_error" },
       }));
-      const observe = observeOutwardCall(() => thrown.recordOutcome);
+      const observe = observeOutwardCall(thrown.recordOutcome);
       const failure = Object.assign(new Error("failed"), { code: "tool_error" });
       await expect(observe(() => { throw failure; })).rejects.toBe(failure);
       const again = restart();
       expect(await codeOf(itemInput(again))).toBe("action_already_used_in_run");
       expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
-    });
-
-    it("a plain throw leaves the item used on the next release", async () => {
-      const first = await consume(itemInput());
-      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
-      const failure = new Error("refused");
-      await expect(observeOutwardCall(() => first.recordOutcome)(() => { throw failure; })).rejects.toBe(failure);
-      expect(consumptions()[0]!.outcome ?? null).toBeNull();
-      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
     });
 
     it("lets each drawn item through once: N items, N calls, each under its own key", async () => {

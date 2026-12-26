@@ -1,7 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { verifyRunExecutedSource } from "@cinatra-ai/agents/store";
 import "server-only";
-import { observeOutwardCall, recordPreDispatchRefusal, type OutcomeWriter } from "@/lib/outward-call-outcome";
+import { recordPreDispatchRefusal, type OutcomeWriter } from "@/lib/outward-call-outcome";
 import { NextResponse } from "next/server";
 
 import { publishCallAllowed, readAgentRunById } from "@cinatra-ai/agents";
@@ -555,7 +555,6 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // made when the handler holds the record of this same submission (`answeredFromRecord`): an identical retry that
     // lost the race to its twin is answered from that record, as a retry is, and sends nothing.
     let recordOutcome: OutcomeWriter | undefined;
-    const observeCall = observeOutwardCall(() => recordOutcome);
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
     let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
@@ -875,13 +874,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // cinatra#6322: the released text, rebuilt above, used up above. The role check, the draft gate and the filing
       // live with the proposal store's handler in packages/agents.
       const { fileAuthorRunProposal } = await import("@cinatra-ai/agents");
-      const outcome = await observeCall(() => withActorContext(alsActorContext, () =>
+      const outcome = await withActorContext(alsActorContext, () =>
         fileAuthorRunProposal({
           run: { id: run.id, templateId: run.templateId, runBy: run.runBy },
           draft: input.draft,
           actor: actor as unknown as Record<string, unknown>,
         }),
-      ));
+      );
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
       }
@@ -948,7 +947,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // Storage frame isn't set. Passing the actor as a parameter is NOT
       // enough — the ALS frame is read by `runDeterministicLlmTask` from
       // the surrounding async context.
-      const invokeHandler = () => observeCall(() =>
+      const invokeHandler = () =>
         withActorContext(alsActorContext, () =>
           handler({
             primitiveName: tool,
@@ -956,7 +955,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
             actor,
             mode: "agentic",
           }),
-        ));
+        );
       // Run-scoped primitives (#1794) additionally execute inside an
       // mcpRequestContextStorage frame carrying the VERIFIED run id as
       // `verifiedRunScopeId` (binding.runId, proven by bindBridgeRunId above).

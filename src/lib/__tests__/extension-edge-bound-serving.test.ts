@@ -831,7 +831,7 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
             { expected: "versioned", packageName: TARGET, name: tool.name, version: V }, {}, pinned);
         }
       };
-      await expect(observeOutwardCall(() => write, true)(dispatch)).rejects.toMatchObject({ code: "EDGE_BOUND_PLAN_DRIFT" });
+      await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code: "EDGE_BOUND_PLAN_DRIFT" });
       expect(handler).toHaveBeenCalledOnce();
       expect(write).not.toHaveBeenCalled();
     },

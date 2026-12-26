@@ -40,7 +40,6 @@ const FLOW = JSON.stringify({
 });
 const RELEASED = JSON.stringify({ package: { name: "@example-org/summary-agent" }, oas: {}, skills: [] });
 
-const recordOutcome = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => ({
   released: "",
   used: new Set<string>(),
@@ -87,7 +86,7 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     consumeRunActionDecision: async (i: { publishDecisionId: string }) => {
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
       h.used.add(i.publishDecisionId);
-      return { recordOutcome };
+      return {};
     },
   };
 });
@@ -136,12 +135,6 @@ beforeEach(() => {
 });
 
 describe("cinatra#6322: the author agent's proposal is the text the person released", () => {
-  it("records the publishing answer on this route", async () => {
-    recordOutcome.mockClear();
-    expect((await call({ draft: RELEASED })).status).toBe(200);
-    expect(recordOutcome).toHaveBeenCalledWith("success");
-  });
-
   it("files exactly the released text, and uses the release once", async () => {
     const answer = await call({ draft: RELEASED });
     expect(answer.status).toBe(200);
