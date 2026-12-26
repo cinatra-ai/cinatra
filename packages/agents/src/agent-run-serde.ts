@@ -13,6 +13,7 @@
 // (fully erased at runtime — no runtime import cycle; store.ts imports the three
 // values one-directionally).
 // ---------------------------------------------------------------------------
+import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
 import { and, eq } from "drizzle-orm";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server";
 import {
@@ -967,6 +968,23 @@ export type RunPauseSteps = { approvalPolicy: unknown };
  *  cinatra#5630: `artifactBindings` is that compile's full declaration (serialized as the install writes it), present
  *  when the loader sent the manifest mounted with the source; the same materializer resolves the run's outputs by it. */
 export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean; artifactBindings?: string };
+
+function mapPauseSchemas(policy: unknown, map: typeof storeGateSchema): unknown {
+  if (!policy || typeof policy !== "object" || !("steps" in policy) || !Array.isArray(policy.steps)) return policy;
+  const steps = policy.steps.map((step: unknown) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return step;
+    const copy: Record<string, unknown> = { ...step };
+    for (const key of ["schema", "inputMessageSchema"]) {
+      const schema = copy[key];
+      if (schema && typeof schema === "object" && !Array.isArray(schema)) {
+        copy[key] = map(schema as Record<string, unknown>);
+      }
+    }
+    return copy;
+  });
+  return { ...policy, steps };
+}
+
 /** The steps bound with the run's source. Null when the binding carries none (no binding, or one written before they
  *  were bound: the caller then reads as before). Throws when the record is there but holds no steps (the mounted source
  *  sent no text or did not compile) or cannot be read: the caller stops the pause. */
@@ -980,7 +998,7 @@ export async function readRunPauseSteps(runId: string, orgId: string): Promise<R
   if (record?.version !== 1 || approvalPolicy === null || typeof approvalPolicy !== "object") {
     throw new Error(`no pause steps were compiled from the source bound to run ${runId}`);
   }
-  return { approvalPolicy };
+  return { approvalPolicy: mapPauseSchemas(approvalPolicy, restoreGateSchema) };
 }
 /** First bind, or the SAME graph moved to the run's current attempt. A run that dispatches again under a fresh
  * attempt (the failed-run retry: reset, then run) re-selects; the binding moves to that attempt only when the fresh
@@ -1003,7 +1021,7 @@ export async function bindRunStepToolPolicy(input: {
     const presence = input.pauseSteps?.hasArtifactBindings;
     const declaration = input.pauseSteps?.artifactBindings;
     const pauseSteps = input.pauseSteps === undefined ? undefined
-      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null,
+      : { version: 1, approvalPolicy: mapPauseSchemas(input.pauseSteps?.approvalPolicy ?? null, storeGateSchema),
         ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}),
         ...(typeof declaration === "string" && declaration.length > 0 ? { artifactBindings: declaration } : {}) };
     // The first bind's row stays (a retry may only re-bind the same source), and with it the steps bound beside it.

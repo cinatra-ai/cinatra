@@ -81,7 +81,7 @@ describe("writeDurableHitlGateArtifact", () => {
       "run-2748",
       "wayflow-task-a",
       ARTIFACT.xRenderer,
-      JSON.stringify(ARTIFACT.inputSchema),
+      JSON.stringify({ ...ARTIFACT.inputSchema, "x-declared-field-order": ["brief"] }),
       JSON.stringify(ARTIFACT.values),
       "brief",
       now,
