@@ -1,11 +1,13 @@
 // Each gathering job has one accepted condition and one accepted set of steps.
 // Any change to either, even a harmless one, requires updating the expectation
 // in the same pull request. This test does not execute the scripts.
+// The design selector's step is not held to a text: its arguments are read in
+// any order.
 // As GitHub documents, a matrix job reports one combined result.
 // https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { parseDocument } from "yaml";
+import { parse as parseYaml, parseDocument } from "yaml";
 
 function workflow(file) {
   const url = new URL(`../../../.github/workflows/${file}`, import.meta.url);
@@ -83,10 +85,52 @@ it.each([
   expect(gathering.steps).toStrictEqual(steps);
 });
 
+const designText = readFileSync(new URL("../../../.github/workflows/design-visual-verify.yml", import.meta.url), "utf8");
+const pixelCondition = "${{ ((needs.select.outputs.mode != 'none') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}";
+
+function checkDesign(text) {
+  const calls = [];
+  for (const [id, job] of Object.entries(parseYaml(text).jobs)) {
+    for (const step of job.steps ?? []) {
+      for (const line of (step.run ?? "").replace(/\\\r?\n/g, "").split("\n")) {
+        if (line.trimStart().startsWith("#")) continue;
+        const words = line.replace(/\$\{\{\s*matrix\.shard\s*\}\}/g, "${{matrix.shard}}").replace(/["']/g, "").trim().split(/\s+/);
+        const at = words.findIndex((word) => /(?:^|\/)scripts\/ci\/design-select\.mjs$/.test(word));
+        if (at < 0) continue;
+        const args = words.slice(at + 1);
+        if (args.includes("--run")) calls.push({ id, job, step, args });
+      }
+    }
+  }
+  expect(calls).toHaveLength(1);
+  const [{ id, job, step, args }] = calls;
+  expect(id).toBe("pixel-diff");
+  expect(job.if).toBe(pixelCondition);
+  expect(job.strategy.matrix).toStrictEqual(matrix);
+  expect(step).not.toHaveProperty("if");
+  expect(step).not.toHaveProperty("continue-on-error");
+  const values = (flag) => args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : []));
+  expect(args.filter((arg) => arg === "--run")).toHaveLength(1);
+  expect(values("--plan")).toStrictEqual(["design-select.json"]);
+  expect(values("--shard")).toStrictEqual(["${{matrix.shard}}/" + matrix.shard.length]);
+}
+
 it("each design shard passes its matrix index to the design selector", () => {
-  const [, shard] = design(pixels[0]);
-  const commands = shard.steps.map((step) => step.run).filter((run) => run?.includes("design-select.mjs --run"));
-  expect(commands).toStrictEqual([
-    "timeout --kill-after=60 3600 node scripts/ci/design-select.mjs --run --plan design-select.json --shard ${{ matrix.shard }}/2",
-  ]);
+  checkDesign(designText);
+});
+
+it.each([
+  ["a disabled step", "      - name: run functional acceptance + pixel-diff + axe", "$&\n        if: false"],
+  ["an extra selector run", "\njobs:\n", `
+jobs:
+  extra:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node scripts/ci/design-select.mjs --run --plan design-select.json --shard 1/2
+`],
+  ["a disabled job", `    if: ${pixelCondition}`, "    if: false"],
+])("design rejects %s", (_, target, replacement) => {
+  checkDesign(designText);
+  expect(designText).toContain(target);
+  expect(() => checkDesign(designText.replace(target, replacement))).toThrow();
 });
