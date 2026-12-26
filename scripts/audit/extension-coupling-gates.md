@@ -1073,7 +1073,19 @@ module that faces connectors to a module that creates an artifact.
 - A creating module calls a builder of `src/lib/artifacts/artifact-writer-witness.ts`
   (the witness every host writer that mints an artifact emits), also through a
   module that re-exports it, or passes a claimed type id as the value of a
-  `typeHint` property.
+  `typeHint` property. The gate reads a string literal, a same-file `const`
+  bound to a string literal (also shorthand), or a member (property access)
+  of a same-file `const` bound to an object literal whose member value is a
+  string literal. An object literal is read when nothing after the member can
+  replace it, that is no spread and no computed key after it; with one of them
+  the member is not read. The gate looks through parentheses, `as`, `satisfies`,
+  type assertions and non-null assertions on the value, the object before
+  the property access, the `const` initializer and the member value.
+  Optional property access reads like plain access. The gate reads only an
+  object that supplies values, not a destructuring assignment target (left
+  of `=`, `for ... of` or `for ... in` target, nested patterns included).
+  A member assigned to after the object literal is still
+  read as the literal writes it.
 - The reach follows value-import edges only (static imports and re-exports,
   side-effect imports, literal dynamic `import()`, `require()`; `import type`
   and `export type` are skipped), resolved through `@/`, relative paths and

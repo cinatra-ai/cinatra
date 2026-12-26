@@ -559,7 +559,19 @@ describe("the call's item and revision are among the items the released decision
     declaredRows: JSON.stringify([{ label: "Subject", input: "subject" }, { kind: "artifacts", label: "Posts", input: "posts" }]),
     ...over,
   });
-  beforeEach(() => { h.tables.set(agentRunPublishDecisions, [releasedDecision()]); });
+  beforeEach(() => {
+    h.tables.set(agentRunPublishDecisions, [releasedDecision()]);
+    // The run made both items, so the card shows them (cinatra#4893 asks that again at the call).
+    h.revisions = [{ id: "revision-A", orgId: "org-1", artifactId: "post-1", createdByRunId: "run-1" },
+      { id: "revision-C", orgId: "org-1", artifactId: "post-2", createdByRunId: "run-1" }];
+  });
+
+  it("refuses a released item the card would not show now, and consumes nothing", async () => {
+    await loadModule();
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: "run-other" }];
+    await expect(consume(input({ subject: RELEASED }))).rejects.toMatchObject({ code: "action_bound_item_not_drawn" });
+    expect(consumptions()).toEqual([]);
+  });
 
   it("consumes the decision once for a released item and revision, and records the subject beside the identity", async () => {
     await loadModule();

@@ -286,7 +286,7 @@ export function resolveBaseRef({ eventName, payload }) {
 }
 
 /* Queue authority comes only from the immutable, separately checked-out engine. */
-export const QUEUE_ENGINE_PIN = "b2e09461cb44437e1ea2eb46481582e4e39bd3ce";
+export const QUEUE_ENGINE_PIN = "b04160fe6696b25c7229b39a26afd321c92b5dba";
 export const QUEUE_ENGINE_DIRECTORY = ".merge-readiness-engine";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
