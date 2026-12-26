@@ -95,7 +95,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
   // so the UI reflects upstream changes.
   //
   // Merge with current form values rather than replacing — child components
-  // (e.g. FollowUpCadenceFieldRenderer) seed their own defaults via onChange
+  // may seed their own defaults via onChange
   // on mount. A plain form.reset(value) would wipe those seeds because they
   // run as child effects before this parent effect fires.
   useEffect(() => {
@@ -182,7 +182,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
               const description = (fieldSchema as { description?: string })
                 .description;
 
-              // Resolve the sub-renderer from the registry (gmail-sender, cta, etc.)
+              // Resolve the sub-renderer from the registry
               // or fall back to SchemaFieldRenderer. Pass the field's OWN sub-schema,
               // NOT the grouped wrapper schema to prevent recursive matching.
               //

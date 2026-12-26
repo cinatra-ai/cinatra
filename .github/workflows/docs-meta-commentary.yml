@@ -45,9 +45,9 @@ permissions:
 jobs:
   meta-commentary-gate:
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
-    uses: cinatra-ai/ci/.github/workflows/meta-commentary-gate.yml@b2335ecbff5a25c15e4f98b2717b0f2c598d8fe5 # v0.1.4
+    uses: cinatra-ai/ci/.github/workflows/meta-commentary-gate.yml@b04160fe6696b25c7229b39a26afd321c92b5dba # v0.1.4-next.b04160f
     with:
       paths: |
         README.md
         CHANGELOG.md
-      ref: b2335ecbff5a25c15e4f98b2717b0f2c598d8fe5
+      ref: b04160fe6696b25c7229b39a26afd321c92b5dba

@@ -1,8 +1,10 @@
-# design-baselines-refresh — dispatch-only. Re-draws the two /design-fixtures pixel
-# baselines on the runner class that runs the design comparison (PIXEL, the hosted
-# class — see the class list at the top of build-image.yml: the goldens are drawn
-# there and the comparison never passes anywhere else), so the committed goldens
-# match the machine that compares them. The same setup
+# design-baselines-refresh — dispatch-only. Re-draws the four /design-fixtures pixel
+# baselines on the pinned GitHub-hosted image that runs the design comparison (the
+# `pixel-diff` job of design-visual-verify.yml), so the committed goldens match the
+# image that compares them. Moving to another image is a change of the `runs-on`
+# line below and of the one in that job, together with a run of this workflow on
+# the new image. A branch that does not carry the pin yet takes main in before it
+# runs this workflow. The same setup
 # as design-visual-verify's job (services, env, install, build, server), minus the
 # contract/ratchet checks; the last step runs the pixel project with
 # --update-snapshots and uploads tests/e2e/design/__screenshots__/ as an artifact
@@ -19,17 +21,17 @@ jobs:
     permissions:
       contents: read
     name: design baselines refresh (pixel runner)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_PIXEL || '"ubuntu-latest"') }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 70
     services:
       redis:
         image: redis:8
         ports:
-        # Container port only: the runner publishes it on a RANDOM free host
+        # Loopback address, no host port: Docker picks a RANDOM free host
         # port, read back from `job.services.redis.ports` in this job's first
         # step, so two jobs holding a redis on ONE self-hosted machine never
         # race for 6379 (cinatra#3267).
-        - "6379"
+        - "127.0.0.1::6379"
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout
           5s --health-retries 10
       postgres:
@@ -39,11 +41,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-        # Container port only: the runner publishes it on a RANDOM free host
+        # Loopback address, no host port: Docker picks a RANDOM free host
         # port, read back from `job.services.postgres.ports` in this job's
         # first step, so two jobs holding a postgres on ONE self-hosted
         # machine never race for one host port (cinatra#3267).
-        - "5432"
+        - "127.0.0.1::5432"
         options: "--health-cmd pg_isready --health-interval 5s --health-timeout 5s
           --health-retries 10"
     env:
@@ -102,6 +104,23 @@ jobs:
       run: pnpm exec playwright install --with-deps chromium
     - name: Provision Better Auth tables (public schema)
       run: node scripts/apply-public-schema.mjs
+    - name: Add CI build swap (default-runner only)
+      # The same step as in design-visual-verify.yml, for the same build: on a
+      # GitHub-hosted runner (16 GB) the capped build below needs a swapfile, and
+      # a self-hosted runner brings its own memory. Best effort: a swap setup that
+      # fails never fails the job.
+      if: ${{ runner.environment == 'github-hosted' }}
+      run: |
+        set -uxo pipefail
+        SWAPFILE=/mnt/cinatra-s9k-swap
+        if { sudo fallocate -l 16G "$SWAPFILE" || { sudo rm -f "$SWAPFILE"; sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=16384; }; } \
+          && sudo chmod 600 "$SWAPFILE" \
+          && sudo mkswap "$SWAPFILE" \
+          && sudo swapon "$SWAPFILE"; then
+          swapon --show || true; free -h || true
+        else
+          echo "::warning::CI build swap setup failed — proceeding without extra swap (today's behavior)"
+        fi
     - name: Build (standalone production server)
       # One design build at a time on a self-hosted machine, as in
       # design-visual-verify.yml: scripts/ci/design-build-host-lock.sh waits
@@ -154,7 +173,8 @@ jobs:
         # A changed tracked baseline, or a new neutral one (untracked until it lands).
         changed="$( { git diff --name-only -- tests/e2e/design/__screenshots__; git ls-files --others --exclude-standard -- tests/e2e/design/__screenshots__; } | sort -u)"
         # cinatra#4728: the neutral pack has its own two baselines; the first refresh creates them.
-        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png | sort)"
+        # The Connectors page has four baselines (two packs, two modes) of the seeded ConnectorsClient region; the first refresh creates them.
+        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png tests/e2e/design/__screenshots__/design-fixtures-connectors-dark.png tests/e2e/design/__screenshots__/design-fixtures-connectors-light.png tests/e2e/design/__screenshots__/design-fixtures-connectors-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-connectors-neutral-light.png | sort)"
         echo "changed:"; printf '%s\n' "$changed"
         # 2026-09-18: a palette-local change rewrites ONE golden (the other stays byte-identical); the check accepts any
         # non-empty subset of the two expected files and still refuses a third file (below: an untracked one too).

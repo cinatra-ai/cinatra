@@ -42,6 +42,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       inputParams: z.string().optional().describe("JSON string of input parameters for the workflow run."),
       timeoutSeconds: z.number().int().min(1).max(AGENT_RUN_TIMEOUT_MAX_SECONDS).optional().describe(`Optional server-side timeout in seconds. The run self-terminates with a 'timed_out' error state if execution exceeds this limit. Max ${AGENT_RUN_TIMEOUT_MAX_SECONDS}s (24h) — aligned with the WayFlow ApiNode + A2A batch-LLM SLA. Omit for no timeout (default behavior).`),
       idempotencyKey: z.string().regex(AGENT_RUN_START_KEY_RE).optional().describe(`Optional key that makes this start happen at most once: a later agent_run with the same key from the same caller in the same organization starts nothing and returns the first run (with alreadyStarted: true). A first run still queued is put in the queue again; when that is not possible now, the answer says so with requeued: false and the reason. That holds when the first run failed or had other inputs too; pass a new key to start again. Use a stable key per piece of work, for example a task id. ${AGENT_RUN_START_KEY_GRAMMAR}. Omit to start a new run every time.`),
+      startAt: z.string().optional().describe("Optional later start: one exact instant, ISO with offset, for example 2027-03-01T09:00:00Z. At most three digits for the fraction of a second. The run waits and starts at that time; a time that is over or less than a second away is refused. With an idempotencyKey that already names a run, nothing is started or changed: the answer states what is stored for that run, and is an error unless that run waits for the same time with the same inputs and timeout. A run of another project or scope is not described. Omit to start now."),
     }),
   },
   "agent_list": {
@@ -157,35 +158,6 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       ids: z.array(z.string().min(1)).min(1).max(500).describe("Prompt ids to (un)exclude. Every id MUST belong to the current run + declaring agent; unknown ids reject the batch. Bounded at 500."),
       excluded: z.boolean().optional().describe("Target exclusion state. Defaults true (exclude). Pass false to re-include. Idempotent."),
-    }),
-  },
-  "email_outreach_recipients_update": {
-    description:
-      "Run-scoped persist of the operator's reviewed recipient set onto THIS run's own recipients bundle object (@cinatra-ai/campaigns:recipients) — the write the re-entrant campaign-recipients review gate's post-resume apply node dispatches. UPDATE-ONLY: the generate node pre-persists the recipient bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. EXPLICIT-REMOVAL, NON-DESTRUCTIVE (codex #1960 findings 1+2): the payload carries the operator's EXPLICIT removals in `removedRecipients`, each matched one-to-one onto a stored row by its UNIQUE contactId (accountId and email can collide across rows and are NOT match keys); ONLY the matched rows are removed and every other stored row is KEPT. So an empty/absent `removedRecipients` is a benign no-op, a stray self-MCP call cannot erase the bundle before approval, and a stored row the operator never saw is never silently deleted. The run, its declaring agent package (restricted to packages that serve a mid-run recipients review gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, removed, reviewedRecipients, reviewedCount } (the authoritative KEPT set the EndNode confirmedRecipients/recipientCount outputs are sourced from); a genuine persist gap (missing bundle with removals, or a partial/unmatched removal) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
-    inputSchema: z.object({
-      removedRecipients: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            contactId: z.string().nullable().optional(),
-            accountId: z.string().nullable().optional(),
-            recipientId: z.string().optional(),
-            startupId: z.string().optional(),
-            recipientEmail: z.string().nullable().optional(),
-            email: z.string().nullable().optional(),
-          }),
-        )
-        .max(5000)
-        .optional()
-        .describe(
-          "The operator's EXPLICITLY REMOVED recipient rows, each matched to a stored recipients-bundle row by its UNIQUE contactId (accountId/email can collide across rows and are NOT match keys). ONLY these rows are removed; every other stored row is kept. Empty/absent = a benign no-op (the operator approved with no removals).",
-        ),
-      approvedRecipientIds: z
-        .array(z.string())
-        .optional()
-        .describe(
-          "The kept recipient ids the renderer forwarded (the surfaced snapshot minus the removals). Informational to the persist itself, but used to disambiguate a legitimate zero-recipient run (empty surfaced snapshot) from a missing-bundle persistence gap whose surfaced snapshot was non-empty.",
-        ),
     }),
   },
   "agent_run_stop": {

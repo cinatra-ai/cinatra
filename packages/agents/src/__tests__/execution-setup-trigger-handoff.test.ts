@@ -55,9 +55,15 @@ const storeMock = vi.hoisted(() => ({
 vi.mock("../store", () => storeMock);
 
 const triggerStoreMock = vi.hoisted(() => ({
-  readRunTriggerByRunId: vi.fn(async (): Promise<{ triggerType: string } | null> => null),
+  readRunTriggerByRunId: vi.fn(async (_runId: string): Promise<{ triggerType: string; enabled?: boolean } | null> => null),
 }));
 vi.mock("../trigger-store", () => triggerStoreMock);
+// The setup hand-off decides under the trigger claim (cinatra#6940); here nobody else asks for it.
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (runId: string, body: (live: unknown) => Promise<unknown>) =>
+    body(await triggerStoreMock.readRunTriggerByRunId(runId)),
+}));
 
 // The install-scope gate reads agent_templates / agent_runs straight from the
 // DB; this suite mocks the persistence hub, so it mocks the gate's persistence
@@ -185,7 +191,7 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),
     );
-    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "immediate" });
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "immediate", enabled: true });
 
     await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup: true }, "job-2");
 
@@ -195,27 +201,20 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     expect(edges()).toContain("queued->failed");
   });
 
-  // cinatra#2523 (codex round-2 finding). The pre-transition row read and the
-  // transition are two statements. A trigger configured in that window would
-  // otherwise be handed back to the step it had just answered — an enqueued run
-  // parked forever. The RE-READ after the transition is the correctness boundary.
-  it("returns the run to queued when a trigger lands DURING the hand-off (no stranding)", async () => {
+  // cinatra#2523: a choice made while the hand-off is on its way must not park the
+  // run at the step it has just answered. The row is read once, under the trigger
+  // claim (cinatra#6940), so the choice is there or it comes after the hand-off.
+  it("goes on when a trigger lands before the hand-off decides (no stranding)", async () => {
     storeMock.readAgentRunById.mockResolvedValue(makeRun());
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),
     );
-    triggerStoreMock.readRunTriggerByRunId
-      .mockResolvedValueOnce(null) // the fast-path read: nothing chosen yet
-      .mockResolvedValueOnce({ triggerType: "immediate" }); // …chosen in the window
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValueOnce({ triggerType: "immediate", enabled: true });
 
     await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup: true }, "job-race");
 
-    expect(edges().slice(0, 2)).toEqual([
-      "queued->pending_trigger",
-      "pending_trigger->queued",
-    ]);
-    // …and the run really goes on to dispatch rather than sitting parked.
-    expect(edges()).toContain("queued->failed");
+    expect(triggerStoreMock.readRunTriggerByRunId).toHaveBeenCalledTimes(1);
+    expect(edges()).toEqual(["queued->failed"]);
   });
 
   // A SCHEDULE chosen in the same window must not be reverted to `queued` —
@@ -229,9 +228,7 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),
     );
-    triggerStoreMock.readRunTriggerByRunId
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ triggerType: "scheduled" });
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValueOnce({ triggerType: "scheduled" });
 
     await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup: true }, "job-armed");
 
@@ -240,19 +237,17 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     expect(edges()).not.toContain("queued->failed");
   });
 
-  it("defers to whichever writer took the run out of pending_trigger first", async () => {
+  it("defers to whichever writer took the run during the hand-off", async () => {
     storeMock.readAgentRunById.mockResolvedValue(makeRun());
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),
     );
-    triggerStoreMock.readRunTriggerByRunId
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ triggerType: "immediate" });
-    // The trigger form beat us to it: the run already left `pending_trigger`, so
-    // the revert loses its CAS and this job must not dispatch a second time.
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValueOnce({ triggerType: "scheduled" });
+    // The run already left `pending_trigger`, so the arm loses its CAS and this job
+    // must not dispatch a second time.
     storeMock.transitionRunStatus.mockImplementation(
       async (_runId: string, from: string, to: string): Promise<void> => {
-        if (from === "pending_trigger" && to === "queued") {
+        if (from === "pending_trigger" && to === "armed") {
           throw new storeMock.RunTransitionError("stale_from_status", "already taken");
         }
       },
@@ -260,7 +255,7 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
 
     await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup: true }, "job-taken");
 
-    expect(edges()).toEqual(["queued->pending_trigger", "pending_trigger->queued"]);
+    expect(edges()).toEqual(["queued->pending_trigger", "pending_trigger->armed"]);
     expect(edges()).not.toContain("queued->failed");
   });
 

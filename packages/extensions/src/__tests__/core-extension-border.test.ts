@@ -25,7 +25,7 @@
 // fails closed on a base it cannot read, fails on any crossing outside the
 // ledger and fails on a stale entry.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
@@ -383,7 +383,12 @@ describe("core/extension border — the repository itself", () => {
     const keys = [...baseline.keys].join("\n");
     expect(keys).toContain("src/lib/blog");
     expect(keys).toContain("packages/agents/src/campaign-recipients-review-renderer.tsx");
-    expect(keys).toContain("packages/agents/src/email-drafts-review-renderer.tsx");
+  });
+
+  it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
+    const screen = "packages/agents/src/email-drafts-review-renderer.tsx";
+    expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
   });
 
   it("fails closed when the committed locks are not there to read", () => {
@@ -4433,7 +4438,9 @@ describe("core/extension border — pack-named-core-tool", () => {
       const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
       expect(doc.rules).toContain(rule);
-      expect(found.length).toBeGreaterThan(0);
+      // The last recorded names went with the campaign send (cinatra#4860). The
+      // fixtures below show that the rule reads a set.
+      expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
@@ -7061,7 +7068,9 @@ describe("core/extension border — pack-slug-in-core-manifest-json", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
       expect(doc.rules).toContain(RULE);
-      expect(found.length).toBeGreaterThan(0);
+      // The last findings left with the hand-kept extension lists of the build config manifest (cinatra#5367).
+      // The rule stays, and a rule the base ledger lists gains no new entry.
+      expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#(5367|5318) removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
     }, 60_000);
@@ -8311,4 +8320,145 @@ describe("core/extension border — core-app-file-imports-vendor-named-module", 
     expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
     expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
   }, 120_000);
+});
+
+// cinatra#4517: a provider connector need not name an outside host in its own code, so its name was
+// read nowhere. The rule `vendor-provider-name-in-core` runs every vendor short-name reading with the
+// provider names that only a pinned manifest declares. Made-up providers only; every case first
+// asserts that the rule exists, so on a tree without it a case fails by assertion.
+describe("core/extension border — vendor-provider-name-in-core", () => {
+  const RULE = "vendor-provider-name-in-core";
+  const INCLUDES = "vendor-short-name-includes-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type ProviderGate = {
+    deriveProviderShortNames: (repoRoot: string, pinnedPacks: Iterable<string>, vendors: Map<string, Vendor>) => Map<string, Vendor>;
+    scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[] };
+  };
+  const pgate = gate as unknown as ProviderGate;
+  const PACKAGES = ["quill-connector", "sable-connector", "ledger-connector", "page-artifact"].map((n) => `@example-org/${n}`);
+  const VENDORS = new Map<string, Vendor>([["sable", { packages: ["@example-org/sable-connector"], host: "api.sable.dev" }]]);
+  const manifest = (cinatra: Record<string, unknown>) => JSON.stringify({ cinatra });
+  const MANIFESTS: Record<string, string> = {
+    "extensions/example-org/quill-connector/package.json": manifest({ kind: "connector", llmProvider: { provider: "quill" } }),
+    "extensions/example-org/sable-connector/package.json": manifest({ kind: "connector", llmProvider: { provider: "sable" } }),
+    "extensions/example-org/ledger-connector/package.json": manifest({ kind: "connector" }),
+    "extensions/example-org/page-artifact/package.json": manifest({ kind: "artifact", llmProvider: { provider: "page" } }),
+  };
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-provider-names-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put("packages/agents/src/synthetic-kind-table.ts", 'const RENDERER_KIND_TABLE = { "list-picker": { renderer: "x" } };\n');
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const scan = (text: string) =>
+    withTree({ ...MANIFESTS, "src/lib/mark.ts": text }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = pgate.scanRepository({
+        repoRoot: root,
+        baselinePath,
+        ports: false,
+        coreToolRegistrations: [],
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        vendorShortNames: VENDORS,
+        providerShortNames: pgate.deriveProviderShortNames(root, PACKAGES, new Map()),
+      });
+      return r.violations
+        .filter((f) => f.rule === RULE || f.rule.startsWith("vendor-short-name-"))
+        .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+        .sort();
+    });
+
+  beforeEach(() => {
+    expect(gate.KNOWN_RULES.has(RULE), `the gate has the rule ${RULE}`).toBe(true);
+  });
+
+  it("derives the declared providers that no host gives, and fails closed on an unreadable manifest", () => {
+    withTree(MANIFESTS, (root) => {
+      expect([...pgate.deriveProviderShortNames(root, PACKAGES, VENDORS)]).toEqual([
+        ["quill", { packages: ["@example-org/quill-connector"], host: "the provider id it declares" }],
+      ]);
+      expect(() => pgate.deriveProviderShortNames(root, [...PACKAGES, "@example-org/gone-connector"], VENDORS)).toThrow(/gone-connector/);
+    });
+  });
+
+  it("refuses a handle test, a comparison and an export of a declared provider under its own rule", () => {
+    const text = [
+      'export const mark = (h: string) => h.includes("sable") || h.includes("quill");',
+      'export const pick = (provider: string) => (provider === "quill" ? 1 : 0);',
+      "export const quillParts = () => [];",
+    ].join("\n");
+    expect(scan(text)).toEqual([
+      `${RULE} src/lib/mark.ts export quillParts carries quill [vendor-short-name-in-core-export]`,
+      `${RULE} src/lib/mark.ts quill vs h (includes argument) [${INCLUDES}]`,
+      `${RULE} src/lib/mark.ts quill vs provider (comparison) [vendor-short-name-decision-in-core]`,
+      `${INCLUDES} src/lib/mark.ts sable vs h (includes argument)`,
+    ]);
+  });
+
+  it("reads a value named Kind or Type when the literal is a declared provider name", () => {
+    const text = [
+      'export const a = (providerKind: string) => providerKind === "quill";',
+      'export const b = (source: { type: string }) => source.type === "sable";',
+      'export const c = (docType: string) => docType.includes("quill");',
+      'export const d = (provider: string) => provider === "sable";',
+      'export const e = (sourceKind: string) => sourceKind === "ledger";',
+    ].join("\n");
+    expect(scan(text)).toEqual([
+      `${RULE} src/lib/mark.ts quill vs docType (includes argument) [${INCLUDES}]`,
+      `${RULE} src/lib/mark.ts quill vs providerKind (comparison) [vendor-short-name-decision-in-core-code]`,
+      `${RULE} src/lib/mark.ts sable vs source.type (comparison) [vendor-short-name-decision-in-core-code]`,
+      "vendor-short-name-decision-in-core src/lib/mark.ts sable vs provider (comparison)",
+    ]);
+  });
+
+  it("passes a word no manifest declares and an artifact's declaration", () => {
+    expect(scan('export const mark = (h: string) => h.includes("page") || h.includes("ledger") || h.includes("quillish");\n')).toEqual([]);
+  });
+
+  describe("the ledger of this rule", () => {
+    it("the real tree: holds the chat view's third handle test and exactly the other findings, each with its removing issue", () => {
+      const found = gate
+        .scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH })
+        .findings.filter((f) => f.rule === RULE)
+        .map((f) => `${f.file}::${f.detail}`)
+        .sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(found).toContain(`packages/chat/src/chat-messages-view.tsx::gemini vs h (includes argument) [${INCLUDES}]`);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason)).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+
+    it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
+      const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
+      const growth = (baseRules: string[]) => {
+        const f = floorFixture.makeFloorRepo({
+          base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+          head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [row] } },
+        });
+        try {
+          return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+        } finally {
+          f.cleanup();
+        }
+      };
+      expect(growth([...gate.KNOWN_RULES].filter((r) => r !== RULE)).ok).toBe(true);
+      expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
+    });
+  });
 });

@@ -5,21 +5,12 @@
     "packages/agents/src/__tests__/agent-creation-review.test.ts": 6,
     "packages/agents/src/__tests__/agent-hitl-screen-card-idea-hold-3035.test.tsx": 1,
     "packages/agents/src/__tests__/agent-hitl-screen-card-idea-row-type-3035.test.tsx": 1,
-    "packages/agents/src/__tests__/agent-lint-policy-validates.test.ts": 1,
     "packages/agents/src/__tests__/agent-source-review-parity.test.ts": 2,
     "packages/agents/src/__tests__/agentic-run-panel.idea-step-holds-continue-3035.test.tsx": 1,
     "packages/agents/src/__tests__/artifact-binding-fanout.test.ts": 1,
     "packages/agents/src/__tests__/auditor-subflow-parity.test.ts": 1,
-    "packages/agents/src/__tests__/author-agent-validates.test.ts": 3,
-    "packages/agents/src/__tests__/blog-draft-writer-agent-validates.test.ts": 1,
-    "packages/agents/src/__tests__/blog-idea-generator-agent-validates.test.ts": 1,
     "packages/agents/src/__tests__/blog-idea-selection-binding.test.tsx": 1,
-    "packages/agents/src/__tests__/blog-image-generator-agent-validates.test.ts": 1,
-    "packages/agents/src/__tests__/blog-image-prompt-agent-validates.test.ts": 1,
-    "packages/agents/src/__tests__/blog-linkedin-publish-agent-validates.test.ts": 2,
-    "packages/agents/src/__tests__/blog-wordpress-publish-agent-validates.test.ts": 3,
     "packages/agents/src/__tests__/context-restoration-oas.test.ts": 8,
-    "packages/agents/src/__tests__/email-delivery-agent-validates.test.ts": 4,
     "packages/agents/src/__tests__/email-drafting-auditor-wiring.test.ts": 1,
     "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts": 1,
     "packages/agents/src/__tests__/email-outreach-explicit-context-selection-agent-runtime-invariant.test.ts": 2,
@@ -103,7 +94,6 @@
   "unmarkedFlows": {
     "docker/wayflow/tests/fixtures/hand_authored_context_subflow.json": 1,
     "docker/wayflow/tests/fixtures/pinned_blog_draft_writer_context_subflow.json": 1,
-    "docker/wayflow/tests/fixtures/publish_gate_parity.json": 3,
     "docker/wayflow/tests/fixtures/regenerate-segment-blog-pipeline.json": 1
   }
 }

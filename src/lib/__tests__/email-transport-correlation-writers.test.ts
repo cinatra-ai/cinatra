@@ -177,6 +177,51 @@ describe("saveSentEmailObject — correlation population", () => {
     expect(data.subject).toBe("Hello");
   });
 
+  // cinatra#5121 — two providers may share a connector id, so the send names the
+  // package of the provider that sent and the record keeps it.
+  it("keeps the package of the provider that sent, and changes nothing else in the record", async () => {
+    const base = { connectorId: "gmailish", orgId: ORG, userId: OWNER };
+    await routing().saveSentEmailObject!({ msg: MSG, receipt: RECEIPT, routing: base });
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { ...base, providerPackageName: "@example/mail-two" },
+    });
+    expect(saveCalls).toHaveLength(2);
+    expect(saveCalls[1].rawData).toEqual({
+      ...saveCalls[0].rawData,
+      providerPackageName: "@example/mail-two",
+    });
+  });
+
+  it("writes no provider package when the send names none", async () => {
+    await routing().saveSentEmailObject!({
+      msg: MSG,
+      receipt: RECEIPT,
+      routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+    });
+    expect("providerPackageName" in saveCalls[0].rawData).toBe(false);
+  });
+
+  it.each([42, null, {}, "", "   "])(
+    "drops a provider package of the wrong type or blank (%j), as the correlation ids, and still writes the record",
+    async (value) => {
+      await routing().saveSentEmailObject!({
+        msg: MSG,
+        receipt: RECEIPT,
+        routing: {
+          connectorId: "gmailish",
+          providerPackageName: value as string,
+          orgId: ORG,
+          userId: OWNER,
+        },
+      });
+      expect(saveCalls).toHaveLength(1);
+      expect("providerPackageName" in saveCalls[0].rawData).toBe(false);
+      expect(saveCalls[0].rawData.connectorId).toBe("gmailish");
+    },
+  );
+
   it("swallows an objects-layer failure (best-effort — never throws)", async () => {
     saveImpl = async () => {
       throw new Error("objects layer down");

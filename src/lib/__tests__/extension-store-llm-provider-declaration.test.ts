@@ -48,6 +48,21 @@ vi.mock("@/lib/extension-migration-host", () => ({
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   listInstalledExtensions: async () => [],
 }));
+// The reserved adapter capability is open to image code only, so no store copy registers
+// an adapter today (cinatra#6790). It is opened here: what this suite reads is the block
+// the loader hands over.
+vi.mock("@/lib/extension-host-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-host-context")>();
+  type Args = Parameters<typeof actual.createExtensionHostContext>;
+  type SiblingArgs = Parameters<typeof actual.createNonDefaultVersionHostContext>;
+  return {
+    ...actual,
+    createExtensionHostContext: (...[name, ports, input, identity]: Args) =>
+      actual.createExtensionHostContext(name, ports, input, { ...identity, imageCode: true }),
+    createNonDefaultVersionHostContext: (...[name, ports, input, sink, identity]: SiblingArgs) =>
+      actual.createNonDefaultVersionHostContext(name, ports, input, sink, { ...identity, imageCode: true }),
+  };
+});
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   const actual = await importOriginal<Record<string, Record<string, unknown>>>();
   return {
