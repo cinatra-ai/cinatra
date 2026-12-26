@@ -754,12 +754,12 @@ jobs:
         # quietly running nothing.
         env:
           E2E_REUSE_SERVER: "1"
-          # The full run splits the ordered list by test count, 45% and 55%.
+          # The full run splits the ordered list by test count, 52% and 48%.
           # The early single-worker projects cannot run beside themselves, so
           # the first shard holds them and the start of the last project. This
           # balance drifts as tests change. Playwright versions ignoring the
           # weights still run each test exactly once, with less even durations.
-          PWTEST_SHARD_WEIGHTS: ${{ needs.select.outputs.mode == 'all' && '45:55' || '' }}
+          PWTEST_SHARD_WEIGHTS: ${{ needs.select.outputs.mode == 'all' && '52:48' || '' }}
         run: >-
           timeout --kill-after=60 3600
           node scripts/ci/design-select.mjs --run --plan design-select.json --shard ${{ matrix.shard }}/2

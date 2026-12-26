@@ -825,7 +825,7 @@ function auditFixture(fx, extra = {}) {
   });
 }
 
-describe("direction 3 — sharded package scripts", () => {
+describe("direction 3 — sharded package runs", () => {
   const first = "cd packages/p && pnpm test --shard=1/2";
   const second = "cd packages/p && pnpm test --shard=2/2";
   const workflow = (...commands) => "jobs:\n" + commands.map((cmd, i) =>
@@ -862,6 +862,29 @@ describe("direction 3 — sharded package scripts", () => {
   });
 
   it.each([
+    "cd packages/p && pnpm test --shard 2/2",
+    'cd packages/p && pnpm run test --shard="2/2"',
+    'pnpm -C packages/p test "--shard=2/2"',
+    "cd packages/p && pnpm test --shard '2/2'",
+    "cd packages/p && pnpm exec vitest run --shard=2/2",
+    'cd packages/p && pnpm exec vitest run "--shard" "2/2"',
+    'cd packages/p && pnpm exec vitest run --reporter="two words" --shard="2/2"',
+    "|\n          cd packages/p && pnpm test \\\n            --shard 2/2",
+  ])("completes the set with %s", (command) => {
+    expect(runs(fixture([first, command])).has("packages/p")).toBe(true);
+  });
+
+  it.each([
+    "--shard", "--shard=", "--shard bad", "--shard 2/2 --shard=2/2",
+    "-- --shard 2/2", "--shard 2/2 --changed", "--shard 2/2 src/a.test.ts",
+    '"--shard 2/2"', '--shard "2/2 extra"',
+  ])("refuses %s on scripts and direct runners", (args) => {
+    for (const command of ["pnpm test", "pnpm exec vitest run"]) {
+      expect(runs(fixture([first, `cd packages/p && ${command} ${args}`])).size).toBe(0);
+    }
+  });
+
+  it.each([
     ["one shard", [first]],
     ["duplicate indices", [first, first]],
     ["missing middle index", [first.replace("1/2", "1/3"), second.replace("2/2", "3/3")]],
@@ -869,12 +892,10 @@ describe("direction 3 — sharded package scripts", () => {
     ["zero index", [first, second.replace("2/2", "0/2")]],
     ["out-of-range index", [first, second.replace("2/2", "3/2")]],
     ["different packages", [first, second.replace("packages/p", "packages/q")]],
-    ["two-token flag", [first, second.replace("=", " ")]],
     ["narrowing flag", [first, second + " --changed"]],
     ["two shard arguments", [first, second + " --shard=2/2"]],
     ["positional filter", [first, second.replace("test --", "test src/a.test.ts --")]],
     ["non-enforcing segment", [first, second + " || true"]],
-    ["direct runner", [first, second.replace("pnpm test", "pnpm exec vitest run")]],
   ])("refuses %s", (_, commands) => {
     expect(runs(fixture(commands)).size).toBe(0);
   });

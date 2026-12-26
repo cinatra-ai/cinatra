@@ -267,7 +267,7 @@ describe("the expensive job is gated on the decision and consumes the same plan"
     expect(PIXEL_DIFF).toContain(`node scripts/ci/design-select.mjs --run --plan ${PLAN_FILE} --shard \${{ matrix.shard }}/2`);
     expect(PIXEL_DIFF).toContain("name: /design-fixtures pixel-diff + axe, shard ${{ matrix.shard }} of 2");
     expect(PIXEL_DIFF).toContain("    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2]");
-    expect(PIXEL_DIFF).toContain("PWTEST_SHARD_WEIGHTS: ${{ needs.select.outputs.mode == 'all' && '45:55' || '' }}");
+    expect(PIXEL_DIFF).toContain("PWTEST_SHARD_WEIGHTS: ${{ needs.select.outputs.mode == 'all' && '52:48' || '' }}");
     for (const artifact of ["playwright-report-design", "design-fixtures-screenshot-diffs"]) {
       expect(PIXEL_DIFF).toContain(`name: ${artifact}-\${{ matrix.shard }}`);
     }

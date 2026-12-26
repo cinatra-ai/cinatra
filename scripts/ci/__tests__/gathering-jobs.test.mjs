@@ -46,7 +46,10 @@ it.each([
     expect(shards).toEqual([`${id}-1`, `${id}-2`]);
     expect(job.needs).toEqual(["detect", ...shards]);
   } else {
-    // Actions exposes one result for the entire matrix.
+    // We supply one matrix result, so this test cannot show how Actions combines
+    // a successful shard with a failed or cancelled one. We rely on GitHub's
+    // documented needs context for matrix jobs.
+    // https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
     const matrices = Object.keys(design).filter((key) => design[key].strategy?.matrix?.shard);
     expect(matrices).toEqual(["pixel-diff"]);
     expect(design["pixel-diff"].strategy.matrix.shard).toEqual([1, 2]);

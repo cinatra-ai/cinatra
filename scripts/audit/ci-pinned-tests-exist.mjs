@@ -57,8 +57,8 @@
 //      MUST be executed by something — the root include, an explicit workflow
 //      pin, or a WHOLESALE package-suite invocation (`cd packages/x && pnpm
 //      test`, `pnpm -C packages/x exec vitest run`, `pnpm --filter <pkg> run
-//      test`, or a complete set of package script calls forwarding only
-//      `--shard=<i>/<n>` in one workflow file) — or carry an exception in
+//      test`, or a complete set of package shards in one workflow file)
+//      — or carry an exception in
 //      scripts/audit/package-suite-runner-exceptions.json.
 //   4. ROOT TIER → RUNNER (cinatra#2936). Every root private proof tier —
 //      a `vitest/integration/<slice>.config.ts` tier config, reached
@@ -458,7 +458,10 @@ export function stripShellComment(seg) {
 export function runnerArgv(seg) {
   const trimmed = stripShellComment(seg).trim();
   if (!trimmed || trimmed.startsWith("#")) return null; // shell comment line
-  const toks = trimmed.split(/\s+/).filter(Boolean);
+  return runnerFromTokens(trimmed.split(/\s+/).filter(Boolean));
+}
+
+function runnerFromTokens(toks) {
   if (hasTerminalFlag(toks)) return null; // prints help/version and exits 0
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
@@ -2136,6 +2139,27 @@ export function packageScriptInvocation(seg) {
   return null;
 }
 
+// Remove only a complete pair of quotes. Keep all other arguments intact for
+// wholesaleVitestArgv, which distinguishes quoted and unquoted expansions.
+function packageVitestArgs(argv) {
+  const unquote = (word) => word.replace(/^(["'])(.*)\1$/, "$2");
+  const rest = [];
+  let shard = null;
+  for (let i = 0; i < argv.length; i++) {
+    const word = unquote(argv[i]);
+    if (word === "--") return null;
+    if (word !== "--shard" && !word.startsWith("--shard=")) {
+      rest.push(argv[i]);
+      continue;
+    }
+    if (shard) return null;
+    const value = word === "--shard" ? argv[++i] ?? "" : word.slice("--shard=".length);
+    shard = vitestShardOf(`--shard=${unquote(value)}`);
+    if (!shard) return null;
+  }
+  return wholesaleVitestArgv(rest, PACKAGE_VITEST_CONFIG) ? { shard } : null;
+}
+
 // Every package directory some workflow runs WHOLESALE, mapped to the workflow
 // files that do it. Two shapes count, and only these two:
 //
@@ -2145,9 +2169,11 @@ export function packageScriptInvocation(seg) {
 //      every positional narrows the run to a filter;
 //   b) a package SCRIPT — `cd packages/x && pnpm test`, `pnpm --filter <pkg>
 //      run test …` — whose package.json body is itself (a), and whose forwarded
-//      arguments are wholesale-safe. Adding one `--shard=<i>/<n>`
-//      contributes one shard. Enforcing segments in the same workflow file
-//      must cover every index 1..n for that package and a single count n.
+//      arguments are wholesale-safe.
+//
+// Either form can contribute one shard with `--shard=i/n` or `--shard i/n`.
+// Together they must cover every index 1..n for one package and count in
+// the same workflow file. All remaining arguments must be wholesale-safe.
 //
 // A `--config` pointing anywhere but the package's own config disqualifies (b
 // and a alike): that is a different suite wearing this package's name.
@@ -2159,27 +2185,24 @@ export function findWholesalePackageRuns(repoRoot = REPO_ROOT, workflowDir = WOR
     const target = segmentTargetDir(seg, cwd, pkgDirs);
     if (target === null) continue; // ambiguous/unknown target — credit nothing
     if (!target.startsWith(PACKAGE_DIR + "/")) continue;
-    const invocation = runnerArgv(seg);
-    if (invocation?.runner === "vitest") {
-      if (!wholesaleVitestArgv(invocation.argv, PACKAGE_VITEST_CONFIG)) continue;
-    } else {
+    const invocation = runnerFromTokens(shellTokens(stripShellComment(seg).trim()));
+    let argv = invocation?.argv;
+    if (invocation?.runner !== "vitest") {
       const scriptCall = packageScriptInvocation(seg);
       if (!scriptCall) continue;
-      const { script, forwarded } = scriptCall;
-      const shardArgs = forwarded.filter((arg) => arg.startsWith("--shard="));
-      const shard = vitestShardOf(shardArgs[0]);
-      if (shardArgs.length > 1 || (shardArgs.length && !shard)) continue;
-      const rest = forwarded.filter((arg) => arg !== shardArgs[0]);
-      if (!wholesaleVitestArgv(rest, PACKAGE_VITEST_CONFIG)) continue;
-      if (!packageScriptIsWholesaleVitest(repoRoot, target, script, PACKAGE_VITEST_CONFIG)) continue;
-      if (shard) {
-        if (!shardsByFile.has(file)) shardsByFile.set(file, new Map());
-        const byPackage = shardsByFile.get(file);
-        if (!byPackage.has(target)) byPackage.set(target, []);
-        const shards = byPackage.get(target);
-        shards.push(shard);
-        if (!rootSuiteShardSetComplete(shards)) continue;
-      }
+      if (!packageScriptIsWholesaleVitest(repoRoot, target, scriptCall.script, PACKAGE_VITEST_CONFIG)) continue;
+      argv = scriptCall.forwarded;
+    }
+    const args = packageVitestArgs(argv);
+    if (!args) continue;
+    const { shard } = args;
+    if (shard) {
+      if (!shardsByFile.has(file)) shardsByFile.set(file, new Map());
+      const byPackage = shardsByFile.get(file);
+      if (!byPackage.has(target)) byPackage.set(target, []);
+      const shards = byPackage.get(target);
+      shards.push(shard);
+      if (!rootSuiteShardSetComplete(shards)) continue;
     }
     if (!runs.has(target)) runs.set(target, new Set());
     runs.get(target).add(file);

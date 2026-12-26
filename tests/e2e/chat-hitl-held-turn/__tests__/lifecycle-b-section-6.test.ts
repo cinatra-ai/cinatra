@@ -886,27 +886,41 @@ const WORKFLOW_RUN_LINES = readdirSync(WORKFLOWS_DIR)
   .filter((line) => !/^\s*#/.test(line))
   .join("\n");
 
-const ROOT_SHARD_STEP =
-  /^\s*run: (?:pnpm|npm|yarn) (?:run )?test:root --shard=(\d+)\/(\d+)\s*$/gm;
-const AGENTS_SHARD_STEP =
-  /^\s*run: cd packages\/agents && pnpm test --shard=(\d+)\/(\d+)\s*$/gm;
+// Match the closing quote on the whole word, the flag, or the value.
+const SHARD_ARG = String.raw`(?:(["'])--shard=|(["']?)--shard\2(?:=|[ \t]+)(["']?))(?<index>\d+)/(?<count>\d+)\3\1[ \t]*$`;
+const ROOT_SHARD_STEP = new RegExp(
+  String.raw`^\s*run: (?:pnpm|npm|yarn) (?:run )?test:root ${SHARD_ARG}`, "gm",
+);
+const AGENTS_SHARD_STEP = new RegExp(
+  String.raw`^\s*run: cd packages/agents && pnpm test ${SHARD_ARG}`, "gm",
+);
 
 /**
  * Do the workflow steps run a suite as a COMPLETE set of shards
- * (`--shard=<i>/<n>`, every i of one n)? One shard runs only part of the
+ * (every i of one n)? One shard runs only part of the
  * suite, so it alone is not an invocation.
  */
 function shardsComplete(lines: string, step: RegExp): boolean {
   const seen = new Map<number, Set<number>>();
-  for (const [, i, n] of lines.matchAll(step)) {
-    const index = Number(i);
-    const count = Number(n);
+  for (const match of lines.matchAll(step)) {
+    const index = Number(match.groups!.index);
+    const count = Number(match.groups!.count);
     if (index < 1 || index > count) continue;
     if (!seen.has(count)) seen.set(count, new Set());
     seen.get(count)!.add(index);
   }
   return [...seen].some(([count, indices]) => indices.size === count);
 }
+
+it.each([
+  ["pnpm test:root", ROOT_SHARD_STEP],
+  ["cd packages/agents && pnpm test", AGENTS_SHARD_STEP],
+] as const)("reads quoted and separate shard arguments for %s", (command, step) => {
+  const first = `run: ${command} "--shard=1/2"\n`;
+  for (const args of ["--shard 2/2", "--shard '2/2'", '--shard="2/2"']) {
+    expect(shardsComplete(first + `run: ${command} ${args}`, step)).toBe(true);
+  }
+});
 
 /** A test this file cites may not be parked; a parked fixture proves nothing. */
 const PARKED =
@@ -944,7 +958,7 @@ const ROOT_TIER: FixtureRunner = {
     '"src/**/__tests__/**/*.test.{ts,tsx}"',
     '"**/*.integration.test.ts"',
   ],
-  // Whole, or in shards (cinatra#3477): every `--shard=<i>/<n>` of one n.
+  // Whole, or in shards (cinatra#3477): every index of one count.
   invoked: () =>
     /^\s*run: (?:pnpm|npm|yarn) (?:run )?test:root\s*$/m.test(WORKFLOW_RUN_LINES) ||
     shardsComplete(WORKFLOW_RUN_LINES, ROOT_SHARD_STEP),

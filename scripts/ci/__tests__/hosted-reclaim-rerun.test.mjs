@@ -27,6 +27,7 @@ import {
   ledgerArtifactName,
   ledgerRecord,
   parseLedgerArtifactName,
+  parseWorkflowJobs,
   run as runWatcher,
 } from "../hosted-reclaim-rerun.mjs";
 
@@ -102,6 +103,63 @@ function imageReclaim() {
   });
 }
 
+describe("workflow job definitions", () => {
+  it.each(["design-visual-verify", "build-image", "dashboard-live-verify"])(
+    "agrees with yaml for %s", (workflow) => {
+      const file = `.github/workflows/${workflow}.yml`;
+      const text = fs.readFileSync(path.resolve(FIXTURES, "../../../../..", file), "utf8");
+      const expected = new Map(Object.entries(parseYaml(text).jobs).map(([key, job]) => [
+        key, { name: job.name ?? key, needs: [job.needs ?? []].flat(), strategy: !!job.strategy },
+      ]));
+      expect(parseWorkflowJobs(text, file)).toEqual(expected);
+    },
+  );
+
+  it.each([
+    [" build", " Build # comment", "Build", ["build"]],
+    [" 'build' # comment", " 'Build #1' # comment", "Build #1", ["build"]],
+    ['\n         "build"', '\n         "Build #2" # comment', "Build #2", ["build"]],
+    [" [build, 'test',]", " 'It''s done'", "It's done", ["build", "test"]],
+    [' [\n         "build", # first\n\n         test,\n       ]', " Done", "Done", ["build", "test"]],
+    ["\n         [build,\n          test]", " Done", "Done", ["build", "test"]],
+    ["\n       - build\n       # comment\n\n       - test", " Done", "Done", ["build", "test"]],
+    ["\n         - 'build' # first\n         - test", " Done", "Done", ["build", "test"]],
+  ])("reads needs%s and name%s", (needs, name, display, ids) => {
+    const text = 'jobs:\n   "gate":\n       needs:' + needs + "\n       name:" + name;
+    expect(parseWorkflowJobs(text).get("gate")).toEqual({ name: display, needs: ids, strategy: false });
+  });
+
+  it("ignores keys in block scalar contents", () => {
+    const text = "description: >\n  jobs:\n    fake:\njobs:\n  'real':\n    steps:\n      - run: |\n          name: fake\n          needs: fake";
+    expect([...parseWorkflowJobs(text)]).toEqual([["real", { name: "real", needs: [], strategy: false }]]);
+  });
+
+  it("reports the source line of an invalid dependency", () => {
+    const text = "jobs:\n  gate:\n    needs: [build,\n      # comment\n      bad id]";
+    expect(() => parseWorkflowJobs(text, "ci.yml")).toThrow("ci.yml:5: cannot read needs item");
+  });
+
+  it.each([
+    "name: &label Build", "name: *label", "name: |\n      Build", "name: >\n      Build",
+    "name: Build\n      continued", 'name: "Build\\njob"', "name: 'unfinished",
+    "needs: &deps [a]", "needs: *deps", "needs: [a, *b]", "needs: [a, b",
+    "needs: [a,,b]", "needs: [a, 2bad]", "needs:\n      - bad id", "needs: |",
+    "needs: a\n    needs: b", "name: a\n    'name': b", "<<: *defaults",
+  ])("throws for %s", (field) => {
+    expect(() => parseWorkflowJobs("jobs:\n  gate:\n    " + field, "ci.yml"))
+      .toThrow(/ci\.yml:\d+: cannot read .+/);
+  });
+
+  it.each([
+    "on: push", "jobs:", "jobs: &all\n  a:\n    name: A", "jobs:\n  bad line",
+    "jobs:\n  a: *job", "jobs:\n  a: &job\n    name: A", "jobs:\n  <<: *jobs",
+    "jobs:\n  a:\n    name: A\n  'a':\n    name: B",
+    "jobs:\n  a:\n    name: A\njobs:\n  b:\n    name: B",
+  ])("rejects an unreadable job mapping in %s", (text) => {
+    expect(() => parseWorkflowJobs(text, "ci.yml")).toThrow(/ci\.yml:\d+: cannot read .+/);
+  });
+});
+
 describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows", () => {
   it("carries exactly the four build jobs and their build steps", () => {
     expect(ALLOWLIST).toEqual([
@@ -134,6 +192,36 @@ describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows"
 });
 
 describe("hosted-reclaim-rerun: the positive case", () => {
+  it("makes the same decision with multiline needs on both design gates", () => {
+    const input = designReclaim(1);
+    const expected = decide(input);
+    const text = fs.readFileSync(path.resolve(FIXTURES, "../../../../..", input.run.path), "utf8");
+    input.run.path += "@refs/heads/main";
+    const read = vi.spyOn(fs, "readFileSync");
+    try {
+      read.mockReturnValueOnce(text.replaceAll("needs: [select, pixel-diff]", "needs:\n      - select\n      - pixel-diff"));
+      expect(decide(input)).toEqual(expected);
+      read.mockReturnValueOnce("jobs:\n  bad: *alias");
+      expect(() => decide(input)).toThrow(/design-visual-verify\.yml:2: cannot read job key/);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("matches matrix values appended to a static job name only with strategy", () => {
+    const input = designReclaim(1);
+    input.jobs[4].name += " (linux, 1)";
+    expect(decide(input).reason).toBe(SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+    const text = fs.readFileSync(path.resolve(FIXTURES, "../../../../..", input.run.path), "utf8");
+    const read = vi.spyOn(fs, "readFileSync");
+    try {
+      read.mockReturnValueOnce(text.replace("  verdict:", "  verdict:\n    strategy:\n      matrix: { shard: [1, 2] }"));
+      expect(decide(input).rerun).toBe(8800000002);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it.each([1, 2])("re-runs design shard %i when both gates also fail", (index) => {
     const input = designReclaim(index);
     const name = `/design-fixtures pixel-diff + axe, shard ${index} of 2`;

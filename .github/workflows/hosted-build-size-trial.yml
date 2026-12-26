@@ -26,7 +26,7 @@ env:
   TRIAL_RUN_ID: ${{ github.run_id }}
   DOCKER_BUILD_RECORD_UPLOAD: "false"
 jobs:
-  # Source job SHA256: 6f47c5ae2cab045da732dde28f11ad4bf736bc4662eb96522d9ebd9a9552c5a5
+  # Source job SHA256: 7649f0789f169de59e89d375b04152da6244f730341bfd9935513ac496cc7349
   design:
     name: trial / design / ${{ inputs.cohort }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.workload == 'design' && (inputs.cohort == 'standard' || inputs.cohort == 'large') }}
@@ -532,7 +532,7 @@ jobs:
         # quietly running nothing.
         env:
           E2E_REUSE_SERVER: "1"
-          # The full run splits the ordered list by test count, 45% and 55%.
+          # The full run splits the ordered list by test count, 52% and 48%.
           # The early single-worker projects cannot run beside themselves, so
           # the first shard holds them and the start of the last project. This
           # balance drifts as tests change. Playwright versions ignoring the

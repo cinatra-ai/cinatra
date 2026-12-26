@@ -121,8 +121,8 @@ export const SKIP_REASONS = Object.freeze({
 const EARLIER_STEP_OK = new Set(["success", "skipped"]);
 const SHA_RE = /^[0-9a-f]{40}$/;
 
-// Read the job-level name and scalar or inline-list needs used by these workflows.
-function workflowJobs(file) {
+function workflowJobs(pathname) {
+  const file = typeof pathname === "string" ? pathname.split("@", 1)[0] : null;
   if (!/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(file)) return null;
   let text;
   try {
@@ -130,26 +130,106 @@ function workflowJobs(file) {
   } catch {
     return null;
   }
-  const definitions = new Map();
-  let job;
-  const section = text.split(/^jobs:[ \t]*(?:#.*)?$/m)[1] ?? "";
-  for (const line of section.split(/\r?\n/)) {
-    if (/^\s*(#|$)/.test(line)) continue;
-    if (/^\S/.test(line)) break;
-    const key = line.match(/^  ([\w-]+):\s*(?:#.*)?$/)?.[1];
-    if (key) {
-      if (definitions.has(key)) return null;
-      job = { name: key, needs: [] };
-      definitions.set(key, job);
-      continue;
-    }
-    if (/^  \S/.test(line)) return null;
-    const field = line.match(/^    (name|needs):\s*(.*)$/);
-    if (!job || !field) continue;
-    const value = field[2].replace(/\s+#.*$/, "").trim();
-    if (field[1] === "name") job.name = value.replace(/^['"]|['"]$/g, "");
-    else job.needs = value.replace(/^\[(.*)\]$/, "$1").split(/\s*,\s*/);
+  return parseWorkflowJobs(text, file);
+}
+
+// The actions: write watcher runs bare Node without installing dependencies.
+// Keep this block YAML reader on builtins and reject unfamiliar job syntax.
+export function parseWorkflowJobs(text, file = "workflow") {
+  const lines = text.split(/\r?\n/).map((raw, i) => ({
+    number: i + 1, indent: raw.search(/\S/), text: raw.trim(),
+  })).filter((line) => line.text && !line.text.startsWith("#"));
+  function fail(line, what) {
+    throw new Error(`${file}:${line?.number ?? 1}: cannot read ${what}`);
   }
+  function scalar(value, line, field) {
+    const quoted = /^(?:'((?:[^']|'')*)'|"([^"\\]*)")(?:\s+#.*)?$/.exec(value);
+    if (quoted) return quoted[1]?.replaceAll("''", "'") ?? quoted[2];
+    const plain = value.replace(/\s+#.*$/, "");
+    if (!plain || /^["'&*!|>[\]{}#%@\x60,]|^[-?:](?:\s|$)|:(?:\s|$)/.test(plain)) fail(line, field);
+    return plain;
+  }
+  function id(value, line, field) {
+    const key = scalar(value, line, field);
+    if (!/^[A-Za-z_][\w-]*$/.test(key)) fail(line, field);
+    return key;
+  }
+  function needs(values, line) {
+    if (!values.length) fail(line, "needs");
+    if (values[0].text.startsWith("[")) {
+      const list = values.map((v) => v.text.replace(/\s+#.*$/, "")).join("\n");
+      if (!list.endsWith("]")) fail(line, "needs list");
+      const body = list.slice(1, -1).trimEnd();
+      if (!body) return [];
+      let row = 0;
+      return body.replace(/,$/, "").split(",").map((item) => {
+        row += item.split("\n").length - 1;
+        return id(item.trim(), values[row], "needs item");
+      });
+    }
+    if (/^-\s/.test(values[0].text)) {
+      if (values[0].number === line.number) fail(line, "needs list");
+      return values.map((item) => {
+        if (item.indent !== values[0].indent || !/^-\s/.test(item.text)) fail(item, "needs list");
+        return id(item.text.slice(1).trim(), item, "needs item");
+      });
+    }
+    if (values.length > 1) fail(values[1], "needs continuation");
+    return [id(values[0].text, values[0], "needs")];
+  }
+
+  const definitions = new Map();
+  const root = lines[0]?.indent;
+  let section;
+  let i = 0;
+  while (i < lines.length) {
+    const header = lines[i++];
+    if (header.indent !== root) continue;
+    if (/^<<:/.test(header.text)) fail(header, "merge key");
+    if (!/^(?:jobs|'jobs'|"jobs"):/.test(header.text)) continue;
+    if (section) fail(header, "duplicate jobs key");
+    section = header;
+    if (!/^(?:jobs|'jobs'|"jobs"):(?:\s+#.*)?$/.test(header.text)) fail(header, "jobs mapping");
+    const jobIndent = lines[i]?.indent;
+    while (lines[i]?.indent > root) {
+      const job = lines[i++];
+      const match = /^(\S+?):(?:\s+#.*)?$/.exec(job.text);
+      if (job.indent !== jobIndent || !match) fail(job, "job key");
+      const key = id(match[1], job, "job key");
+      if (definitions.has(key)) fail(job, `duplicate job key ${key}`);
+      const definition = { name: key, needs: [], strategy: false };
+      definitions.set(key, definition);
+      const fields = new Set();
+      const indent = lines[i]?.indent;
+      while (lines[i]?.indent > jobIndent) {
+        const line = lines[i++];
+        const field = /^(\S+?):(?:\s+(.*))?$/.exec(line.text);
+        if (line.indent !== indent || !field) fail(line, `field of job ${key}`);
+        const name = id(field[1], line, `field of job ${key}`);
+        if (fields.has(name)) fail(line, `duplicate ${name} key`);
+        fields.add(name);
+        const value = field[2] ?? "";
+        const values = value && !value.startsWith("#") ? [{ ...line, text: value }] : [];
+        // Consume nested steps and block scalar contents with their owning field.
+        while (lines[i]?.indent > indent || (lines[i]?.indent === indent && /^-(?:\s|$)/.test(lines[i].text))) {
+          values.push(lines[i++]);
+        }
+        if (name === "needs" && values[0]?.text.startsWith("[") &&
+            lines[i]?.indent === indent && lines[i].text.startsWith("]")) {
+          values.push(lines[i++]);
+        }
+        if (name === "strategy") definition.strategy = true;
+        if (name === "name") {
+          if (!values.length) fail(line, "name");
+          definition.name = scalar(values[0].text, values[0], "name");
+          if (values.length > 1) fail(values[1], "name continuation");
+        }
+        if (name === "needs") definition.needs = needs(values, line);
+      }
+      if (!fields.size) fail(job, `fields of job ${key}`);
+    }
+  }
+  if (!definitions.size) fail(section ?? lines[0], "jobs mapping with at least one job");
   return definitions;
 }
 
@@ -159,11 +239,11 @@ function independentFailures(run, jobs) {
   const definitions = workflowJobs(run?.path);
   if (!definitions) return failed;
 
-  const patterns = [...definitions].map(([key, { name }]) => {
-    // Only expressions vary in a matrix job's displayed name.
+  const patterns = [...definitions].map(([key, { name, strategy }]) => {
     const parts = name.split(/\$\{\{.*?\}\}/)
       .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    return [key, new RegExp(`^${parts.join(".+")}$`)];
+    const suffix = strategy && parts.length === 1 ? String.raw`(?: \(.+\))?` : "";
+    return [key, new RegExp(`^${parts.join(".+")}${suffix}$`)];
   });
   const keys = failed.map(({ name }) => {
     const matches = patterns.filter(([, pattern]) => pattern.test(name));
