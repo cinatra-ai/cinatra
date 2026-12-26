@@ -142,6 +142,42 @@ async function expectWrite(run: Run) {
   expect((await authority(run))?.can("content.write"), "missing write authority").toBe(true);
 }
 
+async function waitForBlockedTransition(pid: number) {
+  for (let i = 0; i < 200; i++) {
+    const blocked = await admin.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))", [pid]);
+    if (blocked.rowCount) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`No transition blocked on the run row held by backend ${pid}`);
+}
+
+async function blockTransition(id: string, start: () => Promise<void>, whileBlocked: () => Promise<void>) {
+  const holder = new Client({ connectionString: DB_URL });
+  let pending: Promise<void> | undefined;
+  try {
+    await holder.connect();
+    await holder.query("BEGIN");
+    let beforeCommit: string;
+    try {
+      const { rows } = await holder.query(`SELECT id, pg_backend_pid() AS pid FROM ${S}.agent_runs WHERE id = $1 FOR UPDATE`, [id]);
+      pending = start();
+      void pending.catch(() => undefined);
+      await waitForBlockedTransition(rows[0].pid);
+      await whileBlocked();
+      beforeCommit = (await holder.query("SELECT clock_timestamp()::text AS at_release")).rows[0].at_release;
+      await holder.query("COMMIT");
+    } catch (error) {
+      await holder.query("ROLLBACK");
+      throw error;
+    }
+    await pending;
+    return beforeCommit;
+  } finally {
+    await holder.end();
+    await pending?.catch(() => undefined);
+  }
+}
+
 describe.skipIf(!HAS_DB)("human waits preserve working time", () => {
   // red-first-expect: missing publish authority
   it("uses a publish decision released after 30 hours", async () => {
@@ -230,6 +266,37 @@ describe.skipIf(!HAS_DB)("human waits preserve working time", () => {
     });
     expect(await authority(run)).toBeUndefined();
   });
+
+  // red-first-expect: parking saved seconds that ran out during the wait for the row
+  it("charges the wait for the row before parking", async () => {
+    const run = await dispatch();
+    const { id } = run;
+    await admin.query(`UPDATE ${S}.agent_runs SET execution_deadline_at = clock_timestamp() + interval '2 seconds' WHERE id = $1`, [id]);
+    await blockTransition(id, () => park(id), async () => {
+      const { remaining } = await row(id);
+      expect(remaining).toBeGreaterThan(0);
+      await admin.query("SELECT pg_sleep($1)", [remaining + 0.05]);
+      expect((await row(id)).remaining).toBeLessThan(0);
+    });
+    expect((await row(id)).execution_seconds_left, "parking saved seconds that ran out during the wait for the row").toBe(0);
+    await answer(id);
+    expect(await authority(run)).toBeUndefined();
+  }, 15_000);
+
+  // red-first-expect: the answer lost working time to the wait for the row
+  it("restores the full saved time after the answer gets the row", async () => {
+    const run = await waitForAnswer(600);
+    const { id } = run;
+    const saved = (await row(id)).execution_seconds_left;
+    const fence = await claim(id);
+    const beforeCommit = await blockTransition(id, () => answer(id, fence), async () => {
+      await admin.query("SELECT pg_sleep(1.5)");
+    });
+    const { rows } = await admin.query(`SELECT execution_deadline_at >= $2::timestamptz + make_interval(secs => $3) AS restored
+      FROM ${S}.agent_runs WHERE id = $1`, [id, beforeCommit, saved]);
+    expect(rows[0].restored, "the answer lost working time to the wait for the row").toBe(true);
+    await expectWrite(run);
+  }, 15_000);
 
   // red-first-pin: an attempt already out of time stays out of time
   it("an attempt already out of time stays out of time", async () => {

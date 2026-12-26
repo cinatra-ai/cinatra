@@ -122,10 +122,15 @@ function setValue(payload: Record<string, unknown>, key: string): unknown {
 
 /** A fake guarded tx for a direct call of the status compare-and-set. */
 function casTx(rows: Array<{ id: string }> = [{ id: RUN }]) {
-  const rec = { set: [] as Array<Record<string, unknown>>, where: [] as unknown[] };
+  const rec = { set: [] as Array<Record<string, unknown>>, where: [] as unknown[], order: [] as Array<SQL | "UPDATE"> };
   const tx = {
+    execute: async (statement: SQL) => {
+      rec.order.push(statement);
+      return { rows: [] };
+    },
     update: () => ({
       set: (p: Record<string, unknown>) => {
+        rec.order.push("UPDATE");
         rec.set.push(p);
         return {
           where: (c: unknown) => {
@@ -245,6 +250,22 @@ describe("rule 3: the fence", () => {
     expect(set).not.toHaveProperty("pauseClaimToken");
     expect(setValue(set, "pauseGeneration")).toBe(`${RUNS}."pause_generation" + 1`);
     expect(setValue(set, "pauseClaimExpiresAt")).toBe(`now() + make_interval(secs => ${PAUSE_SEND_LEASE_SECONDS})`);
+  });
+
+  // red-first-expect: locks the run row
+  it("locks the run row before saving or restoring working time (#7240)", async () => {
+    for (const [from, to] of [["running", "pending_approval"], ["pending_approval", "running"]] as const) {
+      const { tx, rec } = casTx();
+      const pause = to === "running" ? { pauseFence: { token: "tok-1", generation: 4 } } : undefined;
+      await updateAgentRunStatusConditional(RUN, from, to, undefined, ORG, tx, pause);
+      expect(rec.order, "locks the run row").toEqual([expect.any(SQL), "UPDATE"]);
+      const lock = render(rec.order[0]);
+      expect(lock.sql.replace(/\s+/g, " ")).toBe(`SELECT id FROM ${RUNS} WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE`);
+      expect(lock.params).toEqual([RUN, ORG]);
+    }
+    const { tx, rec } = casTx();
+    await updateAgentRunStatusConditional(RUN, "running", "failed", undefined, ORG, tx);
+    expect(rec.order).toEqual(["UPDATE"]);
   });
 
   // red-first-expect: executionSecondsLeft
