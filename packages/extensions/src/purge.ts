@@ -7,6 +7,11 @@ import {
   writeExtensionLifecycleAuditEntry,
 } from "./audit-log";
 import { quarantineExtensionBeforePurge } from "./quarantine";
+import {
+  assertNobodyOnlySignsInThrough,
+  SignInMethodInUseError,
+  SignInUseCheckError,
+} from "./sign-in-use";
 // TYPE-ONLY (erased at compile) — the hook module keeps its dynamic import.
 import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 
@@ -18,7 +23,7 @@ import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 // purgeExtension()      — the destructive saga, runs under the GLOBAL
 //   extension-lifecycle lock (serialized against ALL install/update/
 //   uninstall/source-write/purge). Ordered: validate → FULL quarantine →
-//   audit purge_started → STRICT disk delete (verified reload, rollbackable
+//   sign-in check → audit purge_started → STRICT disk delete (verified reload, rollbackable
 //   from quarantine) → FINAL dependents/digest re-scan → atomic DB delete →
 //   audit purge_committed.
 //
@@ -537,6 +542,15 @@ export async function purgeExtension(
           q.tarballs[q.tarballs.length - 1] ||
           null;
       }
+    }
+
+    try {
+      await assertNobodyOnlySignsInThrough(packageName, "purge");
+    } catch (error) {
+      if (error instanceof SignInMethodInUseError || error instanceof SignInUseCheckError) {
+        throw new ExtensionPurgeRefused(error.message);
+      }
+      throw error;
     }
 
     // 7. Audit `purge_started` BEFORE any mutation (append-only intent record;
