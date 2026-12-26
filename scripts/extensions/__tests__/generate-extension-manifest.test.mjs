@@ -679,7 +679,7 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
   // red-first-pin: accepts a site callback with exact query parameters and chat on the front page
   it("accepts a site callback with exact query parameters and chat on the front page", () => {
     expect(siteProblems({
-      connectCallback: { path: "/admin/a_b-~.js/", query: { action: "example_connect_callback" } },
+      connectCallback: { path: "/panel/a_b-~.js/", query: { action: "example_connect_callback" } },
       remoteChatPath: "/",
     })).toEqual([]);
     expect(siteProblems({ connectCallback: { path: "/" }, remoteChatPath: "/" + "a".repeat(199) })).toEqual([]);

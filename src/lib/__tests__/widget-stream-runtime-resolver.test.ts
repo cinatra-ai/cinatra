@@ -321,7 +321,6 @@ describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verificat
     // The runtime entry's own load() is a FAIL-CLOSED backstop: the host loads
     // no runtime widget-chat-tool module, so a bare entry.load() is refused (the
     // W3 hot-install prohibition, structural).
-    // red-first-expect: to throw error matching /loads no runtime widget-chat-tool
     await expect(entry.load()).rejects.toThrow(/loads no runtime widget-chat-tool module/);
   });
 

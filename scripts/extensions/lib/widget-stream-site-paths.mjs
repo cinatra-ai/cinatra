@@ -20,7 +20,7 @@ function sitePath(value) {
 }
 
 const pathAdvice =
-  'write a path on the site\'s own origin, such as "/admin/chat", up to 200 characters long. ' +
+  'write a path on the site\'s own origin, such as "/site/chat", up to 200 characters long. ' +
   'Start with one "/" and use letters, digits, ".", "_", "~" and "-" between single slashes. ' +
   'Leave out hosts, schemes, "//", backslashes, "..", single "." segments, "%" encoding, "?", "#", spaces and control characters.';
 
