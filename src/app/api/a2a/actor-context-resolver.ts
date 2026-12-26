@@ -2,7 +2,6 @@ import "server-only";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
-import type { RunForActorContext } from "@/lib/authz/build-actor-context-from-run";
 
 // Boot-time guard: crash the process if A2A_DEV_BYPASS is set in
 // production. This complements the per-request check below (defense in
@@ -26,21 +25,18 @@ if (
 
 /**
  * Pure resolver for the originating ActorContext of an inbound /api/a2a
- * request. Three branches:
+ * request. Two branches:
  *
- *   1. Service-account JWT — verifyA2AAccessToken already builds the ctx via
- *      buildActorContextFromServiceAccountJwt. Pass-through.
- *   2. Human-originated runBy — JWT subject is valid but no service account
- *      resolved (or A2A flow originated from a WayFlow callback for a human-
- *      triggered run). We look up agent_runs by the A2A taskId, read runBy,
- *      and build the ActorContext from the user record.
- *   3. Dev bypass — A2A_DEV_BYPASS=true synthesizes a loopback context so
- *      local dev still works when neither of the above paths can resolve.
+ *   1. Service account — verifyA2AAccessToken answers every accepted token
+ *      with the account's ctx. Pass-through.
+ *   2. Dev bypass — a local caller without a token, on a development instance
+ *      with A2A_DEV_BYPASS=true: the only caller that is accepted without a
+ *      ctx. It is a loopback worker that owns no run and stands for no person.
  *
  * Anything else returns { kind: "error", code: "ACTOR_CONTEXT_UNRESOLVABLE" }
  * — fail-closed at the auth boundary.
  *
- * The resolver itself is pure; all I/O (run lookup, user→ctx build) is
+ * The resolver itself is pure; all I/O (the default org) is
  * supplied via the `deps` slot so unit tests can run without DB access.
  */
 
@@ -49,8 +45,6 @@ export type A2AAuthResultLike =
   | { ok: false; response: Response };
 
 export type ResolveA2AActorContextDeps = {
-  readAgentRunByTaskId: (taskId: string) => Promise<RunForActorContext | null>;
-  buildActorContextFromRun: (run: RunForActorContext) => Promise<ActorContext>;
   // A2A_DEV_BYPASS resolves a real default org via this helper so the
   // dev-bypass loopback ctx has a concrete organizationId. Returns null when
   // no default org is found (CI without seeded auth), in which case the
@@ -63,26 +57,12 @@ export type ResolveA2AActorContextOutcome =
   | { kind: "ok"; actorContext: ActorContext }
   | { kind: "error"; code: "ACTOR_CONTEXT_UNRESOLVABLE"; message: string };
 
-function extractTaskId(body: unknown): string | null {
-  if (!body || typeof body !== "object") return null;
-  const params = (body as { params?: unknown }).params;
-  if (!params || typeof params !== "object") return null;
-  const p = params as Record<string, unknown>;
-  const msg = p.message as Record<string, unknown> | undefined;
-  const msgTaskId = msg?.taskId;
-  if (typeof msgTaskId === "string" && msgTaskId.length > 0) return msgTaskId;
-  const id = p.id;
-  if (typeof id === "string" && id.length > 0) return id;
-  return null;
-}
-
 export async function resolveA2AActorContext(args: {
   authResult: A2AAuthResultLike;
-  body: unknown;
   env: { A2A_DEV_BYPASS?: string };
   deps: ResolveA2AActorContextDeps;
 }): Promise<ResolveA2AActorContextOutcome> {
-  const { authResult, body, env, deps } = args;
+  const { authResult, env, deps } = args;
   if (!authResult.ok) {
     // Caller is responsible for handling auth failures BEFORE invoking the
     // resolver — defensive guard.
@@ -98,37 +78,10 @@ export async function resolveA2AActorContext(args: {
     return { kind: "ok", actorContext: authResult.actorContext };
   }
 
-  // Branch 2 — run-row resolution.
-  // Read orgId directly from the run row, NOT from the user's first
-  // membership; membership-derived orgs can select the wrong tenant. On any
-  // failure (missing run, OrgIdRequiredError, downstream throw) we fall
-  // through to ACTOR_CONTEXT_UNRESOLVABLE rather than propagating up to the
-  // route handler as a 500.
-  const taskId = extractTaskId(body);
-  if (taskId) {
-    const run = await deps.readAgentRunByTaskId(taskId);
-    if (run) {
-      try {
-        const ctx = await deps.buildActorContextFromRun(run);
-        return { kind: "ok", actorContext: ctx };
-      } catch (err) {
-        // Defensive — the helper throws OrgIdRequiredError when run.orgId is
-        // null. The run-row orgId is expected to be present in production; log
-        // internally and fall through to the boundary-safe
-        // ACTOR_CONTEXT_UNRESOLVABLE response (no stack to peer).
-        console.error(
-          "[a2a-actor-context] buildActorContextFromRun failed",
-          {
-            taskId,
-            runId: run.id,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        );
-      }
-    }
-  }
+  // The caller names a run by its task id, and that says nothing about who the caller is: the run's
+  // owner is never taken for the caller (cinatra#6964).
 
-  // Branch 3 — dev bypass.
+  // Branch 2 — dev bypass.
   // Hard-fail in production. A2A_DEV_BYPASS synthesizes an unscoped loopback
   // ActorContext that combined with workspace-visibility rows (no actor
   // predicate in the workspace clause) leaks every workspace-visibility row

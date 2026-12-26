@@ -13,7 +13,6 @@ import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { createMcpServerAuthPlugins } from "@cinatra-ai/mcp-server/credentials";
 import { CLI_SCOPES } from "@cinatra-ai/mcp-server/auth-plugins";
 import { getTrustedOriginHostnames } from "@cinatra-ai/mcp-server/credentials";
-import { getGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import {
   betterAuthAccounts,
   betterAuthDb,
@@ -26,6 +25,7 @@ import { ensureBetterAuthMembershipRow } from "@/lib/better-auth-membership-boot
 import { ensureDefaultOrganizationRow } from "@/lib/default-organization-bootstrap";
 import { isInitialAdminBootstrapEligible } from "@/lib/initial-admin-bootstrap-policy";
 import { entityId } from "@/lib/id-policy";
+import { connectorSignInMethods } from "@/lib/sign-in-clients";
 import {
   ensureBuiltInCinatraAssistantAgent,
   ensureBuiltInWordpressAssistantAgent,
@@ -41,79 +41,6 @@ import {
 const authBaseUrl = process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
 const authSecret = process.env.BETTER_AUTH_SECRET;
 const betterAuthConsoleUrl = process.env.BETTER_AUTH_CONSOLE_URL;
-
-// These boot settings are read ONCE, lazily: the social-provider factory in the
-// options below asks for them while Better Auth builds the auth context, and
-// every request handler awaits that context before it serves anything — so the
-// settings are in hand before their first use. Keeping the read out of module
-// evaluation also keeps this module free of a top-level `await`, so it compiles
-// in this package's CommonJS form and loads under the TypeScript loader the
-// product's own scripts run (`node --import tsx`).
-//
-// Crucially, `auth.ts` is pulled into the Next.js instrumentation hook at boot
-// (instrumentation.node.ts → register-host-connector-services /
-// register-extension-action-guard → auth-session → auth), and Better Auth starts
-// building its context as soon as this module evaluates. The BOOT WAITS for that
-// context — `@/lib/boot/start-boot` awaits it before the boot sequence starts, in
-// every runtime — so a read that raises here rejects the context and fails the
-// boot, exactly as a failed module load did. A boot without a live DB must still
-// come up (`next build` page-data collection, a fresh install before the setup
-// wizard, the design-visual-verify e2e suite on the placeholder DB at :65535),
-// so the read below skips the build phase and RESOLVES with empty settings on
-// the DB-unavailable class. Auth still constructs there (just without Google
-// OAuth pre-configured) and the value is re-read at runtime via the normal
-// request path. Any other failure is raised, and the boot fails with it.
-const emptyGoogleOAuthSettings = {
-  clientId: undefined,
-  clientSecret: undefined,
-  redirectUri: undefined,
-};
-
-function isBootDbUnavailableError(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code;
-  if (code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "ENOTFOUND") {
-    return true;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  // NOTE: match only unambiguous DB-unavailable signals. Do NOT use a bare
-  // `connect` token — it substring-matches the `connector_config` table name, so
-  // a reachable-DB permission/schema/query error (e.g. `relation
-  // "connector_config" does not exist`) would be wrongly swallowed. The errno
-  // strings + full connection-failure phrases below cannot appear in such errors.
-  return /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|Timed out while executing Postgres|terminating connection|Connection terminated|the database system is starting up|could not connect to server|Connection refused|SUPABASE_DB_URL|DATABASE_URL/i.test(
-    msg,
-  );
-}
-
-async function readBootGoogleOAuthSettings() {
-  if (process.env.NEXT_PHASE === "phase-production-build") {
-    return emptyGoogleOAuthSettings;
-  }
-  try {
-    return await getGoogleOAuthSettings();
-  } catch (err) {
-    if (isBootDbUnavailableError(err)) {
-      console.warn(
-        "[auth] Google OAuth boot settings unavailable (DB unreachable at boot) — " +
-          "auth constructs without boot-time Google OAuth; it is re-read at runtime " +
-          "via the normal request path:",
-        err instanceof Error ? err.message : err,
-      );
-      return emptyGoogleOAuthSettings;
-    }
-    // A non-DB error (e.g. a real misconfiguration) still fails loud.
-    throw err;
-  }
-}
-
-// Memoised so the boot settings are read exactly once per process, whoever asks
-// first and however often Better Auth (or a plugin) consults the factory below.
-let bootGoogleOAuthSettingsPromise: ReturnType<typeof readBootGoogleOAuthSettings> | null = null;
-
-function bootGoogleOAuthSettings() {
-  bootGoogleOAuthSettingsPromise ??= readBootGoogleOAuthSettings();
-  return bootGoogleOAuthSettingsPromise;
-}
 
 // Base advertised scopes (OIDC + the MCP / A2A admission scopes). The CLI
 // control-plane scopes (CLI Class-A) are appended so the AS can ISSUE them; they
@@ -262,9 +189,13 @@ function dispatchPlatformEmail(input: {
 // outside `buildCinatraBetterAuthPlugins` (the regression this prevents).
 // `nextCookies()` has no schema — it only intercepts Next.js Set-Cookie —
 // and is intentionally NOT inside the shared factory (the migration runner
-// has no Next.js to integrate with).
+// has no Next.js to integrate with). `connectorSignInMethods()` has no schema
+// either. It stands in for Better Auth's `socialProviders` option: a client
+// that a connector registers does not exist yet when this module loads
+// (see @/lib/sign-in-clients).
 type CinatraRuntimeBetterAuthPlugins = [
   ...CinatraBetterAuthPlugins,
+  ReturnType<typeof connectorSignInMethods>,
   ReturnType<typeof nextCookies>,
 ];
 const authPlugins: CinatraRuntimeBetterAuthPlugins = [
@@ -340,6 +271,7 @@ const authPlugins: CinatraRuntimeBetterAuthPlugins = [
     },
     mcpAuthPlugins: mcpServerAuthPlugins,
   }),
+  connectorSignInMethods(),
   nextCookies(),
 ];
 
@@ -470,23 +402,6 @@ export const auth = betterAuth({
           `If you didn't create this account, you can ignore this email.`,
         context: "sendVerificationEmail",
       });
-    },
-  },
-  // A FUNCTION, not a literal: Better Auth awaits each social-provider entry
-  // while it builds the auth context, which is where this module's boot-time
-  // Google OAuth read happens. `enabled: false` is Better Auth's own way of
-  // declaring a provider absent — its context builder drops the entry before it
-  // reads the credentials — so an install with no saved Google client registers
-  // exactly no social provider, and one with a saved client registers Google
-  // with the same id and secret as ever.
-  socialProviders: {
-    google: async () => {
-      const { clientId, clientSecret } = await bootGoogleOAuthSettings();
-      return {
-        enabled: Boolean(clientId && clientSecret),
-        clientId: clientId ?? "",
-        clientSecret: clientSecret ?? "",
-      };
     },
   },
   databaseHooks: {

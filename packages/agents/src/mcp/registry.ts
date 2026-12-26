@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "./handlers";
-import { AGENT_BUILDER_TOOL_META, AGENTS_TOOL_META } from "./schemas";
+import { AGENT_BUILDER_TOOL_META, AGENTS_TOOL_META, type ToolMeta } from "./schemas";
 import { registerPublishedAgentTools } from "./agent-tools-registry";
 import { registerAgentBuilderDiscovery } from "./discovery";
 
@@ -126,7 +126,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
   const handlers = { ...agentsHandlers, ...createAgentBuilderPrimitiveHandlers() };
 
   for (const [name, handler] of Object.entries(handlers)) {
-    const meta = allToolMeta[name] ?? {
+    const meta: ToolMeta = allToolMeta[name] ?? {
       description: name,
       inputSchema: z.object({}).passthrough(),
     };
@@ -137,6 +137,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        ...(meta.annotations ? { annotations: meta.annotations } : {}),
       },
       (async (input: unknown) => {
         // Bridge A2A actor context for authenticated actor threading.

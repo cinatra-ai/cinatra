@@ -679,6 +679,7 @@ export {
   isStandardSchemaWithJson,
   type McpRuntimeToolCallback,
   type McpRuntimeToolServer,
+  type McpToolMarkings,
   type NavigationTarget,
   type ScreenDescriptor,
   type ToolInputSchemaAdmission,
