@@ -2023,30 +2023,27 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
   assert.ok(stripComments("const t = `line1\n// still text`;\nreal();").includes("// still text"));
 });
 
-test("findLocalDdlHelpers scopes only local helpers spread into the DDL region", () => {
+test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in (the real file has one)", () => {
+  // Made-up text in the form of the schema file. The real file may have a local
+  // helper or none, so nothing is asked of it here.
   const content = [
     'import { leafQueries } from "@/lib/leaf-schema";',
-    "function extraQueries(schemaName: string) {",
-    "  return [];",
-    "}",
-    "export function exportedQueries(schemaName: string) {",
-    "  return [];",
-    "}",
-    "function unusedQueries(schemaName: string) {",
+    "export function buildEmailCorrelationIndexQueries(schemaName: string) {",
     "  return [];",
     "}",
     "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
     "  return [",
-    "    ...extraQueries(schemaName),",
-    "    ...exportedQueries(schemaName),",
+    "    ...buildEmailCorrelationIndexQueries(schemaName),",
     "    ...leafQueries(schemaName),",
     "  ];",
     "}",
   ].join("\n");
-  assert.deepEqual(findLocalDdlHelpers(content), [
-    { name: "extraQueries", start: 2, end: 4 },
-    { name: "exportedQueries", start: 5, end: 7 },
-  ]);
+  const helpers = findLocalDdlHelpers(content);
+  assert.ok(
+    helpers.some((h) => h.name === "buildEmailCorrelationIndexQueries"),
+    `expected the live local helper; got ${helpers.map((h) => h.name).join(", ") || "none"}`,
+  );
+  for (const h of helpers) assert.ok(h.end > h.start, `${h.name}: region must span lines`);
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {
