@@ -672,6 +672,15 @@ parameter type, a table looked up in another file or through another name (an al
 object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
+The rule `settings-id-key-in-core` (cinatra#7395) reads a connector's settings id in the same two
+object-key positions, declared and looked up, with the same exemptions, in core product source
+files under `src/` and `packages/`. For a pinned package ending in `-connector` or `-connectors`,
+it drops the scope and suffix and replaces every hyphen in the remaining slug with an underscore
+if the slug holds a hyphen. It also reads every key of the object `cinatra.secretSettingsFields`
+in each pinned extension's own `package.json`. Names already read as vendor names, provider names
+or connection keys stay with those rules. It misses ids built at run time, ids that neither a slug
+nor a declaration gives, and the positions stage 8 does not read.
+
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
 
 Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the

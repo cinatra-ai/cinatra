@@ -8463,6 +8463,74 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
   });
 });
 
+const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
+  const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
+  const put = (f: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    writeFileSync(path.join(root, f), text);
+  };
+  try {
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    put("src/app/page.tsx", "export default function P() { return null; }\n");
+    put("packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    return read(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+describe("core/extension border — settings-id-key-in-core", () => {
+  type Names = Map<string, { packages: string[] }>;
+  const settingsGate = gate as unknown as {
+    deriveSettingsIdShortNames?: (root: string, pinned: string[], known: Names) => Names;
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
+  };
+  const scan = (text: string) => {
+    const pinned = ["@example-org/quill-ink-connector", "@example-org/nib-connector"];
+    return withDeclaredTree(pinned, {
+      "extensions/example-org/quill-ink-connector/package.json": "{}",
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        cinatra: { kind: "connector", secretSettingsFields: { relay_vault: [] } },
+      }),
+      "src/lib/table.ts": text,
+    }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return settingsGate.scanRepository({
+        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: new Map(),
+        settingsIdShortNames: settingsGate.deriveSettingsIdShortNames?.(root, pinned, new Map()) ?? new Map(),
+      }).violations.filter((f) => f.rule === "settings-id-key-in-core");
+    });
+  };
+
+  it("reads a hyphenated connector slug as an underscored settings id", () => {
+    const found = scan("const FIELDS: Record<string, number> = { quill_ink: 1 };");
+    // red-first-expect: quill_ink vs FIELDS (object key)
+    expect(found.map((f) => f.detail)).toEqual(["quill_ink vs FIELDS (object key)"]);
+    expect(found[0].message).toContain("@example-org/quill-ink-connector");
+  });
+
+  it("reads a declared settings id independent of the slug in a looked-up table", () => {
+    const found = scan("const BY_ID = { relay_vault: 1 }; export const pick = (id: string) => BY_ID[id];");
+    // red-first-expect: relay_vault vs BY_ID (object key)
+    expect(found.map((f) => f.detail)).toEqual(["relay_vault vs BY_ID (object key)"]);
+    expect(found[0].message).toContain("@example-org/nib-connector");
+  });
+
+  it("leaves core key types and single-word slugs alone", () => {
+    expect(scan([
+      "const LOCAL: Record<ShareNetwork, number> = { quill_ink: 1 };",
+      "const OTHER: Record<string, number> = { nib: 1 };",
+    ].join("\n"))).toEqual([]);
+  });
+});
+
 describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const RULE = "vendor-connection-key-name-in-core";
   const PROVIDER = "vendor-provider-name-in-core";
@@ -8474,27 +8542,6 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
   };
   const names = (...keys: string[]): Names => new Map(keys.map((key) => [key, { packages: [PACKAGES[0]], host: "fixture" }]));
-
-  const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
-    const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
-    const put = (f: string, text: string) => {
-      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-      writeFileSync(path.join(root, f), text);
-    };
-    try {
-      spawnSync("git", ["init", "-q"], { cwd: root });
-      const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
-      put("src/app/page.tsx", "export default function P() { return null; }\n");
-      put("packages/agents/src/synthetic-kind-table.ts",
-        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
-      for (const [f, text] of Object.entries(files)) put(f, text);
-      return read(root);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  };
 
   const manifest = (connectionKeys: string[]) => JSON.stringify({ cinatra: { kind: "connector", connectionKeys } });
   const connector = "extensions/example-org/nib-connector/package.json";

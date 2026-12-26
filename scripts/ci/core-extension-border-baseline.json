@@ -49,7 +49,8 @@
     "vendor-short-name-type-in-core",
     "brand-icon-import-in-core",
     "vendor-provider-name-in-core",
-    "vendor-connection-key-name-in-core"
+    "vendor-connection-key-name-in-core",
+    "settings-id-key-in-core"
   ],
   "entries": [
     {
@@ -1846,6 +1847,11 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
+    },
+    {
+      "rule": "settings-id-key-in-core",
+      "key": "src/lib/connector-config-secret-fields.ts::google_oauth vs SECRET_CONFIG_FIELDS (object key)",
+      "reason": "A core table keyed by connector settings id holds one connector's secret config fields. cinatra#7395 removes it."
     },
     {
       "rule": "single-family-step-kind-in-core",

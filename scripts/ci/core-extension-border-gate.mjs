@@ -4765,6 +4765,36 @@ function vendorFinding(name, ...args) {
 
 const asConnectionKeyFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_CONNECTION_KEY_RULE });
 
+export const SETTINGS_ID_KEY_RULE = "settings-id-key-in-core";
+
+/** cinatra#7395: a pinned connector's multi-part slug with underscores, and every settings id
+ *  a pinned extension declares in its own manifest. Only scanVendorObjectKeys reads these names,
+ *  in both table positions with the same exemptions. Leave names already read to their rules. */
+export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
+  const names = new Map();
+  for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
+    const leaf = pkg.replace(/^@[^/]+\//, "");
+    const fields = manifest?.cinatra?.secretSettingsFields;
+    const ids = new Set(fields && typeof fields === "object" && !Array.isArray(fields) ? Object.keys(fields) : []);
+    if (CONNECTOR_ROLE_RE.test(leaf)) {
+      const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
+      if (slug.includes("-")) ids.add(slug.replaceAll("-", "_"));
+    }
+    for (const id of ids) {
+      if (known.has(id)) continue;
+      if (!names.has(id)) names.set(id, { packages: [] });
+      names.get(id).packages.push(pkg);
+    }
+  }
+  return names;
+}
+
+const asSettingsIdFinding = (f, names) => ({
+  ...f,
+  rule: SETTINGS_ID_KEY_RULE,
+  message: `core keys a lookup table by a connector's settings id (${names.get(f.shortName).packages.join(", ")}). Read the connector's declaration instead.`,
+});
+
 /** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
  *  literal and no identifier of it. */
 const holdsName = (text, names) => {
@@ -5491,6 +5521,8 @@ export const KNOWN_RULES = new Set([
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
   "vendor-connection-key-name-in-core",
+  // cinatra#7395: a connector's settings id as a lookup table key.
+  "settings-id-key-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5773,6 +5805,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  settingsIdShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -5815,6 +5848,9 @@ export function scanRepository({
     ? new Map()
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const combined = new Map([...knownNames, ...keys]);
+  const settingsIds = settingsIdShortNames
+    ? new Map([...settingsIdShortNames].filter(([id]) => !combined.has(id)))
+    : vendors && !vendorShortNames ? deriveSettingsIdShortNames(repoRoot, pinnedPacks, combined) : new Map();
   const knownPaths = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
@@ -5863,6 +5899,10 @@ export function scanRepository({
         // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
         if (keys.size && holdsName(text, keys.keys())) {
           findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
+        }
+        if (settingsIds.size && holdsName(text, settingsIds.keys())) {
+          findings.push(...scanVendorObjectKeys({ file, text, vendors: settingsIds, portNames, shortNames })
+            .map((f) => asSettingsIdFinding(f, settingsIds)));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
