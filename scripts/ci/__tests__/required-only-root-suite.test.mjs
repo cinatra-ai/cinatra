@@ -1386,13 +1386,63 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
+  const exclusion = "github.event_name != 'pull_request'";
+  const runtime = "needs.detect.outputs.skip_runtime != 'true'";
+  function hasPresenceGuard(condition, gather) {
+    const body = typeof condition === "string" && condition.trim().match(/^\$\{\{(.*)\}\}$/s)?.[1];
+    if (!body) return false;
+    const remaining = new Set([exclusion, runtime]);
+    if (gather) remaining.add("always()");
+    let start = 0, depth = 0, quote = "";
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (quote) {
+        if (ch === quote && body[i + 1] === quote) i++; // Doubled quote in a literal.
+        else if (ch === quote) quote = "";
+      } else if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (--depth < 0) return false;
+      } else if (depth === 0) {
+        // A top-level OR can bypass the entire conjunction.
+        if (body.startsWith("||", i)) return false;
+        if (body.startsWith("&&", i)) {
+          if (!remaining.delete(body.slice(start, i).trim())) return false;
+          start = i + 2;
+          i++;
+        }
+      }
+    }
+    return !quote && depth === 0 && remaining.delete(body.slice(start).trim()) && remaining.size === 0;
+  }
+
+  it.each([
+    [`${exclusion} && ${runtime}`, false, true],
+    [`\n  ${runtime}  &&\n    ${exclusion}\n`, false, true],
+    [`always() && ${exclusion} && ${runtime}`, true, true],
+    [`always() && ${runtime} && ${exclusion}`, true, true],
+    [`${exclusion} && always() && ${runtime}`, true, true],
+    [`${exclusion} && ${runtime} && always()`, true, true],
+    [`${runtime} && ${exclusion} && always()`, true, true],
+    [`${runtime} && always() && ${exclusion}`, true, true],
+    [`(${exclusion} || cancelled()) && ${runtime}`, false, false],
+    [`${exclusion} && ${runtime} || cancelled()`, false, false],
+    [runtime, false, false],
+    [exclusion, false, false],
+    [`${exclusion} && ${runtime}`, true, false],
+    [`always() && ${exclusion} && ${runtime}`, false, false],
+    [`${exclusion} && ${runtime} && ${exclusion}`, false, false],
+    [`${exclusion} && ${runtime} && github.event_name != 'push'`, false, false],
+  ])("checks presence guard %s (gather=%s, valid=%s)", (body, gather, valid) => {
+    expect(hasPresenceGuard("${{ " + body + " }}", gather)).toBe(valid);
+  });
+
   it("excludes only pull_request from every presence-degraded job, including the gathering jobs", () => {
     const jobs = Object.entries(parseYaml(workflow).jobs).filter(([id]) => id.startsWith("presence-degraded-"));
     expect(jobs.length).toBeGreaterThan(0);
     for (const [id, job] of jobs) {
       const gather = Array.isArray(job.needs) && job.needs.some((need) => need.startsWith("presence-degraded-"));
-      const guard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
-      expect(job.if, id).toBe("${{ " + (gather ? "always() && " : "") + guard + " }}");
+      expect(hasPresenceGuard(job.if, gather), `${id}: ${job.if}`).toBe(true);
     }
   });
 
