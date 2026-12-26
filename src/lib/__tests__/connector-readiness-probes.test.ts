@@ -75,6 +75,7 @@ import "@/lib/connector-readiness.server";
 import {
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
+  resolveConnectorBadgeState,
 } from "@/lib/connectors-registry.server";
 import { resolveDrupalInstanceAdmin, resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
@@ -82,6 +83,36 @@ import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
 
 const CTX = { userId: "user-1" };
+
+const packageOf = (slug: string) => getConnectorRegistryEntryBySlug(slug)!.packageId;
+const failWordPress = (value: unknown) =>
+  vi.mocked(resolveWordPressInstanceAdmin).mockImplementationOnce(() => {
+    throw value;
+  });
+
+type StartCheck = typeof import("@/lib/agent-run-readiness")["assertAgentRunReadyByPackage"];
+/** The start check as a copy of its own, as the release job loads it. */
+const separateStartCheck = () => {
+  vi.resetModules();
+  return import("@/lib/agent-run-readiness");
+};
+const checkStart = (assertReady: StartCheck, packageNames: string[]) =>
+  assertReady("@test/some-agent", "@test/some-agent", CTX, {
+    readInstalled: async () => [
+      {
+        kind: "agent",
+        packageName: "@test/some-agent",
+        dependencies: packageNames.map((packageName) => ({
+          packageName,
+          kind: "connector" as const,
+          edgeType: "runtime" as const,
+          versionConstraint: { kind: "semver-range" as const, range: "*" },
+          requirement: "required" as const,
+        })),
+      },
+    ],
+    resolveAgentDisplayName: async () => null,
+  });
 
 describe("built-in connector readiness probes", () => {
   it("a module-backed probe reports the connector's own status", async () => {
@@ -149,37 +180,14 @@ describe("built-in connector readiness probes", () => {
     expect(readFileSync(join(__dirname, "../../instrumentation.node.ts"), "utf8")).toMatch(
       /^import "@\/lib\/connector-readiness\.server";/m,
     );
-    vi.resetModules();
-    const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
-    const check = (...connectors: string[]) =>
-      assertAgentRunReadyByPackage("@test/some-agent", "@test/some-agent", CTX, {
-        readInstalled: async () => [
-          {
-            kind: "agent",
-            packageName: "@test/some-agent",
-            dependencies: connectors.map((slug) => ({
-              packageName: getConnectorRegistryEntryBySlug(slug)!.packageId,
-              kind: "connector" as const,
-              edgeType: "runtime" as const,
-              versionConstraint: { kind: "semver-range" as const, range: "*" },
-              requirement: "required" as const,
-            })),
-          },
-        ],
-        resolveAgentDisplayName: async () => null,
-      });
-    expect(await check("apollo-connector")).toBeNull();
-    const refusal = await check("linkedin-connector");
-    expect(refusal?.unconfiguredConnectors).toHaveLength(1);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await check("openai-connector")).toBeNull();
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]!.at(-1)).toBe(getConnectorRegistryEntryBySlug("openai-connector")!.packageId);
+    const { assertAgentRunReadyByPackage } = await separateStartCheck();
+    const check = (...connectors: string[]) => checkStart(assertAgentRunReadyByPackage, connectors.map(packageOf));
+    expect(await check("apollo-connector")).toBeNull();
+    expect((await check("linkedin-connector"))?.unconfiguredConnectors).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
     // Two checks that throw still make one line, which names both causes.
-    warn.mockClear();
-    vi.mocked(resolveWordPressInstanceAdmin).mockImplementationOnce(() => {
-      throw new Error("first store is down");
-    });
+    failWordPress(new Error("first store is down"));
     vi.mocked(resolveDrupalInstanceAdmin).mockImplementationOnce(() => {
       throw new Error("second store is down");
     });
@@ -187,6 +195,52 @@ describe("built-in connector readiness probes", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]!.at(-1)).toContain("first store is down");
     expect(warn.mock.calls[0]!.at(-1)).toContain("second store is down");
+    warn.mockRestore();
+  });
+
+  // Every answer or failure of a check, and what the start makes of it.
+  const noText = Object.create(null) as object;
+  const badMessage = Object.assign(new Error(), { message: noText });
+  it.each([
+    { answer: "connected", needs: ["apollo-connector"], refused: [], warned: null },
+    { answer: "not connected", needs: ["linkedin-connector"], refused: ["linkedin-connector"], warned: null },
+    { answer: "an empty list", needs: ["wordpress-mcp-connector"], instances: [], refused: ["wordpress-mcp-connector"], warned: null },
+    { answer: "unknown, its source is not there", needs: ["openai-connector"], refused: [], warned: /openai-connector$/ },
+    { answer: "no check for the connector", needs: ["github-connector"], refused: [], warned: /github-connector$/ },
+    { answer: "an error", needs: ["wordpress-mcp-connector"], fails: new Error("store is down"), refused: [], warned: /wordpress-mcp-connector \(store is down\)$/ },
+    { answer: "a thrown text", needs: ["wordpress-mcp-connector"], fails: "gone", refused: [], warned: /wordpress-mcp-connector \(gone\)$/ },
+    { answer: "a thrown value without a text", needs: ["wordpress-mcp-connector"], fails: noText, refused: [], warned: /wordpress-mcp-connector \(unknown error\)$/ },
+    { answer: "an error whose message has no text", needs: ["wordpress-mcp-connector"], fails: badMessage, refused: [], warned: /wordpress-mcp-connector \(unknown error\)$/ },
+    { answer: "a missing one beside a thrown value without a text", needs: ["wordpress-mcp-connector", "linkedin-connector"], fails: noText, refused: ["linkedin-connector"], warned: /wordpress-mcp-connector \(unknown error\)$/ },
+    { answer: "an error, the dependency names another scope", needs: ["@another-scope/wordpress-mcp-connector"], fails: new Error("store is down"), refused: [], warned: /^@another-scope\/wordpress-mcp-connector \(store is down\)$/ },
+  ])("start check: $answer -6981", async ({ needs, refused, warned, ...source }) => {
+    if ("fails" in source) failWordPress(source.fails);
+    if ("instances" in source) {
+      vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
+        getAPISettings: () => ({ instances: [] }),
+      } as unknown as ReturnType<typeof resolveWordPressInstanceAdmin>);
+    }
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { assertAgentRunReadyByPackage } = await separateStartCheck();
+      const refusal = await checkStart(
+        assertAgentRunReadyByPackage,
+        needs.map((need) => (need.startsWith("@") ? need : packageOf(need))),
+      );
+      expect((refusal?.unconfiguredConnectors ?? []).map((c) => c.packageName)).toEqual(refused.map(packageOf));
+      expect(warn).toHaveBeenCalledTimes(warned ? 1 : 0);
+      if (warned) expect(warn.mock.calls[0]!.at(-1)).toMatch(warned);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a page's badge stays not connected when a failure cannot be logged -6981", async () => {
+    failWordPress(new Error("store is down"));
+    const warn = vi.spyOn(console, "warn").mockImplementationOnce(() => {
+      throw new Error("the log is down");
+    });
+    expect(await resolveConnectorBadgeState(packageOf("wordpress-mcp-connector"), CTX)).toEqual({ connected: false, unknown: true });
     warn.mockRestore();
   });
 

@@ -139,6 +139,15 @@ function knownMissing(summary: ConfigurationNeedsSummary) {
   return summary.needs.filter((n) => !n.unknown);
 }
 
+/** Never throws: a value without a text must not end the check of the other connections. */
+function failureText(err: unknown): string {
+  try {
+    return String(err instanceof Error ? err.message : err);
+  } catch {
+    return "unknown error";
+  }
+}
+
 /** The minimal canonical-row shape the gate reads (kind + package + edges). */
 type CanonicalAgentRow = {
   kind: ExtensionKind;
@@ -205,6 +214,7 @@ export async function assertAgentRunReadyByPackage(
     deps.resolveNeeds ??
     (await import("@/lib/configuration-needs.server")).resolveAgentConfigurationNeeds;
   // One line per start: the failed checks are named in it, not each in its own.
+  // Kept by slug: the dependency can name another scope than the catalog does.
   const failures = new Map<string, string>();
   const summary = await resolveNeeds(
     {
@@ -213,10 +223,10 @@ export async function assertAgentRunReadyByPackage(
       dependencies: agentRow.dependencies,
     },
     ctx,
-    (connector, err) => failures.set(connector, err instanceof Error ? err.message : String(err)),
+    (connector, err) => failures.set(connector.slice(connector.lastIndexOf("/") + 1), failureText(err)),
   );
-  const unread = summary.needs.filter((n) => n.unknown).map(({ packageName: name }) =>
-    failures.has(name) ? `${name} (${failures.get(name)})` : name,
+  const unread = summary.needs.filter((n) => n.unknown).map(({ packageName: name, slug }) =>
+    failures.has(slug) ? `${name} (${failures.get(slug)})` : name,
   );
   if (unread.length > 0) {
     console.warn(

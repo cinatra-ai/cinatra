@@ -290,7 +290,11 @@ export async function resolveConnectorBadgeState(
     if (!hasConnectorReadinessProbe(packageId)) return { connected: false, unknown: true };
     return await getConnectorReadinessProbe(packageId)(ctx);
   } catch (err) {
-    onProbeFailure(packageId, err);
+    try {
+      onProbeFailure(packageId, err);
+    } catch {
+      // A failure that cannot be reported is still only an unknown connection.
+    }
     return { connected: false, unknown: true };
   }
 }
