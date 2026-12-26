@@ -28,6 +28,7 @@ import { BlobTooLargeError } from "@cinatra-ai/artifacts";
 export const runtime = "nodejs";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const TOO_LARGE = `The file is larger than the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB limit.`;
 
 function isAllowedOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
@@ -134,7 +135,7 @@ export async function POST(request: Request): Promise<Response> {
   const declaredLength = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(declaredLength) && declaredLength > MAX_UPLOAD_BYTES) {
     return Response.json(
-      { ok: false, error: `File exceeds ${MAX_UPLOAD_BYTES} bytes` },
+      { ok: false, error: TOO_LARGE },
       { status: 413 },
     );
   }
@@ -190,7 +191,7 @@ export async function POST(request: Request): Promise<Response> {
       (err instanceof Error && err.name === "BlobTooLargeError")
     ) {
       return Response.json(
-        { ok: false, error: `File exceeds ${MAX_UPLOAD_BYTES} bytes` },
+        { ok: false, error: TOO_LARGE },
         { status: 413 },
       );
     }
