@@ -65,18 +65,18 @@ export type HitlContext = {
  *  persisted INTERRUPT is readable for a setup-loop run. */
 const SETUP_FALLBACK_RENDERER = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
 
-/** Raw values only. Polling normalizes thin interrupts below, but an answer
- * must name the exact pause even when the latest interrupt belongs elsewhere. */
 export async function readRunHitlGate(
   run: Pick<AgentRunRecord, "id" | "a2aTaskId">,
-  requiredReviewTaskId?: string,
 ) {
+  const reviewTaskId = run.a2aTaskId ? `wayflow-${run.a2aTaskId}` : undefined;
   const interrupt = await readLatestAgUiInterrupt(run.id).catch(() => null);
-  if (interrupt && (!requiredReviewTaskId || interrupt.reviewTaskId === requiredReviewTaskId)) {
+  // Only WayFlow context lists must match the pause. Reviews have their own ids.
+  const meta = interrupt?.values?.slotMeta;
+  const contextList = meta != null && typeof meta === "object" && !Array.isArray(meta);
+  if (interrupt && (!reviewTaskId || !contextList || interrupt.reviewTaskId === reviewTaskId)) {
     return { source: "interrupt", gate: interrupt } as const;
   }
 
-  const reviewTaskId = requiredReviewTaskId ?? (run.a2aTaskId ? `wayflow-${run.a2aTaskId}` : undefined);
   const durable = await readLatestDurableHitlGateArtifact(run.id, { reviewTaskId }).catch(() => null);
   if (!durable?.xRenderer || (reviewTaskId && durable.reviewTaskId !== reviewTaskId)) return null;
   return { source: "durable", gate: durable } as const;

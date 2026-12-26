@@ -11,6 +11,7 @@ const parentPackageName = "@example/notes-agent";
 const base = { parentRunId: "run", parentPackageName, slotId: "notes" };
 const extension = "@example/note-artifact";
 const write = vi.fn();
+const afterRead = vi.fn();
 let slot: AgentContextSlot;
 let world: ContextCandidate[];
 let projectId: string | undefined;
@@ -52,6 +53,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
     const pool = input.slot.resolutionMode === "override"
       ? visible.filter((r) => r.sourceScope === visible[0]?.sourceScope)
       : visible;
+    afterRead();
     return input.applyMaxItems === false ? pool : pool.slice(0, input.slot.maxItems);
   },
 }));
@@ -110,6 +112,7 @@ beforeEach(() => {
   projectId = undefined;
   assigned = [];
   hidden = new Set();
+  afterRead.mockReset();
   write.mockReset().mockImplementation((rows: unknown[]) => rows.map(() => ({ selectionWritten: true })));
 });
 
@@ -262,18 +265,33 @@ it("uses only the answered pause's row after the interrupt expires -7456", async
   await bound([a]);
 });
 
-it("ignores an earlier interrupt and needs the answered pause's row -7456", async () => {
+it.each([
+  { name: "current id with a row", reviewTaskId: "wayflow-second", stored: true },
+  { name: "older id with a row", reviewTaskId: "wayflow-first", stored: true },
+  { name: "older id without a row", reviewTaskId: "wayflow-first", stored: false },
+  { name: "missing id with a row", reviewTaskId: "", stored: true },
+  { name: "missing id without a row", reviewTaskId: "", stored: false },
+])("$name -7456", async ({ reviewTaskId, stored }) => {
   await pause();
   event = {
-    reviewTaskId: "wayflow-first", schema: {}, xRenderer: "context",
+    reviewTaskId, schema: {}, xRenderer: "context",
     values: { ...parked, candidates: [a] },
   };
   taskId = "second";
-  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
-  expect(write).not.toHaveBeenCalled();
-  durableTaskId = taskId;
+  durableTaskId = stored ? taskId : null;
   parked = { ...parked, candidates: [b] };
-  await bound([b]);
+  if (reviewTaskId === "wayflow-second") {
+    expect(await shown()).toEqual([a]);
+    await bound([a]);
+  } else if (stored) {
+    expect(await shown()).toEqual([b]);
+    expect(await answer([a])).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+    await bound([b]);
+  } else {
+    expect(await shown()).toBeUndefined();
+    expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+    expect(write).not.toHaveBeenCalled();
+  }
 });
 
 it("asks again with the same item under its newly accepted extension -7456", async () => {
@@ -321,13 +339,42 @@ it("refuses a stored step for another slot -7456", async () => {
   expect(write).not.toHaveBeenCalled();
 });
 
-it("omits a pick the actor can no longer read -7456", async () => {
-  await pause();
-  hidden.add("a");
-  expect(await answer([a])).toMatchObject({
-    status: 200, outcome: "choose_again", candidates: [b], selectedRefs: [],
+async function retryWith(candidates: ContextCandidate[]) {
+  const again = await answer([a]);
+  expect(again).toEqual({
+    status: 200, outcome: "choose_again", wrote: false, contextSlotBindings: [],
+    candidates, selectedRefs: [],
   });
+  taskId = "second";
+  durableTaskId = taskId;
+  parked = { ...parked, candidates: again.candidates };
+  expect(await shown()).toEqual(candidates);
+}
+
+it.each([
+  ["present", true], ["present", false],
+  ["gone", true], ["gone", false],
+  ["unreadable", true], ["unreadable", false],
+] as const)("item %s, submitted %s -7456", async (state, submitted) => {
+  await pause();
+  expect(await shown()).toEqual([a, b]);
+  if (state === "gone") world = [b];
+  if (state === "unreadable") hidden.add("a");
+  if (!submitted || state === "present") return bound(submitted ? [a] : [b]);
+  await retryWith([b]);
   expect(write).not.toHaveBeenCalled();
+});
+
+it.each(["planning", "the presence check"])("both items become unreadable after %s -7456", async (stage) => {
+  await pause();
+  expect(await shown()).toEqual([a, b]);
+  if (stage === "the presence check") {
+    afterRead.mockImplementationOnce(() => {});
+    write.mockImplementationOnce(() => { throw new SelectionCoherenceError("gone", "a"); });
+  }
+  afterRead.mockImplementationOnce(() => { hidden = new Set(["a", "b"]); });
+  await retryWith([]);
+  expect(write).toHaveBeenCalledTimes(stage === "planning" ? 0 : 1);
 });
 
 it("keeps the conflict without onGone -7456", async () => {

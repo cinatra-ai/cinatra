@@ -236,9 +236,12 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
 
-    const { servedBy, run } = ctx;
-    const chooseAgain = (chosen: ContextCandidate[], gone: Set<string>) => {
-      const keep = (ref: ContextCandidate) => !gone.has(refTripleKey(ref));
+    const { servedBy, run, actor, projectId } = ctx;
+    const readPresence = async (refusedKey?: string) => {
+      const present = await presentArtifactExtensionKeys({ actor, slot, projectId });
+      return (ref: ContextCandidate) => present.has(artifactExtensionKey(ref)) && refTripleKey(ref) !== refusedKey;
+    };
+    const chooseAgain = (chosen: ContextCandidate[], keep: (ref: ContextCandidate) => boolean) => {
       const selectedRefs = chosen.filter(keep);
       const candidates = new Map<string, ContextCandidate>();
       for (const ref of [...allocated.refs.filter(keep), ...selectedRefs]) {
@@ -267,17 +270,16 @@ export async function POST(req: Request): Promise<Response> {
     let trusted: ContextCandidate[];
     if (interactive) {
       // The resume claim keeps the answered task id until WayFlow returns its next task.
-      const step = run.a2aTaskId ? await readRunHitlGate(run, `wayflow-${run.a2aTaskId}`) : null;
+      const step = run.a2aTaskId ? await readRunHitlGate(run) : null;
       const offered = OfferedValues.safeParse(step?.gate.values).data;
       if (!offered || offered.slotMeta.slotId !== body.slotId) {
         throw new ContextRouteError(409, "offer_unavailable", "No matching offer for this pause and slot");
       }
       trusted = revalidateSelectedRefs({ submitted, candidates: offered.candidates, slot });
-      const present = await presentArtifactExtensionKeys({ actor: ctx.actor, slot, projectId: ctx.projectId });
-      const gone = new Set(trusted.filter((ref) => !present.has(artifactExtensionKey(ref))).map(refTripleKey));
-      if (gone.size) {
+      const keep = await readPresence();
+      if (!trusted.every(keep)) {
         if (!retry) throw drift();
-        return chooseAgain(trusted, gone);
+        return chooseAgain(trusted, keep);
       }
     } else {
       // THE SUBMISSION IS VALIDATED AGAINST THE ALLOCATION, NOT THE POOL.
@@ -389,7 +391,7 @@ export async function POST(req: Request): Promise<Response> {
           const refused = trusted.filter(
             (ref) => ref.artifactId === err.artifactId && (!err.refKey || refTripleKey(ref) === err.refKey),
           );
-          if (refused.length === 1) return chooseAgain(trusted, new Set(refused.map(refTripleKey)));
+          if (refused.length === 1) return chooseAgain(trusted, await readPresence(refTripleKey(refused[0]!)));
         }
         throw new ContextRouteError(409, "selection_incoherent", err.message);
       }

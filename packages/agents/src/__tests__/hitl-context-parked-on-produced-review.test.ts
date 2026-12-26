@@ -81,7 +81,7 @@ const ANSWERED_CONTEXT_INTERRUPT = {
     selectedRefs: [],
     slotMeta: { slotId: "draftContext", resolutionMode: "accumulate" },
   },
-  reviewTaskId: "context-run-3007-fx20",
+  reviewTaskId: "wayflow-task-3007-fx20",
 };
 
 /** The withheld terminal write the park carries on its own column. */
@@ -144,7 +144,7 @@ describe("a run parked on the review of what it produced derives no question (ci
     expect(context).toEqual({
       xRenderer: CONTEXT_RENDERER,
       childRunId: null,
-      reviewTaskId: "context-run-3007-fx20",
+      reviewTaskId: ANSWERED_CONTEXT_INTERRUPT.reviewTaskId,
       inputSchema: ANSWERED_CONTEXT_INTERRUPT.schema,
       currentValues: { topic: "rails", ...ANSWERED_CONTEXT_INTERRUPT.values },
     });
@@ -163,6 +163,22 @@ describe("a run parked on the review of what it produced derives no question (ci
     const context = await deriveRunHitlContext(run());
     expect(context?.reviewTaskId).toBe("wayflow-task-3007-fx20");
     expect(context?.xRenderer).toBe(CONTEXT_RENDERER);
+  });
+
+  it("shows a review with its own id", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    readLatestAgUiInterrupt.mockResolvedValue({
+      reviewTaskId: "review-b", xRenderer: "review", schema: {}, values: { item: "b" },
+    });
+    expect(await deriveRunHitlContext(run())).toMatchObject({
+      reviewTaskId: "review-b", xRenderer: "review", currentValues: { item: "b" },
+    });
+  });
+
+  it("skips a context list from an earlier pause", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    const context = await deriveRunHitlContext(run({ a2aTaskId: "next" }));
+    expect(context?.currentValues).not.toHaveProperty("candidates");
   });
 
   it("does not draw the row of an earlier pause as the present question", async () => {
