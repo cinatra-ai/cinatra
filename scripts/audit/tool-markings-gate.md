@@ -52,6 +52,21 @@ Both registration shapes of the SDK take the same type,
 - a `register(ctx)` registration: `ctx.mcp.registerTool({ name, ..., annotations, handler })`
   (`HostMcpToolRegistration.annotations`, SDK ABI 2.14.0).
 
+Core's own tools declare them in the second argument of `registerTool`; core's
+registries type them as `McpToolMarkings` (`@cinatra-ai/mcp-server`), which
+requires all five. They are set by what the handler does (cinatra#6471):
+
+- `readOnlyHint: true` only when the handler and what it calls store nothing;
+- `destructiveHint: true` when a call can overwrite or delete something stored;
+  `false` for a write that only adds;
+- `idempotentHint: true` when a repeat with the same input leaves nothing more
+  behind: a write that raises a version, adds an audit row or adds a revision
+  each time declares `false`;
+- `openWorldHint: true` when the tool itself reaches a system outside Cinatra: a
+  connector, a remote server, a registry or a URL. The configured language model
+  is not such a system: a tool whose only outside call goes to that model (to
+  classify, summarize or embed data, for example) declares `false`.
+
 Core's MCP server passes a registration's `annotations` to `tools/list`
 unchanged on both shapes; the extension replay
 (`buildReplayedExtensionToolConfig`, `src/lib/extension-mcp-registry.ts`)
