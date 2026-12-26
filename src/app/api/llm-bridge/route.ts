@@ -1306,6 +1306,23 @@ async function readRunPolicyBeforeProvider(
   }
 }
 
+// cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
+// record that cannot be written does not fail this step: the filing step then finds none and is refused.
+async function recordFiledAnswer(
+  run: { id: string } | null,
+  verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
+  filed: { source: string; invocation: string } | undefined,
+  answer: unknown,
+): Promise<void> {
+  if (!run || !verifiedExecutedSource || !filed || answer === undefined) return;
+  try {
+    const { executionAttemptId, stepId } = verifiedExecutedSource;
+    await rememberFiledAnswer({ ...filed, runId: run.id, executionAttemptId, stepId, answer });
+  } catch {
+    console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
+  }
+}
+
 /** cinatra#4762: a publishing call holds its released decision until its answer is built, whatever it is
  *  (publishCallAllowed), so no output or review of its run is written while its effect runs. The release is awaited
  *  before the answer goes back: the run's next node cannot write while it is still pending. A release that cannot be
@@ -1767,7 +1784,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         mediaCallerLabel,
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
-      return NextResponse.json({ text: nativeUrlText });
+      const answer = { text: nativeUrlText };
+      await recordFiledAnswer(runFromToken, verifiedExecutedSource, nativeUrlRead.filed, answer);
+      return NextResponse.json(answer);
     }
 
     // File branch — fetch + stream-count + upload + transcribe.
@@ -1901,7 +1920,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
-      return NextResponse.json({ text: fileText });
+      const answer = { text: fileText };
+      await recordFiledAnswer(runFromToken, verifiedExecutedSource, fileRead.filed, answer);
+      return NextResponse.json(answer);
     } finally {
       if (adapter.deleteFile) {
         adapter
@@ -2728,31 +2749,19 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     );
     if (declaredFailure) return NextResponse.json(declaredFailure, { status: 422 });
 
+    let answer: unknown;
     try {
       const parsed = JSON.parse(text);
-      // cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
-      // record that cannot be written does not fail this step: the filing step then finds none and is refused.
-      if (runForPorts && verifiedExecutedSource && policyRead.filed) {
-        try {
-          await rememberFiledAnswer({ ...policyRead.filed, runId: runForPorts.id,
-            executionAttemptId: verifiedExecutedSource.executionAttemptId, stepId: verifiedExecutedSource.stepId,
-            answer: parsed });
-        } catch {
-          console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
-        }
-      }
-      return NextResponse.json(
-        skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
-          ? { ...parsed, skillSelection }
-          : skillSelection
-            ? { output: parsed, skillSelection }
-            : parsed,
-      );
+      answer = skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? { ...parsed, skillSelection }
+        : skillSelection
+          ? { output: parsed, skillSelection }
+          : parsed;
     } catch {
-      return NextResponse.json(
-        skillSelection ? { output: text, skillSelection } : { output: text },
-      );
+      answer = skillSelection ? { output: text, skillSelection } : { output: text };
     }
+    await recordFiledAnswer(runForPorts, verifiedExecutedSource, policyRead.filed, answer);
+    return NextResponse.json(answer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;

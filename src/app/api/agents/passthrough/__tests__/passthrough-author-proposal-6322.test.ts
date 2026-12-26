@@ -29,6 +29,7 @@ const COMPONENTS: Record<string, object> = {
   start: { component_type: "StartNode", id: "start", name: "Inputs" },
   author: { component_type: "ApiNode", id: "author", name: "Author", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {} },
   propose: filing("propose", { draft: "{{ draft }}" }),
+  from_text: filing("from_text", { draft: "{{ draft }}" }),
   from_input: filing("from_input", { draft: "{{ draft }}" }),
   fixed_text: filing("fixed_text", { draft: "a {{ draft }}" }),
   other_tool: { component_type: "ApiNode", id: "other_tool", name: "other", url: PASSTHROUGH, data: { tool: "trigger_config_set", input: {} } },
@@ -37,6 +38,7 @@ const COMPONENTS: Record<string, object> = {
 const FLOW = JSON.stringify({ agentspec_version: "26.1.0", component_type: "Flow", id: "author-flow", name: "Author",
   start_node: ref("start"), nodes: Object.keys(COMPONENTS).map(ref), $referenced_components: COMPONENTS,
   data_flow_connections: [edge("start", "spec", "author", "spec"), edge("author", "draft", "propose", "draft"),
+    edge("author", "text", "from_text", "draft"),
     edge("author", "draft", "fixed_text", "draft"), edge("start", "spec", "from_input", "draft")] });
 const draftOf = (name: string) => JSON.stringify({ package: { name }, oas: { id: "x" }, skills: [] });
 const DRAFT = draftOf("@example-org/summary-agent");
@@ -168,6 +170,16 @@ describe("cinatra#6472: the author agent's proposal is filed without a publish c
     expect(h.filed).toEqual([{ run: { id: "run-1", templateId: "tpl-author", runBy: "user-1" }, draft: DRAFT,
       actor: expect.objectContaining({ userId: "user-1", orgId: "org-1" }) }]);
     expect(h.generic).toBe(0);
+  });
+
+  // red-first-pin: files only the draft the author step handed over as its text output
+  it("files only the draft the author step handed over as its text output", async () => {
+    await rememberFiledAnswer({ source: FLOW, runId: "run-1", executionAttemptId: "attempt-1", stepId: "author",
+      invocation: (await asked())!, answer: { text: DRAFT } });
+    const filingStep = { step: "from_text" };
+    await expectRefused(await call({ draft: draftOf("@example-org/other-agent") }, filingStep), "passthrough_step_argument_not_answered");
+    expect((await call({ draft: DRAFT }, filingStep)).status).toBe(200);
+    expect(h.filed).toMatchObject([{ draft: DRAFT }]);
   });
 
   it("files a draft the author step answered as an object, sent on as its JSON text", async () => {
