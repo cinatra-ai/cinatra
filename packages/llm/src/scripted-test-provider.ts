@@ -1287,7 +1287,8 @@ function scriptedEmptyCodeFollowsAnswer(schema: unknown, depth: number): boolean
  *    first member's shape;
  *  - `type` — `object` (the members named in `required`, or every declared
  *    property when `required` is absent; a required name with no declared
- *    property schema still appears), `array` (see below), `string`,
+ *    property schema still appears; an object that names no fields and is not
+ *    closed answers one field, `value`), `array` (see below), `string`,
  *    `number` / `integer`, `boolean`, `null`. A node with no usable type
  *    yields a string;
  *  - `array` — a STRING array (its `items` declares `type: "string"`, or a
@@ -1367,6 +1368,12 @@ function scriptedValueForSchema(
       const out: Record<string, unknown> = {};
       for (const name of names) {
         out[name] = scriptedValueForSchema(properties[name], name, depth + 1, objectDepth + 1);
+      }
+      // An object that names no fields and is not closed may hold any: one
+      // scripted field, because a model fills it in (cinatra#7092).
+      if (names.length === 0 && Object.keys(properties).length === 0 && node.additionalProperties !== false) {
+        const unnamed = node.additionalProperties === true ? {} : node.additionalProperties;
+        out.value = scriptedValueForSchema(unnamed, "value", depth + 1, objectDepth + 1);
       }
       // A step's top-level `error` output is how it answers a FAILURE: the
       // bridge ends the step failed on a non-empty `error.code` the step does

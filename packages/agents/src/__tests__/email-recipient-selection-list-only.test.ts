@@ -4,9 +4,16 @@
  * Keep only the list branch; the list IS contacts (memberType="contact").
  * UI labels should say "contacts list", not "account scope".
  *
- * This test pins the SKILL.md / system-prompt contract: the prompt instructs
- * the LLM to ONLY support type='list', to fail/block on excess recipients
- * without silently truncating.
+ * This test pins the SKILL.md / system-prompt contract: the prompt of the
+ * `generate` step instructs the LLM to ONLY support type='list', to fail/block
+ * on excess recipients without silently truncating.
+ *
+ * At the agent's 0.1.8 pin the person's two decisions are DECLARED CHOICES that
+ * the application draws (cinatra#3828): the list step (`scope_gate`) and the
+ * recipients review (`approval_gate`) carry `metadata.cinatra.choice`, the
+ * `fetch_lists` step reads the CRM's lists before the list step, and the package
+ * declares the CRM connector the read needs. The second block below pins those
+ * declarations as strictly as the prompt contract is pinned.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -23,20 +30,18 @@ const pkgPath = path.resolve(
 );
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
-const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string };
+const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name: string; version: string };
 
+// The recipient fetch is the ApiNode `generate`. It is read by its id, not by a
+// word in its prompt: the flow also holds the list-fetch step, whose prompt names
+// the recipient selection too.
 function findApiNodeSystemPrompt(): string {
   const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
-  for (const node of Object.values(refs)) {
-    if (node.component_type === "ApiNode") {
-      const data = node.data as Record<string, unknown> | undefined;
-      const system = data?.system;
-      if (typeof system === "string" && system.includes("recipient")) {
-        return system;
-      }
-    }
-  }
-  return "";
+  const node = refs.generate;
+  expect(node, "the flow carries the generate step").toBeTruthy();
+  expect(node.component_type).toBe("ApiNode");
+  const system = (node.data as Record<string, unknown> | undefined)?.system;
+  return typeof system === "string" ? system : "";
 }
 
 describe("email-recipient-selection-agent - list-only scope", () => {
@@ -44,7 +49,11 @@ describe("email-recipient-selection-agent - list-only scope", () => {
     const system = findApiNodeSystemPrompt();
     expect(system).toContain("list-only recipient scope");
     expect(system).toContain("legacy 'all-contacts' and 'segment' branches were retired with the lists_* MCP primitives");
-    expect(system).toContain("ONLY type='list' is supported");
+    // The step refuses any other scope before it calls a tool (its own wording at the 0.1.8 pin).
+    expect(system).toContain("Only the list-only recipient scope is supported");
+    expect(system).toContain('"error":"unsupported_account_scope"');
+    expect(system).toContain("Only list-sourced recipient selection is supported; pick a saved CRM list.");
+    expect(system).toContain("and call no tool");
   });
 
   it("system prompt enforces maxRecipients cap with fail/block (not truncate)", () => {
@@ -65,6 +74,15 @@ describe("email-recipient-selection-agent - list-only scope", () => {
     expect(system).not.toContain("lists_get");
   });
 
+  it("the recipient fetch is the one step that reads a list's members and its contacts", () => {
+    const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    const readers = Object.keys(refs).filter((id) => {
+      const system = (refs[id].data as { system?: unknown } | undefined)?.system;
+      return typeof system === "string" && system.includes("crm_list_members_get");
+    });
+    expect(readers).toEqual(["generate"]);
+  });
+
   it("package.json carries a published semver", () => {
     // Pinned by COMMIT (cinatra-dev-extensions.lock.json), not by range, so the
     // exact patch moves whenever the pack ships — cinatra#2090's fold and
@@ -72,6 +90,161 @@ describe("email-recipient-selection-agent - list-only scope", () => {
     // next pin bump moves it again. Assert the SHAPE, not a frozen literal, so a
     // routine pin bump is never a core-test break.
     expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The two decisions are declared choices; the lists are read before the first.
+// ---------------------------------------------------------------------------
+
+type FlowRef = { $component_ref: string };
+type ControlEdge = { from_node: FlowRef; from_branch?: string | null; to_node: FlowRef };
+type DataEdge = {
+  source_node: FlowRef;
+  source_output: string;
+  destination_node: FlowRef;
+  destination_input: string;
+};
+const refsOf = () => oas.$referenced_components as Record<string, Record<string, unknown>>;
+const choiceOf = (id: string) =>
+  ((refsOf()[id].metadata as Record<string, unknown>).cinatra as Record<string, unknown>).choice as Record<
+    string,
+    unknown
+  >;
+const controlEdges = () =>
+  (oas.control_flow_connections as ControlEdge[]).map(
+    (e) =>
+      `${e.from_node.$component_ref}${e.from_branch ? `[${e.from_branch}]` : ""}->${e.to_node.$component_ref}`,
+  );
+const dataEdgesInto = (id: string) =>
+  (oas.data_flow_connections as DataEdge[])
+    .filter((e) => e.destination_node.$component_ref === id)
+    .map((e) => `${e.source_node.$component_ref}.${e.source_output}->${e.destination_input}`)
+    .sort();
+
+describe("email-recipient-selection-agent - the list step and the recipients review are declared choices", () => {
+  it("the list step declares several lists, at least one, with its question and its empty and error texts", () => {
+    const choice = choiceOf("scope_gate");
+    expect(Object.keys(choice).sort()).toEqual([
+      "emptyText",
+      "errorText",
+      "minSelected",
+      "question",
+      "rowsFrom",
+      "selection",
+      "submitLabel",
+    ]);
+    expect(choice.rowsFrom).toBe("lists");
+    expect(choice.selection).toBe("several");
+    expect(choice.minSelected).toBe(1);
+    for (const key of ["question", "submitLabel", "emptyText", "errorText"]) {
+      expect(typeof choice[key], key).toBe("string");
+      expect((choice[key] as string).trim().length, key).toBeGreaterThan(0);
+    }
+    // The gate's rows are an input the fetch step feeds, and it answers the text the recipient fetch reads.
+    const gate = refsOf().scope_gate;
+    expect(gate.component_type).toBe("InputMessageNode");
+    expect((gate.inputs as Array<{ title: string }>).map((i) => i.title)).toEqual(["lists"]);
+    expect((gate.outputs as Array<{ title: string }>).map((o) => o.title)).toEqual(["accountScope"]);
+    expect(dataEdgesInto("scope_gate")).toEqual(["fetch_lists.lists->lists"]);
+    expect(dataEdgesInto("generate")).toContain("scope_gate.accountScope->accountScope");
+  });
+
+  it("the recipients review declares several recipients to leave out, none required, over the rows the flow read", () => {
+    const choice = choiceOf("approval_gate");
+    expect(Object.keys(choice).sort()).toEqual([
+      "emptyText",
+      "errorText",
+      "minSelected",
+      "question",
+      "rowsFrom",
+      "selection",
+      "submitLabel",
+    ]);
+    expect(choice.rowsFrom).toBe("rows");
+    expect(choice.selection).toBe("several");
+    expect(choice.minSelected).toBe(0);
+    for (const key of ["question", "submitLabel", "emptyText", "errorText"]) {
+      expect(typeof choice[key], key).toBe("string");
+      expect((choice[key] as string).trim().length, key).toBeGreaterThan(0);
+    }
+    const gate = refsOf().approval_gate;
+    expect(gate.component_type).toBe("InputMessageNode");
+    expect((gate.inputs as Array<{ title: string }>).map((i) => i.title)).toEqual(["rows"]);
+    expect(dataEdgesInto("approval_gate")).toEqual(["review_rows.rows->rows"]);
+  });
+
+  it("neither gate names a screen of its own: no renderer, no list picker, no review component", () => {
+    for (const id of ["scope_gate", "approval_gate"]) {
+      const cinatra = (refsOf()[id].metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
+      expect(cinatra.renderer, id).toBeUndefined();
+    }
+    const text = JSON.stringify(oas);
+    expect(text).not.toContain("list-picker");
+    expect(text).not.toContain("campaign-recipients-review");
+  });
+
+  it("the CRM's lists are read before the list step, and only a read that is ok reaches it", () => {
+    const control = controlEdges();
+    expect(control).toContain("start->fetch_lists");
+    expect(control).toContain("fetch_lists->read_branch");
+    expect(control).toContain("read_branch[ok]->scope_gate");
+    expect(control).toContain("scope_gate->generate");
+    // Nothing else leads into the list step, so no run reaches it without the read.
+    expect(control.filter((e) => e.endsWith("->scope_gate"))).toEqual(["read_branch[ok]->scope_gate"]);
+    // A failed read ends the run with its own refusal and never reaches the list step.
+    expect(control).toContain("read_branch[default]->lists_refuse");
+    expect(control).toContain("lists_refused->end");
+    const fetch = refsOf().fetch_lists;
+    expect(fetch.component_type).toBe("ApiNode");
+    expect(((fetch.metadata as Record<string, unknown>).cinatra as Record<string, unknown>).tools).toEqual([
+      "crm_list_search",
+    ]);
+    expect(dataEdgesInto("read_branch")).toEqual(["fetch_lists.listsRead->listsRead"]);
+  });
+
+  it("the recipient fetch (generate) declares its own tool list: the four CRM reads it makes and the save of its result, nothing more", () => {
+    // The step-tools no-list record no longer holds this step (cinatra#6431): the step names the tools it may use
+    // itself, so the run offers it these and no other. An absent list or an empty one fails here.
+    const cinatra = (refsOf().generate.metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
+    expect(Array.isArray(cinatra.tools)).toBe(true);
+    expect(cinatra.tools).toEqual([
+      "crm_list_get",
+      "crm_list_members_get",
+      "crm_contact_get",
+      "crm_account_get",
+      "objects_save",
+    ]);
+  });
+
+  it("the package declares the CRM connector its reads need and consumes the CRM reads of its steps", () => {
+    const pkgFull = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+      name: string;
+      cinatra: {
+        dependencies: Array<Record<string, unknown>>;
+        consumes: Array<Record<string, unknown>>;
+        fieldRenderers: Array<{ id: string }>;
+      };
+    };
+    // (The connector is matched by its role, not named: a core test does not name a
+    // pinned pack, cinatra#4531.)
+    expect(pkgFull.cinatra.dependencies).toEqual([
+      {
+        packageName: expect.stringMatching(/^@[a-z0-9-]+\/crm-connector$/),
+        edgeType: "runtime",
+        versionConstraint: { kind: "semver-range", range: "^0.1.5" },
+        requirement: "required",
+        kind: "connector",
+      },
+    ]);
+    expect(pkgFull.cinatra.consumes).toEqual(
+      ["crm_list_search", "crm_list_get", "crm_list_members_get", "crm_contact_get", "crm_account_get"].map((primitive) => ({
+        primitive,
+        requirement: "required",
+      })),
+    );
+    // The only field renderer left is the result's `:output` binding.
+    expect(pkgFull.cinatra.fieldRenderers.map((b) => b.id)).toEqual([`${pkgFull.name}:output`]);
   });
 });
 
@@ -167,5 +340,23 @@ describe("email-outreach-agent - embedded recipients-generate subflow", () => {
     expect(system).toContain("sourceListName");
     expect(system).toContain("sourceListMemberType");
     expect(system).toContain("sourceListSnapshotAt");
+  });
+});
+
+// A skill a person assigns to an agent is looked up by the `agent_id` each model
+// step sends (cinatra#6799). The lookup knows an installed agent by its package
+// name and the slug of that name only, so any other id gets no assigned skill.
+// red-first-expect: names an id that is not the package slug
+describe("email-recipient-selection-agent - its steps name the agent by its package slug", () => {
+  it("every model step sends the package slug as agent_id, so an assigned skill reaches it", () => {
+    const slug = pkg.name.slice(pkg.name.indexOf("/") + 1);
+    const steps = Object.entries(refsOf()).filter(
+      ([, node]) => node.component_type === "ApiNode" && String(node.url).endsWith("/api/llm-bridge"),
+    );
+    expect(steps.map(([id]) => id).sort()).toEqual(["fetch_lists", "generate"]);
+    for (const [id, node] of steps) {
+      const agentId = (node.data as Record<string, unknown>).agent_id;
+      expect(agentId, `${id} names an id that is not the package slug`).toBe(slug);
+    }
   });
 });
