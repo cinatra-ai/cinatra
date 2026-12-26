@@ -22,7 +22,8 @@ vi.mock("../src/db", () => {
   return { db: { select: () => chain } };
 });
 
-const { computeLlmCostUsd } = await import("../src/pricing");
+const pricing = await import("../src/pricing");
+const { computeLlmCostUsd } = pricing;
 
 const zeroTokens = {
   inputTokens: 0,
@@ -31,10 +32,14 @@ const zeroTokens = {
 };
 
 describe("key-validation probe pricing (cinatra#2579)", () => {
-  it("prices the zero-token catalog read at 0 with no stored price", async () => {
+  it("prices the zero-token catalog read at 0 — not null", async () => {
     const cost = await computeLlmCostUsd({ model: "models.list", ...zeroTokens });
     expect(cost).toBe(0);
     expect(cost).not.toBeNull();
+  });
+
+  it("core holds no price table of its own", () => {
+    expect(Object.keys(pricing)).not.toContain("LLM_PRICING");
   });
 
   it("reports unknown cost for text usage without a stored price", async () => {

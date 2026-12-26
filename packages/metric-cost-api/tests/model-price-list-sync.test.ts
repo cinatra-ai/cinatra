@@ -28,6 +28,7 @@ vi.mock("../src/db", () => ({
 import { runLiteLlmSync } from "../src/litellm-sync";
 import { computeLlmCostUsd } from "../src/pricing";
 
+// red-first-pin: prices usage from the installed provider's list and follows its next update
 it("prices usage from the installed provider's list and follows its next update", async () => {
   const usage = { model: "acme-large", inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 0 };
   expect(await computeLlmCostUsd(usage)).toBeNull();

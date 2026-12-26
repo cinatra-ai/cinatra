@@ -667,7 +667,7 @@ describe("required-extensions-cover-host-imports — the record road for a new s
         list: PERMIT_LIST,
         row: "@cinatra-ai/llm-provider-price-list-connector",
         reason: "A default installation prices model calls from the list this connector downloads, so it is always installed.",
-        pr: 5066,
+        pr: 7436,
       },
     ]);
   });
