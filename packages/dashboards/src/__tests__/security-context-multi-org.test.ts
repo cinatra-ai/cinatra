@@ -66,10 +66,11 @@ describe("buildSecurityContextWithAccessibleOrgIds — multi-org widening", () =
 
   it("propagates the membership resolver error", async () => {
     const error = new Error("Membership lookup failed");
-    await expect(buildSecurityContextWithAccessibleOrgIds(
+    const outcome = await buildSecurityContextWithAccessibleOrgIds(
       { userId: "user-1", organizationId: "org-1" },
       async () => { throw error; },
-    )).rejects.toBe(error);
+    ).catch((reason: unknown) => reason);
+    expect(outcome).toBe(error);
   });
 
   it("falls back to [organizationId] when the resolver returns an empty list (defensive)", async () => {

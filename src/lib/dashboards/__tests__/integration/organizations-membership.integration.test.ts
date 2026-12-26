@@ -83,7 +83,11 @@ async function web(userId: string, method: "GET" | "POST" = "POST") {
 
 type Load = ReturnType<typeof createDashboardCubeMcpHandlers>["dashboards_cube_load"];
 
-async function mcp(userId: string, agentRun = false) {
+async function mcp(
+  userId: string,
+  agentRun = false,
+  cubeQuery: { measures: string[]; dimensions?: string[] } = query,
+) {
   http.userId = userId === "platform" ? "dual" : "platform";
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
   const { registerDashboardCubePrimitives } = await import("@cinatra-ai/dashboards/cubes-mcp-module");
@@ -96,7 +100,7 @@ async function mcp(userId: string, agentRun = false) {
   return mcpRequestContextStorage.run({
     userId, orgId: "a", userIsCaller: true,
     oboCeiling: agentRun ? [{ tier: "organization", id: "a" }] : undefined,
-  }, () => load({ query }));
+  }, () => load({ query: cubeQuery }));
 }
 
 function rows(data: unknown) {
@@ -192,6 +196,11 @@ describe.skipIf(!enabled)("organizations membership", () => {
   });
 
   it("reports a failed membership read on the web and through MCP", async () => {
+    // Counting runs needs membership resolution but does not join member itself.
+    const runsQuery = { measures: ["agent_runs.count"] };
+    const before = await mcp("dual", false, runsQuery);
+    expect(before.isError, before.content[0]?.text).toBe(false);
+
     const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
     await db.connect();
     try {
@@ -204,7 +213,9 @@ describe.skipIf(!enabled)("organizations membership", () => {
             code: "internal_error", error: "Could not determine dashboard access",
           });
         }
-        expect((await mcp("dual")).isError).toBe(true);
+        const after = await mcp("dual", false, runsQuery);
+        expect(after.isError).toBe(true);
+        expect(after.content[0]?.text).toMatch(/\bmember\b/i);
       } finally {
         await db.query("ALTER TABLE public.member_unavailable RENAME TO member");
       }
