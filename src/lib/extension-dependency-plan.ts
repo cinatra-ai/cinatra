@@ -518,6 +518,8 @@ function assertPinSatisfiesConstraint(
  * PURE over its inputs (no I/O) and independent of the install path, so it is
  * unit-testable in isolation and reusable by the dependency-batch executor.
  *
+ * Dependents here are those bound to the conflict row.
+ *
  *  - `installed-newer`: the live version is NEWER than the required pin — a
  *    downgrade / side-by-side concern, explicitly out of scope here.
  *  - `disjoint-dependents`: the live version is OLDER (an upgrade would dedupe
@@ -544,15 +546,13 @@ export type InstalledVersionConflictClass =
  * manifest dependency edges; `installedRows` is the pre-install canonical
  * snapshot; `isAutoInstallableEdge` is the shared required-edge predicate.
  *
- * `orgId` is the scope of the RESOLVED conflict row (the row actually
- * installed) — NOT necessarily the requesting install's org: a scope-aware
- * install check resolves the org's own row first, else the platform row, so an
- * org install can conflict with a PLATFORM row. Dependent-admissibility and
- * self-satisfiability are both evaluated at this resolved scope (a platform
- * conflict is checked against platform dependents/rows).
+ * `installedRowId` identifies the conflict row whose dependents must admit
+ * the pin. Its `orgId` scopes the new version's own dependency lookup when
+ * no scope chain is supplied. An org install can resolve to a platform row.
  */
 export function classifyInstalledVersionConflict(args: {
   packageName: string;
+  installedRowId: string;
   installedVersion: string;
   pin: string;
   newEdges: ExtensionDependency[];
@@ -565,13 +565,12 @@ export function classifyInstalledVersionConflict(args: {
    * version's OWN required deps ladder-aware for the self-satisfiability check.
    * OPTIONAL: when absent, each dep resolves via the `[organization, platform]`
    * binary derived from `orgId` (behavior-neutral — the extension-saga default).
-   * The dependent-break admissibility check always uses `orgId` (the resolved
-   * level's org), unchanged.
    */
   depScopeChain?: ResolvedScopeLevel[];
 }): InstalledVersionConflictClass {
   const {
     packageName,
+    installedRowId,
     installedVersion,
     pin,
     newEdges,
@@ -592,7 +591,7 @@ export function classifyInstalledVersionConflict(args: {
   // canonical update gate — its error already NAMES the dependents + the exact
   // violated constraints (the conflict evidence outcome 5 requires).
   try {
-    assertUpdateDoesNotBreakDependents(packageName, pin, installedRows, { organizationId: orgId });
+    assertUpdateDoesNotBreakDependents(packageName, pin, installedRows, { installedRowId });
   } catch (err) {
     if (err instanceof DependencyClosureError && err.code === "UPDATE_BREAKS_DEPENDENTS") {
       return { kind: "disjoint-dependents", dependents: err.dependents, detail: err.message };
@@ -984,13 +983,7 @@ export async function planDependencyInstall(
           pin,
           newEdges: edges,
           installedRows,
-          // The conflict is about the ROW ACTUALLY INSTALLED, which the scope
-          // resolution may have bound to the PLATFORM row (org fell back). Admissibility
-          // + self-satisfiability MUST be evaluated at THAT row's scope, not the
-          // requested `orgId`: a platform-scoped conflict is checked against
-          // platform dependents/rows (an org-scoped check would see no target
-          // and miss platform dependents, or satisfy new deps from org rows a
-          // platform install cannot use).
+          installedRowId: row.id,
           orgId: row.organizationId ?? null,
           isAutoInstallableEdge: deps.isAutoInstallableEdge,
           // Resolve the NEW version's own required deps from the conflict row's

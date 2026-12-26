@@ -56,6 +56,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("installed NEWER than the pin → installed-newer (downgrade/side-by-side, out of scope)", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.3.0",
       pin: "0.2.3",
       newEdges: [],
@@ -69,6 +70,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("installed OLDER, every dependent admits the pin, no new deps → upgradable-clean", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.2.3",
       newEdges: [],
@@ -88,6 +90,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("installed OLDER but a dependent pins OUTSIDE the pin → disjoint-dependents naming it (outcome 5)", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.3.0",
       newEdges: [],
@@ -113,6 +116,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("multiple disjoint dependents are ALL named", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.3.0",
       newEdges: [],
@@ -139,6 +143,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("installed OLDER, dependents admit, but the NEW version needs an UNINSTALLED dep → upgradable-needs-own-deps", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.2.3",
       // 0.2.3 of D newly requires a dep that is not installed.
@@ -153,6 +158,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("NEW version's required dep is installed but at a VIOLATING version → upgradable-needs-own-deps", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.2.3",
       newEdges: [
@@ -173,6 +179,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("NEW version's required dep is installed AND satisfying → upgradable-clean", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.2.3",
       newEdges: [
@@ -190,6 +197,7 @@ describe("classifyInstalledVersionConflict — dedupe-upward eligibility (#1039)
   it("a PEER/OPTIONAL new edge is not a self-satisfiability blocker (only auto-installable edges count)", () => {
     const c = classifyInstalledVersionConflict({
       packageName: D,
+      installedRowId: `row-${D}`,
       installedVersion: "0.2.1",
       pin: "0.2.3",
       newEdges: [
@@ -233,6 +241,48 @@ function makeDeps(
 const ROOT = "@cinatra-ai/root";
 
 describe("planDependencyInstall — INSTALLED_VERSION_CONFLICT carries dedupe evidence (#1039)", () => {
+  function siblingsWithConsumer(resolvedInstallId: string, range: string) {
+    const dependency = edge(D, { versionConstraint: { kind: "semver-range", range } });
+    return [
+      { ...row(D, "1.0.0"), id: "sibling", isDefault: false },
+      { ...row(D, "2.0.0"), id: "default", isDefault: true },
+      {
+        ...row("@cinatra-ai/consumer", "1.0.0", [dependency]),
+        dependencyEdges: [{ ...dependency, resolvedInstallId, resolutionReason: "scoped:platform" }],
+      },
+    ];
+  }
+
+  it("updates the default when the consumer is bound to the 1.x sibling", async () => {
+    const deps = makeDeps(
+      {
+        [ROOT]: { version: "1.0.0", dependencies: [edge(D, { versionConstraint: { kind: "exact", version: "2.1.0" } })] },
+        [D]: { version: "2.1.0" },
+      },
+      siblingsWithConsumer("sibling", "^1"),
+    );
+    const plan = await planDependencyInstall(
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId: null, closure: null },
+      deps,
+    );
+    const members = plan.ordered.filter((m) => m.packageName === D);
+    expect(members).toMatchObject([{ action: "update", version: "2.1.0" }]);
+  });
+
+  it("keeps a breaking upgrade disjoint when the consumer is bound to the default", () => {
+    const conflict = classifyInstalledVersionConflict({
+      packageName: D,
+      installedRowId: "default",
+      installedVersion: "2.0.0",
+      pin: "3.0.0",
+      newEdges: [],
+      installedRows: siblingsWithConsumer("default", "^2"),
+      orgId: null,
+      isAutoInstallableEdge,
+    });
+    expect(conflict).toMatchObject({ kind: "disjoint-dependents", dependents: ["@cinatra-ai/consumer"] });
+  });
+
   it("GATEKEPT disjoint refusal names the blocking dependent + its range (outcome 5; #1040 S3 keeps the gatekept fence)", async () => {
     const deps = makeDeps(
       {

@@ -544,6 +544,29 @@ describe("computeClosure — rangeViolations bucket (#180 item 6)", () => {
 });
 
 describe("assertUpdateDoesNotBreakDependents (#180 item 6 — the update gate)", () => {
+  it.each([
+    ["a pinned sibling allows the default update", "default", "sibling", "^1.0.0", "2.1.0", false],
+    ["a pin to the default blocks its update", "default", "default", "^2.0.0", "3.0.0", true],
+    ["an unbound edge resolves to the default and blocks", "default", null, "^2.0.0", "3.0.0", true],
+    ["an upload replacing the sibling ignores a default pin", "sibling", "default", "^2.0.0", "1.1.0", false],
+    ["an upload replacing the pinned sibling is checked", "sibling", "sibling", "^1.0.0", "3.0.0", true],
+  ] as const)("%s", (_, installedRowId, resolvedInstallId, range, version, blocked) => {
+    const sibling = vext("lib", "1.0.0", [], { id: "sibling", isDefault: false });
+    const current = vext("lib", "2.0.0", [], { id: "default", isDefault: true });
+    const edge = reqRange("lib", range);
+    const dependent = vext("dep", "1.0.0", [edge], {
+      dependencyEdges: [{ ...edge, resolvedInstallId, resolutionReason: resolvedInstallId ? "scoped:platform" : null }],
+    });
+    let error: unknown;
+    try {
+      assertUpdateDoesNotBreakDependents("lib", version, [sibling, current, dependent], { installedRowId });
+    } catch (err) {
+      error = err;
+    }
+    if (blocked) expect(error).toMatchObject({ code: "UPDATE_BREAKS_DEPENDENTS", dependents: ["dep"] });
+    else expect(error).toBeUndefined();
+  });
+
   it("REFUSES a breaking-range update NAMING the dependents and their constraints, with the actionable instruction", () => {
     const dependent1 = vext("dep1", "1.0.0", [reqRange("lib", "^1.0.0")]);
     const dependent2 = vext("dep2", "1.0.0", [reqRange("lib", ">=1.2.0 <2.0.0")]);

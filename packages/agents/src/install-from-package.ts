@@ -133,7 +133,7 @@ export type InstallAgentFromPackageInput = {
    * claim as the root's organization instead of falling back to platform.
    */
   claimantOrgId?: string | null;
-  /** Only rewrite dependency edges on this installation. */
+  /** Limit the dependent check and dependency edge writes to this installation. */
   installedRowId?: string;
   /**
    * cinatra#5567: further work of this install, run while the previous version
@@ -426,7 +426,7 @@ async function _installAgentFromPackageImpl(
           extracted.packageName,
           extracted.packageVersion,
           allRows,
-          input.installedRowId ? { organizationId: input.anchorOrgId ?? null } : undefined,
+          { installedRowId: input.installedRowId },
         );
       }
     }

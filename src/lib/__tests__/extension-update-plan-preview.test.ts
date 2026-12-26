@@ -372,6 +372,43 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
     expect(deps.plan).not.toHaveBeenCalled();
   });
 
+  function previewWithConsumer(resolvedInstallId: string, range: string, targetVersion: string) {
+    const dependency = edge(ROOT, range);
+    const deps = makeDeps({
+      readInstalledRows: async () => [
+        row(ROOT, "1.0.0", { id: "sibling", isDefault: false }),
+        row(ROOT, "2.0.0", { id: "default", isDefault: true }),
+        row("@acme/summarizer", "2.2.0", {
+          dependencies: [dependency],
+          dependencyEdges: [{ ...dependency, resolvedInstallId, resolutionReason: "scoped:platform" }],
+        }),
+      ],
+      plan: vi.fn(async () => ({
+        ordered: [planned(ROOT, targetVersion, "update")],
+        root: { packageName: ROOT, version: targetVersion },
+        source: "manifest-walk" as const,
+        memberKinds: new Map(),
+      })),
+    });
+    return computeExtensionUpdatePlanPreview({ packageName: ROOT, orgId: null, targetVersion }, deps);
+  }
+
+  it("previews the default update when the consumer is bound to the 1.x sibling", async () => {
+    const preview = await previewWithConsumer("sibling", "^1", "2.1.0").catch((err: unknown) => err);
+    expect(preview).toMatchObject({
+      members: [{ packageName: ROOT, action: "update", fromVersion: "2.0.0", toVersion: "2.1.0" }],
+    });
+  });
+
+  it("refuses a breaking update when the consumer is bound to the default", async () => {
+    const refusal = await previewWithConsumer("default", "^2", "3.0.0").catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(UpdatePlanRefusal);
+    expect(refusal).toMatchObject({
+      category: "denied-entitlement",
+      message: expect.stringContaining("@acme/summarizer"),
+    });
+  });
+
   it("refuses a ROOT update that would BREAK a live dependent — the same apply-time gate, run read-only in the preview", async () => {
     // The planner exempts the root from the conflict classifier, so its dry-run
     // alone misses a root update that violates a live dependent's blocking edge;

@@ -479,6 +479,76 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(after.find((row) => row.id === original!.id)).toMatchObject({ source: { version: "3.0.0" } });
   });
 
+  describe.each(["agent", "artifact"] as const)("%s with two live versions", (kind) => {
+    async function prepare(range: "^1.0.0" | "^2.0.0") {
+      const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+      const pkg = nameOf(kind);
+      await publish(kind, pkg, "2.0.0");
+      await install(kind, pkg, ORG_A, WORKSPACE, "2.0.0");
+      const [current] = await rowsOf(pkg);
+      const opts = { actor: { source: "test" }, reason: "side by side" };
+      const sibling = await installExtensionManifest({
+        ...WORKSPACE,
+        id: `iext_beside_${++n}`,
+        packageName: pkg,
+        kind,
+        isDefault: false,
+        source: { type: "verdaccio", registryUrl, packageName: pkg, version: "1.0.0", integrity: "sha512-x" },
+        requiredInProd: false,
+        dependencies: [],
+        manifestHash: null,
+      }, opts);
+      const dependent = nameOf("artifact");
+      const consumer = await installExtensionManifest({
+        ...WORKSPACE,
+        id: `iext_dependent_${++n}`,
+        packageName: dependent,
+        kind: "artifact",
+        source: { type: "verdaccio", registryUrl, packageName: dependent, version: "1.0.0", integrity: "sha512-x" },
+        requiredInProd: false,
+        dependencies: [{
+          packageName: pkg, kind, edgeType: "runtime", requirement: "required",
+          versionConstraint: { kind: "semver-range", range },
+        }],
+        manifestHash: null,
+      }, opts);
+      const stored = await readInstalledExtensionById(consumer.id);
+      const rows = await rowsOf(pkg);
+      const other = rows.find((row) => row.id === sibling.id);
+      expect(current).toMatchObject({ is_default: true, version: "2.0.0" });
+      expect(other).toMatchObject({ is_default: false, version: "1.0.0" });
+      expect(stored?.dependencyEdges).toMatchObject([{
+        resolvedInstallId: range === "^1.0.0" ? sibling.id : current!.id,
+        versionConstraint: { range },
+      }]);
+      return { pkg, currentId: current!.id, other: other! };
+    }
+
+    it("updates the default while a dependent stays bound to the sibling", async () => {
+      const { pkg, currentId, other } = await prepare("^1.0.0");
+      await publish(kind, pkg, "2.1.0");
+      const error = await update(kind, pkg, "2.1.0", ORG_A).catch((err) => err);
+      const after = await rowsOf(pkg);
+      expect(error).toBeUndefined();
+      expect(after).toHaveLength(2);
+      expect(after.find((row) => row.id === currentId)).toMatchObject({
+        is_default: true, source: { version: "2.1.0" },
+      });
+      expect(after.find((row) => row.id === other.id)).toEqual(other);
+    });
+
+    it("refuses a breaking update for a dependent bound to the default without changing anything", async () => {
+      const { pkg } = await prepare("^2.0.0");
+      await publish(kind, pkg, "3.0.0");
+      const before = await everythingOf(pkg);
+      const error = await update(kind, pkg, "3.0.0", ORG_A).catch((err) => err);
+      const after = await everythingOf(pkg);
+      expect(error).toMatchObject({ code: "UPDATE_BREAKS_DEPENDENTS" });
+      expect(after).toEqual(before);
+    });
+  });
+
   describe("updates with required dependencies", () => {
     async function prepareBatch(scenario: "live" | "archived" | "workspace dependency" | "dependent" | "drops edge") {
       const org = { ownerLevel: "organization", ownerId: ORG_A, organizationId: ORG_A };

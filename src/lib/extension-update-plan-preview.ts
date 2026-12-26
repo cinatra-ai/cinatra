@@ -441,14 +441,14 @@ export async function computeExtensionUpdatePlanPreview(
   // update that violates a live dependent's install-blocking edge; the apply
   // path runs `assertUpdateDoesNotBreakDependents` for the root at write time
   // (packages/extensions index.ts "UPDATE GATE") and refuses. Run the SAME gate
-  // here (read-only, same args) so the preview refuses in lockstep instead of
+  // here for the resolved live row so the preview refuses in lockstep instead of
   // rendering a plan the admin confirms and the apply then rejects
   // (preview↔apply root-fence parity). Same compatibility-constraint
   // family as the required-pin refusal above → `denied-entitlement`; the named
   // dependents stay server-side (#685).
   try {
     assertUpdateDoesNotBreakDependents(packageName, target, installedRows, {
-      organizationId: orgId,
+      installedRowId: liveRow.id,
     });
   } catch (err) {
     if (err instanceof DependencyClosureError && err.code === "UPDATE_BREAKS_DEPENDENTS") {

@@ -495,9 +495,10 @@ export class ClosureCheckUnavailableError extends Error {
 /**
  * UPDATE GATE (#180 item 6): refuse updating `packageName` to `newVersion`
  * when any LIVE dependent's install-blocking edge on it would be violated —
- * NAMING the dependents and their constraints. Scope-aware: a dependent's
- * edge counts only when its scoped lookup resolves to the row being updated
- * (own-org row first, then platform row). `*` ranges and git-ref constraints
+ * NAMING the dependents and their constraints. A persisted resolution pins
+ * the row. Unbound edges use scoped lookup. An exact `installedRowId`
+ * limits the check to that live row. Without it, check every live version
+ * in the given organization, or all scopes if omitted. `*` and git refs
  * are not evaluable → never block. PURE over the snapshot — wire it BEFORE
  * any durable mutation.
  */
@@ -505,19 +506,17 @@ export function assertUpdateDoesNotBreakDependents(
   packageName: string,
   newVersion: string,
   allRows: InstalledExtension[],
-  opts?: { organizationId?: string | null },
+  opts?: { installedRowId?: string; organizationId?: string | null },
 ): void {
-  // The TARGET row(s) of this update: at an explicit scope, exactly the live
-  // row(s) at that (package, org); with NO scope given (the direct agent
-  // writer carries none), conservatively every live row of the package.
   const targetIds = new Set(
     allRows
       .filter(
         (r) =>
           r.packageName === packageName &&
           PRESENT_STATUSES.has(r.status) &&
-          (opts?.organizationId === undefined ||
-            (r.organizationId ?? null) === (opts.organizationId ?? null)),
+          (opts?.installedRowId !== undefined
+            ? r.id === opts.installedRowId
+            : opts?.organizationId === undefined || (r.organizationId ?? null) === opts.organizationId),
       )
       .map((r) => r.id),
   );

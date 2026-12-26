@@ -785,9 +785,13 @@ export async function preflightHostInstall(
       const next = upgrades.get(row.id);
       return next ? { ...row, version: next.version, dependencies: next.edges, dependencyEdges: undefined } : row;
     }) : rows;
-    assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, projected, {
-      organizationId: target ? target.row.organizationId : actor.orgId ?? null,
-    });
+    const installedRowId = target?.row.id ?? options?.replaceInstalledRowId;
+    assertUpdateDoesNotBreakDependents(
+      ref.packageName,
+      ref.version,
+      projected,
+      installedRowId !== undefined ? { installedRowId } : { organizationId: actor.orgId ?? null },
+    );
   }
   if (target) assertExpectedInstalledVersion(target.row, options?.expectedInstalledVersion);
   return target;

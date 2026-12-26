@@ -1244,6 +1244,36 @@ describe("installExtensionWithDependencies — #1042 slice-1 expected-version CA
     });
   });
 
+  it("keeps a root version mismatch on the cause when a fresh dependency fails to roll back", async () => {
+    const dep = "@cinatra-ai/new-dep";
+    const h = makeHarness({
+      preInstalled: [ROOT],
+      plan: [member(dep), member(ROOT, { action: "update" })],
+    });
+    const mismatch = Object.assign(new Error("Concurrent update won"), {
+      code: "EXPECTED_VERSION_MISMATCH",
+    });
+    vi.mocked(h.deps.updateMemberPackage).mockRejectedValueOnce(mismatch);
+    vi.mocked(h.deps.uninstallMemberRowScoped).mockRejectedValueOnce(new Error("uninstall refused"));
+
+    const error = await installExtensionWithDependencies(
+      { packageName: ROOT, rootAction: "update", expectedRootInstalledVersion: "0.9.0", actor },
+      h.deps,
+    ).then(() => expect.unreachable("expected the batch to fail"), (err: unknown) => err);
+    const { code, cause, rollbackIncomplete, message } = error as BatchMemberInstallError & {
+      code?: string;
+      rollbackIncomplete?: string[];
+    };
+    const causeCode = (cause as typeof mismatch)?.code;
+
+    expect(error).toBeInstanceOf(BatchMemberInstallError);
+    expect(code).toBeUndefined();
+    expect(cause).toBe(mismatch);
+    expect(causeCode).toBe("EXPECTED_VERSION_MISMATCH");
+    expect(rollbackIncomplete).toEqual([dep]);
+    expect(message).toContain(dep);
+  });
+
   it("the depless root update (fast path) forwards the CAS precondition", async () => {
     const h = makeHarness({ plan: [member(ROOT, { action: "update" })], preInstalled: [ROOT] });
     await installExtensionWithDependencies(
