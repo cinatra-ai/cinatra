@@ -293,11 +293,6 @@
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
-      "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/register-google-oauth-provider.ts::reads the hand catalog",
-      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
-    },
-    {
       "rule": "pack-identity-outside-product-roots",
       "key": "docker/wayflow/context_subflow_template.json::pack-slug-in-core-json: context-selection-agent (@cinatra-ai/context-selection-agent) at /subflow/$referenced_components/ctx-__SLOT__-context_select_gate/metadata/cinatra/renderer",
       "reason": "The context subflow template the wayflow image loads names the context selection agent's renderer id on its select gate, so the gate is drawn by one agent's screen. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#3470 removes it."
@@ -1701,11 +1696,6 @@
       "rule": "pack-slug-in-core",
       "key": "src/lib/connector-readiness.server.ts::youtube-connector (@cinatra-ai/youtube-connector)",
       "reason": "Connector readiness keys its probes by the connectors' unscoped package names. It stood in core when this rule landed. cinatra#4518 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
-      "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed. cinatra#5319 removes it."
     },
     {
       "rule": "pack-slug-in-core-build-text",
