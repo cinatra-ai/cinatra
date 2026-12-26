@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -124,16 +125,37 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
   });
 
   it("counts each person once, and nobody who has a password or never used the method", async () => {
+    const password = await hashPassword("test password");
+    expect(await verifyPassword({ hash: password, password: "test password" })).toBe(true);
     await person({ provider: method });
     await person({ provider: method }, { provider: method });
     await person({ provider: method }, { provider: "credential" });
-    await person({ provider: method }, { provider: "credential", password: "hash" });
-    await person({ provider: "credential", password: "hash" });
+    await person({ provider: method }, { provider: "credential", password });
+    await person({ provider: "credential", password });
     await person({ provider: "other" });
 
     await installSupplier("@acme/login-connector", method);
     const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
     expect(await countPeopleWhoOnlySignInThrough("@acme/login-connector")).toBe(3);
+  });
+
+  it("counts everyone whose stored password cannot be used", async () => {
+    const provider = `acme-${randomUUID().slice(0, 8)}`;
+    const unusable = [
+      undefined, "", "   ", "hash", "salt:", `:${"a".repeat(128)}`,
+      `salt:${"a".repeat(127)}`, `salt:${"a".repeat(129)}`,
+      `salt:${"A".repeat(128)}`, `salt:${"g".repeat(128)}`,
+    ];
+    for (const hash of unusable) {
+      if (hash) {
+        expect(await verifyPassword({ hash, password: "test password" }).catch(() => false)).toBe(false);
+      }
+      await person({ provider }, { provider: "credential", password: hash });
+    }
+
+    await installSupplier("@acme/unusable-connector", provider);
+    const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+    expect(await countPeopleWhoOnlySignInThrough("@acme/unusable-connector")).toBe(unusable.length);
   });
 
   it("does not count on a package that another process has archived", async () => {

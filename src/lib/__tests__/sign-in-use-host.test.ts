@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const execute = vi.fn();
@@ -37,11 +37,14 @@ async function count(packageName = CONNECTOR, installationId?: string) {
 }
 
 beforeEach(() => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   __resetCapabilityRegistry();
   listInstalledExtensions.mockResolvedValue([installation()]);
   execute.mockReset();
   execute.mockResolvedValue({ rows: [{ people: 3 }] });
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("people who can sign in only through a package", () => {
   it("counts a live installation restored in another process without local registration", async () => {
@@ -104,6 +107,7 @@ describe("people who can sign in only through a package", () => {
   it("counts the accounts of the method that the package offers", async () => {
     supply(CONNECTOR, "acme", async () => CLIENT);
     expect(await count()).toBe(3);
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   it("is 0 for a package without a sign-in method, and reads no accounts", async () => {
@@ -117,11 +121,18 @@ describe("people who can sign in only through a package", () => {
     expect(await count()).toBe(0);
   });
 
-  it("counts when the client cannot be read", async () => {
-    supply(CONNECTOR, "acme", async () => {
-      throw new Error("store down");
+  it.each([CONNECTOR, "@acme/second"])("counts when the client of %s cannot be read", async (failed) => {
+    if (failed !== CONNECTOR) {
+      supply(CONNECTOR, "acme", async () => CLIENT);
+      withOther();
+    }
+    const error = new Error("store down");
+    supply(failed, "acme", async () => {
+      throw error;
     });
     expect(await count()).toBe(3);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith("[sign-in-use]", "read client", failed, error);
   });
 
   it("is 0 when another package supplies a client for the same method", async () => {
@@ -131,18 +142,10 @@ describe("people who can sign in only through a package", () => {
     expect(await count()).toBe(0);
   });
 
-  it.each([
-    ["has no client", async () => null],
-    [
-      "cannot be read",
-      async () => {
-        throw new Error("store down");
-      },
-    ],
-  ])("counts when the other package %s", async (_name, readClient) => {
+  it("counts when the other package has no client", async () => {
     supply(CONNECTOR, "acme", async () => CLIENT);
     withOther();
-    supply("@acme/second", "acme", readClient);
+    supply("@acme/second", "acme", async () => null);
     expect(await count()).toBe(3);
   });
 
