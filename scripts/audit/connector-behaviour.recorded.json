@@ -1,0 +1,523 @@
+{
+  "note": "This file records what happens when people save and disconnect pinned connectors in a test installation. A change of scripts/audit/connector-behaviour.recorded.json is a change of behaviour and needs a maintainer's approval.",
+  "connectors": {
+    "@cinatra-ai/anthropic-connector": {
+      "installed": "yes",
+      "access": "administrators only",
+      "needed by": [],
+      "administrator": {
+        "save": "allowed",
+        "disconnect": "allowed"
+      },
+      "member": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "nobody signed in": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "first save": {
+        "outcome": "done",
+        "sentence": "Anthropic connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "anthropic: lastSavedAt",
+          "anthropic_connection: deleted"
+        ],
+        "settings removed": [],
+        "connection id": "the fixed one",
+        "scope": "the whole installation",
+        "saved connections": [
+          "claude: the fixed one"
+        ],
+        "the service holds": [
+          "claude: the fixed one, first key"
+        ]
+      },
+      "second save": {
+        "outcome": "done",
+        "sentence": "Anthropic connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "anthropic: lastSavedAt",
+          "anthropic_connection: deleted"
+        ],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "claude: the fixed one"
+        ],
+        "the service holds": [
+          "claude: the fixed one, second key"
+        ]
+      },
+      "save that the connection service refuses": {
+        "outcome": "failed",
+        "sentence": "Something went wrong.",
+        "reason given": "The connection service refused the key.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "claude: the fixed one"
+        ],
+        "the service holds": [
+          "claude: the fixed one, second key"
+        ]
+      },
+      "disconnect": {
+        "outcome": "done",
+        "sentence": "Anthropic connection cleared.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "anthropic: emptied",
+          "anthropic_connection: deleted"
+        ],
+        "settings removed": [
+          "anthropic: lastSavedAt"
+        ],
+        "connection id": "none",
+        "scope": "none",
+        "saved connections": [],
+        "the service holds": []
+      }
+    },
+    "@cinatra-ai/apify-connector": {
+      "installed": "yes",
+      "access": "everyone in the workspace by default",
+      "needed by": [],
+      "administrator": {
+        "save": "allowed",
+        "disconnect": "allowed"
+      },
+      "member": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "nobody signed in": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "first save": {
+        "outcome": "done",
+        "sentence": "Apify connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [
+          "apify-connector"
+        ],
+        "usage reported": [],
+        "settings written": [
+          "apify: lastValidatedAt, nangoConnectionId, username"
+        ],
+        "settings removed": [],
+        "connection id": "the fixed one",
+        "scope": "the whole installation",
+        "saved connections": [
+          "apify: the fixed one"
+        ],
+        "the service holds": [
+          "apify: the fixed one, first key"
+        ]
+      },
+      "second save": {
+        "outcome": "done",
+        "sentence": "Apify connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [
+          "apify-connector"
+        ],
+        "usage reported": [],
+        "settings written": [
+          "apify: lastValidatedAt, nangoConnectionId, username"
+        ],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "apify: the fixed one"
+        ],
+        "the service holds": [
+          "apify: the fixed one, second key"
+        ]
+      },
+      "save that the connection service refuses": {
+        "outcome": "failed",
+        "sentence": "Something went wrong.",
+        "reason given": "The connection service refused the key.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "apify: the fixed one"
+        ],
+        "the service holds": [
+          "apify: the fixed one, second key"
+        ]
+      },
+      "disconnect": {
+        "outcome": "done",
+        "sentence": "Apify connection cleared.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [
+          "apify-connector"
+        ],
+        "usage reported": [],
+        "settings written": [
+          "apify: emptied"
+        ],
+        "settings removed": [
+          "apify: lastValidatedAt, nangoConnectionId, username"
+        ],
+        "connection id": "none",
+        "scope": "none",
+        "saved connections": [],
+        "the service holds": []
+      }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "installed": "yes",
+      "access": "everyone in the workspace by default",
+      "needed by": [],
+      "administrator": {
+        "save": "allowed",
+        "disconnect": "allowed"
+      },
+      "member": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "nobody signed in": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "first save": {
+        "outcome": "done",
+        "sentence": "Apollo connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+        ],
+        "settings removed": [],
+        "connection id": "the fixed one",
+        "scope": "the whole installation",
+        "saved connections": [
+          "apollo: the fixed one"
+        ],
+        "the service holds": [
+          "apollo: the fixed one, first key"
+        ]
+      },
+      "second save": {
+        "outcome": "done",
+        "sentence": "Apollo connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+        ],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "apollo: the fixed one"
+        ],
+        "the service holds": [
+          "apollo: the fixed one, second key"
+        ]
+      },
+      "save that the connection service refuses": {
+        "outcome": "failed",
+        "sentence": "Something went wrong. The Apollo API key was validated live before saving — a rejected key leaves any prior connection unchanged.",
+        "reason given": "The connection service refused the key.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "apollo: the fixed one"
+        ],
+        "the service holds": [
+          "apollo: the fixed one, second key"
+        ]
+      },
+      "disconnect": {
+        "outcome": "done",
+        "sentence": "Apollo connection cleared.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "apollo: emptied"
+        ],
+        "settings removed": [
+          "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+        ],
+        "connection id": "none",
+        "scope": "none",
+        "saved connections": [],
+        "the service holds": []
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "installed": "yes",
+      "access": "administrators only",
+      "needed by": [],
+      "administrator": {
+        "save": "allowed",
+        "disconnect": "allowed"
+      },
+      "member": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "nobody signed in": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "first save": {
+        "outcome": "done",
+        "sentence": "Gemini connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "gemini: lastSavedAt"
+        ],
+        "settings removed": [],
+        "connection id": "the fixed one",
+        "scope": "the whole installation",
+        "saved connections": [
+          "gemini: the fixed one"
+        ],
+        "the service holds": [
+          "gemini: the fixed one, first key"
+        ]
+      },
+      "second save": {
+        "outcome": "done",
+        "sentence": "Gemini connection saved.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "gemini: lastSavedAt"
+        ],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "gemini: the fixed one"
+        ],
+        "the service holds": [
+          "gemini: the fixed one, second key"
+        ]
+      },
+      "save that the connection service refuses": {
+        "outcome": "failed",
+        "sentence": "Something went wrong.",
+        "reason given": "The connection service refused the key.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "gemini: the fixed one"
+        ],
+        "the service holds": [
+          "gemini: the fixed one, second key"
+        ]
+      },
+      "disconnect": {
+        "outcome": "done",
+        "sentence": "Gemini connection cleared.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "gemini: emptied"
+        ],
+        "settings removed": [
+          "gemini: lastSavedAt"
+        ],
+        "connection id": "none",
+        "scope": "none",
+        "saved connections": [],
+        "the service holds": []
+      }
+    },
+    "@cinatra-ai/openai-connector": {
+      "installed": "yes",
+      "access": "administrators only",
+      "needed by": [],
+      "administrator": {
+        "save": "allowed",
+        "disconnect": "allowed"
+      },
+      "member": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "nobody signed in": {
+        "save": "denied",
+        "disconnect": "denied"
+      },
+      "first save": {
+        "outcome": "done",
+        "sentence": "OpenAI settings saved.",
+        "messages": [
+          {
+            "title": "OpenAI connected",
+            "body": "OpenAI API was successfully connected."
+          }
+        ],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+        ],
+        "settings removed": [],
+        "connection id": "the fixed one",
+        "scope": "the whole installation",
+        "saved connections": [
+          "openai: the fixed one"
+        ],
+        "the service holds": [
+          "openai: the fixed one, first key"
+        ]
+      },
+      "second save": {
+        "outcome": "done",
+        "sentence": "OpenAI settings saved.",
+        "messages": [
+          {
+            "title": "OpenAI connected",
+            "body": "OpenAI API was successfully connected."
+          }
+        ],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+        ],
+        "settings removed": [],
+        "connection id": "the same",
+        "scope": "the whole installation",
+        "saved connections": [
+          "openai: the fixed one"
+        ],
+        "the service holds": [
+          "openai: the fixed one, second key"
+        ]
+      },
+      "save that the connection service refuses": {
+        "outcome": "done",
+        "sentence": "The OpenAI API key was validated and saved, but the connection-service copy did not complete and the remote state could not be confirmed. OpenAI works now; check the connection service and save the key again so the copy is re-made and verified.",
+        "messages": [
+          {
+            "title": "OpenAI connected — connection-service copy not confirmed",
+            "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: The connection service refused the key.. Check the connection service, then save the key again so the copy is re-made and verified."
+          }
+        ],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+        ],
+        "settings removed": [],
+        "connection id": "none",
+        "scope": "none",
+        "saved connections": [],
+        "the service holds": []
+      },
+      "disconnect": {
+        "outcome": "done",
+        "sentence": "The saved OpenAI API key was removed.",
+        "messages": [],
+        "tool servers added": [],
+        "tool servers removed": [],
+        "usage reported": [],
+        "settings written": [
+          "openai_connection: availableModels, defaultModel, promptCachingEnabled, serviceTier"
+        ],
+        "settings removed": [
+          "openai_connection: apiKey, lastValidatedAt"
+        ],
+        "connection id": "none",
+        "scope": "none",
+        "saved connections": [],
+        "the service holds": []
+      }
+    }
+  },
+  "notCoveredYet": {
+    "@cinatra-ai/a2a-server-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/blog-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/crm-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/drupal-assistant-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/drupal-mcp-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/email-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/github-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/gmail-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/google-appointment-schedules-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/google-calendar-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/google-oauth-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/linkedin-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/linkedin-oauth-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/mcp-client-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/mcp-server-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/media-feeds-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/nango-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/plane-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/resend-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/social-media-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/tailscale-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/twenty-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/wordpress-assistant-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/wordpress-mcp-connector": "The first round covers only the initial group of single-key connectors.",
+    "@cinatra-ai/youtube-connector": "The first round covers only the initial group of single-key connectors."
+  }
+}
