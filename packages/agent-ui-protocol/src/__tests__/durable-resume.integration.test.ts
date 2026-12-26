@@ -71,10 +71,9 @@ const SEQUENCE: readonly AgUiEvent[] = [
   },
   { type: "RESUME", threadId: THREAD, runId, reviewTaskId: "rev1" },
   renderableViewDataPart({
-    viewType: "content_change_proposal",
-    fields: [{ field: "title", before: "Old title", after: "New title" }],
-    postId: "42",
-    rich: false,
+    viewType: "change_history",
+    schemaVersion: 1,
+    entries: [{ runId: "run_1", label: "Updated the title", undoable: false }],
   }),
   { type: "RUN_FINISHED", threadId: THREAD, runId, status: "completed" },
 ];
@@ -131,10 +130,9 @@ describe("durable-resume integration tier", () => {
     expect(dataPart?.event).toMatchObject({
       type: "DATA_PART",
       data: {
-        viewType: "content_change_proposal",
-        fields: [{ field: "title", before: "Old title", after: "New title" }],
-        postId: "42",
-        rich: false,
+        viewType: "change_history",
+        schemaVersion: 1,
+        entries: [{ runId: "run_1", label: "Updated the title", undoable: false }],
       },
     });
   });

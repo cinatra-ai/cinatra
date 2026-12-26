@@ -606,14 +606,9 @@ export async function sendPrompt(page: Page, text: string): Promise<void> {
  * chip.
  *
  * WHY `RUN_FINISHED` IS THE COMPLETE TERMINAL (no post-fence egress race): the
- * parent bridge's `apply_intent` handler — the only client path that touches the
- * CMS after the turn (an in-place `wp.data` invalidateResolution; never a direct
- * write, never `window.location.reload()`) — runs ONLY on the renderer's EXPLICIT
- * apply gesture. The renderer NEVER auto-emits `apply_intent` on `RUN_FINISHED`,
- * and the edit scenarios deliberately do NOT click the apply affordance (scope
- * held from #1924: they assert the `*_content_editor_run` round-trip streamed +
- * no direct egress, not the parent draft refresh). So no async parent handler
- * runs after this fence — `RUN_FINISHED` is the full terminal of the edit
+ * frame sends the parent no apply signal at all (the apply uplink is removed,
+ * cinatra#4847), so no async parent handler touches the CMS after the turn and
+ * none runs after this fence — `RUN_FINISHED` is the full terminal of the edit
  * round-trip's client processing, and the only CMS-adjacent call in the entire
  * flow is the same-origin `/api/assistants/chat` POST (never a `/wp/v2` or
  * `/jsonapi` write). Await this BEFORE the egress `verify()` so the whole client
@@ -826,9 +821,8 @@ export function trackFrameAuthPath(page: Page): { verify: () => void } {
  * stream, which deliberately carries NO field-level `changes` diff payload — so
  * the live diff card (`.cw-diff*`) is GONE and can no longer be asserted. After
  * the S5 iframe cutover the embed page (`/embed/assistant`) renders the turn and
- * the `*_content_editor_run` `TOOL_CALL_START` frame is the content-edit signal
- * (the parent shell keys its in-place apply refresh on the frame's apply_intent
- * uplink). This tracker asserts the SAME signal at the wire — the faithful
+ * the `*_content_editor_run` `TOOL_CALL_START` frame is the content-edit signal.
+ * This tracker asserts the SAME signal at the wire — the faithful
  * post-#87 replacement for the retired diff-card round-trip assertion:
  *   - the sanctioned chat TURN POST fired (`/api/assistants/chat` exactly), AND
  *   - its AG-UI stream carried a `TOOL_CALL_START` whose `toolCallName` is the

@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
 // S5 (cinatra#1221) Lane B — the renderer trust-boundary seams the embed adds:
 //   §6h: scheme-allowlist the reducer-fed citation Link href (CitationsList).
-//   §6e: the apply-intent gesture seam on the content_change_proposal card —
-//        emitted ONLY on an explicit click, NEVER auto-emitted on render.
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render } from "@testing-library/react";
 import { CitationsList } from "../ag-ui-interactive";
-import { ContentChangeProposalCard } from "../../renderable-views/index";
-import type { ContentChangeProposalView } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 afterEach(cleanup);
 
@@ -41,54 +37,9 @@ describe("§6h — CitationsList scheme allowlist", () => {
   });
 });
 
-function proposalView(overrides: Partial<ContentChangeProposalView> = {}): ContentChangeProposalView {
-  return {
-    viewType: "content_change_proposal",
-    fields: [],
-    ...overrides,
-  } as ContentChangeProposalView;
-}
-
-describe("§6e — content_change_proposal apply-intent gesture seam", () => {
-  it("with NO handler the card is DISPLAY-ONLY (no apply button)", () => {
-    const { container } = render(
-      <ContentChangeProposalCard view={proposalView({ proposalId: "p1" })} />,
-    );
-    expect(container.querySelector("[data-apply-intent]")).toBeNull();
-  });
-
-  it("does NOT auto-emit on render — only an explicit click fires onApplyIntent", () => {
-    const onApplyIntent = vi.fn();
-    const { container } = render(
-      <ContentChangeProposalCard view={proposalView({ proposalId: "p1" })} onApplyIntent={onApplyIntent} />,
-    );
-    expect(onApplyIntent).not.toHaveBeenCalled(); // no auto-emit
-    const btn = container.querySelector("[data-apply-intent]") as HTMLButtonElement;
-    expect(btn).not.toBeNull();
-    fireEvent.click(btn);
-    expect(onApplyIntent).toHaveBeenCalledWith({
-      proposalId: "p1",
-      viewType: "content_change_proposal",
-    });
-  });
-
-  it("prefers a changeSetId selector when there is no proposalId", () => {
-    const onApplyIntent = vi.fn();
-    const { container } = render(
-      <ContentChangeProposalCard view={proposalView({ changeSetId: "cs1" })} onApplyIntent={onApplyIntent} />,
-    );
-    fireEvent.click(container.querySelector("[data-apply-intent]") as HTMLButtonElement);
-    expect(onApplyIntent).toHaveBeenCalledWith({
-      changeSetId: "cs1",
-      viewType: "content_change_proposal",
-    });
-  });
-
-  it("a display-only card (no correlation id) shows no apply affordance even with a handler", () => {
-    const onApplyIntent = vi.fn();
-    const { container } = render(
-      <ContentChangeProposalCard view={proposalView()} onApplyIntent={onApplyIntent} />,
-    );
-    expect(container.querySelector("[data-apply-intent]")).toBeNull();
+describe("§6e — the apply-intent card is removed", () => {
+  it("the renderable-views index exports no content change proposal card", async () => {
+    const views = await import("../../renderable-views/index");
+    expect(Object.keys(views)).not.toContain("ContentChangeProposalCard");
   });
 });

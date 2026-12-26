@@ -10,7 +10,6 @@ afterEach(cleanup);
 // views are pinned as part of the PUBLIC embed entry every surface consumes.
 import {
   RenderableViewCard,
-  ContentChangeProposalCard,
   ArtifactPreviewCard,
   CitationGroupCard,
   ChangeHistoryCard,
@@ -29,48 +28,6 @@ function parsedOr<T>(raw: unknown): T {
 }
 
 describe("per-view render (each registered renderable renders its content)", () => {
-  it("content_change_proposal — renders field diff + target", () => {
-    const { container, getByText } = render(
-      <ContentChangeProposalCard view={parsedOr(valid.content_change_proposal)} />,
-    );
-    expect(container.querySelector('[data-view-type="content_change_proposal"]')).toBeTruthy();
-    expect(getByText("New title")).toBeTruthy();
-    expect(getByText("Old title")).toBeTruthy();
-    expect(getByText("post #42")).toBeTruthy();
-  });
-
-  it("content_change_proposal — draft-correlated payload renders the applied/refresh affordance (Option A)", () => {
-    const { container, getByText } = render(
-      <ContentChangeProposalCard view={parsedOr(valid.content_change_proposal)} />,
-    );
-    const affordance = container.querySelector('[data-affordance="applied-refresh"]');
-    expect(affordance).toBeTruthy();
-    // The correlation ids ride as data attributes for the S5 editor-patch
-    // consumer to key on.
-    expect(affordance?.getAttribute("data-proposal-id")).toBe("wp-42-prop-1");
-    expect(affordance?.getAttribute("data-change-set-id")).toBe("rev-311");
-    expect(getByText("draft saved")).toBeTruthy();
-    expect(getByText(/applying refreshes the editor/i)).toBeTruthy();
-    // DISPLAY-ONLY on this surface: no interactive control is wired (the
-    // refresh executor is the S5 CMS-widget consumer).
-    expect(affordance?.querySelector("button")).toBeNull();
-    expect(affordance?.querySelector("a")).toBeNull();
-  });
-
-  it("content_change_proposal — no applied/refresh affordance without correlation ids", () => {
-    const { container } = render(
-      <ContentChangeProposalCard view={parsedOr(valid.content_change_proposal_rich)} />,
-    );
-    expect(container.querySelector('[data-affordance="applied-refresh"]')).toBeNull();
-  });
-
-  it("content_change_proposal (rich, no fields) — shows the rich-edit note", () => {
-    const { getByText } = render(
-      <ContentChangeProposalCard view={parsedOr(valid.content_change_proposal_rich)} />,
-    );
-    expect(getByText(/Rich content edit/i)).toBeTruthy();
-  });
-
   it("artifact_preview — renders name as a safe link", () => {
     const { getByText } = render(
       <ArtifactPreviewCard view={parsedOr(valid.artifact_preview)} />,
@@ -113,7 +70,7 @@ describe("dispatcher (RenderableViewCard) validates + dispatches + falls back", 
 
   it("renders the fallback for a forward-incompatible schemaVersion of a known view", () => {
     const { container } = render(
-      <RenderableViewCard data={hostile.future_version_change_proposal} />,
+      <RenderableViewCard data={hostile.future_version_change_history} />,
     );
     expect(container.querySelector('[data-view-type="__fallback__"]')).toBeTruthy();
   });
@@ -131,9 +88,9 @@ describe("dispatcher (RenderableViewCard) validates + dispatches + falls back", 
 });
 
 describe("XSS hardening (hostile payloads render inert)", () => {
-  it("a <script>-bearing change field renders as text, not a live element", () => {
+  it("a <script>-bearing history label renders as text, not a live element", () => {
     const { container } = render(
-      <RenderableViewCard data={hostile.script_in_change_field} />,
+      <RenderableViewCard data={hostile.script_in_history_label} />,
     );
     // No live <script> node injected…
     expect(container.querySelector("script")).toBeNull();
