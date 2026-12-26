@@ -460,10 +460,10 @@ export async function saveExtensionAccessPolicy(
   }
 
   // Per-kind post-write side effects (e.g. skill's compatibility projection
-  // back into (level, scope)). Never throws — wrapped to keep the canonical
-  // write durable. Hook failures are logged but not surfaced via this
-  // action's return; install-time callers carry their own warnings[] via
-  // the import action shape.
+  // back into (level, scope)). Wrapped to keep the first write durable. A
+  // failure is logged; it fails the save where the hook writes what a start
+  // reads (`afterPolicyWriteDecidesStarts`, cinatra#7093).
+  let startAccessNotSaved = false;
   try {
     await hooks.afterPolicyWrite?.(resourceId, validatedPolicy);
   } catch (err) {
@@ -473,10 +473,11 @@ export async function saveExtensionAccessPolicy(
       resourceId,
       err instanceof Error ? err.message : err,
     );
+    startAccessNotSaved = hooks.afterPolicyWriteDecidesStarts === true;
   }
 
   revalidateForKind(kind);
-  return { ok: true };
+  return startAccessNotSaved ? { ok: false, error: "start_access_not_saved" } : { ok: true };
 }
 
 // ---------------------------------------------------------------------------

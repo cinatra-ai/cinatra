@@ -78,7 +78,9 @@ export function ExtensionAccessControl({
                       text:
                         result.error === "scope_locked_by_connector"
                           ? "This connector locks access to a fixed scope."
-                          : "Could not save access. Try again.",
+                          : result.error === "start_access_not_saved"
+                            ? "Could not save access. Starting the agent still follows the previous access. Try again."
+                            : "Could not save access. Try again.",
                     });
                   }
                 })
