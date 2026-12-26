@@ -11,8 +11,6 @@
  * property the step does not declare, or answers a declaration that cannot be
  * read, with its reason. Setup follows stop-resume-choice-step-5290.test.ts;
  * the agent, its flow and its step are made up.
- *
- * red-first-expect: expected true to be false
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 

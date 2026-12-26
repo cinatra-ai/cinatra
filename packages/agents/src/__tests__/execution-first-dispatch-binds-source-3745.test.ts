@@ -853,33 +853,28 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue(undefined as never);
   });
 
-  // red-first-expect: is not a function
   it("a final answer that was applied records the end of the resumed leg", async () => {
     await resume();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8 }, expect.anything());
   });
 
-  // red-first-expect: is not a function
   it("the leg before it recorded no end: nothing is recorded", async () => {
     await resume({ resumed: { leg: 8, previousLegEnded: false } });
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("an answer that is not final: nothing is recorded", async () => {
     await resume({ task: answer("working") });
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("a handler that throws: the error passes and nothing is recorded", async () => {
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockRejectedValue(new Error("the write failed") as never);
     await expect(resume()).rejects.toThrow("the write failed");
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("a valid segment receipt that could not be written: nothing is recorded", async () => {
     const { persistSegmentReceipt } = await import("../regenerate-segment");
     vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("not-stored");
@@ -887,14 +882,12 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("the claim's token no longer holds the run, so the answer was not applied: nothing is recorded", async () => {
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue({ written: false } as never);
     await resume();
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: is not a function
   it("the run left the claimed gate, so the answer was not applied: nothing is recorded", async () => {
     bindResumeLeg.mockResolvedValueOnce(false);
     await resume({ claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } });
