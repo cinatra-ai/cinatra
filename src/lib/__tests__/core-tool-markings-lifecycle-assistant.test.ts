@@ -1,7 +1,7 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, fifth
  * stage: lifecycle cards and gates, assistant threads, chat mentions, triggers, the
- * connector inventory and appointment schedules).
+ * connector inventory, appointment schedules and the blog post update).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the
@@ -23,6 +23,7 @@ vi.mock("@/lib/auth-session", () => ({
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
+import { registerBlogContentPrimitives } from "@/lib/blog/mcp/registry";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { registerBoundScreenFillPrimitive } from "@/lib/lifecycle/bound-screen-fill-mcp";
 import { registerLentActionPrimitive } from "@/lib/lifecycle/lent-action-mcp";
@@ -58,7 +59,7 @@ const LIFECYCLE: Register[] = [
   registerNamedAgentStartPrimitive,
 ];
 const CONVERSATION: Register[] = [createAssistantMcpModule().registerCapabilities, registerChatPrimitives];
-const OTHER: Register[] = [registerTriggerPrimitives, createConnectorInventoryMcpModule().registerCapabilities];
+const OTHER: Register[] = [registerTriggerPrimitives, createConnectorInventoryMcpModule().registerCapabilities, registerBlogContentPrimitives];
 
 /** A tool that only reads this instance's own store. */
 const reads = (title: string) => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -95,7 +96,8 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
     });
   });
 
-  it("the trigger tools and the connector reads", () => {
+  // The blog post update tool is gone (cinatra#4862): the blog registry registers no tool.
+  it("the trigger tools, the connector reads and the blog post update", () => {
     expect(markingsOf(...OTHER)).toStrictEqual({
       trigger_config_get: reads("Read a run's trigger"),
       trigger_config_set: writes("Set a run's trigger", "destructiveHint", "openWorldHint"),
