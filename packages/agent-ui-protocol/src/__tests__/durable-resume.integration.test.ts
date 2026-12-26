@@ -42,7 +42,9 @@ import { isAgUiEvent } from "../conformance";
 import { renderableViewDataPart } from "../renderable-views";
 import type { AgUiEvent } from "../events";
 
-const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6591";
+// No default: a default address may be a Redis of something else. This tier fails without one, it does not skip.
+const REDIS_URL = process.env.REDIS_URL;
+if (!REDIS_URL) throw new Error("REDIS_URL is not set: this tier needs a Redis of its own");
 
 const THREAD = "thr_s1proof";
 const runId = `s1proof_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -96,7 +98,6 @@ async function drain(
 }
 
 beforeAll(async () => {
-  process.env.REDIS_URL = REDIS_URL;
   // Publish the whole run FIRST, so every consumer below is a durable-log
   // replay (the resume path), independent of live-tail timing.
   for (const event of SEQUENCE) {
