@@ -4,11 +4,38 @@
  *
  * Unlike the run-autosave entry (createOrUpdateCustomSkillForAgent), this
  * entry must have NO installed-agent requirement and NO matched-skills
- * requirement — it targets ONE deterministic standalone personal skill per
+ * requirement — it targets a standalone personal skill per
  * user (the graceful-standalone design; the (user, agent)-scoped arm is
  * deferred to the #1037 assistant→agent target mapping).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+
+type ChatRow = {
+  id: string;
+  ownerUserId: string;
+  name: string;
+  content: string;
+  level: string;
+  scope?: string;
+  packageId: string;
+  accessPolicy?: { runListVisibility: string[] };
+};
+
+type ChatWrite = {
+  skillId: string;
+  ownerUserId: string;
+  name: string;
+  content: string;
+  type: string;
+  ownerOnly?: boolean;
+  guardWrite?: () => Promise<Array<{ values?: unknown[] }>>;
+};
+
+const { rows, coOwners, packages } = vi.hoisted(() => ({
+  rows: new Map<string, ChatRow>(),
+  coOwners: new Set<string>(),
+  packages: [] as Array<{ id: string; accessPolicy: { runListVisibility: string[] } }>,
+}));
 
 const {
   runResolvedDeterministicLlmTaskMock,
@@ -29,23 +56,48 @@ const {
       provider: "openai" as const,
       connection: { apiKey: "sk-test" },
     })),
-    upsertSkillMock: vi.fn(async (input: { skillId?: string; name: string; content: string }) => ({
-      id: input.skillId ?? "persisted-1",
-      name: input.name,
-      slug: "chat-capture",
-      description: "d",
-      content: input.content,
-      packageId: "custom:personal-skills",
-      packageName: "Custom Skills",
-      packageSlug: "custom-skills",
-      usedBy: [],
-      isCustomSkill: true,
-      level: "personal" as const,
-    })),
+    upsertSkillMock: vi.fn(async (input: ChatWrite) => {
+      const id = input.skillId;
+      const previous = rows.get(id);
+      const guard = await input.guardWrite?.();
+      if (guard) {
+        const values = guard.at(-1)?.values ?? [];
+        expect(values[0]).toBe(id);
+        const conflict = values.length === 1
+          ? previous !== undefined
+          : !previous || previous.content !== values[4] || coOwners.has(id) ||
+            previous.accessPolicy?.runListVisibility.some((grant) => grant !== "owner");
+        if (conflict) throw new Error("cinatra.private_skill_changed");
+      }
+      type AccessModule = { OWNER_ONLY_SKILL_ACCESS: Pick<ChatRow, "accessPolicy"> };
+      const access = input.ownerOnly
+        ? (await vi.importActual<AccessModule>("./skill-packages")).OWNER_ONLY_SKILL_ACCESS
+        : undefined;
+      const row = {
+        ...previous,
+        ...access,
+        id,
+        name: input.name,
+        content: input.content,
+        ownerUserId: input.ownerUserId,
+        packageId: "custom:personal-skills",
+        level: input.type,
+        scope: input.ownerUserId,
+      };
+      rows.set(id, row);
+      return row;
+    }),
     listCustomSkillsMock: vi.fn(async (_ownerUserId?: string) => [] as Array<Record<string, unknown>>),
   };
 });
 
+vi.mock("@/lib/database", () => ({ postgresSchema: "test" }));
+vi.mock("@/lib/database-metadata", () => ({ SKILL_CATALOG_MOVED: "cinatra.skill_catalog_moved" }));
+vi.mock("./skill-packages", async (orig) => ({
+  ...(await orig<typeof import("./skill-packages")>()),
+  readSkillsCatalogSnapshot: async () => ({ skillPackages: packages }),
+  readSkillCoOwners: async (id: string) => coOwners.has(id) ? [{ userId: "user-2" }] : [],
+}));
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedDeterministicLlmTask: runResolvedDeterministicLlmTaskMock,
@@ -90,7 +142,10 @@ beforeEach(() => {
     provider: "openai" as const,
     connection: { apiKey: "sk-test" },
   });
-  listCustomSkillsMock.mockResolvedValue([]);
+  rows.clear();
+  packages.length = 0;
+  coOwners.clear();
+  listCustomSkillsMock.mockImplementation(async () => structuredClone([...rows.values()]));
 });
 
 describe("buildChatCaptureSkillId", () => {
@@ -115,6 +170,7 @@ describe("createOrUpdateChatCaptureSkill", () => {
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
     const args = upsertSkillMock.mock.calls[0][0] as Record<string, unknown>;
     expect(args.type).toBe("personal");
+    expect(rows.get(result.id)?.accessPolicy?.runListVisibility).toEqual(["owner"]);
     expect(args.ownerUserId).toBe("user-1");
     expect(args.skillId).toBe(buildChatCaptureSkillId("user-1"));
     expect(args.revisionSource).toBe("chat-capture");
@@ -141,15 +197,14 @@ describe("createOrUpdateChatCaptureSkill", () => {
 
   it("amends in place: existing content is embedded and the same deterministic id is upserted", async () => {
     const skillId = buildChatCaptureSkillId("user-1");
-    listCustomSkillsMock.mockResolvedValue([
-      {
-        id: skillId,
-        ownerUserId: "user-1",
-        name: "Chat capture — personal instructions",
-        description: "existing",
-        content: "## Preferences\n- Existing rule.",
-      },
-    ]);
+    rows.set(skillId, {
+      id: skillId,
+      ownerUserId: "user-1",
+      name: "Chat capture — personal instructions",
+      packageId: "custom:personal-skills",
+      level: "personal",
+      content: "## Preferences\n- Existing rule.",
+    });
     await createOrUpdateChatCaptureSkill({
       ownerUserId: "user-1",
       instruction: "Always answer in German.",
@@ -160,6 +215,101 @@ describe("createOrUpdateChatCaptureSkill", () => {
     expect(llmInput.user).not.toContain("no existing skill yet");
     const args = upsertSkillMock.mock.calls[0][0] as Record<string, unknown>;
     expect(args.skillId).toBe(skillId);
+  });
+
+  const base = buildChatCaptureSkillId("user-1");
+  const copy = `${base}-private-2`;
+  const save = () => createOrUpdateChatCaptureSkill({
+    ownerUserId: "user-1", instruction: "Always answer in German.", provenance: PROVENANCE,
+  });
+  function seed(overrides: Partial<ChatRow> = {}) {
+    const row = {
+      id: base, ownerUserId: "user-1", packageId: "custom:personal-skills",
+      level: "personal", name: "Chat capture", content: "Original rule.", ...overrides,
+    };
+    rows.set(row.id, row);
+    return row;
+  }
+
+  function expectPrivateCopy(original: ChatRow, id = copy) {
+    expect(rows.get(base)).toEqual(original);
+    expect(rows.get(id)).toMatchObject({
+      ownerUserId: "user-1", level: "personal", scope: "user-1",
+      accessPolicy: { runListVisibility: ["owner"] },
+      content: expect.stringContaining("Always answer in German."),
+    });
+  }
+
+  it.each(["team:t1", "project:p1", "org:o1", "workspace"])(
+    "leaves a skill shared with %s untouched", async (grant) => {
+      const original = seed({ accessPolicy: { runListVisibility: ["owner", grant] } });
+      await save();
+      expectPrivateCopy(original);
+    },
+  );
+
+  it("overrides package sharing on the new skill", async () => {
+    const original = seed();
+    packages.push({ id: original.packageId, accessPolicy: { runListVisibility: ["workspace"] } });
+    await save();
+    expectPrivateCopy(original);
+    expect((await save()).id).toBe(copy);
+  });
+
+  it("skips a co-owned skill and a shared copy", async () => {
+    const original = seed();
+    coOwners.add(base);
+    const second = seed({ id: copy, scope: "t1" });
+    await save();
+    expectPrivateCopy(original, `${base}-private-3`);
+    expect(rows.get(copy)).toEqual(second);
+  });
+
+  it("starts from shared text, then uses only the private copy", async () => {
+    const original = seed({ level: "team" });
+    const first = await save();
+    const prompt = (index: number) =>
+      (runResolvedDeterministicLlmTaskMock.mock.calls[index][0] as { user: string }).user;
+    expect(prompt(0)).toContain(`Current skill content:
+${original.content}`);
+    const changed = seed({ ...original, content: "Later public edit." });
+    expect((await save()).id).toBe(copy);
+    expect(prompt(1)).toContain(`Current skill content:
+${first.content}`);
+    expect(prompt(1)).not.toContain(changed.content);
+    expectPrivateCopy(changed);
+  });
+
+  it.each(["shared", "edited", "created"])("preserves a skill %s during distillation", async (change) => {
+    if (change !== "created") seed();
+    const concurrent = {
+      id: base, name: "Chat capture", level: "personal", ownerUserId: "user-1",
+      packageId: "custom:personal-skills", content: change === "shared" ? "Original rule." : "Concurrent edit.",
+      accessPolicy: { runListVisibility: [change === "shared" ? "workspace" : "owner"] },
+    };
+    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      rows.set(base, concurrent);
+      return { text: JSON.stringify({ content: "Private draft.", description: "d" }), rawBody: null };
+    });
+    await save();
+    expectPrivateCopy(concurrent);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds a moved catalog without repeating distillation", async () => {
+    upsertSkillMock.mockRejectedValueOnce(new Error("cinatra.skill_catalog_moved"));
+    await expect(save()).resolves.toMatchObject({ id: base });
+    expect(upsertSkillMock).toHaveBeenCalledTimes(2);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after three conflicting writes", async () => {
+    await upsertSkillMock.withImplementation(
+      async () => { throw new Error("cinatra.private_skill_changed"); },
+      async () => { await expect(save()).rejects.toThrow("cinatra.private_skill_changed"); },
+    );
+    expect(upsertSkillMock).toHaveBeenCalledTimes(3);
+    expect(rows.size).toBe(0);
   });
 
   it("refuses to amend a row owned by a different user (defense-in-depth)", async () => {

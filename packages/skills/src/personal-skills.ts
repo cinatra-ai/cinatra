@@ -217,12 +217,19 @@ async function guardPageSkillWrite(
   ownerUserId: string,
   read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
 ) {
-  const { buildPrivateSkillUnchangedGuard, PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  if ((await pageSkillKeyFor(packageName)) !== (read.agentId ?? "")) throw new Error(PRIVATE_SKILL_CHANGED);
+  return guardPrivateSkillWrite(ownerUserId, read);
+}
+
+async function guardPrivateSkillWrite(
+  ownerUserId: string,
+  read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+) {
+  const { buildPrivateSkillUnchangedGuard } = await import("./skill-packages");
   const { postgresSchema } = await import("@/lib/database");
-  const agentId = read.agentId ?? "";
-  if ((await pageSkillKeyFor(packageName)) !== agentId) throw new Error(PRIVATE_SKILL_CHANGED);
   return buildPrivateSkillUnchangedGuard(postgresSchema, {
-    id: read.id, ownerUserId, agentId, name: read.name, content: read.content,
+    id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
   });
 }
 
@@ -602,7 +609,7 @@ export function buildChatCaptureSkillId(ownerUserId: string): string {
 
 /**
  * Distill a captured durable instruction into the owner's standalone
- * chat-capture personal skill (create on first capture, amend in place after).
+ * private chat-capture skill.
  *
  * `instruction` MUST already be redacted by the caller — this function
  * forwards it into an LLM prompt and persists the result (the #1367 redaction
@@ -625,15 +632,29 @@ export async function createOrUpdateChatCaptureSkill(input: {
     throw new Error("createOrUpdateChatCaptureSkill: instruction is required.");
   }
 
-  const skillId = buildChatCaptureSkillId(ownerUserId);
-  const existingSkills = await listCustomSkills(ownerUserId);
-  const existing = existingSkills.find((skill) => skill.id === skillId) ?? null;
-  // Owner guard (defense-in-depth — the id embeds the owner hash, but a
-  // catalog row is authoritative): never amend a row owned by someone else.
-  if (existing && existing.ownerUserId && existing.ownerUserId !== ownerUserId) {
-    throw new Error(
-      `createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`,
-    );
+  return saveChatCaptureSkill(ownerUserId, instruction, input.provenance, new Set());
+}
+
+async function saveChatCaptureSkill(
+  ownerUserId: string,
+  instruction: string,
+  provenance: { threadId: string; turnId: string },
+  rejected: Set<string>,
+): Promise<Awaited<ReturnType<typeof upsertSkill>>> {
+  // cinatra#7002: skip shared skills and any id that changed during this save.
+  const base = buildChatCaptureSkillId(ownerUserId);
+  const skills = new Map((await listCustomSkills(ownerUserId)).map((skill) => [skill.id, skill]));
+  let skillId = base;
+  let existing = skills.get(skillId);
+  let currentContent: string | undefined;
+  for (let n = 2; ; n += 1) {
+    if (existing && existing.ownerUserId !== ownerUserId) {
+      throw new Error(`createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`);
+    }
+    if (existing) currentContent = existing.content;
+    if (!rejected.has(skillId) && (!existing || (await isReadByItsOwnerOnly(existing, ownerUserId)))) break;
+    skillId = `${base}-private-${n}`;
+    existing = skills.get(skillId);
   }
 
   const outputSchema = {
@@ -656,14 +677,14 @@ export async function createOrUpdateChatCaptureSkill(input: {
     "Return only valid JSON matching the schema.",
   ].join("\n");
   const user = [
-    existing?.content
-      ? ["Current skill content:", existing.content].join("\n")
+    currentContent
+      ? ["Current skill content:", currentContent].join("\n")
       : "There is no existing skill yet — create it.",
     "",
     "New durable instruction to merge:",
     instruction,
     "",
-    `Provenance (record under a final "## Provenance" section as a bullet, appending to any existing bullets): captured from chat thread ${input.provenance.threadId}, turn ${input.provenance.turnId}.`,
+    `Provenance (record under a final "## Provenance" section as a bullet, appending to any existing bullets): captured from chat thread ${provenance.threadId}, turn ${provenance.turnId}.`,
   ].join("\n");
 
   // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
@@ -709,14 +730,26 @@ export async function createOrUpdateChatCaptureSkill(input: {
     existing?.description ||
     "Durable personal instructions captured from chat conversations.";
 
-  return upsertSkill({
-    type: "personal",
+  const { buildSkillAbsentGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } = await import("./skill-packages");
+  const write = {
+    type: "personal" as const,
     packageName: "Custom Skills",
     skillId,
     ownerUserId,
     name: existing?.name ?? CHAT_CAPTURE_SKILL_NAME,
     description,
     content: syncSkillContentName(content, existing?.name ?? CHAT_CAPTURE_SKILL_NAME),
-    revisionSource: "chat-capture",
-  });
+    revisionSource: "chat-capture" as const,
+    ownerOnly: !existing,
+    guardWrite: async () => existing
+      ? guardPrivateSkillWrite(ownerUserId, existing)
+      : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId),
+  };
+  try {
+    return await retryWhileSkillCatalogMoves(() => upsertSkill(write));
+  } catch (err) {
+    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) || rejected.size >= 2) throw err;
+    rejected.add(skillId);
+    return saveChatCaptureSkill(ownerUserId, instruction, provenance, rejected);
+  }
 }

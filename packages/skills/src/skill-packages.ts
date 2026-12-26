@@ -1041,7 +1041,7 @@ export function buildPrivateSkillUnchangedGuard(
         `CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r ` +
         `LEFT JOIN ${s}."skill_packages" p ON p.id = r.j->>'packageId' ` +
         `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
-        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND r.j->>'agentId' = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
+        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
         `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
         `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +
         `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
@@ -1050,6 +1050,19 @@ export function buildPrivateSkillUnchangedGuard(
     },
   ];
 }
+
+export function buildSkillAbsentGuard(schema: string, id: string): Array<{ text: string; values: unknown[] }> {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return [{
+    text: `SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM ${s}."skills" WHERE id = $1) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+    values: [id],
+  }];
+}
+
+// Override inherited package grants on creation.
+export const OWNER_ONLY_SKILL_ACCESS: { accessPolicy: AgentAuthPolicy } = {
+  accessPolicy: { runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false },
+};
 
 /** The guard for one catalog write. Read the snapshot it is built from AFTER this call. */
 export async function readSkillCatalogUnmovedGuard(): Promise<Array<{ text: string; values: unknown[] }>> {
