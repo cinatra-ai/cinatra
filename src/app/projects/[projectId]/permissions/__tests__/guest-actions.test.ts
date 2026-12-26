@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   requireAuthSession: vi.fn(),
   isPlatformAdmin: vi.fn(),
   resolveOrgRoleForSession: vi.fn(),
+  resolveOrgRoleForUser: vi.fn(),
   readTeamsForUser: vi.fn(),
   readProjectGrantsForUser: vi.fn(),
   readUserByEmail: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: h.requireAuthSession,
   isPlatformAdmin: h.isPlatformAdmin,
   resolveOrgRoleForSession: h.resolveOrgRoleForSession,
+  resolveOrgRoleForUser: h.resolveOrgRoleForUser,
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: h.readTeamsForUser,
@@ -92,6 +94,7 @@ function primeAdminSession(opts: { platformAdmin?: boolean } = {}) {
   h.isPlatformAdmin.mockReturnValue(opts.platformAdmin ?? false);
   h.readTeamsForUser.mockResolvedValue([]);
   h.resolveOrgRoleForSession.mockResolvedValue("member");
+  h.resolveOrgRoleForUser.mockResolvedValue("member");
   // The ACTOR's own grant check inside assertProjectAdmin (platform admins
   // short-circuit before this read).
   h.readProjectGrantsForUser.mockResolvedValue([
@@ -145,6 +148,44 @@ describe("inviteGuestByEmailAction — gating and validation", () => {
     // an unauthorized actor never reaches an account-creating call at all.
     expect(h.createUser).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("inviteGuestByEmailAction — role in the project's organization", () => {
+  function primeRoles(projectRole: string, activeRole: string) {
+    primeAdminSession();
+    h.resolveOrgRoleForSession.mockResolvedValue(activeRole);
+    h.resolveOrgRoleForUser.mockImplementation(async (orgId: string) =>
+      orgId === ORG ? projectRole : activeRole,
+    );
+    h.readProjectGrantsForUser.mockImplementation(async (userId, _orgId, { orgRole }) => {
+      if (userId !== "actor-1") return [];
+      const effectiveRole =
+        orgRole === "org_owner" ? "owner" : orgRole === "org_admin" ? "admin" : "read";
+      return [{ projectId: PROJECT, effectiveRole }];
+    });
+    h.readUserByEmail.mockResolvedValue({ id: "u-ext", name: "E", email: "e@x.com" });
+    h.readUserIsOrgMember.mockResolvedValue(false);
+  }
+
+  it("uses member in the project's organization for an owner in the active organization", async () => {
+    primeRoles("member", "org_owner");
+    expect(await inviteGuestByEmailAction(PROJECT, "e@x.com", null)).toEqual({
+      ok: false,
+      error: "forbidden",
+    });
+    expect(h.grantCustomerAccess).not.toHaveBeenCalled();
+  });
+
+  it("uses admin in the project's organization for a member in the active organization", async () => {
+    primeRoles("org_admin", "member");
+    expect(await inviteGuestByEmailAction(PROJECT, "e@x.com", null)).toMatchObject({
+      ok: true,
+      guest: { userId: "u-ext" },
+    });
+    expect(h.grantCustomerAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ subjectUserId: "u-ext", projectId: PROJECT, orgId: ORG }),
+    );
   });
 });
 

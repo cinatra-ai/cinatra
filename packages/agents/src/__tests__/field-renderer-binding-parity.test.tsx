@@ -11,7 +11,11 @@
 // hand map at main 7074205); a regression here means stored/in-flight runs
 // would resolve differently.
 
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import {
+  __resetFieldRendererComponentMapForTests,
+  __setFieldRendererComponentMapForTests,
+} from "../field-renderer-components";
 import type { ComponentType } from "react";
 import {
   fieldRendererRegistry,
@@ -72,14 +76,8 @@ const PARITY_TABLE: ReadonlyArray<
   // that an older pack installed at runtime still gets the host's list picker at priority 90.
   ["@cinatra-ai/context-selection-agent:context-selector", ContextSelectorRenderer as never, 90],
   ["context-selector", ContextSelectorRenderer as never, 90],
-  // MIGRATED field-renderer COMPONENTS (cinatra#1625 S8/M3): list-curator's
-  // scrape-schema-review + final-list-review (→ @cinatra-ai/list-curator-agent).
-  // Their ids now resolve to the ExtensionFieldRenderer wrapper (still priority
-  // 90, same strict-id condition) — asserted in the dedicated migrated-binding
-  // block below, not in this frozen host-component table. blog-wordpress's
-  // draft-confirm (cinatra#3650, #4150) and blog-linkedin's draft-review
-  // (cinatra#4150) are retired: their ids resolve to no renderer, asserted in
-  // their own cases below.
+  // The list curator and blog publish packs retired their review screens.
+  // Their former ids are checked below.
   // The outreach agent's `:setup-form` and `:cta` bindings left its package
   // with its pin at 4840232a (its start inputs and call-to-action step are now
   // generic steps); they resolve to no renderer, asserted in their own case
@@ -143,18 +141,26 @@ describe("resolution parity with the retired hand map", () => {
     },
   );
 
+  afterEach(() => {
+    __resetFieldRendererComponentMapForTests();
+  });
+
+  const packageName = "@example-org/review-agent";
   it.each([
-    ["@cinatra-ai/list-curator-agent:scrape-schema-review", 90],
-    ["@cinatra-ai/list-curator-agent:final-list-review", 90],
+    [`${packageName}:scrape-schema-review`, "scrape-schema-review", 90],
+    [`${packageName}:final-list-review`, "final-list-review", 90],
   ] as const)(
     "migrated field-renderer binding %s resolves to the extension wrapper at the pre-cutover priority",
-    (id, priority) => {
-      // The COMPONENT relocated into its claiming extension (cinatra#1625): the
-      // binding is present in the generated component map, so it registers as
-      // the ExtensionFieldRenderer wrapper (which lazy-loads the extension
-      // module and floors on any degrade) — NOT a host KIND component. The id +
-      // priority are unchanged, so stored/in-flight runs still resolve the SAME
-      // binding.
+    (id, kind, priority) => {
+      __setFieldRendererComponentMapForTests({
+        [id]: {
+          resolution: "guardedOptional",
+          packageName,
+          propsApiVersion: 1,
+          load: async () => ({ default: () => null }),
+        },
+      });
+      registerFieldRendererBindings([{ id, kind, priority }]);
       const entry = resolveWith(id);
       expect(entry, id).toBeTruthy();
       expect(entry!.priority, id).toBe(priority);
@@ -162,6 +168,14 @@ describe("resolution parity with the retired hand map", () => {
       expect(resolved.displayName).toBe(`ExtensionFieldRenderer(${id})`);
     },
   );
+
+  it.each([
+    "@cinatra-ai/list-curator-agent:scrape-schema-review",
+    "@cinatra-ai/list-curator-agent:final-list-review",
+  ])("the retired list curator id %s has no bundled binding and resolves to no renderer", (id) => {
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id), id).toBe(false);
+    expect(resolveWith(id, CONNECTED_CONTEXT), id).toBeNull();
+  });
 
   // cinatra#3650 / #4150: the WordPress publish pack at this pin declares no
   // field renderer (the host's review card, then its publish card, replace its
