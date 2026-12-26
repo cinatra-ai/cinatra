@@ -7,13 +7,8 @@
  *     package_name — cinatra#2448, so portlets can render one row per RUN
  *     and build the run href from row data) and 2 measures (count,
  *     last_run_at).
- *   - injects an access-scoped SQL predicate from the SecurityContext:
- *     `org_id IN (...ctx.accessibleOrgIds) OR run_by = ctx.userId`.
- *     Surfaces all runs in every org the caller is a member of PLUS any
- *     runs the user personally triggered. Enforced at the SQL predicate
- *     layer — never post-filtered in JS. The predicate supports multi-org
- *     membership via `accessibleOrgIds[]` populated by
- *     `buildSecurityContextWithAccessibleOrgIds`.
+ *   - limits organization and personal runs to those the caller may read
+ *     under the run and agent access settings.
  *
  * Lives inside the drizzle-cube adapter directory because the SQL function
  * uses drizzle-cube types (QueryContext, BaseQueryDefinition) and Drizzle
@@ -21,7 +16,7 @@
  * reference via the factory parameter — sdk-dashboard never imports
  * `@cinatra-ai/agents/schema` directly.
  */
-import { eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { BaseQueryDefinition, QueryContext } from "drizzle-cube/server";
 
 import type { CubeDescriptor } from "../../../types/cube";
@@ -195,10 +190,7 @@ export const AGENT_RUNS_CUBE_DESCRIPTOR: CubeDescriptor = {
   version: "1.0.0",
   displayName: "Agent Runs",
   description:
-    "Agent run executions visible to the caller: rows where the caller is " +
-    "the runBy user OR the run belongs to ANY organization the caller is a " +
-    "member of via SecurityContext.accessibleOrgIds. Filtering is enforced " +
-    "at the SQL predicate layer.",
+    "Runs visible to the caller under the run and agent access settings.",
   dimensions: [
     // agent_id kept for back-compat with any saved DashboardConfig that
     // still references it. New portlets should use agent_name.
@@ -260,16 +252,7 @@ function readUserId(ctx: QueryContext): string {
   return userId;
 }
 
-/**
- * Reads the actor's `accessibleOrgIds` — the set of organizations the
- * caller is a member of. The cube uses this set to widen the access predicate
- * from `org_id = activeOrg` to `org_id IN (...accessibleOrgIds)` so
- * multi-org users see runs across every org they belong to.
- *
- * Falls back to `[organizationId]` if the field is missing or empty
- * (defensive — preserves single-org-only behavior for SecurityContexts that
- * do not provide multi-org membership).
- */
+/** Organization candidates for the run access check, defaulting to the active one. */
 function readAccessibleOrgIds(ctx: QueryContext, organizationId: string): readonly string[] {
   const raw = ctx.securityContext?.accessibleOrgIds;
   if (Array.isArray(raw) && raw.every((v) => typeof v === "string" && v.length > 0) && raw.length > 0) {
@@ -288,12 +271,6 @@ function readAccessibleOrgIds(ctx: QueryContext, organizationId: string): readon
  * (`from $1`), which pg then JSON-serialised → circular-structure crash.
  * Now accepts `tableRef` (the table proper) alongside `columns` (the cube's
  * column refs).
- *
- * The SQL function constructs a base query whose WHERE clause filters by
- * `org_id IN (...SecurityContext.accessibleOrgIds) OR run_by = SecurityContext.userId`
- * (owns-OR-member-of-org). Filtering happens at the SQL predicate layer —
- * cross-org rows the user did NOT trigger and that belong to an org the
- * user is NOT a member of never load.
  *
  * Overloads:
  *   - createAgentRunsCube({ tableRef, columns })  — preferred shape.
@@ -326,29 +303,21 @@ export function createAgentRunsCube(
   const { tableRef, columns, templatesTableRef, templateColumns } = opts;
   return defineCinatraCube(AGENT_RUNS_CUBE_DESCRIPTOR, {
     buildSql: (ctx): BaseQueryDefinition => {
-      // Access predicate:
-      //
-      //   OWNS    → run_by = ctx.userId
-      //              (the user personally triggered this run, possibly
-      //               from a different active-org context).
-      //   CAN ACCESS → org_id IN (...ctx.accessibleOrgIds)
-      //                (the user is a member of the run's owning org —
-      //                 multi-org users see runs across every org they
-      //                 belong to).
-      //
-      // `accessibleOrgIds` is populated by
-      // `buildSecurityContextWithAccessibleOrgIds` (Better Auth membership
-      // query). SecurityContexts without it fall back to `[organizationId]`
-      // via `readAccessibleOrgIds`, which keeps single-org behavior.
+      // Apply run access to both organization and personal runs before aggregation.
       const organizationId = readOrganizationId(ctx);
       const userId = readUserId(ctx);
       const accessibleOrgIds = readAccessibleOrgIds(ctx, organizationId);
+      const ids = ctx.securityContext?.readableRunIds;
+      const validIds = Array.isArray(ids) && ids.length > 0 &&
+        ids.every((id) => typeof id === "string" && id.length > 0);
       const def: BaseQueryDefinition = {
         from: tableRef as unknown as BaseQueryDefinition["from"],
-        where: or(
-          inArray(columns.orgId, accessibleOrgIds as string[]),
-          eq(columns.runBy, userId),
-        ),
+        where: validIds
+          ? and(
+              or(inArray(columns.orgId, accessibleOrgIds as string[]), eq(columns.runBy, userId)),
+              sql`(${columns.id} = any(${sql.param(ids)}::text[]))`,
+            )
+          : sql`false`,
       };
       // LEFT JOIN agent_templates so dimensions/measures can read
       // agent_templates.name. The join is omitted entirely in the

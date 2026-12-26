@@ -4,16 +4,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { createDrizzleSemanticLayer } from "drizzle-cube/server";
 
 import { createAgentRunsCube } from "../cubes/agent-runs";
+import { aliasCinatraCube } from "../define-cube";
 
-/**
- * The agent_runs cube's generated SQL MUST include a
- * predicate filtering by `org_id = SecurityContext.organizationId`.
- *
- * We don't need a live Postgres for this — drizzle-cube's
- * `SemanticLayerCompiler.generateSQL()` returns the rendered SQL string
- * without executing it. We assert the WHERE clause is present and the
- * parameter list contains the supplied orgId.
- */
 describe("agent_runs cube — org-scoped SQL predicate", () => {
   // Minimal in-test stand-in for the host's agent_runs Drizzle table.
   const fakeAgentRuns = pgTable("agent_runs", {
@@ -35,6 +27,38 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
     packageName: text("package_name").notNull(),
+  });
+
+  async function compile(readableRunIds: unknown, alias = false) {
+    const layer = createDrizzleSemanticLayer({
+      drizzle: drizzle({} as never) as never,
+      schema: { agentRuns: fakeAgentRuns },
+    });
+    const base = createAgentRunsCube({
+      tableRef: fakeAgentRuns,
+      columns: fakeAgentRuns,
+      templatesTableRef: fakeAgentTemplates,
+      templateColumns: fakeAgentTemplates,
+    });
+    const cube = alias ? aliasCinatraCube(base, "ext_runs", ["count"]) : base;
+    layer.registerCube(cube.dcCube);
+    const name = cube.descriptor.id;
+    return layer.generateSQL(name, { measures: [`${name}.count`] }, {
+      organizationId: "org", userId: "user", readableRunIds,
+    });
+  }
+
+  it.each([false, true])("binds readable ids as one array (alias %s)", async (alias) => {
+    const ids = ["r1", "r2"];
+    const result = await compile(ids, alias);
+    expect(result.sql.replace(/\s+/g, " ")).toMatch(/run_by.*\band\b.*"id" = any\(\$\d+::text\[\]\)/i);
+    expect(result.params?.filter(Array.isArray)).toEqual([ids]);
+  });
+
+  it("uses false for absent, empty or malformed readable ids", async () => {
+    for (const value of [undefined, [], "r1", ["r1", ""], ["r1", 1]]) {
+      expect((await compile(value)).sql).toMatch(/where\s+\(*false\b/i);
+    }
   });
 
   it("generates SQL with org_id predicate bound to the SecurityContext", async () => {
@@ -69,13 +93,9 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
         measures: ["agent_runs.count"],
         dimensions: ["agent_runs.status"],
       },
-      { organizationId: "org_acme", userId: "u1" },
+      { organizationId: "org_acme", readableRunIds: ["r1"], userId: "u1" },
     );
 
-    // `result` is { sql: string; params?: any[] } per drizzle-cube's d.ts.
-    // The cube's WHERE clause is `org_id = $orgId OR run_by = $userId`
-    // so both "owns" and "can access" branches are present; both column
-    // names appear in the generated SQL, and both params are bound.
     expect(result.sql).toMatch(/org_id/);
     expect(result.sql).toMatch(/run_by/);
     expect(result.params ?? []).toContain("org_acme");
@@ -163,6 +183,7 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
       },
       {
         organizationId: "org_acme",
+        readableRunIds: ["r1"],
         userId: "u1",
         accessibleOrgIds: ["org_acme", "org_beta", "org_gamma"],
       },
@@ -208,7 +229,7 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
     const result = await layer.generateSQL(
       "agent_runs",
       { measures: ["agent_runs.count"] },
-      { organizationId: "org_acme", userId: "u1" },
+      { organizationId: "org_acme", readableRunIds: ["r1"], userId: "u1" },
     );
 
     expect(result.params ?? []).toContain("org_acme");
@@ -268,7 +289,7 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
         order: { "agent_runs.created_at": "desc" },
         limit: 5,
       },
-      { organizationId: "org_acme", userId: "u1" },
+      { organizationId: "org_acme", readableRunIds: ["r1"], userId: "u1" },
     );
 
     // run_name reads the run's own title (with fallback) — the query is

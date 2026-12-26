@@ -39,6 +39,7 @@ describe("_buildAdapterFromLayer accessibleOrgIds passthrough", () => {
       {
         userId: "user-1",
         organizationId: "org-active",
+        readableRunIds: ["r1", "r2"],
         workspaceId: "",
         teamIds: [],
         ownerLevel: "organization",
@@ -51,6 +52,7 @@ describe("_buildAdapterFromLayer accessibleOrgIds passthrough", () => {
     // `toDcSecurityContext` must preserve `accessibleOrgIds`; stripping it
     // would drop multi-org visibility for cube queries.
     expect(captured[0].ctx.accessibleOrgIds).toEqual(["org-active", "org-second", "org-third"]);
+    expect(captured[0].ctx.readableRunIds).toEqual(["r1", "r2"]);
     expect(captured[0].ctx.organizationId).toBe("org-active");
     expect(captured[0].ctx.userId).toBe("user-1");
   });

@@ -18,9 +18,7 @@
  * Auth: read from `mcpRequestContextStorage` populated by the MCP
  * transport. Strict A2A precedence — if `a2aActorContext` is present, BOTH
  * userId AND orgId must come from it. Identity flows into drizzle-cube's
- * `getSecurityContext`; the cube's SQL `where` clause enforces tenant
- * isolation at the predicate layer (`org_id IN (...ctx.accessibleOrgIds) OR
- * run_by = ctx.userId`) with multi-org membership coverage.
+ * `getSecurityContext` so agent runs follow the caller's run access across organizations.
  *
  * The handler-shape mirrors `packages/lists/src/mcp/handlers.ts` so the
  * static tool-count scanner in
@@ -46,6 +44,7 @@ import {
 } from "@/lib/dashboards/runtime-cube-serve-host";
 import { isRuntimeCube } from "@cinatra-ai/dashboards/runtime-cube-registry";
 import { getMcpCubeTools } from "./cubes-singleton";
+import { getReadableRunIds } from "./readable-run-ids";
 import { buildDashboardCubeMcpSecurityContext } from "./security-context";
 
 // ─── Identity resolution ─────────────────────────────────────────────────
@@ -222,7 +221,7 @@ export function createDashboardCubeMcpHandlers() {
         identity,
         listAccessibleOrgIdsForUser,
         readUserIsPlatformAdmin,
-        { agentRunObo },
+        { agentRunObo, getReadableRunIds },
       );
       if (!sc) {
         throw new Error(

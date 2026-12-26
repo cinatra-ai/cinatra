@@ -109,7 +109,7 @@ export async function buildSecurityContextWithAccessibleOrgIds(
 
 /**
  * Per-cube visibility resolver bag. Each callback returns the row ids
- * the cube reads in its `WHERE id IN (...)` predicate. All callbacks
+ * the cube uses in its SQL predicate. All callbacks
  * receive the actor's Cinatra `SecurityContext` (with
  * `accessibleOrgIds` already widened) so they can derive visibility
  * via the existing scope helpers — `actor.projectGrants`,
@@ -117,9 +117,10 @@ export async function buildSecurityContextWithAccessibleOrgIds(
  * sealed-room / project_access / ownership-tier authz inside the
  * cube layer.
  *
- * Three resolvers are wired (one per cube that reads its own
+ * Four resolvers are wired (one per cube that reads its own
  * visibility-id list — the organizations cube reads `accessibleOrgIds`
  * directly):
+ *   - `getReadableRunIds` → agent runs under the run list access decision.
  *   - `getVisibleProjectIds` → projects cube.
  *     Source: `actor.projectGrants` (the owned-∪-accessed union).
  *   - `getVisibleTeamIds` → teams cube. Source:
@@ -135,6 +136,7 @@ export async function buildSecurityContextWithAccessibleOrgIds(
  * surface.
  */
 export type VisibilityResolvers = {
+  readonly getReadableRunIds?: (ctx: SecurityContext) => Promise<readonly string[]>;
   readonly getVisibleProjectIds?: (
     ctx: SecurityContext,
   ) => Promise<readonly string[]>;
@@ -149,7 +151,7 @@ export type VisibilityResolvers = {
 /**
  * Build a SecurityContext with `accessibleOrgIds` widened AND
  * per-cube visibility lists (`visibleProjectIds` / `visibleTeamIds` /
- * `visibleArtifactIds`) pre-computed. Used by the
+ * `visibleArtifactIds` / `readableRunIds`) pre-computed. Used by the
  * dashboard screens before they mount `<DashboardsClientShell>`.
  *
  * Resolver failures fail closed for THAT resolver only — the matching
@@ -169,7 +171,7 @@ export async function buildSecurityContextWithVisibility(
     getAccessibleOrgIds,
   );
   if (!widened) return null;
-  const [projects, teams, artifacts] = await Promise.all([
+  const [projects, teams, artifacts, runs] = await Promise.all([
     resolvers.getVisibleProjectIds
       ? resolvers.getVisibleProjectIds(widened).catch(() => undefined)
       : Promise.resolve(undefined),
@@ -179,9 +181,11 @@ export async function buildSecurityContextWithVisibility(
     resolvers.getVisibleArtifactIds
       ? resolvers.getVisibleArtifactIds(widened).catch(() => undefined)
       : Promise.resolve(undefined),
+    resolvers.getReadableRunIds?.(widened).catch(() => undefined),
   ]);
   return {
     ...widened,
+    readableRunIds: runs,
     visibleProjectIds: projects,
     visibleTeamIds: teams,
     visibleArtifactIds: artifacts,

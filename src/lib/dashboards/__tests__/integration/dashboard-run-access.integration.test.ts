@@ -1,0 +1,260 @@
+import { randomUUID } from "node:crypto";
+import { getTableColumns, type Table } from "drizzle-orm";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { QuerySpec } from "@cinatra-ai/sdk-dashboard";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+const http = vi.hoisted(() => ({ userId: "owner", orgId: "a" }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth", () => ({
+  auth: { api: { getSession: async () => ({
+    user: { id: http.userId, image: "/avatar", role: http.userId === "platform" ? "admin" : "member" },
+    session: { activeOrganizationId: http.orgId },
+  }) } },
+  ensureAssistantBootstrap: async () => undefined,
+  ensureGoogleAvatarSync: async () => undefined,
+  ensureInitialAdminBootstrap: async () => undefined,
+  ensureDefaultOrganizationMembership: async () => undefined,
+}));
+
+const base = process.env.SUPABASE_DB_URL ?? "";
+const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
+const lane = `verify_6972_${randomUUID().replaceAll("-", "")}`;
+const people = ["owner", "coowner", "team", "member", "admin", "platform", "other", "dual"];
+const active = (user: string) => user === "other" ? "b" : "a";
+const runs = [
+  // id, organization, agent, run setting, state
+  ["private", "a", "open", "owner", "failed"],
+  ["team", "a", "open", "team:t", "running"],
+  ["inherited", "a", "limited", null, "completed"],
+  ["default", "a", "unset", null, "queued"],
+  ["admins", "a", "open", "admin", "pending_input"],
+  ["second", "b", "open", "admin", "pending_approval"],
+  ["former", "left", "unset", null, "completed"],
+] as const;
+const expected: Record<string, string[]> = {
+  owner: ["private", "team", "inherited", "default", "admins"],
+  coowner: ["private"],
+  team: ["team", "inherited"],
+  member: ["former"],
+  admin: ["admins"],
+  platform: ["private", "team", "inherited", "default", "admins"],
+  other: [],
+  dual: ["second"],
+};
+
+function policy(token: string) {
+  return JSON.stringify({
+    runListVisibility: [token], runDataVisibility: [token],
+    runExecuteVisibility: [token], allowRunSharing: false,
+  });
+}
+
+// The list reads the whole run on its second pass. Audit inserts name every column.
+function columns(table: Table) {
+  return Object.values(getTableColumns(table)).map(c => `"${c.name}" ${c.getSQLType()}`).join(", ");
+}
+
+async function seed(db: Client) {
+  const { agentRuns } = await import("@cinatra-ai/agents/schema");
+  const { auditEvents } = await import("@/lib/authz/audit-schema");
+  await db.query(`
+    CREATE SCHEMA cinatra;
+    CREATE TABLE public."user" (id text, role text);
+    CREATE TABLE public.member ("userId" text, "organizationId" text, role text);
+    CREATE TABLE public.team (id text, name text, "organizationId" text);
+    CREATE TABLE public."teamMember" ("teamId" text, "userId" text, role text);
+    CREATE TABLE cinatra.projects (id text, owner_level text, owner_id text, organization_id text);
+    CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
+      principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
+    CREATE TABLE cinatra.project_co_owners (project_id text, user_id text);
+    CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
+    CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
+    CREATE TABLE cinatra.run_co_owners (run_id text, user_id text);
+    CREATE TABLE cinatra.audit_events (${columns(auditEvents)});
+    INSERT INTO public.team VALUES ('t', 'Team', 'a');
+    INSERT INTO public."teamMember" VALUES ('t', 'team', 'member');
+    INSERT INTO public.member VALUES ('dual', 'b', 'admin');
+    INSERT INTO cinatra.run_co_owners VALUES ('private', 'coowner');
+  `);
+  for (const user of people) {
+    await db.query('INSERT INTO public."user" VALUES ($1, $2)', [user, user === "platform" ? "admin" : "member"]);
+    await db.query("INSERT INTO public.member VALUES ($1, $2, $3)", [
+      user, active(user), user === "admin" ? "admin" : "member",
+    ]);
+  }
+  await db.query(`INSERT INTO cinatra.agent_templates VALUES
+    ('open', 'Open', $1), ('limited', 'Limited', $2), ('unset', 'Unset', NULL)`,
+    [policy("workspace"), policy("team:t")]);
+  for (const [id, org, template, setting, status] of runs) {
+    await db.query(`INSERT INTO cinatra.agent_runs
+      (id, org_id, template_id, auth_policy, status, run_by, title, created_at, input_params)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, now(), '{}')`, [
+      id, org, template, setting && policy(setting), status,
+      id === "former" ? "member" : id === "second" ? "creator-b" : "owner", `Run ${id}`,
+    ]);
+  }
+}
+
+type Row = Readonly<Record<string, unknown>>;
+type Load = (query: QuerySpec) => Promise<readonly Row[]>;
+
+async function web(userId: string): Promise<Load> {
+  http.userId = userId;
+  http.orgId = active(userId);
+  const { buildSecurityContextWithVisibility, DASHBOARD_VISIBILITY_RESOLVERS } =
+    await import("@cinatra-ai/dashboards/auth");
+  const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+  const { getDashboardCubesPlatform } = await import("@cinatra-ai/dashboards/cubes-platform");
+  const context = await buildSecurityContextWithVisibility(
+    { userId, organizationId: http.orgId }, listAccessibleOrgIdsForUser,
+    { getReadableRunIds: DASHBOARD_VISIBILITY_RESOLVERS.getReadableRunIds },
+  );
+  if (!context) throw new Error("Missing web identity");
+  return async query => (await getDashboardCubesPlatform().adapter.executeQuery("agent_runs", query, context)).rows;
+}
+
+async function mcp(userId: string, tokenScopes?: string[]): Promise<Load> {
+  http.userId = "platform";
+  http.orgId = "a";
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+  const { createDashboardCubeMcpHandlers } = await import("@cinatra-ai/dashboards/cubes-mcp-module");
+  const { dashboards_cube_load } = createDashboardCubeMcpHandlers();
+  const frame = tokenScopes ? {
+    userId: "owner", orgId: "a",
+    a2aActorContext: { userId, orgId: active(userId), tokenScopes, teamIds: [], projectGrants: [] },
+  } : { userId, orgId: active(userId) };
+  const prefix = (name: string) => `agent_runs.${name}`;
+  return async query => {
+    const result = await mcpRequestContextStorage.run(frame, () =>
+      dashboards_cube_load({ query: {
+        measures: query.measures?.map(prefix) ?? [],
+        dimensions: query.dimensions?.map(prefix) ?? [],
+        filters: query.filters?.map(f => ({ ...f, member: prefix(f.member) })),
+      } }));
+    expect(result.isError, result.content[0]?.text).toBe(false);
+    const payload = result.structuredContent;
+    const rows = payload.data ?? payload.rows ?? payload.result;
+    expect(Array.isArray(rows), result.content[0]?.text).toBe(true);
+    return rows as Row[];
+  };
+}
+
+const detail = { dimensions: ["run_id", "run_name", "status"] };
+const ids = (rows: readonly Row[]) => rows.map(row => row["agent_runs.run_id"]).sort();
+
+describe.skipIf(!enabled)("dashboard run access", () => {
+  let created = false;
+  beforeAll(async () => {
+    if (!/^verify_6972_[a-f0-9]{32}$/.test(lane)) throw new Error("Invalid lane");
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    try {
+      await admin.query(`CREATE DATABASE "${lane}"`);
+      created = true;
+    } finally {
+      await admin.end();
+    }
+    const url = new URL(base);
+    url.pathname = "/" + lane;
+    vi.stubEnv("SUPABASE_DB_URL", url.href);
+    for (const key of [
+      "__cinatraAgentBuilderPool", "__cinatraBetterAuthPool", "__cinatraAuditPool",
+      "__cinatraDashboardsCubePool", "__cinatraDashboardsCubePlatform",
+      "__cinatraDashboardsMcpCubeTools", "__cinatraPooledDb",
+    ]) vi.stubGlobal(key, undefined);
+    vi.stubEnv("SUPABASE_SCHEMA", "cinatra");
+    const db = new Client({ connectionString: url.href });
+    await db.connect();
+    try {
+      await seed(db);
+    } finally {
+      await db.end();
+    }
+  }, 30000);
+
+  afterAll(async () => {
+    if (!created) return;
+    const pools = [
+      globalThis.__cinatraAgentBuilderPool,
+      globalThis.__cinatraBetterAuthPool,
+      globalThis.__cinatraAuditPool,
+      globalThis.__cinatraDashboardsCubePool,
+      globalThis.__cinatraPooledDb?.get("projects-store"),
+    ];
+    await Promise.allSettled(pools.map(pool => pool?.end()));
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    try {
+      await admin.query(`DROP DATABASE "${lane}" WITH (FORCE)`);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  for (const transport of [web, mcp]) {
+    it(`${transport.name} scopes rows, counts, distinct states and run filters to readable runs`, async () => {
+      for (const user of people) {
+        const load = await transport(user);
+        const visible = runs.filter(([id]) => expected[user]!.includes(id));
+        const rows = await load(detail);
+        expect(ids(rows), user).toEqual([...expected[user]!].sort());
+        for (const [id, , , , status] of visible) {
+          expect(rows).toContainEqual(expect.objectContaining({
+            "agent_runs.run_id": id, "agent_runs.run_name": `Run ${id}`, "agent_runs.status": status,
+          }));
+        }
+        const count = await load({ measures: ["count"] });
+        expect(Number(count[0]?.["agent_runs.count"]), user).toBe(visible.length);
+        const statuses = await load({ dimensions: ["status"] });
+        expect(statuses.map(row => row["agent_runs.status"]).sort(), user)
+          .toEqual([...new Set(visible.map(run => run[4]))].sort());
+        const filtered = await load({
+          ...detail, filters: [{ member: "run_id", operator: "equals", values: ["private"] }],
+        });
+        expect(ids(filtered), user).toEqual(expected[user]!.filter(id => id === "private"));
+      }
+    }, 60000);
+  }
+
+  it("uses the delegated person's standing and read scope for MCP", async () => {
+    const allowed = await mcp("coowner", ["run.read"]);
+    expect(ids(await allowed(detail))).toEqual(["private"]);
+    const restricted = await mcp("owner", []);
+    expect(ids(await restricted(detail))).toEqual([]);
+    const carried = await mcp("team", ["run.read"]);
+    expect(ids(await carried(detail))).toEqual([]);
+    const delegated = await mcp("platform", ["run.read"]);
+    expect(ids(await delegated(detail))).toEqual([]);
+  });
+
+  it("matches agent_run_list for each person across their organizations and personal runs", async () => {
+    const { createAgentBuilderPrimitiveHandlers } = await import("@cinatra-ai/agents");
+    const { listAccessibleOrgIdsForUser, readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    const { agent_run_list } = createAgentBuilderPrimitiveHandlers();
+    for (const userId of people) {
+      http.userId = userId;
+      http.orgId = active(userId);
+      const orgs = await listAccessibleOrgIdsForUser(userId);
+      // The former organization contains only this person's own run.
+      if (userId === "member") orgs.push("left");
+      const listed = new Set<string>();
+      for (const orgId of orgs) {
+        const actor = {
+          actorType: "model", source: "agent", userId, orgId,
+          platformRole: await readUserIsPlatformAdmin(userId) ? "platform_admin" : "member",
+        };
+        const page = await agent_run_list({
+          primitiveName: "agent_run_list", mode: "deterministic", input: {}, actor,
+        }) as { items: { id: string }[] };
+        for (const item of page.items) listed.add(item.id);
+      }
+      for (const transport of [web, mcp]) {
+        expect(ids(await (await transport(userId))(detail)), userId).toEqual([...listed].sort());
+      }
+    }
+  }, 60000);
+});
