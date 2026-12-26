@@ -229,7 +229,9 @@ describe("the selection is bound to the event's frozen base commit", () => {
   });
 
   it("lets a selector failure fail the job rather than degrade to a skip", () => {
-    expect(SELECT).not.toContain("continue-on-error");
+    // Only the first try of the checkout may fail: the second one follows it.
+    expect(SELECT).toContain("      - name: Check out again (the first try did not finish)\n        if: steps.checkout.outcome != 'success'\n");
+    expect(SELECT.replace(/^      - id: checkout\n(?:        .*\n)*/m, "")).not.toContain("continue-on-error");
     expect(SELECT).not.toMatch(/design-select\.mjs[^\n]*\|\|/);
   });
 

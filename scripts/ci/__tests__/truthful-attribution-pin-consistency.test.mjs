@@ -88,8 +88,8 @@ describe("truthful-attribution gate engine pins advance together", () => {
   });
 
   it("pins the merge-readiness engine checkout and the evaluator's own engine pin to the same commit", () => {
-    expect(engineCheckoutRefs(read(READINESS_PATH), QUEUE_ENGINE_DIRECTORY), `no single cinatra-ai/ci engine checkout pin in ${READINESS_PATH}`)
-      .toEqual([EXPECTED_PIN]);
+    expect(engineCheckoutRefs(read(READINESS_PATH), QUEUE_ENGINE_DIRECTORY), `expected both cinatra-ai/ci engine pins in ${READINESS_PATH}`)
+      .toEqual([EXPECTED_PIN, EXPECTED_PIN]);
     expect(QUEUE_ENGINE_PIN).toBe(EXPECTED_PIN);
   });
 
