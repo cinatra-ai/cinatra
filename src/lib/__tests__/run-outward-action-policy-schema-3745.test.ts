@@ -25,14 +25,25 @@ const normalize = (s: string) =>
   s.replaceAll('"tenant".', "").replaceAll('"', "").replace(/\s+/g, " ").trim().replace(/;$/, "");
 
 describe("core__0132: migration, bootstrap and schema parity", () => {
+  // red-first-expect: Cannot find module '/migrations/core/core__0156_publish-call-outcome.mjs'
+  it("adds the same nullable outcome on upgrade and bootstrap", async () => {
+    const { up: addOutcome } = await import("../../../migrations/core/core__0156_publish-call-outcome.mjs");
+    const statements: string[] = [];
+    addOutcome({ sql: (s: string) => statements.push(normalize(s)) });
+    expect(statements).toEqual(["ALTER TABLE artifact_review_action_consumptions ADD COLUMN IF NOT EXISTS outcome text"]);
+    expect(normalize(outwardActionPolicySchemaQueries("tenant").at(-1)!.text)).toEqual(statements[0]);
+    expect(artifactReviewActionConsumptions.outcome.notNull).toBe(false);
+  });
+
   it("the two tables have the same contract on the migration and the fresh bootstrap road", () => {
     const migration = outwardActionPolicyDdlSql.trim().split(";").filter((s: string) => s.trim()).map(normalize);
-    expect(outwardActionPolicySchemaQueries("tenant").map((x: { text: string }) => normalize(x.text))).toEqual(migration);
+    expect(outwardActionPolicySchemaQueries("tenant").slice(0, -1).map((x: { text: string }) => normalize(x.text))).toEqual(migration);
     for (const table of [agentRunOutwardActionPolicies, artifactReviewActionConsumptions]) {
       const config = getTableConfig(table);
       const ddl = migration.find((s: string) => s.includes(` ${config.name} `));
       expect(ddl).toBeTruthy();
       for (const col of config.columns) {
+        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0156.
         expect(ddl).toContain(`${col.name} `);
         if (col.primary) expect(ddl).toContain(`${col.name} text PRIMARY KEY`);
       }

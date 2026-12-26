@@ -74,7 +74,7 @@ type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?:
 
 /** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
  *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
-async function buildServer(options: { failBound?: true } = {}) {
+async function buildServer(options: { failBound?: true; answer?: object; thrown?: Error } = {}) {
   const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
   const received: Array<{ name: string; args: unknown }> = [];
   const runtime = await createMcpRuntimeServer({
@@ -85,6 +85,8 @@ async function buildServer(options: { failBound?: true } = {}) {
       for (const [name, outward] of [[BOUND, { subject: SUBJECT, bind: BIND }], [UNBOUND, { subject: SUBJECT }]] as const) {
         register(name, { title: name, description: name, outward }, async (args: unknown) => {
           received.push({ name, args });
+          if (options.thrown) throw options.thrown;
+          if (options.answer) return options.answer;
           if (options.failBound && name === BOUND) throw new Error("the provider refused the send");
           return { content: [{ type: "text", text: "sent" }] };
         });
@@ -155,6 +157,124 @@ describe("a bound outward run call gets its arguments from the released decision
     vi.restoreAllMocks();
   });
 
+  it("records a missing registration before dispatch but not a nested refusal from a handler", async () => {
+    const { dispatchAuthorizedExtensionPrimitive } = await import("../extension-authorized-dispatch");
+    const { observeOutwardCall, runRegisteredHandler } = await import("../outward-call-outcome");
+    const recordOutcome = vi.fn();
+    const dispatch = () => dispatchAuthorizedExtensionPrimitive({
+      kind: "extension-default", name: BOUND, packageName: "@example/fixture", version: "1",
+    }, {});
+    await expect(observeOutwardCall(() => recordOutcome, true)(dispatch)).rejects.toThrow("no authorized registration");
+    expect(recordOutcome.mock.calls).toEqual([["error"]]);
+    await expect(observeOutwardCall(() => recordOutcome, true)(() => runRegisteredHandler(dispatch))).rejects.toThrow("no authorized registration");
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a publishing step after one settled refusal per item and no provider dispatch", async () => {
+    const registry = await import("../../../packages/llm/src/registry");
+    const { runResolvedSkillAwareDeterministicLlmTask } = await import("../../../packages/llm/src/index");
+    const { emptyInjectedSkillSet } = await import("../../../packages/llm/tests/__helpers__/injected-skills");
+    const server = await buildServer();
+    const items = [ITEM, { itemId: "item-3", revisionId: "rev-3" }];
+    store.consume.mockRejectedValue(new store.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    texts.read.mockImplementation(async ({ artifactId, representationRevisionId }) =>
+      textRead({ artifactId, representationRevisionId }));
+    // The adapter owns the loop. This model repeats an unresolved item until the step budget runs out.
+    const provider = "fixture" as Parameters<typeof registry.resolveProviderAdapter>[0];
+    const attempts: unknown[] = [];
+    vi.spyOn(registry, "resolveProviderAdapter").mockResolvedValue({
+      provider, defaultModel: "fixture", stream: vi.fn(),
+      async generate({ prompt, tools, maxSteps }) {
+        expect(tools).toContainEqual(expect.objectContaining({ type: "mcp", allowedTools: [BOUND] }));
+        const pending = JSON.parse(String(prompt)) as typeof items;
+        for (let turn = 0; turn < (maxSteps ?? 0); turn++) {
+          if (!pending.length) return { text: '{"answer":"Settled."}', status: "completed", rawBody: "", incompleteReason: null };
+          attempts.push(pending[0]);
+          const reply = await server.call(BOUND, runFrame(), pending[0]!);
+          if (reply.isError && reply.content?.[0]?.text?.includes("This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.")) pending.shift();
+        }
+        throw new Error("step budget exhausted");
+      },
+    });
+    const result = await runResolvedSkillAwareDeterministicLlmTask({
+      runtime: { provider, model: "fixture" }, system: "Try each released item once.", user: JSON.stringify(items),
+      actorContext: { principalType: "HumanUser", principalId: "user-1", authSource: "ui", policyVersion: "v2" },
+      stepToolPolicy: { kind: "declared", tools: [BOUND] },
+      injectedSkills: await emptyInjectedSkillSet(),
+      extraTools: [{ type: "mcp", serverLabel: "fixture", serverUrl: "https://fixture.invalid", allowedTools: [BOUND] }],
+    });
+    expect(result.text).toBe('{"answer":"Settled."}');
+    expect(attempts).toEqual(items);
+    expect(store.consume).toHaveBeenCalledTimes(items.length);
+    expect(server.received).toEqual([]);
+  });
+
+  it("records the raw handler answer before returning it", async () => {
+    const cases = [
+      [{ structuredContent: { receipt: "r" } }, "success"],
+      [{ status: 403, outcome: "failed", result: "failure" }, "success"],
+      [{ status: "error", content: [{ type: "text", text: "timeout" }] }, "success"],
+      [{ isError: true }, null],
+      [{ error: "failed" }, null],
+      [{ error: null }, null],
+      [{ ok: false }, null],
+      [{ success: false }, null],
+      [{ structuredContent: { isError: true } }, null],
+      [{ structuredContent: { error: false } }, null],
+      [{ structuredContent: { ok: false } }, null],
+      [{ structuredContent: { success: false } }, null],
+      [{ content: [{ type: "text", text: '{"error":"refused"}' }] }, "success"],
+      [{ isError: true, result: { code: "tool_error" } }, null],
+      [{ code: "tool_error", ok: false }, null],
+      [{ isError: true, structuredContent: { code: "tool_error" } }, null],
+      [{ isError: true, content: [
+        { type: "text", text: "connection lost" },
+        { type: "text", text: '{"code":"tool_error"}' },
+      ] }, null],
+      [Object.assign(new Error("failure"), { httpStatus: 403 }), null],
+      [new Error("wrapped", { cause: { code: "tool_error" } }), null],
+      [Object.assign(new Error("timeout"), { code: "tool_error", status: 503 }), null],
+    ] as const;
+    for (const [answer, expected] of cases) {
+      const recordOutcome = vi.fn();
+      store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome });
+      const server = await buildServer(answer instanceof Error ? { thrown: answer } : { answer });
+      const result = await server.call(BOUND, runFrame(), { ...ITEM }).catch((e: unknown) => e);
+      expect(result).toEqual(answer);
+      expect(recordOutcome.mock.calls).toEqual(expected === null ? [] : [[expected]]);
+    }
+  });
+
+  it("leaves throws unanswered regardless of message or code", async () => {
+    const { observeOutwardCall } = await import("../outward-call-outcome");
+    for (const message of [
+      "Missing destination", "Missing title", "Missing body", "Missing all arguments",
+      "Cannot read actor", "No signed-in person", "No organization", "No access policy",
+      "Cannot read access rule", "Cannot verify permission", "Missing sender",
+      "No account available", "Account disconnected", "Cannot read account",
+      "Multiple accounts available", "Unknown sender", "Unsupported provider", "Invalid sender",
+      "Ambiguous sender", "Duplicate accounts", "Cannot verify sender", "Sender disconnected",
+      "No matching account", "Cannot apply override", "Account not found", "Cannot load credentials",
+      "Publish refused (HTTP 403)", "Send refused (HTTP 403)", "No sender connected",
+      "The request may have succeeded", "No confirmation", "Nothing was sent",
+    ]) {
+      const write = vi.fn();
+      const observe = observeOutwardCall(() => write);
+      for (const error of [new Error(message), Object.assign(new Error(message), { code: "tool_error" })]) {
+        await expect(observe(() => { throw error; })).rejects.toBe(error);
+        expect(write).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  it("a failed outcome write is logged without changing the answer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome: async () => { throw Error("offline"); } });
+    const answer = { structuredContent: { code: "tool_error" } };
+    expect(await (await buildServer({ answer })).call(BOUND, runFrame(), { ...ITEM })).toEqual(answer);
+    expect(warn).toHaveBeenCalledWith("[publish-decision] Could not record the tool outcome.");
+  });
+
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {
     const prepared = await prepareBound({ ...ITEM });
     expect(prepared).toEqual({ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -164,7 +284,6 @@ describe("a bound outward run call gets its arguments from the released decision
   });
 
   // Before per-item use, the repeat of the item is refused as a used decision, with the other code.
-  // red-first-expect: expected [] to deeply equal [ Array(1) ]
   it("fills a call that carries only the item and its revision from the drawn rows and the revision text", async () => {
     const server = await buildServer();
     const result = await server.call(BOUND, runFrame(), { ...ITEM });
@@ -186,7 +305,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // cinatra#4860: the boundary consumes a call the host filled per item (`perItem`), and a repeat for the item is
   // refused before the tool's code runs.
-  // red-first-expect: expected true to be falsy
   it("consumes a filled call per drawn item, and refuses a repeat for that item before the tool runs", async () => {
     const server = await buildServer();
     expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBeFalsy();
@@ -200,7 +318,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // The reference is the single consumption: it commits before the tool runs and nothing gives it back. A tool that
   // fails after it leaves the item used, and a retry of the item is refused without running the tool again.
-  // red-first-expect: expected [] to have a length of 1 but got +0
   it("leaves the item used when the tool fails after the consumption, and refuses the retry before the tool runs", async () => {
     const server = await buildServer({ failBound: true });
     await server.call(BOUND, runFrame(), { ...ITEM }).catch(() => undefined);
@@ -211,7 +328,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.consume).toHaveBeenCalledTimes(2);
   });
 
-  // red-first-expect: expected 'Authorization denied for example_boun…' to contain 'outward_effect_requires_recorded_deci…'
   it("consumes an unbound call whole, and a decision used one way refuses the other way", async () => {
     const server = await buildServer();
     const args = { ...ITEM, heading: "The model's own heading" };
@@ -228,7 +344,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // Only the host's own filled arguments are consumed per item: an equal copy is not, and filled arguments under a
   // frame that names another decision are refused.
-  // red-first-expect: expected false to be true // Object.is equality
   it("consumes per item only the arguments the host filled, for the decision the frame names", async () => {
     const { checkOutwardRunAction } = await import("@/lib/extension-host-context");
     const owner = { kind: "host", packageName: "@cinatra-ai/host", version: "1.0.0" };
@@ -298,7 +413,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // A list row's record at the item's position that names another item (a list built in another order than the items)
   // is refused by the store with its own code: nothing of the revision is read and the handler does not run.
-  // red-first-expect: expected null to be 'action_bound_record_not_item' // Object.is equality
   it("passes on the refusal of a record that names another item, before the revision is read", async () => {
     store.readBound.mockRejectedValue(new store.RunStepToolPolicyRefusal("action_bound_record_not_item"));
     expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_record_not_item");
@@ -347,7 +461,6 @@ describe("a bound outward run call gets its arguments from the released decision
       target: "x\"; DROP TABLE people; --\n", content: REVISION_TEXT } }]);
   });
 
-  // red-first-pin: prepares a call of a tool without bind exactly as before, whatever arguments it carries
   it("prepares a call of a tool without bind exactly as before, whatever arguments it carries", async () => {
     const args = { ...ITEM, heading: "The model's own heading", content: "The model's own text" };
     for (const outward of [readDeclaredOutward({ outward: { subject: SUBJECT } }), null, undefined]) {
