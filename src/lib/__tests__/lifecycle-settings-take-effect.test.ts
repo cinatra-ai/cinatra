@@ -83,12 +83,13 @@
  *   (d) The CONTEXT a person selects for a run reaches the run, whatever the
  *       slot declares. For each slot the run asks a person for (`selectionMode`
  *       "interactive"), the real resolve route (src/app/api/context-resolve)
- *       shows the person the planned refs; the choices a person can make there
- *       go through the real finalize route (src/app/api/context-finalize), and
+ *       offers the initial selection (`plannedRefs`) plus `slotMeta.moreItems`.
+ *       Each choice goes through the real finalize route
+ *       (src/app/api/context-finalize), and
  *       the answer the route hands the run's flow must carry exactly that
  *       choice, in that order. The choices are every count the slot allows,
  *       from its minimum (an empty choice, clearing, when the minimum is zero)
- *       up to its maximum: at count one, each planned ref alone; at each larger
+ *       up to its maximum: at count one, each offered ref alone; at each larger
  *       count, one representative subset (the first refs in the screen's order)
  *       and the last refs of the screen in reverse order, which at the maximum
  *       are the full set in both orders. The check runs once for each type the
@@ -163,8 +164,10 @@
  *       each item's text beside its ids (cinatra#7126), so the context reaches
  *       the step when the step's own prompt renders the answer: for each input,
  *       the answer the real routes give for a person's pick of an item of its
- *       own is put in the place of that input in the step's `data.user`, the
- *       prompt is handed to the real model orchestration
+ *       own fills that input in both `data.user` and `data.system`, including
+ *       whitespace control and chains of `tojson`, `safe` and literal `replace`
+ *       filters outside template comments. The suite passes the rendered
+ *       prompt to the real model orchestration
  *       (`runSkillAwareDeterministicLlmTask`) under the step's own tool policy,
  *       and the provider call has to hold the text of every input's item, on
  *       each provider way. A tool the step may or may not call is no proof: a
@@ -768,9 +771,11 @@ const RUN_ID = "run-selects";
 const post = (body: unknown) =>
   new Request("https://made-up.example.invalid/api/context", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
-/** The artifacts in a person's reach for a slot: enough of each type in play to fill the slot's maximum and one over. */
-const reachFor = (slot: { maxItems?: unknown; resolutionMode: string }) =>
-  slot.resolutionMode === "override" ? 2 : typeof slot.maxItems === "number" ? slot.maxItems + 1 : 4;
+/** One more than the slot needs, keeping at least four for unbounded accumulating slots. */
+function reachFor(slot: { minItems?: number; maxItems?: number; resolutionMode: string }): number {
+  const limit = slot.resolutionMode === "override" ? 1 : slot.maxItems ?? 3;
+  return Math.max(limit, slot.minItems ?? 0) + 1;
+}
 
 /**
  * Findings of (d) for one agent: each choice a person can make on a slot's screen that does not reach the run as made.
@@ -814,6 +819,7 @@ async function selectionFindings(
       const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
       const shown = (await resolved.json()) as {
         plannedRefs?: Ref[];
+        slotMeta?: { moreItems?: Ref[] };
         allocationToken?: string;
         error?: string;
         selectionMode?: string;
@@ -822,10 +828,10 @@ async function selectionFindings(
         findings.push(`${name}: slot ${slot.slotId} (${kind}): the run does not ask the person (${resolved.status} ${shown.error ?? shown.selectionMode ?? ""})`);
         continue;
       }
-      const planned = shown.plannedRefs;
+      const offeredRefs = [...shown.plannedRefs, ...(shown.slotMeta?.moreItems ?? [])];
       // Counted in the world, not in the answer: the answer holds only what the slot was allocated.
       const reachable = contextState.world.filter((a) => inReach(slot).includes(a.extension)).length;
-      if (planned.length === 0 && reachable > 0) {
+      if (offeredRefs.length === 0 && reachable > 0) {
         findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${reachable} artifact(s) of its kind are in reach`);
         continue;
       }
@@ -835,12 +841,12 @@ async function selectionFindings(
       // each ref alone, and at each larger count the first refs of the screen in its order and, for an
       // accumulating slot, the last refs in reverse order (at the full set, both orders).
       const possible: Ref[][] = [];
-      for (let k = min; k <= Math.min(max, planned.length); k++) {
+      for (let k = min; k <= Math.min(max, offeredRefs.length); k++) {
         if (k === 0) possible.push([]);
-        else if (k === 1) possible.push(...planned.map((r) => [r]));
+        else if (k === 1) possible.push(...offeredRefs.map((r) => [r]));
         else {
-          possible.push(planned.slice(0, k));
-          if (slot.resolutionMode === "accumulate") possible.push(planned.slice(-k).reverse());
+          possible.push(offeredRefs.slice(0, k));
+          if (slot.resolutionMode === "accumulate") possible.push(offeredRefs.slice(-k).reverse());
         }
       }
       afterScreen?.();
@@ -995,7 +1001,7 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 /** The prompt a consuming step declares, and its inputs that take a slot's answer. A step id may stand in several definitions. */
-type ConsumerPrompt = { user: string; inputs: Array<{ title: string; slot: string }> };
+type ConsumerPrompt = { user: string; system: string; inputs: Array<{ title: string; slot: string }> };
 /** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
 const isFlowDefinition = (n: Json): boolean =>
   typeof n.id === "string" && (isObject(n.$referenced_components) || typeof n.start_node === "string" || isObject(n.start_node) || Array.isArray(n.nodes));
@@ -1051,7 +1057,8 @@ function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[
         else if ((qualified !== null || title === "contextSlotBindings") && authored.has(`${compId}\u0000${title}`)) add(qualified ?? title, title);
       }
       const user = isObject(comp.data) && typeof comp.data.user === "string" ? comp.data.user : "";
-      if (read.length > 0) prompts.set(comp.id, [...(prompts.get(comp.id) ?? []), { user, inputs: read }]);
+      const system = isObject(comp.data) && typeof comp.data.system === "string" ? comp.data.system : "";
+      if (read.length > 0) prompts.set(comp.id, [...(prompts.get(comp.id) ?? []), { user, system, inputs: read }]);
     }
   };
   const walk = (n: unknown, root: boolean) => {
@@ -1085,12 +1092,27 @@ async function answerOfAPick(itemId: string): Promise<unknown> {
   expect(finalized.status).toBe(200);
   return ((await finalized.json()) as { contextSlotBindings: unknown }).contextSlotBindings;
 }
-/** The step's prompt with each input's own answer in its place. */
-const promptWith = (user: string, answers: Array<{ title: string; answer: unknown }>): string =>
-  answers.reduce(
-    (text, { title, answer }) => text.replace(new RegExp(`\\{\\{\\s*${title}\\s*\\}\\}`, "g"), () => JSON.stringify(answer)),
-    user.replace(/\{#[\s\S]*?#\}/g, ""),
-  );
+/** Render only direct bindings and known filters. Apply literal replacements so removing the item text still fails. */
+function promptWith(template: string, answers: Array<{ title: string; answer: unknown }>): string {
+  return template.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{-?\s*(\w+)([\s\S]*?)-?\}\}/g, (original, title: string, tail: string) => {
+    const binding = answers.find((a) => a.title === title);
+    if (!binding) return original;
+    let text = JSON.stringify(binding.answer);
+    let rest = tail.trim();
+    while (rest) {
+      const passthrough = /^\|\s*(?:tojson|safe)\b/.exec(rest);
+      if (passthrough) {
+        rest = rest.slice(passthrough[0].length).trim();
+        continue;
+      }
+      const replace = /^\|\s*replace\s*\(\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*,\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*\)/.exec(rest);
+      if (!replace) return original;
+      text = text.replaceAll(replace[1]!.slice(1, -1), () => replace[2]!.slice(1, -1));
+      rest = rest.slice(replace[0].length).trim();
+    }
+    return text;
+  });
+}
 
 /**
  * Findings of (f) for one agent: each consuming model step, input and provider way whose provider call does not
@@ -1123,7 +1145,7 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
         await withActorContext(actor, () =>
           runSkillAwareDeterministicLlmTask({
             provider,
-            system: "BASE",
+            system: promptWith(prompt.system, picks),
             user: promptWith(prompt.user, picks),
             injectedSkills,
             extraTools: listed.length > 0 ? [mcpServer(listed)] : [],
@@ -1433,6 +1455,22 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   });
 
+  // red-first-pin: (d) a high minimum, a cap, no bounds and a required single pick share one flow
+  it("(d) a high minimum, a cap, no bounds and a required single pick share one flow", async () => {
+    const flow = flowOf([], [
+      { ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate"), selectionMode: "interactive", minItems: 5 },
+      { ...slotOf("links", "@example/made-up-links-artifact", "accumulate", 2), selectionMode: "interactive" },
+      { ...slotOf("ideas", "@example/made-up-ideas-artifact", "accumulate"), selectionMode: "interactive" },
+      { ...slotOf("voice", "@example/made-up-voice-artifact", "override"), selectionMode: "interactive", minItems: 1 },
+    ]);
+    const r = await selectionFindings(MADE_UP, flow);
+    // Six per kind. Notes take five or six in both orders, links take zero to two,
+    // ideas take zero to six (one empty, six singles, five pairs of orders), voice takes one.
+    expect(r.slots).toBe(4);
+    expect(r.choices).toBe(4 + 5 + 17 + 1);
+    expect(r.findings).toEqual([]);
+  });
+
   it("(d) every count a slot allows reaches the run: empty, each size up to the maximum, and each of several accepted types", async () => {
     const TYPES = ["@example/made-up-notes-artifact", "@example/made-up-links-artifact"];
     const flow = flowOf([], [{ ...slotOf("pool", TYPES, "accumulate", 4), selectionMode: "interactive" }]);
@@ -1646,6 +1684,23 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings, r.findings.join("\n")).toEqual([]);
   }, 60_000);
 
+  // red-first-expect: a form the runtime renders is no finding
+  it("(f) a consuming step can render the answer through filters, whitespace control or the system prompt", async () => {
+    const flow = flowOf(
+      [
+        { ...consumerStep("json"), data: { user: "{{ notesContextSlotBindings | tojson }}" } },
+        { ...consumerStep("chained"), data: { user: "{{ notesContextSlotBindings | tojson | replace('`', '\\\\u0060') }}" } },
+        { ...consumerStep("trimmed"), data: { user: "{{- notesContextSlotBindings -}}" } },
+        { ...consumerStep("system"), data: { user: "Write a post.", system: "{{ notesContextSlotBindings }}" } },
+        { ...consumerStep("safe"), data: { user: "{{ notesContextSlotBindings | safe }}" } },
+      ],
+      [NOTES_SLOT],
+    );
+    const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
+    expect(r.steps).toBe(5);
+    expect(r.findings, "a form the runtime renders is no finding").toEqual([]);
+  }, 60_000);
+
   // red-first-expect: the input the prompt leaves out is a finding
   it("(f) each input of a step gets its own item: the one the prompt leaves out is a finding", async () => {
     const step = {
@@ -1664,6 +1719,18 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const r = await contextStepFindings(MADE_UP, flowOf([step], [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
     expect(r.findings).toEqual(
       WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} leaves-it-out: on the ${way} way the provider call does not hold the text of the context bound to notes`),
+    );
+
+    const dropsText = [
+      { ...consumerStep("length"), data: { user: "{{ notesContextSlotBindings | length }}" } },
+      { ...consumerStep("member"), data: { user: "{{ notesContextSlotBindings.refs }}" } },
+      { ...consumerStep("removed"), data: { user: "{{ notesContextSlotBindings | replace('The text of', '') }}" } },
+    ];
+    const dropped = await contextStepFindings(MADE_UP, flowOf(dropsText, [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
+    expect(dropped.findings).toEqual(
+      dropsText.flatMap(({ id }) =>
+        WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} ${id}: on the ${way} way the provider call does not hold the text of the context bound to notes`),
+      ),
     );
   }, 60_000);
 
