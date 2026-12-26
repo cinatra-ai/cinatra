@@ -44,10 +44,10 @@ import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
   cronForRecurrence,
-  normalizeScheduleSelection,
+  readCompleteChoice,
   recurrenceForSave,
   sameSelection,
-  nextRecurrenceStart,
+  scheduleProblem,
   readRecurrence,
   type Recurrence,
   type StoredRecurrence,
@@ -228,6 +228,9 @@ export async function confirmTriggerScheduleProposal(
   );
   if (notRunnable) return { ok: false, error: notRunnable.error };
 
+  // A missing field, or a date that never comes such as 31 February.
+  const problem = scheduleProblem(proposal.schedule);
+  if (problem) return { ok: false, error: problem };
   const install = installIntentFor(proposal.schedule);
   if (!install) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
 
@@ -241,10 +244,6 @@ export async function confirmTriggerScheduleProposal(
   // confirmed.
   if (install.scheduledAt && install.scheduledAt.getTime() - Date.now() < 1000) {
     return { ok: false, error: PROPOSAL_REFUSALS.past };
-  }
-  // The same for a recurring choice without any next start, such as 31 February.
-  if (install.recurrence && nextRecurrenceStart(install.recurrence, install.timezone, Date.now()) === null) {
-    return { ok: false, error: PROPOSAL_REFUSALS.installFailed };
   }
 
   let runId: string;
@@ -661,7 +660,7 @@ export function installIntentFor(
       timezone: schedule.timezone,
     };
   }
-  const selection = normalizeScheduleSelection(schedule.selection);
+  const selection = readCompleteChoice(schedule.selection);
   if (!selection) return null;
   return {
     triggerType: "recurring",

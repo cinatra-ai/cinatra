@@ -48,12 +48,14 @@ import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { clearTriggerReleased, openTriggerGateFlag } from "./trigger-gate";
 import {
   cronForRecurrence,
-  normalizeScheduleSelection,
+  readCompleteChoice,
   recurrenceForSave,
+  scheduleProblem,
   SAVE_SCHEDULE_REFUSALS,
   mayChangeRunSchedule,
   type Recurrence,
   type RecurringConfig,
+  type ScheduleChoice,
 } from "./trigger-recurrence";
 // cinatra#2981 — the ONE serialization this service, **Cancel schedule** and the
 // release job's fire decision all take. See trigger-claim.ts for what a claim
@@ -176,7 +178,7 @@ export type SetTriggerForActorArgs = {
   triggerType: TriggerType;
   scheduledAt?: string;
   cronExpression?: string | null;
-  selection?: RecurringConfig;
+  selection?: ScheduleChoice;
   timezone?: string;
   enabled?: boolean;
 };
@@ -696,8 +698,9 @@ export async function setRunTriggerForActor(
   // server-action and MCP entry points.
   let selection: RecurringConfig | null = null;
   if (args.triggerType === "recurring" && args.selection !== undefined) {
-    selection = normalizeScheduleSelection(args.selection);
-    if (!selection) return { ok: false, error: "cronExpression is required for recurring triggers" };
+    const problem = scheduleProblem({ kind: "recurring", selection: args.selection });
+    if (problem) return { ok: false, error: problem };
+    selection = readCompleteChoice(args.selection);
   } else if (args.triggerType === "recurring") {
     if (!args.cronExpression) {
       return {

@@ -203,6 +203,19 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     });
   });
 
+  it("Continue on the run page sends every frequency as its choice, a weekly one without a day as Monday -7453", async () => {
+    for (const frequency of ["daily", "weekly", "monthly", "quarterly", "yearly"] as const) {
+      vi.mocked(setRunTrigger).mockReset().mockResolvedValueOnce({ ok: true, runId: "run-abc", jobSchedulerId: null });
+      renderForm(stated({ frequency, interval: 2, weekdays: [] }));
+      fireEvent.click(screen.getByText("Continue"));
+      await waitFor(() => expect(vi.mocked(setRunTrigger)).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(setRunTrigger).mock.calls[0][0]).toMatchObject({
+        selection: { frequency, interval: 2, weekdays: frequency === "weekly" ? [1] : [] },
+      });
+      cleanup();
+    }
+  });
+
   it("pressing End moves a quarterly schedule to the quarter's last months", async () => {
     const { container } = renderForm(stated({ frequency: "quarterly", dayOfMonth: 10 }));
     await waitFor(() => expect(buttonNamed(container, "End")).not.toBeNull());

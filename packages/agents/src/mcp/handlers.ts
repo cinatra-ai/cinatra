@@ -4321,8 +4321,9 @@ export async function handleAgentRunTriggerSet(
   request: PrimitiveRequest<{
     runId: string;
     triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt?: string;
-    cronExpression?: string;
+    scheduledAt?: string | null;
+    cronExpression?: string | null;
+    selection?: SetTriggerForActorArgs["selection"];
     timezone?: string;
     enabled?: boolean;
   }>,
@@ -4332,8 +4333,9 @@ export async function handleAgentRunTriggerSet(
   const args: SetTriggerForActorArgs = {
     runId: request.input.runId,
     triggerType: request.input.triggerType,
-    scheduledAt: request.input.scheduledAt,
+    scheduledAt: request.input.scheduledAt ?? undefined,
     cronExpression: request.input.cronExpression,
+    selection: request.input.selection,
     timezone: request.input.timezone,
     enabled: request.input.enabled,
   };

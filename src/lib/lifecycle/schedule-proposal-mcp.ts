@@ -57,6 +57,7 @@ import {
 // everything it can reach lands on five locked dev-perf route graphs. The
 // confirm transaction and the install outbox are unreachable from a proposal
 // and must stay unreachable from here; the route-graph ratchet measures it.
+import { scheduleProblem } from "@cinatra-ai/agents/trigger-recurrence";
 import { proposeTriggerSchedule } from "@cinatra-ai/agents/trigger-schedule-propose";
 
 type McpToolResult = {
@@ -149,7 +150,13 @@ const scheduleSchema = z.discriminatedUnion("kind", [
           hour: z.number().int().min(0).max(23),
           minute: z.number().int().min(0).max(59),
         })
-        .strict(),
+        .strict()
+        // The server answers a call that breaks its schema with the issue, so
+        // the assistant reads which value of its own call is missing.
+        .superRefine((selection, ctx) => {
+          const message = scheduleProblem({ kind: "recurring", selection });
+          if (message) ctx.addIssue({ code: "custom", message });
+        }),
     })
     .strict(),
 ]);

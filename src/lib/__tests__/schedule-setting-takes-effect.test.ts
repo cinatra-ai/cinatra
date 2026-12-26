@@ -522,7 +522,7 @@ function setOnTheRunPage(schedule: SavedScheduleSelection) {
   const { timezone } = schedule;
   return schedule.kind === "scheduled"
     ? setRunTriggerForActor(actor, { runId: RUN, triggerType: "scheduled", scheduledAt: schedule.runAt, timezone })
-    : setRunTriggerForActor(actor, { runId: RUN, triggerType: "recurring", cronExpression: recurrenceModule.buildCron(schedule.selection), timezone });
+    : setRunTriggerForActor(actor, { runId: RUN, triggerType: "recurring", selection: schedule.selection, cronExpression: recurrenceModule.buildCron(schedule.selection) ?? "", timezone });
 }
 
 /** Each setting of the schedule that does not start the agent's runs as the person set it. */

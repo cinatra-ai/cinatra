@@ -727,17 +727,52 @@ export function ownFields(c: ScheduleChoice): ScheduleChoice {
 }
 
 /** The choice with every field its kind uses present and valid, else null. It fills in nothing. */
-function readCompleteChoice(input: unknown): RecurringConfig | null {
+export function readCompleteChoice(input: unknown): RecurringConfig | null {
   const full = normalizeRecurringConfig(input);
   return full && sameSelection(input as ScheduleChoice, full) ? full : null;
+}
+
+/** The form's own default, and only the form's: a weekly choice without a day is Monday. */
+export function fillFormDefaults(c: RecurringConfig): RecurringConfig {
+  return c.frequency === "weekly" && c.weekdays.length === 0 ? { ...c, weekdays: [1] } : c;
+}
+
+const FIELD_NAMES: Record<keyof RecurringConfig, string> = {
+  frequency: "frequency", interval: "interval", weekdays: "weekday", dayOfMonth: "day of the month",
+  monthlyMode: "kind of day (date or weekday)", nthWeek: "week of the month", monthlyWeekday: "weekday",
+  quarterAnchor: "start or end of the quarter", yearlyMonth: "month", hour: "hour", minute: "minute",
+};
+
+/** The first field its kind uses that is missing or wrong. */
+function wrongField(input: unknown): keyof RecurringConfig | null {
+  const raw = (input && typeof input === "object" ? input : {}) as Partial<RecurringConfig>;
+  const valid = {
+    ...DEFAULT_RECURRING_CONFIG, weekdays: [1], frequency: raw.frequency,
+    monthlyMode: raw.monthlyMode === "weekday" ? raw.monthlyMode : "date",
+  };
+  if (!readCompleteChoice(valid)) return "frequency";
+  const own = Object.keys(ownFields(valid as ScheduleChoice)) as (keyof RecurringConfig)[];
+  return own.find((field) => !readCompleteChoice({ ...valid, [field]: raw[field] })) ?? null;
+}
+
+/** Why a repeated schedule cannot be set, in one sentence, or null. Every road that sets one asks this. */
+export function scheduleProblem(schedule: unknown): string | null {
+  const stated = schedule as { kind?: unknown; selection?: unknown } | null | undefined;
+  if (stated?.kind !== "recurring" || stated.selection === undefined) return null;
+  const field = wrongField(stated.selection);
+  if (field) return `The schedule has no valid ${FIELD_NAMES[field]}.`;
+  const setOn = new Date().toISOString().slice(0, 10);
+  return nextRecurrenceStart({ selection: stated.selection as ScheduleChoice, setOn }, "UTC", Date.now()) === null
+    ? "The schedule never starts: no year has this date."
+    : null;
 }
 
 export function cronForRecurrence(c: RecurringConfig): string | null {
   const time = `${c.minute} ${c.hour}`;
   if (c.frequency === "daily") return c.interval === 1 ? `${time} * * *` : null;
   if (c.frequency === "weekly") {
-    const days = [...c.weekdays].sort((a, b) => a - b).join(",") || "1";
-    return c.interval === 1 ? `${time} * * ${days}` : null;
+    const days = [...c.weekdays].sort((a, b) => a - b).join(",");
+    return c.interval === 1 && days ? `${time} * * ${days}` : null;
   }
   if (c.monthlyMode === "weekday") return null;
   const date = `${time} ${c.dayOfMonth}`;
@@ -763,7 +798,10 @@ export function readRecurrence(value: unknown): Recurrence | null {
 }
 
 export function readStoredRecurrence(value: unknown): StoredRecurrence {
-  return value === null || value === undefined ? null : readRecurrence(value) ?? "unreadable";
+  if (value === null || value === undefined) return null;
+  const read = readRecurrence(value);
+  // A choice without any next start is no schedule either.
+  return read && nextRecurrenceStart(read, "UTC", Date.now()) !== null ? read : "unreadable";
 }
 
 export function recurrencePattern(recurrence: Recurrence): string {
@@ -788,15 +826,6 @@ function wallClock(timeZone: string) {
     const parts = Object.fromEntries(formatter.formatToParts(ms).map(p => [p.type, Number(p.value)]));
     return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
   };
-}
-
-export function normalizeScheduleSelection(input: unknown): RecurringConfig | null {
-  const choice = input as Partial<RecurringConfig> | null;
-  if (choice?.frequency === "weekly" && (choice.weekdays === undefined ||
-      (Array.isArray(choice.weekdays) && choice.weekdays.length === 0))) {
-    return readCompleteChoice({ ...choice, weekdays: [1] });
-  }
-  return readCompleteChoice(input);
 }
 
 export function sameSelection(left: ScheduleChoice, right: ScheduleChoice): boolean {

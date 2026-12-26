@@ -20,6 +20,7 @@ import {
 } from "./trigger-claim";
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { nextRecurrenceStart } from "./trigger-recurrence";
 import { markTriggerReleased } from "./trigger-gate";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
@@ -125,11 +126,11 @@ export async function runAgentRunTriggerReleaseJob(
     return;
   }
 
-  if (hasNoReadableSchedule(trigger)) {
+  if (hasNoNextStart(trigger)) {
     await withTriggerClaim(data.runId, async (live) => {
-      if (!live?.enabled || !hasNoReadableSchedule(live)) return;
+      if (!live?.enabled || !hasNoNextStart(live)) return;
       await createOrUpdateRunTrigger({ ...live, enabled: false });
-      console.error("[trigger-release] disabled unreadable schedule", data.runId);
+      console.error("[trigger-release] disabled a schedule without a next start", data.runId);
     });
     return;
   }
@@ -611,6 +612,7 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
     stillLive.stoppedAt ||
     !stillLive.enabled ||
     stillLive.triggerType !== "recurring" ||
+    hasNoNextStart(stillLive) ||
     !rowNamesJob(stillLive, runId, scheduleId)
   ) {
     console.log(
@@ -765,10 +767,11 @@ async function agentRunConfigBlockForTrigger(run: {
  * unknowns compare equal, because an unknown revision on both sides is not
  * evidence that anything changed.
  */
-/** A cron beside an unreadable choice does not count: nothing says that it is the same schedule. */
-function hasNoReadableSchedule(row: TriggerRecord): boolean {
-  return row.triggerType === "recurring" &&
-    (row.recurrence === "unreadable" || (!row.recurrence && !row.cronExpression));
+/** A cron beside such a choice does not count: nothing says that it is the same schedule. */
+function hasNoNextStart(row: TriggerRecord): boolean {
+  if (row.triggerType !== "recurring") return false;
+  if (!row.recurrence) return !row.cronExpression;
+  return row.recurrence === "unreadable" || nextRecurrenceStart(row.recurrence, row.timezone, Date.now()) === null;
 }
 
 function triggerRevision(row: TriggerRecord | null): number | null {

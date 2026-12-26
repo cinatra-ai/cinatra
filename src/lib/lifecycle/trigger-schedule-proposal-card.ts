@@ -49,6 +49,7 @@ import {
   resolveProposalForRun,
   describeProposalSchedule,
 } from "@cinatra-ai/agents/trigger-schedule-proposal-service";
+import { scheduleProblem } from "@cinatra-ai/agents/trigger-recurrence";
 import { decodeScheduleRunRef } from "./lifecycle-card-ref";
 
 const ABSENT: LifecycleCardState = { state: "absent" };
@@ -674,6 +675,8 @@ export async function decideTriggerScheduleProposal(params: {
       if (resolved.phase !== "proposal" && resolved.phase !== "expired") {
         return NOT_PERMITTED;
       }
+      const problem = scheduleProblem(params.schedule);
+      if (problem) return { kind: "error", message: problem };
       const parsed = proposedScheduleSchema.safeParse(params.schedule);
       if (!parsed.success) {
         return { kind: "error", message: PROPOSAL_REFUSALS.invalid };
@@ -707,6 +710,8 @@ export async function decideTriggerScheduleProposal(params: {
       // SAME closed vocabulary Adjust is — there is no cron field to put an
       // expression in — and the run comes from the ref, so a caller cannot
       // re-point a save at somebody else's trigger.
+      const problem = scheduleProblem(params.schedule);
+      if (problem) return { kind: "error", message: problem };
       const parsed = proposedScheduleSchema.safeParse(params.schedule);
       if (!parsed.success) {
         const { PROPOSAL_REFUSALS } = await import(
@@ -841,6 +846,8 @@ async function confirmScheduleForWaitingRun(params: {
       message: resolved.restrictedReason ?? SCHEDULE_DECISION_REFUSAL,
     };
   }
+  const problem = scheduleProblem(params.schedule);
+  if (problem) return { kind: "error", message: problem };
   const rows =
     params.schedule === undefined
       ? scheduleScreenSelection({ humanPresent: true })

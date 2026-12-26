@@ -18,6 +18,21 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
  */
 export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
 
+/** The choice as the tools that read a trigger return it: the fields its frequency uses. The service refuses a missing one. */
+const scheduleSelectionSchema = z.object({
+  frequency: z.enum(["daily", "weekly", "monthly", "quarterly", "yearly"]),
+  interval: z.number().optional().describe("Repeat every N periods. For daily, weekly and monthly."),
+  weekdays: z.array(z.number()).optional().describe("0=Sunday to 6=Saturday. For weekly."),
+  quarterAnchor: z.enum(["start", "end"]).optional().describe("For quarterly."),
+  yearlyMonth: z.number().optional().describe("1 to 12. For yearly."),
+  monthlyMode: z.enum(["date", "weekday"]).optional().describe("For monthly, quarterly and yearly."),
+  dayOfMonth: z.number().optional().describe("With monthlyMode date."),
+  nthWeek: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional().describe("With monthlyMode weekday."),
+  monthlyWeekday: z.number().optional().describe("0=Sunday to 6=Saturday. With monthlyMode weekday."),
+  hour: z.number(),
+  minute: z.number(),
+});
+
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
     description: "Compile a natural language workflow description into a structured agent definition using available MCP tools.",
@@ -682,15 +697,18 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       scheduledAt: z
         .string()
         .datetime()
+        .nullable()
         .optional()
         .describe(
           "ISO datetime when scheduled triggers fire. Required for triggerType='scheduled'.",
         ),
       cronExpression: z.string().max(256)
+        .nullable()
         .optional()
         .describe(
-          "Cron expression (5-field). Required for triggerType='recurring'. Max 256 chars.",
+          "Cron expression (5-field). Required for triggerType='recurring' without a selection. Max 256 chars.",
         ),
+      selection: scheduleSelectionSchema.optional().describe("A repeated schedule as its choice, in place of a cron expression."),
       timezone: z
         .string()
         .default("UTC")

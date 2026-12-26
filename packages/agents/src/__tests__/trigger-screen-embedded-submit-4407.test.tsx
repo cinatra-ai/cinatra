@@ -181,6 +181,14 @@ describe("the embedded renderer submits the cron the shared selectors built (cin
     });
   });
 
+  it("the form fills in Monday for a weekly schedule without a day -7453", async () => {
+    const onSubmit = vi.fn();
+    renderEmbedded(stated({ frequency: "weekly", interval: 2, weekdays: [] }), onSubmit);
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ selection: { frequency: "weekly", interval: 2, weekdays: [1] } });
+  });
+
   it("a changed month of a yearly schedule is the cron handed to the parent", async () => {
     const onSubmit = vi.fn();
     const { container } = renderEmbedded(stated({ frequency: "yearly", yearlyMonth: 1, dayOfMonth: 5 }), onSubmit);

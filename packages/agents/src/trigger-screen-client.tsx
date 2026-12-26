@@ -53,6 +53,7 @@ import type { ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-
 import {
   cronForRecurrence,
   DEFAULT_RECURRING_CONFIG,
+  fillFormDefaults,
   parseCronToRecurring,
   WEEKDAY_LABELS,
   type RecurringConfig,
@@ -531,8 +532,8 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
   const aiSuggestions = props.aiSuggestions;
   // Seed the repeat fields before applying any assistant fill.
   useEffect(() => {
-    setValue("selection", recurring);
-    setValue("cronExpression", cronForRecurrence(recurring) ?? "");
+    setValue("selection", fillFormDefaults(recurring));
+    setValue("cronExpression", cronForRecurrence(fillFormDefaults(recurring)) ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -593,8 +594,8 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
       if (Object.keys(patch).length > 0) {
         setRecurring((prev) => {
           const next = { ...prev, ...(patch as Partial<RecurringConfig>) };
-          setValue("selection", next);
-          setValue("cronExpression", cronForRecurrence(next) ?? "");
+          setValue("selection", fillFormDefaults(next));
+          setValue("cronExpression", cronForRecurrence(fillFormDefaults(next)) ?? "");
           return next;
         });
         // A repeat described without naming the kind IS the recurring row; a
@@ -631,8 +632,8 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
     setValue("triggerType", "recurring");
     setRecurring((prev) => {
       const next = { ...prev, ...patch };
-      setValue("selection", next);
-      setValue("cronExpression", cronForRecurrence(next) ?? "");
+      setValue("selection", fillFormDefaults(next));
+      setValue("cronExpression", cronForRecurrence(fillFormDefaults(next)) ?? "");
       return next;
     });
   }
