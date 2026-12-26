@@ -2,9 +2,8 @@
 // a package of a kind that needs one (connector, artifact, workflow) that the
 // batch creates a row for is read with the workspace-wide fallback policy. With
 // `accessTargets: "require"` the batch refuses such a plan before any work, for
-// the root and for dependencies, and also for an update that the dispatcher
-// treats as a fresh install (no row the dispatcher resolves for the actor). The real
-// planner runs here; only the registry read and the work steps are replaced.
+// the root and for dependencies. An update creates no row: without a row for the
+// actor its preflight refuses it. The real planner and row choice run here; only the registry read and the work steps are replaced.
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -20,7 +19,7 @@ import {
 } from "@/lib/extension-dependency-plan";
 import type { Actor } from "@cinatra-ai/extension-types";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
-import { resolveLifecycleScope } from "@cinatra-ai/extensions/lifecycle-target-resolver";
+import { pickLifecycleTargetRow } from "@cinatra-ai/extensions/lifecycle-target-resolver";
 import { isAutoInstallableEdge } from "@cinatra-ai/extensions/dependency-closure";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
 
@@ -121,11 +120,12 @@ function harness(opts: {
     agentRuntimeNotLoaded: async () => null,
     readLiveRowVersion: async (packageName: string) =>
       live.has(packageName) ? { present: true, version: "0.9.0" } : { present: false },
-    updateFindsRow: async (packageName: string, who: Actor) =>
-      resolveLifecycleScope(
-        liveRows().filter((r) => r.packageName === packageName),
-        who,
-      ).ok,
+    preflightMember: async (ref: { packageName: string }, who: Actor, op: string) => {
+      if (op !== "update") return null;
+      const { packageName } = ref;
+      const row = pickLifecycleTargetRow(liveRows().filter((r) => r.packageName === packageName), who, null, packageName);
+      return { row, anchor: { ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId } };
+    },
     readInstallOp: async () => null,
     ledger: {
       begin: work.ledgerBegin,
@@ -196,7 +196,7 @@ describe('accessTargets "require": a package that needs an access target is refu
     expectNothingStarted(work);
   });
 
-  it("refuses an update that the dispatcher treats as a fresh install (no live row)", async () => {
+  it("refuses an update without an installed row, before any work", async () => {
     const { deps, work } = harness({ root: "connector" });
     const err = await refusal(
       installExtensionWithDependencies(
@@ -204,10 +204,7 @@ describe('accessTargets "require": a package that needs an access target is refu
         deps,
       ),
     );
-    expect(err).toMatchObject({
-      code: "ACCESS_TARGET_REQUIRED",
-      message: sentence(`${ROOT} (connector)`),
-    });
+    expect(err).toMatchObject({ code: "NO_ADDRESSABLE_ROW" });
     expectNothingStarted(work);
   });
 
@@ -220,10 +217,7 @@ describe('accessTargets "require": a package that needs an access target is refu
         deps,
       ),
     );
-    expect(err).toMatchObject({
-      code: "ACCESS_TARGET_REQUIRED",
-      message: sentence(`${ROOT} (connector)`),
-    });
+    expect(err).toMatchObject({ code: "NO_ADDRESSABLE_ROW" });
     expectNothingStarted(work);
   });
 

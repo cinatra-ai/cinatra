@@ -494,21 +494,11 @@ export async function updateExtensionPackage(
       const { installExtensionWithDependencies } = await import(
         "@/lib/extension-install-batch"
       );
-      // cinatra#2698 (S4, change 2): the batch plans EVERY member at the ROOT's
-      // anchor (S2's dependency-anchor rule), so an update routed through it
-      // must hand it the root row's OWN anchor — otherwise a workspace-anchored
-      // root's newly-required dependencies would land org-anchored in the
-      // updating admin's organization while the root itself stayed app-wide, and
-      // the org-anchored copies would be invisible to every other organization
-      // the root serves. `null` (no addressable row) keeps the batch's
-      // actor-derived default, exactly as before this slice.
-      const rootRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
       await installExtensionWithDependencies({
         packageName,
         version: packageVersion,
         actor,
         rootAction: "update",
-        ...(rootRowAnchor ? { rowOwnership: rootRowAnchor } : {}),
       });
     }
     return { success: true };

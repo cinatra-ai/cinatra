@@ -528,6 +528,36 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
   const admin: Actor = { ...actor, orgId: "org-a", platformRole: "platform_admin" };
   const workspace = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
 
+  it("refuses a different dependency row before opening the ledger or calling a member", async () => {
+    const dep = "@cinatra-ai/shared";
+    const h = makeHarness({
+      plan: [member(dep, { action: "update", installedRowId: "planned" }), member(ROOT)],
+      preInstalled: [dep],
+    });
+    const { preflightHostInstall } = await import("@cinatra-ai/extensions");
+    const resolver = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+    const store = await import("@cinatra-ai/extensions/canonical-store");
+    h.deps.preflightMember = preflightHostInstall;
+    const resolve = vi.spyOn(resolver, "resolveUpdateTarget").mockResolvedValue({
+      anchor: workspace,
+      row: { id: "other", packageName: dep, ...workspace } as Awaited<ReturnType<typeof resolver.resolveUpdateTarget>>["row"],
+    });
+    const list = vi.spyOn(store, "listInstalledExtensions").mockResolvedValue([]);
+    try {
+      const result = await installExtensionWithDependencies({ packageName: ROOT, actor: admin }, h.deps)
+        .catch((error) => error);
+      const changes = h.events.filter((e) => /^(ledger:begin|install:|update:)/.test(e));
+      expect(result).toMatchObject({
+        code: "UPDATE_TARGET_MISMATCH",
+        message: `${dep} has more than one installation, and the one to update is not clear. Update it by itself first, then try again.`,
+      });
+      expect(changes).toEqual([]);
+    } finally {
+      resolve.mockRestore();
+      list.mockRestore();
+    }
+  });
+
   it("plans a workspace update under lock before installing its dependency", async () => {
     const dep = "@cinatra-ai/dep-a";
     const h = makeHarness({ preInstalled: [ROOT], plan: [] });
@@ -595,17 +625,16 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
     expect(result.message).toMatch(/overlaps this install/);
   });
 
-  it("uses explicit ownership without resolving an update", async () => {
+  it("updates at the installed row's anchor, not at one the caller names", async () => {
     const h = makeHarness({ plan: [member(ROOT, { action: "update" })] });
     const resolve = vi.fn(async () => workspace);
     h.deps.resolveUpdateAnchor = resolve;
     const plan = vi.fn(h.deps.plan);
     h.deps.plan = plan;
     await installExtensionWithDependencies(
-      { packageName: ROOT, rootAction: "update", actor: admin, rowOwnership: workspace }, h.deps,
+      { packageName: ROOT, rootAction: "update", actor: admin, rowOwnership: { ownerLevel: "organization", ownerId: "org-a", organizationId: "org-a" } }, h.deps,
     );
     const anchor = plan.mock.calls[0]?.[0].rowOwnership;
-    expect(resolve).not.toHaveBeenCalled();
     expect(anchor).toEqual(workspace);
   });
 
