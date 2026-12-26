@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
+import { publishDecisionCardRows } from "../publish-decision-card";
 
 // cinatra#5649 (owner decision of 2026-12-10): a review of the same items in an earlier run counts. A run with NO review
 // of its own in the attempt passes the publish fence only when EVERY artifact revision on its card's artifacts rows has
@@ -311,6 +312,25 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     const decision = await park({ bodies, cinatra_reviewed_items: [A2] });
     expect(decision.declaredRows).toEqual(ROWS);
     expect(decision.surfacedValues).toEqual({ bodies });
+  });
+
+  it("shows the approved items once when an email step's own row already holds them", async () => {
+    const rows = [
+      { input: "sender", label: "From" },
+      { kind: "artifacts", label: "Emails", input: "bodies" },
+      { kind: "list", label: "Recipients", input: "recipients", columns: [{ label: "Address", field: "address" }] },
+    ];
+    decisions.readDispatchedPublishRows.mockResolvedValue(rows);
+    own.reviews = [gate("a", "one#1", [A1]), gate("b", "one#2", [A2], 2)];
+    const decision = await park({ sender: "office@example.org", bodies: [A1, A2], recipients: [{ address: "reader@example.org" }] });
+    const drawn: unknown[] = [];
+    const shown = publishDecisionCardRows(decision.declaredRows, decision.surfacedValues, (row, items) => {
+      drawn.push(items);
+      return { kind: "artifacts", label: row.label ?? null, ref: "ref", islandSrc: null } as never;
+    });
+    expect(shown.map((r) => r.label)).toEqual(["From", "Emails", "Recipients"]);
+    expect(drawn).toEqual([[A1, A2]]);
+    expect(decision.surfacedValues).not.toHaveProperty("cinatra_reviewed_items");
   });
 
   it.each([A2, { ...A1, representationRevisionId: "other" }])("stops an unapproved revision %j", async (item) => {
