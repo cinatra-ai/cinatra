@@ -20,13 +20,24 @@ const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf
 const bytes = (text) => new TextEncoder().encode(text);
 const fileList = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: bytes(text) }));
 
+const readme = `# Example extension
+
+This package lets a workspace store a short report and open it again later. Each report includes a title and a summary of the latest changes.
+
+## Capabilities
+
+- Save a report with a title and a summary for the team.
+- Open a saved report and review the changes since the last update.
+`;
+
 const connector = {
+  "README.md": readme,
   "package.json": JSON.stringify({
     name: "@example-org/made-up-connector",
     version: "0.1.0",
     license: "MIT",
     files: ["src", "cinatra", "logo.svg"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", logo: "./logo.svg" },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", logo: "./logo.svg" },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "src/index.ts": "export const made = 1;\n",
@@ -182,19 +193,23 @@ describe("the extension check package stands alone", () => {
 });
 
 describe("the list of known providers is handed in by the caller", () => {
-  const found = (provider, options) =>
-    checkExtensionFiles(
-      fileList({
-        "package.json": JSON.stringify({ name: "@example-org/made-up-connector", cinatra: { kind: "connector", llmProvider: { provider } } }),
-      }),
-      options,
-    ).findings.filter((f) => f.rule === "manifest.llm-provider-provider" || f.rule === "manifest.llm-provider-list-not-given");
+  const found = (provider, options) => {
+    const pkg = JSON.parse(connector["package.json"]);
+    pkg.cinatra.llmProvider = {
+      provider,
+      abiVersion: 2,
+      defaultCapable: false,
+      wizardEligible: false,
+      capabilities: { function_tools: false, media_input: false, native_mcp: { status: "unsupported" } },
+      models: { default: "example", allowed: ["example"] },
+    };
+    return checkExtensionFiles(fileList({ ...connector, "package.json": JSON.stringify(pkg) }), options).findings;
+  };
 
   it("refuses a provider outside the list", () => {
-    const [finding, ...rest] = found("another-provider", { llmProviders: ["made-up-provider"] });
-    expect(rest).toEqual([]);
-    expect(finding.rule).toBe("manifest.llm-provider-provider");
-    expect(finding.detail).toContain("must be one of made-up-provider");
+    const findings = found("another-provider", { llmProviders: ["made-up-provider"] });
+    expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-provider"]);
+    expect(findings[0].detail).toContain("must be one of made-up-provider");
   });
 
   it("passes a provider inside the list", () => {
@@ -203,11 +218,10 @@ describe("the list of known providers is handed in by the caller", () => {
 
   it("says that no list was given, and refuses no provider name for it", () => {
     for (const options of [undefined, { llmProviders: [] }]) {
-      const [finding, ...rest] = found("another-provider", options);
-      expect(rest).toEqual([]);
-      expect(finding.rule).toBe("manifest.llm-provider-list-not-given");
-      expect(finding.severity).toBe("advisory");
-      expect(finding.detail).toContain("the list of known providers was not given");
+      const findings = found("another-provider", options);
+      expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-list-not-given"]);
+      expect(findings[0].severity).toBe("advisory");
+      expect(findings[0].detail).toContain("the list of known providers was not given");
     }
   });
 
@@ -216,13 +230,13 @@ describe("the list of known providers is handed in by the caller", () => {
   });
 
   it("says nothing about the list for a package that declares no provider", () => {
-    expect(rulesOf(checkExtensionFiles(fileList(connector)))).not.toContain("manifest.llm-provider-list-not-given");
+    expect(rulesOf(checkExtensionFiles(fileList(connector)))).toEqual([]);
   });
 });
 
 describe("the entry checks a package that has no folder", () => {
   it("reports the same findings as the folder gate for a list as the cinatra block", () => {
-    const files = { "package.json": JSON.stringify({ name: "example", version: "1.0.0", files: ["src"], cinatra: [] }) };
+    const files = { "package.json": JSON.stringify({ name: "example", version: "1.0.0", license: "MIT", files: ["src"], cinatra: [] }) };
     const entry = checkExtensionFiles(fileList(files));
     const gate = runConformanceGate({ packageDir: onDisk(files), sdkRoot: REPO_ROOT, baseline: {} });
     expect(rulesOf(entry)).toEqual(["manifest.kind-missing-or-unknown", "manifest.missing"]);
@@ -231,26 +245,26 @@ describe("the entry checks a package that has no folder", () => {
 
   it("finds nothing about the manifest files of a complete connector", () => {
     const found = rulesOf(checkExtensionFiles(fileList(connector)));
-    expect(found.filter((rule) => rule.startsWith("manifest.") && !rule.endsWith("-advisory"))).toEqual([]);
+    expect(found).toEqual([]);
   });
 
   it("finds a missing file of the list", () => {
     const { "cinatra/config.json": _config, ...without } = connector;
-    expect(rulesOf(checkExtensionFiles(fileList(without)))).toContain("manifest.connector-missing-access-config");
+    expect(rulesOf(checkExtensionFiles(fileList(without)))).toEqual(["manifest.connector-missing-access-config"]);
   });
 
   it("cannot resolve a logo omitted from the file list", () => {
     const { "logo.svg": _logo, ...without } = connector;
-    expect(rulesOf(checkExtensionFiles(fileList(connector)))).not.toContain("manifest.logo-out-of-scope");
-    expect(rulesOf(checkExtensionFiles(fileList(without)))).toContain("manifest.logo-unresolved");
+    expect(rulesOf(checkExtensionFiles(fileList(connector)))).toEqual([]);
+    expect(rulesOf(checkExtensionFiles(fileList(without)))).toEqual(["manifest.logo-unresolved"]);
   });
 
   it("reports missing connector fields for a null config in a file list and a folder", () => {
     const files = { ...connector, "cinatra/config.json": "null" };
     const expected = ["manifest.connector-access-config-format-version", "manifest.connector-access-config-scope-xor"];
-    expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(expect.arrayContaining(expected));
+    expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(expected);
     const findings = checkManifest(onDisk(files), JSON.parse(files["package.json"]), builtInRules());
-    expect(findings.map((f) => f.rule)).toEqual(expect.arrayContaining(expected));
+    expect(findings.map((f) => f.rule)).toEqual(expected);
   });
 
   it("throws a scanner error for a null package.json", () => {
@@ -259,10 +273,21 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
-  it("judges the package as the kind the caller accepted", () => {
-    expect(rulesOf(checkExtensionFiles(fileList({ "package.json": "{\"name\":\"@example-org/x\"}" }), { expectedKind: "connector" }))).toContain(
-      "manifest.connector-missing-access-config",
-    );
+  const missing = ["manifest.missing"];
+  const unknown = ["manifest.kind-missing-or-unknown"];
+  const noConfig = ["manifest.connector-missing-access-config"];
+  it.each([
+    ["missing", undefined, missing, missing],
+    ["null", null, missing, missing],
+    ["a list", [], [...unknown, ...missing], missing],
+    ["text", "connector", missing, missing],
+    ["a number", 7, missing, missing],
+    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
+  ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
+    expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });
 
   it("throws for a list it cannot read, never an empty result", () => {
@@ -273,13 +298,25 @@ describe("the entry checks a package that has no folder", () => {
 
 describe("a display module ships when the file list holds it", () => {
   const OUT = ["manifest.artifact-ui-entry-out-of-scope", "manifest.artifact-ui-registry-item-entry-out-of-scope", "manifest.chat-views-entry-out-of-scope"];
-  const artifact = (entry, fields = {}) =>
+  const artifact = (entry, fields = {}, target = entry) =>
     JSON.stringify({
       name: "@example-org/made-up-artifact",
+      version: "0.1.0",
+      license: "MIT",
+      exports: { [entry.replace(/\.tsx?$/, "")]: target },
       ...fields,
       cinatra: {
+        apiVersion: "cinatra.ai/v1",
         kind: "artifact",
-        artifact: { ui: { abiVersion: 1, renderers: { detail: { entry, propsApiVersion: 1 } }, registryItems: [{ name: "item", entry, type: "registry:ui" }] } },
+        artifact: {
+          accepts: { dashboard: true },
+          ui: {
+            abiVersion: 1,
+            sdkAbiRange: "^2",
+            renderers: { detail: { entry, propsApiVersion: 1 } },
+            registryItems: [{ name: "item", entry, type: "registry:ui", description: "A made-up item." }],
+          },
+        },
         views: { abiVersion: 1, entries: [{ viewType: "chart", entry, propsApiVersion: 1 }] },
       },
     });
@@ -287,38 +324,29 @@ describe("a display module ships when the file list holds it", () => {
   const display = "export default 1;\n";
 
   it.each(["./src/detail.tsx", "./src/detail"])("cannot resolve %s omitted from the list even when the files field includes src", (entry) => {
-    const files = { "package.json": artifact(entry, { files: ["src"] }) };
-    expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(expect.arrayContaining(UNRESOLVED));
+    const files = { "package.json": artifact(entry, { files: ["src"] }), "README.md": readme };
+    expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(UNRESOLVED);
   });
 
   it.each([
-    ["a module outside src/", "./ui/detail.tsx", "ui/detail.tsx"],
-    ["a module named with the built extension", "./ui/detail.js", "ui/detail.tsx"],
-    ["a folder with an index file", "./ui/detail", "ui/detail/index.tsx"],
-    ["a folder with a dot in its name and an index file", "./ui/detail.v2", "ui/detail.v2/index.tsx"],
-    ["a module beside a folder of the same name", "./ui/detail", "ui/detail.tsx", "ui/detail/view.tsx"],
-  ])("ships %s regardless of the files field", (_, entry, path, beside) => {
+    ["a module outside src/", "./ui/detail.tsx", "./ui/detail.tsx", { "ui/detail.tsx": display }, []],
+    ["a built extension the generator cannot resolve", "./ui/detail.js", "./ui/detail.tsx", { "ui/detail.tsx": display }, ["manifest.artifact-ui-entry-not-exported"]],
+    ["an index with a file target", "./ui/detail", "./ui/detail/index.tsx", { "ui/detail/index.tsx": display }, []],
+    ["an index with a folder target", "./ui/detail", "./ui/detail", { "ui/detail/index.tsx": display }, []],
+    ["a dotted folder with an index", "./ui/detail.v2", "./ui/detail.v2", { "ui/detail.v2/index.tsx": display }, []],
+    ["a module beside a folder", "./ui/detail", "./ui/detail.tsx", { "ui/detail.tsx": display, "ui/detail/view.tsx": display }, []],
+    ["a folder without a module", "./ui/detail", "./ui/detail", { "ui/detail/view.tsx": display }, UNRESOLVED],
+  ])("checks %s regardless of the files field", (_, entry, target, modules, expected) => {
     for (const fields of [{}, { files: ["src"] }]) {
-      const files = { "package.json": artifact(entry, fields), [path]: display, ...(beside ? { [beside]: display } : {}) };
-      const found = rulesOf(checkExtensionFiles(fileList(files)));
-      expect(found.filter((rule) => OUT.includes(rule) || UNRESOLVED.includes(rule))).toEqual([]);
-    }
-  });
-
-  it("cannot resolve a folder without an index file", () => {
-    for (const fields of [{}, { files: ["src"] }]) {
-      const files = { "package.json": artifact("./ui/detail", fields), "ui/detail/view.tsx": display };
-      expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(expect.arrayContaining(UNRESOLVED));
+      const files = { "package.json": artifact(entry, fields, target), "README.md": readme, ...modules };
+      expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(expected);
     }
   });
 
   it("finds a connector access declaration and a server entry omitted from the file list", () => {
     const fields = JSON.parse(connector["package.json"]);
     const files = { ...connector, "package.json": JSON.stringify({ ...fields, cinatra: { ...fields.cinatra, serverEntry: "./src/index.ts" } }) };
-    const found = (left) =>
-      rulesOf(checkExtensionFiles(fileList(files).filter(({ path }) => path !== left))).filter((rule) =>
-        ["manifest.connector-missing-access-config", "manifest.server-entry-unresolved"].includes(rule),
-      );
+    const found = (left) => rulesOf(checkExtensionFiles(fileList(files).filter(({ path }) => path !== left)));
     expect(found(undefined)).toEqual([]);
     expect(found("cinatra/config.json")).toEqual(["manifest.connector-missing-access-config"]);
     expect(found("src/index.ts")).toEqual(["manifest.server-entry-unresolved"]);
@@ -327,7 +355,7 @@ describe("a display module ships when the file list holds it", () => {
   it("keeps the \"files\" answer for a package folder", () => {
     const files = { "package.json": artifact("./ui/detail.tsx"), "ui/detail.tsx": display };
     const rules = builtInRules();
-    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule)).toEqual(expect.arrayContaining(OUT));
+    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort()).toEqual(OUT);
   });
 });
 
@@ -407,7 +435,7 @@ describe("the headings, bullets and tags of a README", () => {
     ["<a<b> <c-1 /> < d> <1> <e", ["<b>", "<c-1 />"]],
     ["<a href=1 and <b never", []],
   ])("finds the tags of %j", (text, tags) => {
-    const found = readmeContractProblems(text).filter((problem) => problem.startsWith("it has raw HTML"));
+    const found = readmeContractProblems(readme.replace("This package", `${text} This package`));
     expect(found).toEqual(tags.length === 0 ? [] : [`it has raw HTML outside code: ${tags.slice(0, 3).join(", ")}`]);
   });
 });

@@ -51,7 +51,9 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
     throw new ScannerError(`package.json does not parse (${err.message})`);
   }
   if (!isObject(pkg)) throw new ScannerError("package.json is not a JSON object");
-  if (expectedKind !== undefined) pkg = { ...pkg, cinatra: { ...(isObject(pkg.cinatra) ? pkg.cinatra : {}), kind: expectedKind } };
+  const written = pkg;
+  const hasManifest = isObject(written.cinatra);
+  if (expectedKind !== undefined) pkg = { ...written, cinatra: { ...(hasManifest ? written.cinatra : {}), kind: expectedKind } };
 
   const all = tree.paths.filter(outside(".git"));
   const regular = all.filter(outside("node_modules"));
@@ -62,7 +64,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
   return {
     findings: [
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
-      ...checkManifest(tree, pkg, used),
+      ...checkManifest(tree, hasManifest ? pkg : written, used),
       ...checkAgentKindRoles(pkg),
       ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
       ...readmeFindings(pkg, readText),

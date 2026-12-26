@@ -519,8 +519,8 @@ describe("the list against the base", () => {
       const prefixKey = "roles.ui-import-in-agent::src/a.ts";
       expect(m.newRuleKeys({ base: ONE, head: { [AGENT]: { [prefixKey]: "example#3" } }, locksEqual: true, baseRulesText: 'export const R = "roles.ui-import-in-agent-skill-or-workflow";\n' })).toEqual([{ pkg: AGENT, key: prefixKey }]);
       expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: true, baseRulesText: null })).toEqual([]);
-      // A rule the base writes in single quotes, or in a file that its rules import, is known.
-      for (const baseRulesText of ["export const R = 'roles.made-up-new-rule';\n", ["export {};\n", "export const R = 'roles.made-up-new-rule';\n"]]) {
+      // Quoted names count even in comments and in files the base rules import.
+      for (const baseRulesText of ['// "roles.made-up-new-rule"\n', "export const R = 'roles.made-up-new-rule';\n", ["export {};\n", "export const R = 'roles.made-up-new-rule';\n"]]) {
         expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: true, baseRulesText })).toEqual([]);
       }
       const split = { ...base, [RULES_REL]: 'export * from "./more-rules.mjs";\n' };

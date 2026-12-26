@@ -792,6 +792,15 @@ describe("a caller is too old by the rule it lacks, not by the calendar", () => 
     expect(read({ repoRoot: empty, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining("name no rule") });
   });
 
+  it("reads only direct values of frozen rule maps in declarations, assignments and class fields", () => {
+    const names = need("ruleNamesIn");
+    const text = `const FIRST_RULES = Object.freeze({ one: ("first"), nested: { key: "ignored" }, make: () => ({ key: "ignored" }) });
+SECOND_RULES = Object.freeze({ two: (ok ? "second" : "other") });
+class Example { static THIRD_RULES = Object.freeze({ three: "third" }); }
+`;
+    expect([...names(text)].sort()).toEqual(["first", "other", "second", "third"]);
+  });
+
   it("reads a rule name in either quotes from the syntax tree", () => {
     const names = need("ruleNamesIn");
     const text = `export const SOME_RULES = Object.freeze({ one: 'a.single', two: \`a.template\` });

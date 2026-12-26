@@ -2031,9 +2031,8 @@ export function moduleSpecifiers(rel, text, label = rel) {
 /**
  * The names of the rules the code `text` (the file `rel`) holds, read from its
  * syntax tree: the string value of a `rule` property (both values of a
- * condition), and each string value of a map declared as
- * `const X_RULES = Object.freeze({ ... })`. Only variable declarations count
- * for these maps. Standalone assignments are ignored.
+ * condition), and the direct string values of `X_RULES = Object.freeze({ ... })`
+ * in a variable declaration, assignment or class field.
  * A string elsewhere, a comment included, is no rule name. A file that does
  * not parse is a ScannerError.
  */
@@ -2048,31 +2047,27 @@ export function ruleNamesInCode(rel, text) {
       take(node.whenFalse);
     }
   };
-  const takeValues = (node) => {
-    if (ts.isPropertyAssignment(node)) take(node.initializer);
-    ts.forEachChild(node, takeValues);
-  };
   const isFreeze = (node) =>
     ts.isCallExpression(node) &&
     ts.isPropertyAccessExpression(node.expression) &&
     ts.isIdentifier(node.expression.expression) &&
     node.expression.expression.text === "Object" &&
     node.expression.name.text === "freeze";
+  const takeMap = (name, value) => {
+    if (!(ts.isIdentifier(name) || ts.isStringLiteralLike(name)) || !name.text.endsWith("_RULES")) return;
+    if (!value || !isFreeze(value)) return;
+    const [map] = value.arguments;
+    if (!map || !ts.isObjectLiteralExpression(map)) return;
+    for (const property of map.properties) {
+      if (ts.isPropertyAssignment(property)) take(property.initializer);
+    }
+  };
   const visit = (node) => {
     if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) && node.name.text === "rule") take(node.initializer);
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text.endsWith("_RULES") && node.initializer && isFreeze(node.initializer)) takeValues(node.initializer);
-    ts.forEachChild(node, visit);
-  };
-  visit(parseCodeFile(ts, rel, text, rel));
-  return found;
-}
-
-/** Every string literal of the code `text` (the file `rel`), in either quotes or a template without a substitution. A file that does not parse is a ScannerError. */
-export function stringLiteralsInCode(rel, text) {
-  const ts = loadTypeScriptParser();
-  const found = new Set();
-  const visit = (node) => {
-    if (ts.isStringLiteralLike(node)) found.add(node.text);
+    if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) takeMap(node.name, node.initializer);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      takeMap(ts.isPropertyAccessExpression(node.left) ? node.left.name : node.left, node.right);
+    }
     ts.forEachChild(node, visit);
   };
   visit(parseCodeFile(ts, rel, text, rel));
@@ -3521,14 +3516,11 @@ function isAlwaysMatchedCondition(key) {
   return key === "import" || key === "default";
 }
 
-/** Resolve an `exports` target to the package-relative file it names, using the
- * SAME resolution the entry check uses (an extension-less target resolves
- * through the source-extension candidates), or null. */
+/** Resolve a contained export target just like a display entry, including
+ * a folder that names a sibling module or an index file. */
 function resolveExportTargetFile(tree, target) {
   if (typeof target !== "string" || !isUiEntryContained(target)) return null;
-  const rel = target.replace(/^\.\//, "");
-  if (tree.exists(rel)) return rel;
-  return candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+  return resolveDisplayEntry(tree, target.replace(/^\.\//, ""));
 }
 
 /** Walk an `exports` subpath value the way NODE resolves it, and report:
@@ -3671,15 +3663,14 @@ function readExportsField(tree, exportsField) {
  * deletes. Accepting some OTHER subpath would pass a package here that breaks
  * generation the moment its alias goes.
  *
- * `generatorResolvesEntryFile` above mirrors the generator's own, NARROWER entry
- * candidates — the literal path, then `.ts`, then `.tsx`. The gate's general
- * `candidateFile` strips any extension and tries the whole source-extension set,
- * so an entry `./src/detail.js` backed by `src/detail.ts` resolves there and not
- * in the generator; the packaging rule asks the generator's question. */
+ * The generator tries the literal path, then `.ts`, then `.tsx`. Resolve its
+ * first existing candidate as a display entry, even when it is a folder.
+ * A missing `./src/detail.js` backed by `src/detail.ts` still fails here
+ * because the generator never tries that file. */
 function generatorResolvesEntryFile(tree, entry) {
   const rel = entry.replace(/^\.\//, "");
   for (const candidate of [rel, `${rel}.ts`, `${rel}.tsx`]) {
-    if (tree.exists(candidate)) return candidate;
+    if (tree.exists(candidate)) return resolveDisplayEntry(tree, candidate);
   }
   return null;
 }

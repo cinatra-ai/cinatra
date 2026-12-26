@@ -82,7 +82,6 @@ import {
   setupPageExportFindings,
   loadTypeScriptParser,
   moduleSpecifiers,
-  stringLiteralsInCode,
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
@@ -1123,22 +1122,15 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
 }
 
 /**
- * The head entries the base could not have recorded: their rule id, as an exact
- * string literal (`"<id>"`), is nowhere in the base's copy of the rules
- * (`baseRulesText`), as `{ pkg, key }`.
+ * Return the head entries whose rule id appears nowhere in single or double
+ * quotes in the base rules text or its imports, as `{ pkg, key }`.
  * Nothing is admitted when the lock files differ or the base's rules cannot be
- * read (`baseRulesText` is not a string).
+ * read.
  */
 export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
   if (locksEqual !== true) return [];
   const texts = typeof baseRulesText === "string" ? [baseRulesText] : baseRulesText;
-  if (!Array.isArray(texts)) return [];
-  let known;
-  try {
-    known = new Set(texts.flatMap((text) => [...stringLiteralsInCode("base-rules.mjs", text)]));
-  } catch {
-    return []; // rules that do not parse admit nothing
-  }
+  if (!Array.isArray(texts) || !texts.every((text) => typeof text === "string")) return [];
   const out = [];
   for (const pkg of Object.keys(head).sort()) {
     const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
@@ -1146,7 +1138,11 @@ export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
       const rule = key.split("::")[0];
       // The exact rule id as a string literal of the base's rules: a rule whose id merely begins
       // like another rule's (`roles.ui-import-in-agent` beside `roles.ui-import-in-agent-skill-or-workflow`) is new.
-      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !known.has(rule)) out.push({ pkg, key });
+      if (
+        !Object.prototype.hasOwnProperty.call(had, key) &&
+        rule.startsWith("roles.") &&
+        !texts.some((text) => text.includes(`"${rule}"`) || text.includes(`'${rule}'`))
+      ) out.push({ pkg, key });
     }
   }
   return out;
