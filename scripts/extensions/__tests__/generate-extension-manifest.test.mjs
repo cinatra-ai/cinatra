@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
   buildManifest,
+  resolveConnectWindow,
+  emitClient,
   checkParity,
   readPresentExtensionNames,
   readDeclaredExtensionUniverse,
@@ -29,6 +31,56 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlin
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+describe("connect window", () => {
+  let root;
+  const first = { kind: "connector", packageName: "@test/first", sourceDir: "first" };
+  const second = { ...first, packageName: "@test/second", sourceDir: "second" };
+
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), "connect-window-"));
+    for (const record of [first, second]) {
+      const src = path.join(root, record.sourceDir, "src");
+      mkdirSync(src, { recursive: true });
+      writeFileSync(path.join(src, "connect-window.ts"), "");
+      writeFileSync(path.join(src, "other-window.ts"), "");
+      writeFileSync(path.join(root, record.sourceDir, "package.json"), "{}");
+    }
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("emits the connector's literal client import", () => {
+    const entry = resolveConnectWindow([first], root);
+    expect(entry).toEqual({ packageName: first.packageName });
+    expect(emitClient(entry)).toContain('load: () => import("@test/first/connect-window")');
+  });
+
+  it("emits null when the file is absent", () => {
+    const entry = resolveConnectWindow([{ ...first, sourceDir: "missing" }], root);
+    expect(entry).toBeNull();
+    expect(emitClient(entry)).toContain("} | null = null;");
+  });
+
+  it("refuses a package export that names another file", () => {
+    const manifest = path.join(root, first.sourceDir, "package.json");
+    writeFileSync(manifest, JSON.stringify({ exports: { "./connect-window": "./src/other-window.ts" } }));
+    try {
+      expect(() => resolveConnectWindow([first], root)).toThrow(/other-window\.ts.*names another file/);
+      writeFileSync(manifest, JSON.stringify({ exports: { "./connect-window": "./src/connect-window.ts" } }));
+      expect(resolveConnectWindow([first], root)).toEqual({ packageName: first.packageName });
+    } finally {
+      writeFileSync(manifest, "{}");
+    }
+  });
+
+  it("names both connectors when two supply the window", () => {
+    expect(() => resolveConnectWindow([first, second], root)).toThrow(/@test\/first.*@test\/second/);
+  });
+
+  it("ignores the same file in another kind", () => {
+    expect(resolveConnectWindow([{ ...first, kind: "agent" }], root)).toBeNull();
+  });
+});
 
 describe("the zero-tolerance flip (#36) fail-closed --check + the shared generated-file list", () => {
   it("checkExitCode fails (1) on drift/missing OR parity issues; clean is 0 (the gates' exempt-tree integrity is load-bearing)", () => {
@@ -1741,3 +1793,10 @@ describe("artifact kind labels — bounded declared type migration (#3527)", () 
     expect(emitted).not.toContain('"@owner/blog:post":');
   });
 });
+
+it.each(['@test/a"b', "@test/a</script>", "@test/a\nb", "@test/first\n"])(
+  "the client map refuses %j as a package name",
+  (packageName) => {
+    expect(() => emitClient({ packageName })).toThrow("is not a package name");
+  },
+);

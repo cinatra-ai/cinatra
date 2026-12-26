@@ -25,6 +25,8 @@ import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import { AuthUIProvider } from "@daveyplate/better-auth-ui";
 import { ImpersonationBanner } from "@cinatra-ai/permissions";
 import { authClient } from "@/lib/auth-client";
+import { ConnectWindowProvider } from "@cinatra-ai/sdk-ui/connect-window";
+import { openConnectWindow } from "@/lib/connect-window";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SearchProvider } from "@/context/search-provider";
 import { FieldRendererInit } from "./field-renderer-init";
@@ -58,6 +60,7 @@ export function Providers({
     <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
     <FieldRendererInit />
     <TooltipProvider delayDuration={200}>
+    <ConnectWindowProvider open={openConnectWindow}>
     <SearchProvider>
     <AuthUIProvider
       authClient={authClient}
@@ -106,6 +109,7 @@ export function Providers({
       <UndoToastHost />
     </AuthUIProvider>
     </SearchProvider>
+    </ConnectWindowProvider>
     </TooltipProvider>
     </ThemeProvider>
   );
