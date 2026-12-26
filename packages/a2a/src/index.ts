@@ -151,3 +151,4 @@ export {
   JsonRpcTransportHandler,
 } from "@a2a-js/sdk/server";
 export { getOrAddWayflowGateIndex, getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLatestWayflowGateTask, resolveLatestWayflowGateTaskId, rememberWayflowGateNodeClaim, resolveWayflowGateNodeClaim, type WayflowGateNodeClaim, resolveRunIdByWayflowTaskId, rememberAnsweredGateSubmission, consumeAnsweredGateSubmission, answeredGatePayloadDigest, type AnsweredGateConsumeResult } from "./event-log";
+export { openModelStepAnswer, rememberModelStepAnswer, readModelStepAnswer } from "./model-step-answer";
