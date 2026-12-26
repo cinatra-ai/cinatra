@@ -2,11 +2,12 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Two rules:
+The check applies four rules.
 
-- the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 3): core writes no fixed outside URL
-  into a network call.
+- Core depends on no vendor SDK.
+- Core network calls take no fixed outside URL (`fixed-outside-host-in-call`, stage 3).
+- Repository scripts take no fixed outside URL in a network call (`fixed-outside-host-in-script`).
+- Install commands start no downloads (`network-call-in-install-command`).
 
 ## The dependency rule
 
@@ -21,15 +22,14 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
+| `core-outside-system-gate.allow.json` | `dependencies` maps packages to categories explained in `categories`. `first-party-endpoint-files` maps core endpoint files to reasons. `project-tooling-calls` lists `{ file, name, reason }` for scripts. |
+| `core-outside-system-gate.recorded.json` | `dependencies` lists `{ name, manifest, issue }`. Both `fixed-outside-host-in-call` and `fixed-outside-host-in-script` list `{ file, name, issue }`. `fixed-outside-host-in-call-stage` is 3. `network-call-in-install-command` lists `{ manifest, command, name, issue }`. |
 
 The recorded dependencies today:
 
 | Package | Manifest | Issue |
 |---|---|---|
 | `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
-| `octokit` | `packages/skills/package.json` | cinatra#5069 |
 
 ## What the dependency rule reads
 
@@ -139,9 +139,75 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 - a const re-exported, or imported by a package name;
 - deliberate evasion.
 
+## Repository scripts (`fixed-outside-host-in-script`, stage 1)
+
+The check reads `.mjs`, `.cjs`, `.js`, `.ts` and `.mts` files under `scripts/`.
+It excludes `.d.ts` and the test, fixture, mock and stub paths listed for the host rule.
+Both rules use Git's file list in a checkout and walk the file system elsewhere.
+They share the same call positions, URL forms and definition of an outside host.
+Scripts can import URL constants from scripts or core. Each rule finds wrappers
+only in its own files. A URL held by a const of a `first-party-endpoint-files` file passes
+here too.
+
+The script rule matches each call by file and name, using the URL constant or
+the enclosing function (`(module)` at top level). A fixed outside URL fails
+unless the call is recorded or allowed. Take the address from the caller.
+
+### Allowed project tooling calls
+
+`project-tooling-calls` covers the project's own CI work with the code host API.
+Each entry needs a reason and a matching finding. Duplicate entries and calls
+that are both allowed and recorded fail. These entries apply only to the script rule.
+
+| File | Name | Purpose |
+|---|---|---|
+| `scripts/ci/extension-pin-divergence-report.mjs` | `GITHUB_API` | Check pinned revisions against the main branch |
+| `scripts/ci/lib/design-pin.mjs` | `DESIGN_SOURCE_API` | Read the pinned design source |
+
+## Install commands (`network-call-in-install-command`, stage 1)
+
+In the root and each `packages/<name>/package.json`, the check starts at
+`preinstall`, `install`, `postinstall` and `prepare` in `scripts`.
+It splits commands at unquoted `&&`, `||`, `;`, `|` and `&`, respects single and
+double quotes, and skips leading assignments and `cross-env` with its assignments.
+It follows `pnpm run`, `npm run`, `yarn run` and the short `pnpm` and `yarn` forms
+within that manifest, visiting each script once per lifecycle command.
+
+- Direct downloads are `curl`, `wget`, `git clone`, `git fetch`, `git pull`,
+  `pnpm dlx` and `yarn dlx`.
+- For `node` and `tsx`, the reader takes the first file argument after options
+  and their values. Inline evaluation and print commands have no file.
+  It resolves paths from the manifest folder and tries `.mjs`, `.cjs`, `.js`
+  and `.ts` in order for a missing extension. Only existing files inside
+  the repository are read.
+- In the started file, every host-rule call position counts, including aliases
+  and one wrapper hop. The address can be local, relative or unknown.
+  Imported files supply wrapper declarations only.
+
+Each finding names the manifest, lifecycle key and direct download command or
+repository-relative file. The report lists the call lines together for each file.
+Move downloads to an explicit command. An unrecorded finding fails.
+
+### Recorded script and install findings
+
+| Rule | File or command | Name | Issue |
+|---|---|---|---|
+| Script | `scripts/vendor-anthropic-skills.mjs` | `url` | cinatra#5320 |
+| Install | `package.json` → `postinstall` | `scripts/vendor-anthropic-skills.mjs` | cinatra#5320 |
+
+Both rules require a live finding for every recorded entry. Remove an entry
+when its finding goes away.
+
+### Next stages
+
+- Shell scripts under `scripts/`.
+- Network calls in files imported by an install script.
+- `npx` and package-manager installs in lifecycle commands.
+- Environment defaults such as `a ?? "https://api.example.com/v1/items"` in both URL rules.
+
 ## Base guard
 
-Both recorded lists only shrink against the base branch. A new recorded entry fails.
+All four recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -162,6 +228,9 @@ Special cases:
 - If the base's recorded list has no `fixed-outside-host-in-call` key, this is the change
   that introduces the host rule, and those entries are not compared. The key is required on
   the head, so once on main it cannot be dropped.
+- The head must have arrays for both new rules. If the base lacks either key,
+  the guard reports that rule's introduction and skips comparing just that list
+  on this run. Each rule has its own message.
 - If the base's recorded list names a lower host rule stage than the head
   (`fixed-outside-host-in-call-stage`; a list without the key is stage 1), this is the
   change that introduces the head's stage: the reader reads more places and its findings
@@ -170,8 +239,8 @@ Special cases:
   sees. Stated limit: an unrelated entry added in the same change is not refused by the
   guard; the review of that change sees it.
 
-The allow list is not guarded against the base. A dependency of core's own, or an endpoint
-file, is added in the pull request that needs it, and the reviewer sees it there.
+The base guard excludes the allow list. Review dependencies, endpoint files and
+project tooling calls in the pull request that adds them.
 
 ## What the dependency rule does not read (stated limits)
 
@@ -190,17 +259,18 @@ file, is added in the pull request that needs it, and the reviewer sees it there
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest, and every host finding
+node scripts/audit/core-outside-system-gate.mjs --census   # all four rules, with allowed tooling calls marked
 ```
 
 Tests:
 
-- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers the rule on fixture
+- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers all four rules on fixture
   trees, plus one run over the real tree.
 - `scripts/audit/__tests__/core-outside-system-gate-base.test.mjs` covers the base guard in
   git fixtures.
+- `scripts/audit/__tests__/install-commands.test.mjs` covers command parsing and script references.
 
-Both run in CI through the root Vitest include `scripts/audit/__tests__/**/*.test.{ts,mjs}`
+All three run in CI through the root Vitest include `scripts/audit/__tests__/**/*.test.{ts,mjs}`
 (`vitest.config.ts`). The step "Root Vitest suite (wholesale — gate of record)"
 (`pnpm test:root`) runs that include, in the job `perpetual-core` of
 `.github/workflows/build-image.yml`. That job checks out with `fetch-depth: 0`, so on a pull

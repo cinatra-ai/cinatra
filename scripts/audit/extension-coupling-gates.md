@@ -201,15 +201,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 2. **Only connectors talk to outside systems: core names no outside host and
    depends on no vendor SDK.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
-     core's package manifests against an allow list, and the fixed outside
-     URLs in network calls in core's code. It runs as a unit test in the job
+     core's package manifests against an allow list and checks fixed outside
+     URLs in core and repository scripts separately. It checks install commands
+     for direct downloads and network calls in files started by Node or tsx.
+     Allowed project tooling calls apply only to the script URL rule.
+     It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
-   - Not held yet: the limits stated in
-     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
-     the epic is open for this property.
+   - Next stages cover shell scripts under `scripts/`, files imported by install
+     scripts, `npx` and package-manager installs in lifecycle commands, and
+     environment defaults for URLs. See `scripts/audit/core-outside-system-gate.md`.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each

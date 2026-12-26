@@ -20,6 +20,11 @@ const CATEGORIES = { own: "a service of core itself", lib: "a general library", 
 const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ENDPOINT_FILES = "first-party-endpoint-files";
+const SCRIPT_RULE = "fixed-outside-host-in-script";
+const INSTALL_RULE = "network-call-in-install-command";
+
+/** The line a rule fails with (the counts line names every rule). */
+const failed = (rule) => `FAIL — ${rule}: `;
 
 const roots = [];
 afterEach(() => {
@@ -39,11 +44,17 @@ function tree(files) {
 }
 
 /** A minimal core tree with its two data files. */
-function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3 } = {}) {
+function coreTree({
+  rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3,
+  scripts = {}, tooling = [], recordedScripts = [], recordedInstalls = [],
+} = {}) {
   const files = {
-    "package.json": { name: "core", dependencies: rootDeps },
-    [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles },
-    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts },
+    "package.json": { name: "core", dependencies: rootDeps, scripts },
+    [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling },
+    [RECORDED_REL]: {
+      dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
+      [SCRIPT_RULE]: recordedScripts, [INSTALL_RULE]: recordedInstalls,
+    },
     ...code,
   };
   for (const [name, manifest] of Object.entries(pkgs)) files[`packages/${name}/package.json`] = manifest;
@@ -395,6 +406,122 @@ describe("host rule: fixed-outside-host-in-call", () => {
   });
 });
 
+describe(SCRIPT_RULE, () => {
+  const file = "scripts/get-items.mjs";
+  const call = 'function load() { return fetch("https://api.example.com/v1/items"); }';
+  const code = { [file]: call };
+  const entry = { file, name: "load", reason: "CI reads the code host API" };
+  const recordedScripts = [{ file, name: "load", issue: "cinatra#1" }];
+
+  it.each([
+    [file, call, "load"],
+    ["scripts/load.ts", 'const base = "https://api.example.com"; fetch(`${base}/items`)', "base"],
+    ["scripts/load.cjs", 'const https = require("node:https"); https.get("https://api.example.com/x")', "(module)"],
+    ["scripts/load.js", 'import { read } from "./read.mjs"; read("https://api.example.com/x")', "(module)"],
+    ["scripts/load.mts", 'import { URL_BASE } from "@/base"; fetch(URL_BASE)', "URL_BASE"],
+  ])("rejects a fixed URL in %s only under the script rule", (path, source, name) => {
+    const r = check(coreTree({ code: {
+      [path]: source,
+      "scripts/read.mjs": "export const read = url => fetch(url)",
+      "src/base.ts": 'export const URL_BASE = "https://api.example.com"',
+      "src/use.ts": 'import { read } from "../scripts/read.mjs"; read("https://api.example.com/x")',
+    } }));
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).toContain(`${path}:1 ${name} (host api.example.com)`);
+    expect(failText(r)).not.toContain(failed(HOST_RULE));
+  });
+
+  it("keeps core findings separate", () => {
+    const r = check(coreTree({ code: { "src/load.ts": call } }));
+    expect(failText(r)).toContain(failed(HOST_RULE));
+    expect(failText(r)).not.toContain(failed(SCRIPT_RULE));
+  });
+
+  it("passes the product's own endpoint, held by a const of an endpoint file", () => {
+    const endpointFiles = { "src/base.ts": "the product's own registry endpoint" };
+    const files = { [file]: 'import { OWN } from "@/base"; fetch(OWN)', "src/base.ts": 'export const OWN = "https://registry.product-own.example"' };
+    expect(check(coreTree({ code: files, endpointFiles })).ok).toBe(true);
+    expect(failText(check(coreTree({ code: files })))).toContain(failed(SCRIPT_RULE));
+  });
+
+  it("passes caller addresses, loopback and excluded files", () => {
+    expect(check(coreTree({ code: {
+      [file]: 'fetch(process.argv[2]); fetch("http://127.0.0.1:3000/x")',
+      "scripts/a.test.cjs": call, "scripts/fixtures/a.js": call, "scripts/a.d.ts": call,
+    } })).ok).toBe(true);
+  });
+
+  it("allows a tooling call only for this rule and requires a live match", () => {
+    const tooling = [entry];
+    expect(check(coreTree({ code, tooling })).ok).toBe(true);
+    expect(failText(check(coreTree({ tooling })))).toContain("project-tooling-calls");
+    const r = check(coreTree({ code, tooling, scripts: { prepare: "node " + file } }));
+    expect(failText(r)).toContain(failed(INSTALL_RULE));
+    expect(failText(r)).not.toContain(failed(SCRIPT_RULE));
+    expect(check(coreTree({ code, recordedScripts })).ok).toBe(true);
+    expect(failText(check(coreTree({ recordedScripts })))).toContain("- load @ " + file);
+  });
+
+  it("rejects malformed, duplicate and overlapping data before scanning", () => {
+    for (const opts of [
+      { tooling: [entry, entry] }, { tooling: [{ ...entry, reason: "" }] }, { tooling: [entry], recordedScripts },
+      { recordedScripts: null }, { recordedInstalls: null }, { recordedInstalls: [{ name: "curl" }] },
+    ]) expect(check(coreTree(opts)).counts).toBeNull();
+  });
+});
+
+describe(INSTALL_RULE, () => {
+  const file = "scripts/get-sample.mjs";
+  const scripts = { postinstall: "node " + file };
+  const code = { [file]: 'const get = globalThis.fetch; get(process.argv[2]);\nfetch("/items");\nhttp.get("http://127.0.0.1/x")' };
+
+  it("groups all calls in a started file under its lifecycle key", () => {
+    const r = check(coreTree({ code, scripts }));
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain(failed(INSTALL_RULE));
+    expect(failText(r)).toContain(file + " @ package.json postinstall (lines 1, 2, 3)");
+    const recordedInstalls = [{ manifest: "package.json", command: "postinstall", name: file, issue: "cinatra#1" }];
+    expect(check(coreTree({ code, scripts, recordedInstalls })).ok).toBe(true);
+    expect(failText(check(coreTree({ recordedInstalls })))).toContain("- " + file);
+  });
+
+  it("follows a package script relative to its manifest and reads one wrapper hop", () => {
+    const pkgs = { p: { scripts: { prepare: "pnpm run load", load: "tsx ./load" } } };
+    const r = check(coreTree({ pkgs, code: {
+      "packages/p/load.ts": 'import { read } from "./read"; read(process.argv[2])',
+      "packages/p/read.ts": "export const read = url => fetch(url)",
+    } }));
+    expect(failText(r)).toContain("packages/p/load.ts @ packages/p/package.json prepare (lines 1)");
+  });
+
+  it("counts a repeated file once per lifecycle command and skips missing or outside files", () => {
+    const r = check(coreTree({ code, scripts: {
+      prepare: "node scripts/get-sample && node ./scripts/get-sample.mjs",
+      install: "node scripts/get-sample.mjs",
+      preinstall: "node missing.js && node ../outside.js",
+    } }));
+    expect(r.counts.installFindings).toBe(2);
+    expect(failText(r)).toContain(file + " @ package.json prepare");
+    expect(failText(r)).toContain(file + " @ package.json install");
+  });
+
+  it("rejects direct downloads in any part", () => {
+    const r = check(coreTree({ scripts: {
+      install: "FOO=1 curl -sS https://api.example.com/x -o x", preinstall: "echo start && git clone repo",
+    } }));
+    expect(failText(r)).toContain("curl @ package.json install");
+    expect(failText(r)).toContain("git clone @ package.json preinstall");
+  });
+
+  it("passes local work and leaves unstarted files and imported side effects alone", () => {
+    expect(check(coreTree({ scripts, code: { [file]: 'writeFileSync("out", "ok")' } })).ok).toBe(true);
+    expect(check(coreTree({ scripts: { build: "curl x", prepare: "node ./scripts/build.mjs && echo done" },
+      code: { ...code, "scripts/build.mjs": 'import "./get-sample.mjs"' },
+    })).ok).toBe(true);
+  });
+});
+
 describe("the real tree", () => {
   it(
     "passes over core as committed (and, on a pull request's run, holds the recorded list against the base)",
@@ -404,6 +531,8 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(1);
       expect(r.counts.hostRecordedEntries).toBe(3);
+      expect(r.counts.scriptRecordedEntries).toBe(1);
+      expect(r.counts.installRecordedEntries).toBe(1);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,

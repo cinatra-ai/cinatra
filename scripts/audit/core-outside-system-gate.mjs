@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
-// Two rules: core depends on no vendor SDK (the dependency rule), and core writes no
-// fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
-// stage 3).
+// Four rules cover dependencies, fixed outside URLs in core and scripts, and
+// network calls during installation (cinatra#7425).
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -21,9 +20,12 @@
 //   core-outside-system-gate.allow.json     what core may depend on: `dependencies` (package ->
 //                                           category); every category is named in `categories`;
 //                                           `first-party-endpoint-files` (file -> reason)
+//                                           `project-tooling-calls` ({ file, name, reason })
 //   core-outside-system-gate.recorded.json  what is on main today and goes away: `dependencies`
 //                                           ({ name, manifest, issue }) and
 //                                           `fixed-outside-host-in-call` ({ file, name, issue })
+//                                           `fixed-outside-host-in-script` (same fields)
+//                                           `network-call-in-install-command` ({ manifest, command, name, issue })
 //
 // WHAT THE DEPENDENCY RULE READS (the stated scope):
 //   - Files: the root `package.json` and every `packages/<name>/package.json`.
@@ -56,7 +58,17 @@
 //     fails (remove it). The recorded list names the stage of the host rule
 //     (`fixed-outside-host-in-call-stage`); it must equal HOST_RULE_STAGE in this script.
 //
-// BOTH RECORDED LISTS only shrink against the base branch: a new recorded entry fails
+// THE SCRIPT RULE reads .mjs/.cjs/.js/.ts/.mts in scripts/ with the host reader,
+// excluding .d.ts and test paths. Only scripts supply wrappers. URL constants may
+// come from scripts or core. Project tooling calls are allowed by file and name.
+//
+// THE INSTALL RULE follows preinstall, install, postinstall and prepare in the core
+// manifests through same-manifest scripts. It reports direct downloads and all
+// network call positions in files started by node or tsx, regardless of address.
+// Next stages cover shell scripts, imported files, npx and package-manager installs
+// in lifecycle commands, and URL defaults from the environment for both URL rules.
+//
+// ALL RECORDED LISTS only shrink against the base branch: a new recorded entry fails
 //   (scripts/audit/lib/floor-base-guard.mjs, the same base guard the other floors use:
 //   CORE_OUTSIDE_SYSTEM_BASE, else a merge group's base commit or the pull request's base
 //   branch, fetched one commit deep when the checkout lacks it; no base on a push or a local
@@ -65,14 +77,15 @@
 //   check: nothing is compared. A base that holds the script but not the list fails closed.
 //   A base list without the `fixed-outside-host-in-call` key is the change that introduces
 //   the host rule: its entries are not compared on that run (the key is required on the
-//   head, so it cannot be dropped later). A base list that names a lower host rule stage
+//   head, so it cannot be dropped later). Each new rule has the same key check.
+//   A base list that names a lower host rule stage
 //   (no stage key reads as stage 1) is the change that introduces the head's stage: its
 //   host entries are not compared on that run either. The allow list is not guarded against the base:
 //   adding a dependency of core's own, or an endpoint file, is a reviewed change in the pull
 //   request that needs it.
 //
 // WHAT THE CHECK DOES NOT READ (stated limits, not gaps; the host rule's are its next stage):
-//   - `devDependencies`, `peerDependencies`, `optionalDependencies` and every other field.
+//   - dependency rule: `devDependencies`, `peerDependencies`, `optionalDependencies` and every other field.
 //     No core manifest lists a vendor SDK there today; reading them is a next stage;
 //   - an alias (`"name": "npm:other@1"`, or a `git:`, `file:` or URL value): the check
 //     judges the key, which is the name the code imports; the package behind an alias is not
@@ -87,14 +100,15 @@
 //   - deliberate evasion.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { installTargets, lifecycleCommands } from "./lib/install-commands.mjs";
 
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -105,6 +119,15 @@ export const ALLOW_REL = "scripts/audit/core-outside-system-gate.allow.json";
 export const RECORDED_REL = "scripts/audit/core-outside-system-gate.recorded.json";
 export const BASE_VAR = "CORE_OUTSIDE_SYSTEM_BASE";
 export const GATE_REL = "scripts/audit/core-outside-system-gate.mjs";
+const SCRIPT_RULE = "fixed-outside-host-in-script";
+const INSTALL_RULE = "network-call-in-install-command";
+const TOOLING = "project-tooling-calls";
+const scriptKey = ({ name, file }) => hostKey(name, file);
+const installKey = ({ name, manifest, command }) => `${name} @ ${manifest} ${command}`;
+const callRules = [
+  { rule: SCRIPT_RULE, key: scriptKey, fields: ["file", "name", "issue"] },
+  { rule: INSTALL_RULE, key: installKey, fields: ["manifest", "command", "name", "issue"] },
+];
 
 /** The core manifests the dependency rule reads (repo-relative). */
 export function listCoreManifests(repoRoot) {
@@ -185,6 +208,26 @@ export function dataProblems(allow, recorded) {
     if (seenHosts.has(k)) problems.push(`${RECORDED_REL}: ${HOST_RULE} entry "${k}" is recorded twice`);
     seenHosts.add(k);
   }
+  const tooling = new Set();
+  function validate(path, rule, entries, fields, key, seenKeys) {
+    if (!Array.isArray(entries)) {
+      problems.push(`${path}: "${rule}" must be an array`);
+      return;
+    }
+    for (const entry of entries) {
+      if (!isObj(entry) || fields.some(f => typeof entry[f] !== "string" || !entry[f].trim()) ||
+          (rule === INSTALL_RULE && !lifecycleCommands.includes(entry.command))) {
+        problems.push(`${path}: ${rule} entry ${JSON.stringify(entry)} needs valid ${fields.join(", ")}`);
+        continue;
+      }
+      const k = key(entry);
+      if (seenKeys.has(k)) problems.push(`${path}: ${rule} entry "${k}" appears twice`);
+      seenKeys.add(k);
+      if (rule === SCRIPT_RULE && tooling.has(k)) problems.push(`${path}: ${rule} entry "${k}" is recorded and also on the allow list`);
+    }
+  }
+  validate(ALLOW_REL, TOOLING, allow?.[TOOLING], ["file", "name", "reason"], scriptKey, tooling);
+  for (const { rule, fields, key } of callRules) validate(RECORDED_REL, rule, recorded?.[rule], fields, key, new Set());
   return problems;
 }
 
@@ -275,6 +318,15 @@ export function recordedGrowth(base, head) {
       if (!Object.hasOwn(b.hosts, k)) out.push(`${HOST_RULE} ${k} (new)`);
     }
   }
+  for (const { rule, key } of callRules) {
+    if (!Object.hasOwn(base, rule)) continue;
+    if (!Array.isArray(base[rule])) {
+      out.push(`${rule} must be an array on the base`);
+      continue;
+    }
+    const previous = new Set(base[rule].map(key));
+    for (const k of (head[rule] ?? []).map(key)) if (!previous.has(k)) out.push(`${rule} ${k} (new)`);
+  }
   return out.sort();
 }
 
@@ -330,9 +382,17 @@ function walkFiles(dir, acc, rel, entriesOnly = false) {
 
 /** The files the host rule reads: git's view when `repoRoot` is a checkout, else the file system. */
 export function listHostScanFiles(repoRoot) {
+  return listScanFiles(repoRoot, ["src", "packages"], isHostScanFile);
+}
+
+function isScriptFile(rel) {
+  return rel.startsWith("scripts/") && /\.(?:[mc]?js|m?ts)$/.test(rel) && !rel.endsWith(".d.ts") && !HOST_TEST_PATH_RE.test(rel);
+}
+
+function listScanFiles(repoRoot, roots, include) {
   let files;
   if (existsSync(join(repoRoot, ".git"))) {
-    files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src/", "packages/"], {
+    files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...roots.map(r => r + "/")], {
       cwd: repoRoot,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
@@ -341,17 +401,17 @@ export function listHostScanFiles(repoRoot) {
       .filter(Boolean);
   } else {
     files = [];
-    for (const top of ["src", "packages"]) {
+    for (const top of roots) {
       for (const abs of walkFiles(join(repoRoot, top), [], top)) files.push(relative(repoRoot, abs).split("\\").join("/"));
     }
   }
-  return files.filter(isHostScanFile).filter((rel) => existsSync(join(repoRoot, rel))).sort();
+  return files.filter(include).filter((rel) => existsSync(join(repoRoot, rel))).sort();
 }
 
 function scriptKind(rel) {
   if (rel.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (rel.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (/\.m?js$/.test(rel)) return ts.ScriptKind.JS;
+  if (/\.[mc]?js$/.test(rel)) return ts.ScriptKind.JS;
   return ts.ScriptKind.TS;
 }
 
@@ -439,8 +499,8 @@ function lookupBinding(name, node) {
   return null;
 }
 
-/** The core file a relative or `@/` import names, or null. */
-function resolveImport(repoRoot, fromRel, spec) {
+/** The file a relative or `@/` import names within this scan's scope, or null. */
+function resolveImport(repoRoot, fromRel, spec, include) {
   let base;
   if (spec.startsWith("./") || spec.startsWith("../")) base = join(dirname(fromRel), spec).split("\\").join("/");
   else if (spec.startsWith("@/")) base = `src/${spec.slice(2)}`;
@@ -448,7 +508,7 @@ function resolveImport(repoRoot, fromRel, spec) {
   const stem = base.replace(/\.(?:m?js)$/, "");
   const candidates = [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.js`, `${stem}.mjs`, `${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`];
   for (const c of candidates) {
-    if (isHostScanFile(c) && existsSync(join(repoRoot, c))) return c;
+    if (include(c) && existsSync(join(repoRoot, c))) return c;
   }
   return null;
 }
@@ -633,7 +693,7 @@ function resolveUrl(expr, ctx, rel, depth = 0) {
   }
   if (b.kind === "default") return resolveUrl(b.init, ctx, rel, depth + 1);
   // An import: one hop to an exported const with a string-literal initializer.
-  const target = resolveImport(ctx.repoRoot, rel, b.module);
+  const target = resolveImport(ctx.repoRoot, rel, b.module, ctx.include);
   const tsf = target ? ctx.read(target) : null;
   if (!tsf) return null;
   for (const st of tsf.statements) {
@@ -676,14 +736,15 @@ export function outsideHostOf(text, hostComplete = true) {
 }
 
 /**
- * Scan core for the host rule. Returns `{ findings, filesRead, exempted }`:
+ * Scan one set of files for fixed outside URLs. With onCall, report each call
+ * line instead of resolving URLs. Returns `{ findings, filesRead, exempted }`:
  * `findings` are `{ file, name, host, line }`, one per call; `exempted` counts
  * the calls whose URL is a const of a first-party endpoint file.
  */
-export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
+export function scanHosts(repoRoot, { endpointFiles = {}, files, include = isHostScanFile, skipClient = true, onCall } = {}) {
   const read = makeReader(repoRoot);
   const scan = files ?? listHostScanFiles(repoRoot);
-  const ctx = { repoRoot, read };
+  const ctx = { repoRoot, read, include };
   const texts = new Map();
   for (const rel of scan) {
     try {
@@ -695,10 +756,20 @@ export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
   // Pass 1: the wrappers (one hop), by name.
   const wrappers = new Set();
   for (const [rel, text] of texts) {
-    if (!text.includes("fetch") && !text.includes("http") && !text.includes(TRANSPORT)) continue;
+    if (!onCall && !text.includes("fetch") && !text.includes("http") && !text.includes(TRANSPORT)) continue;
     const sf = read(rel);
-    if (!sf || isUseClient(sf)) continue;
+    if (!sf || (skipClient && isUseClient(sf))) continue;
     for (const w of wrapperNames(sf)) wrappers.add(w);
+    // Install commands read imported declarations only to identify one wrapper hop.
+    if (onCall) {
+      for (const st of sf.statements) {
+        if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) ||
+            !st.importClause?.namedBindings || !ts.isNamedImports(st.importClause.namedBindings)) continue;
+        const target = resolveImport(repoRoot, rel, st.moduleSpecifier.text, include);
+        const imported = target && read(target);
+        if (imported) for (const w of wrapperNames(imported)) wrappers.add(w);
+      }
+    }
   }
   // Pass 2: the call positions and their URLs.
   const findings = [];
@@ -706,7 +777,7 @@ export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
   let exempted = 0;
   for (const [rel, text] of texts) {
     const sf0 = read(rel);
-    if (!sf0 || isUseClient(sf0)) continue;
+    if (!sf0 || (skipClient && isUseClient(sf0))) continue;
     filesRead += 1;
     const mayCall =
       text.includes("fetch") || text.includes("http") || text.includes(TRANSPORT) || [...wrappers].some((w) => text.includes(w));
@@ -724,7 +795,8 @@ export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
     for (const c of [...callees]) if (!local.has(c)) callees.delete(c);
     const visit = (n) => {
       const arg = urlArgument(n, callees);
-      if (arg) {
+      if (arg && onCall) onCall(sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1);
+      else if (arg) {
         const r = resolveUrl(arg, ctx, rel);
         const host = r ? outsideHostOf(r.text, r.hostComplete) : null;
         if (host) {
@@ -747,6 +819,68 @@ export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
 }
 
 export const hostKey = (name, file) => `${name} @ ${file}`;
+
+function scanScripts(repoRoot, endpointFiles) {
+  return scanHosts(repoRoot, {
+    endpointFiles,
+    files: listScanFiles(repoRoot, ["scripts"], isScriptFile),
+    include: rel => isScriptFile(rel) || isHostScanFile(rel),
+    skipClient: false,
+  });
+}
+
+function scanInstalls(repoRoot) {
+  const root = realpathSync(repoRoot);
+  const inside = rel => !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../");
+  function localFile(rel) {
+    if (!inside(rel)) return false;
+    const path = join(root, rel);
+    return existsSync(path) && inside(relative(root, realpathSync(path)).replaceAll("\\", "/")) && statSync(path).isFile();
+  }
+  const calls = new Map();
+  const findings = new Map();
+  for (const manifest of listCoreManifests(repoRoot)) {
+    const scripts = readJson(join(repoRoot, manifest))?.scripts ?? {};
+    for (const command of lifecycleCommands) {
+      for (const target of installTargets(scripts, command)) {
+        let name = target.name;
+        let lines;
+        if (target.file) {
+          const rel = relative(repoRoot, resolve(repoRoot, dirname(manifest), target.file)).replaceAll("\\", "/");
+          const extensions = extname(rel) ? [""] : ["", ".mjs", ".cjs", ".js", ".ts"];
+          name = extensions.map(ext => rel + ext).find(localFile);
+          if (!name) continue;
+          if (!calls.has(name)) {
+            const numbers = new Set();
+            scanHosts(root, { files: [name], include: localFile, skipClient: false, onCall: line => numbers.add(line) });
+            calls.set(name, [...numbers]);
+          }
+          lines = calls.get(name);
+          if (!lines.length) continue;
+        }
+        const finding = { manifest, command, name, lines };
+        findings.set(installKey(finding), finding);
+      }
+    }
+  }
+  return [...findings.values()];
+}
+
+const scriptLine = f => `${f.file}:${f.line} ${f.name} (host ${f.host})`;
+const installLine = f => installKey(f) + (f.lines ? ` (lines ${f.lines.join(", ")})` : "");
+
+function judgeCalls(findings, entries, key, format, allowed = new Set()) {
+  const recorded = new Set(entries.map(key));
+  const live = new Set(findings.map(key));
+  const unused = keys => [...keys].filter(k => !live.has(k)).sort();
+  const added = [];
+  let allowedCalls = 0;
+  for (const f of findings) {
+    if (allowed.has(key(f))) allowedCalls++;
+    else if (!recorded.has(key(f))) added.push(format(f));
+  }
+  return { added, gone: unused(recorded), unused: unused(allowed), allowedCalls };
+}
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -822,6 +956,13 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     );
   }
 
+  for (const { rule } of callRules) {
+    if (guard.baseFloor && !Object.hasOwn(guard.baseFloor, rule)) {
+      lines.push(`${TAG} floor base guard: the base's ${RECORDED_REL} has no "${rule}" key ` +
+        "(the change that introduces this rule); its entries are not compared on this run.");
+    }
+  }
+
   const endpointFiles = allow[ENDPOINT_FILES_KEY];
   const missingEndpointFiles = Object.keys(endpointFiles)
     .filter((f) => !existsSync(join(repoRoot, f)))
@@ -845,13 +986,33 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   fail(`${HOST_RULE}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, verdict.goneHosts, "-");
   fail(`an endpoint file on the allow list does not exist (remove it from ${ALLOW_REL} "${ENDPOINT_FILES_KEY}")`, missingEndpointFiles, "-");
 
+  const scripts = scanScripts(repoRoot, endpointFiles);
+  const installs = scanInstalls(repoRoot);
+  const tooling = new Set(allow[TOOLING].map(scriptKey));
+  const scriptVerdict = judgeCalls(scripts.findings, recorded[SCRIPT_RULE], scriptKey, scriptLine, tooling);
+  const installVerdict = judgeCalls(installs, recorded[INSTALL_RULE], installKey, installLine);
+  fail(`${SCRIPT_RULE}: a script takes a fixed outside URL (take the address from the caller)`, scriptVerdict.added, "+");
+  fail(`${TOOLING}: an allowed call is gone (remove its entry from ${ALLOW_REL})`, scriptVerdict.unused, "-");
+  fail(`${INSTALL_RULE}: an install command starts a network call (move it to an explicit command)`, installVerdict.added, "+");
+  fail(`${SCRIPT_RULE}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, scriptVerdict.gone, "-");
+  fail(`${INSTALL_RULE}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, installVerdict.gone, "-");
+
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
   const c = verdict.counts;
+  c.scriptFilesRead = scripts.filesRead;
+  c.scriptFindings = scripts.findings.length;
+  c.scriptAllowedCalls = scriptVerdict.allowedCalls;
+  c.scriptRecordedEntries = recorded[SCRIPT_RULE].length;
+  c.installFindings = installs.length;
+  c.installRecordedEntries = recorded[INSTALL_RULE].length;
   lines.push(
     `${TAG} ${ok ? "OK" : "FAILED"} — dependencies read ${c.dependenciesRead}, allowed ${c.dependenciesAllowed}, ` +
       `recorded ${c.dependenciesRecorded}; ${HOST_RULE}: files read ${c.hostFilesRead}, findings ${c.hostFindings} ` +
       `(recorded calls ${c.hostRecordedCalls} under ${c.hostRecordedEntries} entries), endpoint-file exemptions ` +
-      `${c.hostEndpointExempted}. See scripts/audit/core-outside-system-gate.md (cinatra#5059).`,
+      `${c.hostEndpointExempted}; ${SCRIPT_RULE}: files read ${c.scriptFilesRead}, findings ${c.scriptFindings}, ` +
+      `allowed calls ${c.scriptAllowedCalls}, recorded entries ${c.scriptRecordedEntries}; ` +
+      `${INSTALL_RULE}: findings ${c.installFindings}, recorded entries ${c.installRecordedEntries}. ` +
+      "See scripts/audit/core-outside-system-gate.md (cinatra#5059).",
   );
   return { ok, lines, counts: c };
 }
@@ -864,6 +1025,11 @@ function main() {
     for (const f of scanHosts(REPO_ROOT, { endpointFiles: allow[ENDPOINT_FILES_KEY] ?? {} }).findings) {
       console.log(`${HOST_RULE} ${hostKey(f.name, f.file)} line ${f.line} host ${f.host}`);
     }
+    const tooling = new Set(allow[TOOLING].map(scriptKey));
+    for (const f of scanScripts(REPO_ROOT, allow[ENDPOINT_FILES_KEY] ?? {}).findings) {
+      console.log(`${SCRIPT_RULE} ${scriptLine(f)}${tooling.has(scriptKey(f)) ? " (allowed)" : ""}`);
+    }
+    for (const f of scanInstalls(REPO_ROOT)) console.log(`${INSTALL_RULE} ${installLine(f)}`);
     return;
   }
   const at = args.indexOf("--root");
