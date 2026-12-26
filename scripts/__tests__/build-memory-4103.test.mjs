@@ -28,10 +28,10 @@ function codeLines(text) {
 
 // The call each of the fifteen places makes, in the order they stand in the file, keyed by file.
 const SITES = {
-  "packages/agents/src/ensure-agent-package.ts": ["join"],
   "packages/agents/src/materialize-agent-package.ts": ["path.join", "path.join"],
   "packages/agents/src/mcp/handlers.ts": ["join"],
   "packages/extensions/src/license-detection.ts": ["join"],
+  "packages/extensions/src/license-files.ts": ["join"],
   "packages/llm/src/tools/skills.ts": ["path.join"],
   "packages/skills/src/skills-store.ts": ["path.join", "path.join"],
   "src/lib/artifacts/artifact-data-root.ts": ["path.resolve"],

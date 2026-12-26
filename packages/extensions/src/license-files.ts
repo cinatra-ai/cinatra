@@ -49,7 +49,7 @@ export async function isRegularFile(file: string): Promise<boolean> {
 
 /** The bytes of a license file that the folder holds. */
 export async function readLicenseFile(packageDir: string, name: string): Promise<Buffer> {
-  return fs.readFile(join(packageDir, name)).catch(() => {
+  return fs.readFile(join(/* turbopackIgnore: true */ packageDir, name)).catch(() => {
     throw new LicenseFileUnreadableError(name);
   });
 }
