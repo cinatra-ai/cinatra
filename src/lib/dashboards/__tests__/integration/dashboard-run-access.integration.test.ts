@@ -160,9 +160,29 @@ async function mcp(userId: string, tokenScopes?: string[]): Promise<Load> {
   return query => mcpRequestContextStorage.run(frame, () => loadMcpCube(query));
 }
 
+type Tool = (input: unknown) => Promise<{
+  content: { text: string }[];
+  structuredContent: Record<string, unknown>;
+  isError?: boolean;
+}>;
+const tools = new Map<string, Tool>();
+
+async function registerTools() {
+  const server = {
+    registerTool: (name: string, _meta: unknown, run: Tool) => void tools.set(name, run),
+    registerResource: () => undefined,
+    registerPrompt: () => undefined,
+    registerScreen: () => undefined,
+  } as unknown as McpRuntimeToolServer;
+  // The bridge keeps the security context callback from its first registration.
+  const { registerDashboardCubePrimitives } = await import("@cinatra-ai/dashboards/cubes-mcp-module");
+  registerDashboardCubePrimitives(server);
+  const { registerAgentBuilderPrimitives } = await import("@cinatra-ai/agents");
+  await registerAgentBuilderPrimitives(server);
+}
+
 async function loadMcpCube(query: QuerySpec) {
-  const { createDashboardCubeMcpHandlers } = await import("@cinatra-ai/dashboards/cubes-mcp-module");
-  const { dashboards_cube_load } = createDashboardCubeMcpHandlers();
+  const dashboards_cube_load = tools.get("dashboards_cube_load")!;
   const result = await dashboards_cube_load({ query: wireQuery(query) });
   expect(result.isError, result.content[0]?.text).toBe(false);
   const payload = result.structuredContent;
@@ -171,21 +191,13 @@ async function loadMcpCube(query: QuerySpec) {
   return rows as Row[];
 }
 
-async function registeredRunList() {
-  const { registerAgentBuilderPrimitives } = await import("@cinatra-ai/agents");
-  type Tool = (input: unknown) => Promise<unknown>;
-  const tools = new Map<string, Tool>();
-  await registerAgentBuilderPrimitives({
-    registerTool: (name: string, _meta: unknown, run: Tool) => void tools.set(name, run),
-    registerResource: () => undefined,
-    registerPrompt: () => undefined,
-    registerScreen: () => undefined,
-  } as unknown as McpRuntimeToolServer);
+async function listRuns() {
   const agent_run_list = tools.get("agent_run_list")!;
-  return async () => {
-    const result = await agent_run_list({}) as { structuredContent: { items: { id: string }[] } };
-    return result.structuredContent.items.map(item => item.id);
-  };
+  const result = await agent_run_list({});
+  expect(result.isError, result.content[0]?.text).toBeFalsy();
+  const items = result.structuredContent.items;
+  expect(Array.isArray(items), result.content[0]?.text).toBe(true);
+  return (items as { id: string }[]).map(item => item.id);
 }
 
 const detail = { dimensions: ["run_id", "run_name", "status"] };
@@ -221,6 +233,7 @@ describe.skipIf(!enabled)("dashboard run access", () => {
     } finally {
       await db.end();
     }
+    await registerTools();
   }, 30000);
 
   afterAll(async () => {
@@ -292,7 +305,6 @@ describe.skipIf(!enabled)("dashboard run access", () => {
   it("matches agent_run_list for each person across their organizations and personal runs", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
     const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
-    const listRuns = await registeredRunList();
     for (const userId of people) {
       useOtherBrowserSession(userId);
       const orgs = await listAccessibleOrgIdsForUser(userId);
@@ -321,7 +333,6 @@ describe.skipIf(!enabled)("dashboard run access", () => {
 
   it("uses member access for a service account with the platform administrator's user id", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
-    const listRuns = await registeredRunList();
     const frame = { userId: "platform", orgId: "a", userIsCaller: false };
     useOtherBrowserSession(frame.userId);
     await mcpRequestContextStorage.run(frame, async () => {
