@@ -342,22 +342,13 @@ export const triggerScheduleProposalSettledViewSchema = z
      * on this card (plan (A) §7.2 step 6, "change the rows and press **Save
      * changes** → **End state: re-armed**")?
      *
-     * False for a released trigger, for one still arming, and for a ONE-OFF
-     * that has already fired: a single delayed job that has run is not a
-     * schedule any more, and re-arming it would silently create a second run.
-     * The server refuses all three regardless — this is the reading that stops
-     * the card offering a control it knows will be refused.
+     * A stopped or arming trigger and a released one-off cannot be changed.
+     * A one-off whose time passed without release can still take a new time.
      */
     canSave: z.boolean(),
     /**
-     * WHY **Save changes** IS WITHHELD, when the reason is about the READER
-     * (cinatra#2934, the fourth graded capture).
-     *
-     * Plan (A) §1.2: a card a person "may see but not act on" is "drawn in full
-     * with its buttons disabled and the reason on the card". This carries that
-     * reason. It is NOT sent for a schedule that is simply over — that card
-     * carries no floor at all and the window below it answers instead — so it
-     * appears only where a changeable schedule is not this person's to change.
+     * The reason saving is blocked, or a missed start notice naming any
+     * missing connection. A missed start still allows a new time.
      *
      * OPTIONAL AND OMITTED unless present, exactly like `stopped` and
      * `superseded` above and for the same reason: this schema is `.strict()`,

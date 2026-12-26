@@ -25,10 +25,8 @@ import "server-only";
 // about whether they may still act on it; that is re-resolved on every call and
 // again at Confirm.
 //
-// ABSENT SWALLOWS EVERYTHING, exactly as S1's resolver does. A malformed ref, a
-// proposal minted for someone else, a template that has since vanished, a store
-// that threw — all answer `absent`, and an `absent` card draws no DOM at all,
-// so the surface cannot be used to probe what exists.
+// Invalid, missing and inaccessible proposals resolve as absent. Store errors
+// reach the route so a failed refresh can leave the open card in place.
 // ---------------------------------------------------------------------------
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -174,7 +172,7 @@ export const ABSENT_PROPOSAL_CARD: TriggerScheduleProposalCard = {
 };
 
 /**
- * Resolve one proposal card for one reader. NEVER throws.
+ * Resolve one proposal card for one reader.
  *
  * The reader's identity comes from the CALLER's live session, never from the
  * ref: the token is bound to a (user, org) pair, and this call answers `absent`
@@ -442,9 +440,7 @@ export async function resolveTriggerScheduleProposalCard(params: {
       // the resolver's — the same predicate the endpoint refuses on — so the
       // card never offers a control the server is already going to refuse.
       canSave: resolved.canSave,
-      // OMITTED UNLESS THERE IS ONE, for the reason `stopped` is. A state
-      // refusal never travels here at all: that card carries no floor for the
-      // sentence to sit on, and its window answers instead (plan (A) §7.2).
+      // A missed start can carry a reason even when saving is allowed.
       ...(resolved.saveRefusal ? { saveRefusal: resolved.saveRefusal } : {}),
       // CANCEL SCHEDULE IS THE RECURRING SCHEDULE'S CONTROL, AFTER ITS FIRST
       // FIRE, AND NOTHING ELSE'S (cinatra#2972). Plan (A) §7.2 as amended
@@ -493,9 +489,9 @@ export async function resolveTriggerScheduleProposalCard(params: {
       firedOnce: resolved.firedOnce,
       durationCopy: resolved.durationCopy,
     };
-  } catch {
-    // A store/transport failure must not become an existence signal either.
-    return ABSENT_PROPOSAL_CARD;
+  } catch (err) {
+    console.warn("[schedule-card] could not read a schedule card:", err);
+    throw err;
   }
 }
 

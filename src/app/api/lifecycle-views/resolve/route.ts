@@ -292,7 +292,14 @@ export async function POST(request: Request): Promise<Response> {
       // this route already placed — never a wider claim, and never a role the
       // caller asserted about itself.
       access: { actor: actorCtx.actor, roles: actorCtx.roleHints },
-    });
+    }).catch(() => null);
+    // Not a refusal: an open card keeps what it shows and reads again.
+    if (card === null) {
+      return Response.json(
+        { error: "Temporarily unavailable" },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     return Response.json(
       {
         kind: "trigger_schedule_proposal",

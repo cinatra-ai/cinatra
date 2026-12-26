@@ -1214,12 +1214,7 @@ function SettledPhase({
   // AND THE SURFACES READ THE FLOOR'S PRESENCE AGAIN, as they always did before
   // the dead-floor reading made presence ambiguous.
   //
-  // WHAT THIS DELIBERATELY DOES NOT CATCH. A one-off whose moment has passed
-  // while the release job has not drained yet has NOT fired — its gate is still
-  // shut and the server still authorizes what it authorized. The server does
-  // refuse a SAVE there (`canSaveInstalled` wants a future instant), so that
-  // card keeps its floor with Save changes dead. Widening "fired" to cover it
-  // would take away an operation the server is still granting.
+  // A one-off that missed its start can still take a new time.
   //
   // AND WHY `arming` IS NOT CONSULTED. The installer exposes the schedule to
   // the scheduler BEFORE it marks the intent done, so a near-term one-off can
@@ -1232,13 +1227,11 @@ function SettledPhase({
   // and what the turn's own sentence is chosen by.
   const frozen = scheduleReadingOf(body, firedOnce) === "fired-one-off" || body.stopped === true;
 
-  // WHY **Save changes** IS WITHHELD FROM THIS READER, when the reason is about
-  // the READER (cinatra#2934, the fourth graded capture). Plan (A) §1.2: a card
-  // a person "may see but not act on" is "drawn in full with its buttons
-  // disabled and the reason on the card". The sentence is the SERVER's, carried
-  // on the body, and it is sent only for that case — a schedule that is over
-  // sends none, because that card has no floor for one to sit on.
+  // A save clears the old warning until the next successful read.
   const readerRefusal = body.saveRefusal ?? null;
+  const [lastRead, setLastRead] = useState({ body, saved: false });
+  if (lastRead.body !== body) setLastRead({ body, saved: false });
+  const warning = lastRead.saved ? null : readerRefusal;
 
   const act = async (op: "cancel") => {
     setRefusal(null);
@@ -1262,6 +1255,7 @@ function SettledPhase({
     setPending(null);
     if (outcome.kind === "saved") {
       setSaved(true);
+      setLastRead((read) => ({ ...read, saved: true }));
       // WHAT WAS SAVED IS WHAT IS ARMED. The re-resolve confirms it, but the
       // baseline moves here so the control goes quiet the moment the save lands
       // rather than waiting on a read that may answer with a re-derived field.
@@ -1358,13 +1352,13 @@ function SettledPhase({
               §1.2). It stands where a live refusal would, and only one of the
               two is ever on the floor at a time — a card that just refused a
               press is showing that refusal. */}
-          {!refusal && readerRefusal ? (
+          {!refusal && warning ? (
             <p
               data-conformance-id="schedule-proposal-refusal"
               role="status"
               className="mr-auto text-sm text-muted-foreground"
             >
-              {readerRefusal}
+              {warning}
             </p>
           ) : null}
           {refusal ? (
@@ -1376,7 +1370,7 @@ function SettledPhase({
               {refusal}
             </p>
           ) : null}
-          {saved && !refusal ? (
+          {saved && !refusal && !warning ? (
             <p
               data-conformance-id="schedule-saved"
               role="status"

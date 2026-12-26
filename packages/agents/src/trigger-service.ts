@@ -588,6 +588,11 @@ async function refusalByRun(
   return "This run has already started, so a time can't start it. Start a new run to schedule it.";
 }
 
+/** Is a one-off time over with its run? The setter's own sentence for the card, or `null`. */
+export async function scheduleRefusalByRun(trigger: Pick<TriggerRecord, "triggerType">, run: AskedRun): Promise<string | null> {
+  return trigger.triggerType === "scheduled" ? refusalByRun("scheduled", trigger, run) : null;
+}
+
 type AskedRun = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
 
 /** A one-off that has fired takes no change; the same immediate arm asked again is none. */
@@ -1740,13 +1745,9 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
   if (trigger.triggerType !== "recurring" && trigger.releasedAt) {
     return SAVE_SCHEDULE_REFUSALS.released;
   }
-  // A one-off whose moment has passed has fired (or is firing).
-  if (
-    trigger.triggerType === "scheduled" &&
-    (!trigger.scheduledAt || trigger.scheduledAt.getTime() <= Date.now())
-  ) {
-    return SAVE_SCHEDULE_REFUSALS.firedOneOff;
-  }
+  // A PASSED TIME IS NOT A FIRING (cinatra#6981). The release job refuses a start
+  // while a required connection is missing, and that one-off never ran: it may
+  // take a new time. Only the stamp above says that a one-off has fired.
   return null;
 }
 
