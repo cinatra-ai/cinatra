@@ -70,7 +70,10 @@ vi.mock("pg", async original => {
     }
     async connect() { return { query: this.query, release() {}, on() {} } }
   }
-  return { ...pg, Pool, default: { ...pg.default, Pool } }
+  class Client {
+    constructor() { missing("pg.Client") }
+  }
+  return { ...pg, Pool, Client, default: { ...pg.default, Pool, Client } }
 })
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => session(),
@@ -143,7 +146,9 @@ async function load(gateway: string) {
         method: "POST", body: JSON.stringify(body).replaceAll("<key>", key),
       })
       const response = await POST(request, { params: Promise.resolve({ installId: install.id, actionId: action }) })
-      return { status: response.status, body: await response.json() as unknown }
+      const answer = { status: response.status, body: await response.json() as unknown }
+      await new Promise(resolve => setTimeout(resolve, 50))
+      return answer
     }
     async function attempt(who: Person, action: keyof Requests, owner?: Person, refuse = false) {
       reset({ ...install, accessDeclaration })

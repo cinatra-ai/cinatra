@@ -1,15 +1,15 @@
 import { createServer } from "node:http"
 
 type Body = Record<string, unknown>
+type RecordedRequest = { method: string; path: string; query?: Record<string, string | string[]>; body?: Body | string }
 export async function connectionService(missing: (what: string) => never) {
-  const requests: { method: string; path: string; body?: Body }[] = []
+  const requests: RecordedRequest[] = []
   const integrations: Body[] = []
   const connections = new Map<string, Body>()
   const refused = { error: { message: "The connection service refused the key." } }
   let refuse = false
 
-  function answer(method: string, path: string, body?: Body): [number, unknown] {
-    const url = new URL(path, "http://localhost")
+  function answer(method: string, url: URL, body?: Body): [number, unknown] {
     const ok: [number, unknown] = [200, { success: true }]
     const absent: [number, unknown] = [404, { error: { message: "Not found" } }]
     if (url.pathname === "/integrations") {
@@ -41,21 +41,39 @@ export async function connectionService(missing: (what: string) => never) {
         if (method === "DELETE") return connections.delete(key) ? ok : absent
       }
     }
-    return missing(method + " " + path)
+    throw new Error("Unknown request")
   }
 
   const server = createServer(async (req, res) => {
+    const request: RecordedRequest = { method: req.method!, path: req.url! }
+    requests.push(request)
     try {
+      const url = new URL(request.path, "http://localhost")
+      request.path = url.pathname
+      const params = url.searchParams
+      if (params.size) {
+        request.query = Object.fromEntries(Array.from(new Set(params.keys()), key => {
+          const values = params.getAll(key)
+          return [key, values.length === 1 ? values[0] : values]
+        }))
+      }
       let raw = ""
       for await (const chunk of req.setEncoding("utf8")) raw += chunk
-      const method = req.method!, path = req.url!
-      const body: Body | undefined = raw ? JSON.parse(raw) : undefined
-      requests.push(raw ? { method, path, body } : { method, path })
-      const [status, response] = answer(method, path, body)
+      let body: Body | undefined
+      if (raw) {
+        request.body = raw
+        body = JSON.parse(raw)
+        request.body = body
+      }
+      const [status, response] = answer(request.method, url, body)
       res.writeHead(status, { "content-type": "application/json" })
       res.end(JSON.stringify(response))
     } catch (error) {
-      res.writeHead(500).end(String(error))
+      try {
+        missing(request.method + " " + req.url + ": " + String(error))
+      } catch (fault) {
+        res.writeHead(500).end(String(fault))
+      }
     }
   })
   await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))

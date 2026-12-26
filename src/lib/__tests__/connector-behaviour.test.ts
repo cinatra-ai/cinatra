@@ -1,6 +1,6 @@
 // Scope
 // Route reply        | HTTP status and JSON body for each attempt
-// Connection service | Method, raw path with query and JSON body for every request, including reads
+// Connection service | Method, path, query and body for every request, including reads
 // Database           | Table, change and row for each write or delete, including notifications and grants
 //
 // Next stage
@@ -12,12 +12,14 @@
 // service and fixed provider replies. Extension bootstrap, cache invalidation and the
 // server-only marker are stubbed. Request bodies in the file are handwritten.
 // No headers, provider requests, database reads, unchanged statements or setup saves.
+// We wait 50 ms after reading each reply. Later work is not waited for.
 // We record external_mcp_servers deletes even without a row because that table is absent.
 // The id of a connection row is made up from its two keys.
 // Order is local to each list. JSON drops unsupported values. Keys, sealed values, UUIDs
 // and ISO times are masked. Required-only runs can skip missing connectors outside the lock.
 // red-first-expect: no such file or directory, open 'scripts/audit/connector-behaviour.recorded.json'
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { request } from "node:http"
 import { join } from "node:path"
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest"
 import type {
@@ -26,7 +28,8 @@ import type {
 } from "@cinatra-ai/sdk-extensions"
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs"
 import { checkSafe, mask, setup, type Entry, type Requests } from "./support/connector-behaviour/harness"
-import { database, insertConnection, insertPolicy, insertSetting, swap } from "./support/connector-behaviour/database"
+import { database, insertConnection, insertNotice, insertPolicy, insertSetting, swap } from "./support/connector-behaviour/database"
+import { connectionService } from "./support/connector-behaviour/service"
 import { type Rows, absent, compare, explain } from "./support/connector-behaviour/comparison"
 import { sealOpenAIConnectionSecrets } from "../connector-config-secret-fields"
 
@@ -94,7 +97,7 @@ type Change = "normal" | "throw" | "string" | "object" | "skip setup" | "provide
   | "leave credential" | "extra field" | "different id" | "color" | "draft" | "keep row" | "personal"
   | "title" | "remove server" | "no guard" | "allow first" | "allow replacement" | "allow disconnect" | "refuse other"
   | "second connection" | "helper" | "read" | "maps" | "unknown address" | "unknown request"
-  | "missing capability" | "unknown statement" | "missing export"
+  | "missing capability" | "unknown statement" | "missing export" | "late" | "client"
 
 function sample(change: Change, swallow: boolean): Entry {
   return {
@@ -127,6 +130,10 @@ function sample(change: Change, swallow: boolean): Entry {
         if (change === "missing capability") return capabilities.resolveProviders("sample-printing")
         try {
           if (change === "unknown address") await fetch(unknownAddress)
+          if (change === "client") {
+            const { Client } = await import("pg")
+            new Client()
+          }
           if (change === "unknown request") await service.getNangoOAuth2IntegrationCredentials(providerConfigKey)
           if (change === "unknown statement") {
             const { runPostgresQueriesSync } = await import("../postgres-sync")
@@ -153,6 +160,7 @@ function sample(change: Change, swallow: boolean): Entry {
         else config.write("ink", settings)
         await notifications.create({ title: change === "title" ? "Paper" : "Ink", body: "Ready" })
         if (change === "remove server") (host("external-mcp-registry") as HostExternalMcpRegistryService).deleteServer("ink")
+        if (change === "late") void service.ensureNangoIntegration(integration)
         return { flag: change === "string" ? "false" : false, items: change === "object" ? {} : [] }
       } })
       ui.registerAction({ id: requests.disconnect.action, async handler() {
@@ -203,8 +211,9 @@ const cases: [Change, Check[]][] = [
   ["provider", [[service + "2: body: provider", "ink", "paper"]]],
   ["display", [[service + "2: body: display_name", "Ink", "Paper"]]],
   ["repeat setup", [[service + "4", absent, { method: "GET", path: "/integrations" }]]],
+  ["late", [[service + "4", absent, { method: "GET", path: "/integrations" }]]],
   ["leave credential", [[disconnect + "connection service: 1",
-    { method: "DELETE", path: "/connections/ink-main?provider_config_key=ink" }, absent]]],
+    { method: "DELETE", path: "/connections/ink-main", query: { provider_config_key: "ink" } }, absent]]],
   ["extra field", [[service + "3: body: credentials: region", absent, "west"]]],
   ["different id", [[service + "3: body: connection_id", "ink-main", "ink-other"]]],
   ["color", [[db + "4: row: value: color", "blue", false]]],
@@ -249,7 +258,8 @@ it("records only the current save and keeps refusing every import during a refus
   const { administrator } = await run("retry")
   const refused = administrator["save that the connection service refuses"]
   const credentials = (step: typeof refused) => step["connection service"]
-    .filter(r => r.method === "POST" && r.path === "/connections").map(r => r.body?.credentials)
+    .filter(r => r.method === "POST" && r.path === "/connections")
+    .map(r => typeof r.body === "object" ? r.body?.credentials : undefined)
   expect(credentials(administrator["first save"])).toEqual([{ apiKey: "<first key>" }])
   expect(credentials(administrator["second save"])).toEqual([{ apiKey: "<second key>" }])
   expect(credentials(refused)).toEqual([{ apiKey: "<third key>" }, { apiKey: "<third key>" }])
@@ -268,6 +278,7 @@ const faults: [Change, string][] = [
   ["unknown address", unknownAddress],
   ["unknown request", "GET /integrations/ink"],
   ["unknown statement", "SELECT 42"],
+  ["client", "pg.Client"],
   ["missing export", "Error: [vitest] missing export"],
 ]
 it.each(faults)("reports %s even when caught", async (change, what) => {
@@ -275,6 +286,65 @@ it.each(faults)("reports %s even when caught", async (change, what) => {
     await expect(run(change, swallow)).rejects.toThrow(name + " has no test answer for " + what)
   }
 }, timeout)
+
+async function localService() {
+  const missing = vi.fn((what: string): never => { throw new Error(what) })
+  const local = await connectionService(missing)
+  onTestFinished(() => { local.close() })
+  function send(path: string, body?: string) {
+    return new Promise<void>((resolve, reject) => {
+      request(local.serverUrl + path, { method: body ? "POST" : "GET" }, res => {
+        res.on("end", resolve).resume()
+      }).on("error", reject).end(body)
+    })
+  }
+  return { send, missing, requests: local.requests }
+}
+
+it("records broken JSON as text and reports the request", async () => {
+  const { send, requests, missing } = await localService()
+  await send("/connections", "{")
+  expect(requests).toEqual([{ method: "POST", path: "/connections", body: "{" }])
+  expect(missing).toHaveBeenCalledWith(expect.stringContaining("POST /connections"))
+})
+
+it("ignores query name order and keeps repeated values in order", async () => {
+  const { send, requests } = await localService()
+  await send("/integrations?a=1&b=2&a=3")
+  await send("/integrations?b=2&a=1&a=3")
+  expect(requests[0]).toEqual({ method: "GET", path: "/integrations", query: { a: ["1", "3"], b: "2" } })
+  expect(requests[1]).toEqual(requests[0])
+})
+
+it("compares notification metadata by property", () => {
+  function notice(metadata: object) {
+    const { run, changes } = database(sql => { throw new Error(sql) })
+    const { rows } = run({ text: insertNotice, values: ["id", "reader", null, null, null, "info", "Ink", "Ready", null,
+      JSON.stringify(metadata), null, null, null] })
+    expect(rows[0].metadata).toEqual(metadata)
+    return { [name]: { database: changes } }
+  }
+  const before = notice({ color: "blue", count: 1 })
+  expect(compare(before, notice({ count: 1, color: "blue" }))).toEqual([])
+  expect(compare(before, notice({ count: 2, color: "blue" }))).toEqual([
+    { connector: name, line: "database: 1: row: metadata: count", before: 1, after: 2 },
+  ])
+})
+
+it("records undefined parameters as SQL null", () => {
+  function rows(value: undefined | null) {
+    const { run, changes } = database(sql => { throw new Error(sql) })
+    run({ text: insertConnection, values: [value, name, "ink", "ink-main", "reader"] })
+    return changes
+  }
+  expect(rows(undefined)).toStrictEqual(rows(null))
+  expect(rows(null)[0].row.organization_id).toBeNull()
+})
+
+it("reports NULL in a column that the real table requires", () => {
+  const { run } = database(sql => { throw new Error(sql) })
+  expect(() => run({ text: insertSetting, values: ["ink", undefined] })).toThrow("NULL in metadata.value")
+})
 
 it("records only successful inserts and matching compare-and-swap updates", () => {
   const { run, changes } = database(sql => { throw new Error(sql) })

@@ -128,7 +128,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-anthropic-connection",
+              "query": {
+                "provider_config_key": "cinatra-anthropic",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -262,7 +268,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-anthropic-connection",
+              "query": {
+                "provider_config_key": "cinatra-anthropic",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -362,7 +374,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-anthropic-connection",
+              "query": {
+                "provider_config_key": "cinatra-anthropic",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -473,7 +491,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic"
+              "path": "/connections/cinatra-anthropic-connection",
+              "query": {
+                "provider_config_key": "cinatra-anthropic"
+              }
             }
           ],
           "database": [
@@ -526,7 +547,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic"
+              "path": "/connections/cinatra-anthropic-connection",
+              "query": {
+                "provider_config_key": "cinatra-anthropic"
+              }
             }
           ],
           "database": [
@@ -692,7 +716,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-apify",
+              "query": {
+                "provider_config_key": "cinatra-apify",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -823,7 +853,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-apify",
+              "query": {
+                "provider_config_key": "cinatra-apify",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -920,7 +956,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-apify",
+              "query": {
+                "provider_config_key": "cinatra-apify",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -1028,7 +1070,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify"
+              "path": "/connections/cinatra-apify",
+              "query": {
+                "provider_config_key": "cinatra-apify"
+              }
             }
           ],
           "database": [
@@ -1088,7 +1133,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify"
+              "path": "/connections/cinatra-apify",
+              "query": {
+                "provider_config_key": "cinatra-apify"
+              }
             }
           ],
           "database": [
@@ -1261,7 +1309,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-apollo",
+              "query": {
+                "provider_config_key": "cinatra-apollo",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -1385,7 +1439,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-apollo",
+              "query": {
+                "provider_config_key": "cinatra-apollo",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -1475,7 +1535,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-apollo",
+              "query": {
+                "provider_config_key": "cinatra-apollo",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -1576,7 +1642,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo"
+              "path": "/connections/cinatra-apollo",
+              "query": {
+                "provider_config_key": "cinatra-apollo"
+              }
             }
           ],
           "database": [
@@ -1629,7 +1698,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo"
+              "path": "/connections/cinatra-apollo",
+              "query": {
+                "provider_config_key": "cinatra-apollo"
+              }
             }
           ],
           "database": [
@@ -1795,7 +1867,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-google-gemini",
+              "query": {
+                "provider_config_key": "cinatra-google-gemini",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -1916,7 +1994,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-google-gemini",
+              "query": {
+                "provider_config_key": "cinatra-google-gemini",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -2003,7 +2087,13 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-google-gemini",
+              "query": {
+                "provider_config_key": "cinatra-google-gemini",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -2101,7 +2191,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini"
+              "path": "/connections/cinatra-google-gemini",
+              "query": {
+                "provider_config_key": "cinatra-google-gemini"
+              }
             }
           ],
           "database": [
@@ -2154,7 +2247,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini"
+              "path": "/connections/cinatra-google-gemini",
+              "query": {
+                "provider_config_key": "cinatra-google-gemini"
+              }
             }
           ],
           "database": [
@@ -2324,11 +2420,23 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai",
+                "force_refresh": "false",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -2488,11 +2596,23 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai",
+                "force_refresh": "false",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -2618,11 +2738,23 @@
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai",
+                "force_refresh": "true",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             },
             {
               "method": "GET",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai",
+                "force_refresh": "false",
+                "refresh_token": "false",
+                "refresh_github_app_jwt_token": "false"
+              }
             }
           ],
           "database": [
@@ -2748,7 +2880,10 @@
             },
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai"
+              }
             }
           ],
           "database": [
@@ -2862,7 +2997,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai"
+              }
             }
           ],
           "database": [
@@ -2920,7 +3058,10 @@
           "connection service": [
             {
               "method": "DELETE",
-              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai"
+              "path": "/connections/cinatra-openai",
+              "query": {
+                "provider_config_key": "cinatra-openai"
+              }
             }
           ],
           "database": [

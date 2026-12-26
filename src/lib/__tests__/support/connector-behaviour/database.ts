@@ -14,8 +14,11 @@ const installed = "SELECT id, owner_level, owner_id, organization_id, access_dec
   + "WHERE package_name = $2 AND kind = 'connector' AND ( (organization_id = $1 AND owner_level = 'organization' AND owner_id = $1) "
   + "OR (organization_id IS NULL AND owner_level = 'workspace' AND owner_id = $3) ) ORDER BY CASE "
   + "WHEN organization_id IS NULL AND status IN ('active', 'locked') THEN 0 WHEN organization_id IS NOT NULL THEN 1 ELSE 2 END LIMIT 1"
-const insertNotice = `INSERT INTO cinatra.notifications (${notice}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), NULL) `
+export const insertNotice = `INSERT INTO cinatra.notifications (${notice}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), NULL) `
   + `ON CONFLICT (user_id, source_job_id, kind) WHERE source_job_id IS NOT NULL AND user_id IS NOT NULL DO NOTHING RETURNING ${notice}`
+
+const required = ["key", "value", "resource_kind", "resource_id", "policy",
+  "connector_package_id", "connector_key", "connection_id", "owner_user_id"]
 
 function inserted(sql: string, values: unknown[]): Row {
   const [, columns, expressions] = /\((.*?)\) values \((.*?)\) on conflict/i.exec(sql)!
@@ -34,13 +37,15 @@ export function database(missing: (sql: string) => never, install?: Row) {
   const changes: { table: string; change: "written" | "deleted"; row: Row }[] = []
   const result = (rows: Row[] = [], rowCount = rows.length) => ({ rows, rowCount })
 
-  function run({ text, values = [] }: Query) {
+  function run({ text, values: parameters = [] }: Query) {
     const sql = text.replaceAll('"', "").replace(/\s+/g, " ").trim()
+    const values = Array.from(parameters, value => value ?? null)
     const [a, b, c] = values as string[]
     function write(row: Row, returning: Row[] = []) {
       const table = /cinatra\.(\w+)/.exec(sql)![1]
       const recorded = { ...row }
-      for (const key of ["value", "policy"]) {
+      for (const key of required) if (recorded[key] === null) missing(`NULL in ${table}.${key}`)
+      for (const key of ["value", "policy", "metadata"]) {
         if (typeof recorded[key] === "string") recorded[key] = JSON.parse(recorded[key])
       }
       changes.push({ table, change: "written", row: recorded })
@@ -102,7 +107,8 @@ export function database(missing: (sql: string) => never, install?: Row) {
         if (row.source_job_id != null && row.user_id != null && notifications.some(r =>
           r.source_job_id === row.source_job_id && r.user_id === row.user_id && r.kind === row.kind)) return result()
         notifications.push(row)
-        return write(row, [{ ...row, created_at: new Date(0), read_at: null }])
+        const metadata = JSON.parse(String(row.metadata))
+        return write(row, [{ ...row, metadata, created_at: new Date(0), read_at: null }])
       }
       default: return missing(sql)
     }
