@@ -663,11 +663,18 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       const ownerPackageId = descriptor.packageId;
       let state: "present" | "absent";
       try {
-        const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
+        const { resolveCapabilityProviders, readServingRecord } = await import("@/lib/extension-capabilities-registry");
         const owners = resolveCapabilityProviders("connection-configuration-presence")
           .filter(provider => provider.packageName === ownerPackageId);
-        // No owner reader means unconfigured. Multiple readers are ambiguous.
-        if (owners.length === 0) return await missing();
+        if (owners.length === 0) {
+          // An installed owner may have failed to start before registering its reader.
+          const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
+          const statuses = await readEffectiveStatusByPackageNames([ownerPackageId]);
+          if (statuses.get(ownerPackageId) === "active" && readServingRecord(ownerPackageId) === null) {
+            throw new ConnectionAvailabilityUnknownError();
+          }
+          return await missing();
+        }
         if (owners.length > 1) throw new ConnectionAvailabilityUnknownError();
         const impl = owners[0].impl;
         if (!impl || typeof impl !== "object" ||

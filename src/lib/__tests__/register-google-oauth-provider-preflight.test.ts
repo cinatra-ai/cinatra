@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignInClientProvider } from "@cinatra-ai/sdk-extensions";
+import type { ActorContext } from "@/lib/authz";
 import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import {
   __resetCapabilityRegistry,
+  readServingRecord,
+  recordServingImplementation,
   registerCapabilityProvider,
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
@@ -10,6 +13,24 @@ import {
 const provider = vi.hoisted(() => ({
   bind: vi.fn(), settings: vi.fn(), status: vi.fn(), save: vi.fn(),
   callback: vi.fn(), presence: vi.fn(),
+}));
+const archivedPackage = vi.hoisted(() => "@example/oauth-connector");
+vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
+  const catalog = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
+  return {
+    ...catalog,
+    getConnectorDescriptorByPackageId: (packageId: string) => packageId === archivedPackage
+      ? { packageId, connectionConfigurationOnly: true }
+      : catalog.getConnectorDescriptorByPackageId(packageId),
+  };
+});
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: async () => [],
+  readEffectiveStatusByPackageNames: async () => new Map([[archivedPackage, "archived"]]),
+}));
+vi.mock("@/lib/authz/audit", () => ({
+  logAuditEvent: vi.fn(),
+  logDeniedAuditEventStrictWithCooldown: vi.fn(async () => ({ id: "audit-1" })),
 }));
 vi.mock("@cinatra-ai/sdk-extensions", async (importOriginal) => ({
   ...await importOriginal<typeof import("@cinatra-ai/sdk-extensions")>(),
@@ -84,14 +105,15 @@ describe("the host SDK binding", () => {
     provider.settings.mockResolvedValue(storedClient);
     await bind();
     const { listSignInMethods } = await import("@/lib/sign-in-clients");
-    await expect(listSignInMethods()).resolves.toEqual(["google"]);
+    expect(await listSignInMethods().catch((e: unknown) => e)).toEqual(["google"]);
   });
 
   it("keeps Google sign-in with the stored client after the connector is archived", async () => {
     provider.settings.mockResolvedValue(storedClient);
     await bind();
     const { listSignInMethods } = await import("@/lib/sign-in-clients");
-    const packageName = "@example/oauth-connector";
+    const packageName = archivedPackage;
+    recordServingImplementation({ packageName, origin: "install" });
     registerCapabilityProvider("sign-in-client", {
       packageName,
       impl: { signInId: "google", readClient: async () => storedClient },
@@ -100,9 +122,16 @@ describe("the host SDK binding", () => {
 
     teardownExtensionCapabilities(packageName);
 
-    await expect(listSignInMethods()).resolves.toEqual(["google"]);
+    expect(await listSignInMethods().catch((e: unknown) => e)).toEqual(["google"]);
     const remaining = resolveCapabilityProviders("sign-in-client");
     expect(remaining.map(({ packageName }) => packageName)).toEqual(["@cinatra-ai/host"]);
-    await expect((remaining[0].impl as SignInClientProvider).readClient()).resolves.toEqual(storedClient);
+    const client = (remaining[0].impl as SignInClientProvider).readClient();
+    expect(await client.catch((e: unknown) => e)).toEqual(storedClient);
+
+    expect(readServingRecord(packageName)).toBeNull();
+    const { hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
+    const actor = { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" } as ActorContext;
+    const use = hasRequiredConnectorConnectionForUse({ packageId: packageName, actor });
+    expect(await use.catch((e: unknown) => e)).toBe(false);
   });
 });
