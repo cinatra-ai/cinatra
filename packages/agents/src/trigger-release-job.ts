@@ -20,6 +20,7 @@ import {
 } from "./trigger-claim";
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { storedRecurrenceError } from "./trigger-recurrence";
 import { markTriggerReleased } from "./trigger-gate";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
@@ -278,9 +279,10 @@ export async function runAgentRunTriggerReleaseJob(
     // checked above == newRun.orgId).
     const releaseAuthority = mintTriggerReleaseAuthority(sourceRun.orgId);
     try {
-      await withTriggerClaim(data.runId, async (stillLive) => {
+      const disabled = await withTriggerClaim(data.runId, async (stillLive) => {
         const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId);
         if (!source) return;
+        if ("disabledScheduler" in source) return source.disabledScheduler;
         // A RECURRING TICK IS A LAUNCH, not a release (cinatra#2928): each tick is a
         // FRESH copy of the run, so it goes through the coordinator's launch entry
         // like every other way of starting an agent. It stays headless — nobody is
@@ -371,6 +373,14 @@ export async function runAgentRunTriggerReleaseJob(
           `[trigger-release] recurring tick — created new run ${newRun.id} from ${data.runId}`,
         );
       });
+      if (disabled) {
+        try {
+          const runtime = await ensureBackgroundJobRuntime();
+          await runtime.queue.removeJobScheduler(disabled);
+        } catch (err) {
+          console.warn("[trigger-release] could not remove disabled scheduler", disabled, err);
+        }
+      }
     } catch (err) {
       if (err instanceof TriggerClaimUnavailableError) {
         // Somebody else is deciding about this schedule right now. SKIPPING is
@@ -629,6 +639,12 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
       }
     }
     return null;
+  }
+  const problem = storedRecurrenceError(stillLive);
+  if (problem) {
+    await createOrUpdateRunTrigger({ ...stillLive, cronExpression: null, recurrence: "unreadable", enabled: false });
+    console.error("[trigger-release]", runId, problem);
+    return { disabledScheduler: stillLive.jobSchedulerId };
   }
   // THE COPY CARRIES THE ANSWERS OF THE SETUP (cinatra#6940), so the run is read
   // again under the claim, which its setup's end takes too. While the setup is
@@ -913,6 +929,7 @@ async function checkPmStateBeforeFire(
               runId,
               triggerType: "recurring",
               cronExpression: pm.cronExpression!,
+              recurrence: null,
               timezone: trigger.timezone,
               enabled: true,
               jobSchedulerId: result.jobSchedulerId,

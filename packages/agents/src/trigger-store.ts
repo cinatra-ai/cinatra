@@ -1,4 +1,5 @@
 import "server-only";
+import { assertSingleSchedule, readStoredRecurrence, type StoredRecurrence } from "./trigger-recurrence";
 import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunTriggers } from "./schema";
@@ -17,6 +18,8 @@ export type TriggerRecord = {
   triggerType: TriggerType;
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: StoredRecurrence;
+  recurrenceError?: string | null;
   timezone: string;
   enabled: boolean;
   releasedAt: Date | null;
@@ -39,6 +42,7 @@ export type CreateOrUpdateTriggerInput = {
   triggerType: TriggerType;
   scheduledAt?: Date | null;
   cronExpression?: string | null;
+  recurrence?: StoredRecurrence;
   timezone?: string;
   enabled?: boolean;
   jobSchedulerId?: string | null;
@@ -50,11 +54,16 @@ export type CreateOrUpdateTriggerInput = {
 };
 
 function deserialize(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
+  const checked = row.triggerType === "recurring"
+    ? readStoredRecurrence(row.recurrence, row.timezone, row.cronExpression)
+    : null;
   return {
     runId:          row.runId,
     triggerType:    row.triggerType as TriggerType,
     scheduledAt:    row.scheduledAt,
     cronExpression: row.cronExpression,
+    recurrence:     checked?.recurrence ?? null,
+    recurrenceError: checked?.error ?? null,
     timezone:       row.timezone,
     enabled:        row.enabled,
     releasedAt:     row.releasedAt,
@@ -81,6 +90,7 @@ function deserialize(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
 export async function createOrUpdateRunTrigger(
   input: CreateOrUpdateTriggerInput,
 ): Promise<TriggerRecord> {
+  assertSingleSchedule(input);
   const now = new Date();
 
   // Base values written on every upsert (config replacement).
@@ -103,6 +113,9 @@ export async function createOrUpdateRunTrigger(
     jobSchedulerId: input.jobSchedulerId ?? null,
     updatedAt:      now,
   };
+
+  // A choice that cannot be read stays as it is in the row.
+  if (input.recurrence !== "unreadable") setValues.recurrence = input.recurrence ?? null;
 
   // Only include releasedAt in the SET clause when explicitly provided.
   // `input.releasedAt === null` is treated as an explicit clear; `undefined`

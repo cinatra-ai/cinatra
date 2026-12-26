@@ -1,28 +1,6 @@
-// ---------------------------------------------------------------------------
-// The trigger RECURRENCE vocabulary — the builder's selections, and the one
-// translation from those selections to a cron expression (cinatra#2569,
-// epic #2564 S5). Design: design@6c20871b4108176c1d0193f19ecd2947f6c6355f
-// `specs/app-lifecycle-cards.html` §VI.
-//
-// §VI is explicit: "There is no raw cron field: the builder's selections are
-// what the reader sees and confirms." The scheduling step has always held that
-// vocabulary — frequency, interval, weekdays, hour/minute — and converted it to
-// cron on submit. It held it INSIDE the client component, which is fine while
-// the only consumer is the form the user is typing into, and wrong the moment a
-// SERVER has to mint a proposal the reader confirms later: the proposal carries
-// the selections, and the server has to be able to turn exactly those
-// selections into exactly the cron the form would have produced.
-//
-// So this module is the EXTRACTION, not a second implementation. `buildCron`
-// and `parseCronToRecurring` are moved here verbatim from
-// `trigger-screen-client.tsx`, which now imports them. One function decides
-// what a selection means; a proposal confirmed in a conversation and a schedule
-// armed from the form cannot drift apart, because there is nothing to drift.
-//
-// TIER-NEUTRAL: pure functions, no React, no server-only import, no DB. It is
-// reachable from the client component, the server-side proposal producer and
-// the confirm path alike.
-// ---------------------------------------------------------------------------
+// The builder's choice for a repeated schedule, its next start, and the cron text
+// where five fields say exactly the same. Pure functions without imports: the
+// form, the server and the queue's repeat strategy all use them.
 
 export type RecurringFrequency =
   | "daily"
@@ -98,43 +76,18 @@ export const DEFAULT_RECURRING_CONFIG: RecurringConfig = {
   minute: 0,
 };
 
-/** Selections → the 5-field cron expression the trigger row stores. */
-export function buildCron(c: RecurringConfig): string {
-  const m = c.minute;
-  const h = c.hour;
-
-  function nthWeekdayCron(months: string): string {
-    const start = (c.nthWeek - 1) * 7 + 1;
-    const end = c.nthWeek * 7;
-    return `${m} ${h} ${start}-${end} ${months} ${c.monthlyWeekday}`;
+export function buildCron(c: RecurringConfig): string | null {
+  const time = `${c.minute} ${c.hour}`;
+  if (c.frequency === "daily") return c.interval === 1 ? `${time} * * *` : null;
+  if (c.frequency === "weekly") {
+    const days = [...c.weekdays].sort((a, b) => a - b).join(",");
+    return c.interval === 1 && days ? `${time} * * ${days}` : null;
   }
-  function dateCron(months: string): string {
-    return `${m} ${h} ${c.dayOfMonth} ${months} *`;
-  }
-
-  switch (c.frequency) {
-    case "daily":
-      return c.interval === 1 ? `${m} ${h} * * *` : `${m} ${h} */${c.interval} * *`;
-    case "weekly": {
-      const days =
-        c.weekdays.length > 0 ? [...c.weekdays].sort((a, b) => a - b).join(",") : "1";
-      return `${m} ${h} * * ${days}`;
-    }
-    case "monthly":
-      return c.monthlyMode === "weekday"
-        ? nthWeekdayCron("*")
-        : c.interval === 1
-          ? `${m} ${h} ${c.dayOfMonth} * *`
-          : `${m} ${h} ${c.dayOfMonth} */${c.interval} *`;
-    case "quarterly": {
-      const months = c.quarterAnchor === "end" ? Q_END_MONTHS : Q_START_MONTHS;
-      return c.monthlyMode === "weekday" ? nthWeekdayCron(months) : dateCron(months);
-    }
-    case "yearly": {
-      const mo = c.yearlyMonth;
-      return c.monthlyMode === "weekday" ? nthWeekdayCron(String(mo)) : dateCron(String(mo));
-    }
-  }
+  if (c.monthlyMode === "weekday") return null;
+  const date = `${time} ${c.dayOfMonth}`;
+  if (c.frequency === "monthly") return c.interval === 1 ? `${date} * *` : null;
+  if (c.frequency === "yearly") return `${date} ${c.yearlyMonth} *`;
+  return `${date} ${c.quarterAnchor === "end" ? Q_END_MONTHS : Q_START_MONTHS} *`;
 }
 
 /**
@@ -362,9 +315,7 @@ export function normalizeRecurringConfig(input: unknown): RecurringConfig | null
       ),
     ),
   ).sort((a, b) => a - b);
-  // A weekly selection with no day at all is not something the form can emit
-  // (it always carries at least one), and `buildCron` would silently substitute
-  // Monday. Refuse instead of guessing at a day the reader never picked.
+  // Stored weekly choices name their days explicitly.
   if (frequency === "weekly" && weekdays.length === 0) return null;
   if (weekdaysRaw.length !== weekdays.length) return null;
 
@@ -409,7 +360,7 @@ function everyN(n: number, unit: string): string {
  * Deliberately derived from the SELECTIONS rather than from the cron string:
  * the settled card is meant to read back what the reader confirmed, and a
  * cron-to-prose renderer would be a second, drift-prone description of the same
- * thing. It is a summary, not the authority — the trigger row's cron is.
+ * thing. The stored schedule determines the starts.
  */
 export function describeRecurrence(c: RecurringConfig): string {
   const at = ` at ${timeOfDay(c)}`;
@@ -762,4 +713,285 @@ export function frozenScheduleReason(input: {
   if (input.stopped) return SAVE_SCHEDULE_REFUSALS.stopped;
   if (input.triggerType === "scheduled") return SAVE_SCHEDULE_REFUSALS.firedOneOff;
   return SAVE_SCHEDULE_REFUSALS.overCannotRemove;
+}
+
+/** A choice reduced to the fields its own kind uses. */
+type ScheduleChoice = Pick<RecurringConfig, "frequency" | "hour" | "minute"> & Partial<RecurringConfig>;
+
+export type Recurrence = { selection: ScheduleChoice; setOn: string };
+
+/** What a row holds: no choice, a choice, or one that cannot be read. */
+export type StoredRecurrence = Recurrence | "unreadable" | null;
+
+/** Both comparing and storing use this, so a hidden field never counts. */
+export function ownFields(c: ScheduleChoice): ScheduleChoice {
+  const day = c.monthlyMode === "weekday"
+    ? { monthlyMode: c.monthlyMode, nthWeek: c.nthWeek, monthlyWeekday: c.monthlyWeekday }
+    : { monthlyMode: c.monthlyMode, dayOfMonth: c.dayOfMonth };
+  const time = { hour: c.hour, minute: c.minute };
+  switch (c.frequency) {
+    case "daily": return { frequency: c.frequency, interval: c.interval, ...time };
+    case "weekly":
+      return { frequency: c.frequency, interval: c.interval, weekdays: [...(c.weekdays ?? [])].sort((a, b) => a - b), ...time };
+    case "monthly": return { frequency: c.frequency, interval: c.interval, ...day, ...time };
+    case "quarterly": return { frequency: c.frequency, quarterAnchor: c.quarterAnchor, ...day, ...time };
+    case "yearly": return { frequency: c.frequency, yearlyMonth: c.yearlyMonth, ...day, ...time };
+  }
+}
+
+/** The form's own default, and only the form's: a weekly choice without a day is Monday. */
+export function fillFormDefaults(c: RecurringConfig): RecurringConfig {
+  return c.frequency === "weekly" && c.weekdays.length === 0 ? { ...c, weekdays: [1] } : c;
+}
+
+const FIELD_NAMES: Record<keyof RecurringConfig | "setOn", string> = {
+  setOn: "start date",
+  frequency: "frequency", interval: "interval", weekdays: "weekday", dayOfMonth: "day of the month",
+  monthlyMode: "kind of day (date or weekday)", nthWeek: "week of the month", monthlyWeekday: "weekday",
+  quarterAnchor: "start or end of the quarter", yearlyMonth: "month", hour: "hour", minute: "minute",
+};
+
+function wrongField(input: unknown): keyof RecurringConfig | null {
+  const c = (input ?? {}) as Partial<RecurringConfig>;
+  const integer = (n: unknown, min: number, max: number) =>
+    typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
+  switch (c.frequency) {
+    case "daily":
+    case "weekly":
+    case "monthly":
+      if (!integer(c.interval, 1, 52)) return "interval";
+      break;
+    case "quarterly":
+      if (c.quarterAnchor !== "start" && c.quarterAnchor !== "end") return "quarterAnchor";
+      break;
+    case "yearly":
+      if (!integer(c.yearlyMonth, 1, 12)) return "yearlyMonth";
+      break;
+    default: return "frequency";
+  }
+  if (c.frequency === "weekly") {
+    const days = c.weekdays;
+    if (!Array.isArray(days) || !days.length || new Set(days).size !== days.length ||
+        !Array.from(days).every(d => integer(d, 0, 6))) return "weekdays";
+  } else if (c.frequency !== "daily") {
+    if (c.monthlyMode === "weekday") {
+      if (!integer(c.nthWeek, 1, 4)) return "nthWeek";
+      if (!integer(c.monthlyWeekday, 0, 6)) return "monthlyWeekday";
+    } else if (c.monthlyMode !== "date") return "monthlyMode";
+    else if (!integer(c.dayOfMonth, 1, 31)) return "dayOfMonth";
+  }
+  if (!integer(c.hour, 0, 23)) return "hour";
+  if (!integer(c.minute, 0, 59)) return "minute";
+  return null;
+}
+
+type Verdict = { error: string } | { next: number; recurrence: Recurrence };
+
+export function judgeRecurrence(
+  input: { selection: unknown } | { recurrence: unknown }, timezone: unknown, now: number,
+): Verdict {
+  try {
+    const stored = "recurrence" in input;
+    const raw = stored ? input.recurrence as Partial<Recurrence> | null : input;
+    const field = wrongField(raw?.selection);
+    if (field) return { error: `The schedule has no valid ${FIELD_NAMES[field]}.` };
+    if (typeof timezone !== "string") return { error: "The schedule has no valid time zone." };
+    const local = wallClock(timezone);
+    const recurrence = stored ? readRecurrence(raw) : {
+      selection: ownFields(input.selection as ScheduleChoice),
+      setOn: new Date(local(now)).toISOString().slice(0, 10),
+    };
+    if (!recurrence) return { error: `The schedule has no valid ${FIELD_NAMES.setOn}.` };
+    const next = nextRecurrenceStart(recurrence, timezone, now);
+    return next === null
+      ? { error: "The schedule never starts: no year has this date." }
+      : { next, recurrence };
+  } catch {
+    return { error: "The schedule has no valid time zone." };
+  }
+}
+
+const DAY = 86400000;
+const PREFIX = "cinatra-recurrence:";
+
+export function readRecurrence(value: unknown): Recurrence | null {
+  if (!value || typeof value !== "object") return null;
+  const { selection, setOn } = value as Recurrence;
+  if (typeof setOn !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(setOn)) return null;
+  const date = new Date(setOn);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== setOn) return null;
+  return wrongField(selection) ? null : { selection: ownFields(selection), setOn };
+}
+
+const BOTH = "A schedule cannot have both a cron expression and a recurrence.";
+
+export function readStoredRecurrence(value: unknown, timezone: string, cronExpression?: string | null): {
+  recurrence: StoredRecurrence; error: string | null;
+} {
+  if (cronExpression && value == null) return { recurrence: null, error: null };
+  if (cronExpression != null && value != null) return { recurrence: "unreadable", error: BOTH };
+  const result = judgeRecurrence({ recurrence: value }, timezone, Date.now());
+  return "error" in result
+    ? { recurrence: value == null ? null : "unreadable", error: result.error }
+    : { recurrence: result.recurrence, error: null };
+}
+
+export function storedRecurrenceError(row: {
+  recurrenceError?: string | null; recurrence?: StoredRecurrence; timezone: string; cronExpression: string | null;
+}) {
+  if (row.recurrenceError !== undefined) return row.recurrenceError;
+  return readStoredRecurrence(row.recurrence, row.timezone, row.cronExpression).error;
+}
+
+export function assertSingleSchedule(row: { cronExpression?: string | null; recurrence?: StoredRecurrence }) {
+  if (row.cronExpression != null && row.recurrence != null) {
+    throw new Error(BOTH);
+  }
+}
+
+export function recurringToolFields(row: {
+  triggerType: string; cronExpression: string | null; recurrence?: StoredRecurrence;
+}) {
+  if (row.triggerType !== "recurring" || row.cronExpression) return {};
+  return { repeats: describeStoredRecurrence(row.recurrence) };
+}
+
+export function describeStoredRecurrence(value: StoredRecurrence | undefined) {
+  const choice = readRecurrence(value);
+  return choice
+    ? describeRecurrence({ ...DEFAULT_RECURRING_CONFIG, ...choice.selection })
+    : "On its recurring schedule";
+}
+
+export function recurrencePattern(recurrence: Recurrence): string {
+  return PREFIX + JSON.stringify(recurrence);
+}
+
+function readRecurrencePattern(pattern: string): Recurrence | null {
+  try {
+    return pattern.startsWith(PREFIX) ? readRecurrence(JSON.parse(pattern.slice(PREFIX.length))) : null;
+  } catch {
+    return null;
+  }
+}
+
+// UTC fields represent local calendar fields until we apply the zone offset.
+function wallClock(timeZone: string) {
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  return (ms: number) => {
+    const parts = Object.fromEntries(formatter.formatToParts(ms).map(p => [p.type, Number(p.value)]));
+    return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+  };
+}
+
+export function sameSelection(left: ScheduleChoice, right: ScheduleChoice): boolean {
+  return JSON.stringify(ownFields(left)) === JSON.stringify(ownFields(right));
+}
+
+export function storedSchedule(
+  choice: Recurrence, timezone: string,
+  previous?: { recurrence?: StoredRecurrence; timezone: string } | null,
+): { cronExpression: string; recurrence: null } | { cronExpression: null; recurrence: Recurrence } {
+  const cronExpression = buildCron({ ...DEFAULT_RECURRING_CONFIG, ...choice.selection });
+  if (cronExpression) return { cronExpression, recurrence: null };
+  const old = previous?.timezone === timezone && readRecurrence(previous.recurrence);
+  const selection = ownFields(choice.selection);
+  const setOn = old && sameSelection(old.selection, selection) ? old.setOn : choice.setOn;
+  return { cronExpression: null, recurrence: { selection, setOn } };
+}
+
+function instantAt(wall: number, local: (ms: number) => number) {
+  // Try both offsets. A fold takes the earlier match. A gap uses the pre-change offset.
+  const before = wall - (local(wall - DAY) - (wall - DAY));
+  const after = wall - (local(wall + DAY) - (wall + DAY));
+  if (before === after) return before;
+  const first = Math.min(before, after);
+  return local(first) === wall ? first : Math.max(before, after);
+}
+
+export function nextRecurrenceStart(recurrence: Recurrence, timezone: string, afterMs: number): number | null {
+  const valid = readRecurrence(recurrence);
+  if (!valid || !Number.isFinite(afterMs)) return null;
+  const { setOn } = valid;
+  const c: RecurringConfig = { ...DEFAULT_RECURRING_CONFIG, ...valid.selection };
+  const anchor = Date.parse(setOn);
+  let local: ReturnType<typeof wallClock>;
+  try {
+    local = wallClock(timezone);
+  } catch {
+    return null;
+  }
+  const start = Math.max(anchor, Math.floor(local(afterMs) / DAY) * DAY);
+  const time = (c.hour * 60 + c.minute) * 60000;
+
+  if (c.frequency === "daily" || c.frequency === "weekly") {
+    const monday = anchor - ((new Date(anchor).getUTCDay() + 6) % 7) * DAY;
+    for (let i = 0; i <= 7 * c.interval; i++) {
+      const day = start + i * DAY;
+      const matches = c.frequency === "daily"
+        ? ((day - anchor) / DAY) % c.interval === 0
+        : Math.floor((day - monday) / (7 * DAY)) % c.interval === 0 && c.weekdays.includes(new Date(day).getUTCDay());
+      if (!matches) continue;
+      const at = instantAt(day + time, local);
+      if (at > afterMs) return at;
+    }
+    return null;
+  }
+
+  const monthOf = (date: Date) => date.getUTCFullYear() * 12 + date.getUTCMonth();
+  const dayIn = (month: number) => {
+    const first = Date.UTC(Math.floor(month / 12), month % 12, 1);
+    const day = c.monthlyMode === "date" ? c.dayOfMonth
+      : 1 + (c.nthWeek - 1) * 7 + (c.monthlyWeekday - new Date(first).getUTCDay() + 7) % 7;
+    const candidate = first + (day - 1) * DAY;
+    return new Date(candidate).getUTCMonth() === month % 12 ? candidate : null;
+  };
+  let base = monthOf(new Date(anchor));
+  let step = c.interval;
+  if (c.frequency === "quarterly") {
+    base = c.quarterAnchor === "end" ? 2 : 0;
+    step = 3;
+  } else if (c.frequency === "yearly") {
+    base = c.yearlyMonth - 1;
+    step = 12;
+  } else if (dayIn(base) === null) {
+    // Every short month is followed by a month with 31 days.
+    base++;
+  }
+  const current = monthOf(new Date(start));
+  const first = base + Math.max(0, Math.ceil((current - base) / step)) * step;
+  // Gregorian dates repeat every 4800 months.
+  for (let i = 0; i <= 4800; i++) {
+    const day = dayIn(first + i * step);
+    if (day === null || day < start) continue;
+    const at = instantAt(day + time, local);
+    if (at > afterMs) return at;
+  }
+  return null;
+}
+
+type RepeatOptions = { pattern?: string; tz?: string };
+export function makeRepeatStrategy<T extends RepeatOptions>(
+  cron: (ms: number, options: T, name?: string) => number | undefined | Promise<number | undefined>,
+) {
+  return async (ms: number, options: T, name?: string): Promise<number | undefined> => {
+    try {
+      const pattern = options.pattern;
+      let next: number | null | undefined;
+      if (pattern?.startsWith(PREFIX)) {
+        const recurrence = readRecurrencePattern(pattern);
+        next = recurrence && nextRecurrenceStart(recurrence, options.tz ?? "UTC", ms);
+      } else {
+        next = await cron(ms, options, name);
+      }
+      if (typeof next === "number" && Number.isFinite(next)) return next;
+    } catch {
+      // Invalid schedules and parser failures have the same outcome.
+    }
+    console.error("[trigger] cannot compute next repeat time");
+    return undefined;
+  };
 }

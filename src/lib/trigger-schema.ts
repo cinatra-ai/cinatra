@@ -26,6 +26,7 @@ export function triggerSchemaQueries(schemaName: string): { text: string }[] {
       trigger_type text NOT NULL DEFAULT 'immediate',
       scheduled_at timestamptz,
       cron_expression text,
+      recurrence jsonb,
       timezone text NOT NULL DEFAULT 'UTC',
       enabled boolean NOT NULL DEFAULT true,
       released_at timestamptz,
@@ -62,6 +63,7 @@ export function triggerSchemaQueries(schemaName: string): { text: string }[] {
     // fire path already refuses a disabled trigger at fire time; the two are
     // belt and braces, not one signal read two ways.
     { text: `ALTER TABLE "${s}"."agent_run_triggers" ADD COLUMN IF NOT EXISTS stopped_at timestamptz` },
+    { text: `ALTER TABLE "${s}"."agent_run_triggers" ADD COLUMN IF NOT EXISTS recurrence jsonb` },
     // agent_run_pm_links: schedule↔PM-task sync link table (cinatra#317). One
     // row per schedule-defining trigger mirrored to an external PM provider
     // (Plane). Keyed by run_id (one-to-one with the trigger). A link table, not

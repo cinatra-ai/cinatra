@@ -168,7 +168,7 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     });
   }
 
-  it("draws the week of month and the weekday in Weekday mode, and stores their cron", async () => {
+  it("draws an nth weekday with an empty cron field -7453", async () => {
     const { container } = renderForm(
       stated({ frequency: "monthly", monthlyMode: "weekday", nthWeek: 3, monthlyWeekday: 4 }),
     );
@@ -176,7 +176,7 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     expect(drawn(container)).toEqual(["mode", "week-of-month", "weekday"]);
     expect(byLabel(container, "Week of month")!.textContent).toBe("3rd");
     expect(byLabel(container, "Weekday")!.textContent).toBe("Thu");
-    expect(storedCron(container)).toBe("0 9 15-21 * 4");
+    expect(storedCron(container)).toBe("");
   });
 
   it("a changed day of month is the stored cron", async () => {
@@ -203,6 +203,19 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     });
   });
 
+  it("Continue on the run page sends every frequency as its choice, a weekly one without a day as Monday -7453", async () => {
+    for (const frequency of ["daily", "weekly", "monthly", "quarterly", "yearly"] as const) {
+      vi.mocked(setRunTrigger).mockReset().mockResolvedValueOnce({ ok: true, runId: "run-abc", jobSchedulerId: null });
+      renderForm(stated({ frequency, interval: 2, weekdays: [] }));
+      fireEvent.click(screen.getByText("Continue"));
+      await waitFor(() => expect(vi.mocked(setRunTrigger)).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(setRunTrigger).mock.calls[0][0]).toMatchObject({
+        selection: { frequency, interval: 2, weekdays: frequency === "weekly" ? [1] : [] },
+      });
+      cleanup();
+    }
+  });
+
   it("pressing End moves a quarterly schedule to the quarter's last months", async () => {
     const { container } = renderForm(stated({ frequency: "quarterly", dayOfMonth: 10 }));
     await waitFor(() => expect(buttonNamed(container, "End")).not.toBeNull());
@@ -219,11 +232,11 @@ describe("the scheduling step's frequency selectors (cinatra#3189)", () => {
     await waitFor(() => expect(storedCron(container)).toBe("0 9 5 7 *"));
   });
 
-  it("pressing Weekday switches the stored cron to the nth-weekday form", async () => {
+  it("pressing Weekday clears the date cron -7453", async () => {
     const { container } = renderForm(stated({ frequency: "monthly", nthWeek: 2, monthlyWeekday: 1 }));
     await waitFor(() => expect(buttonNamed(container, "Weekday")).not.toBeNull());
     fireEvent.click(buttonNamed(container, "Weekday")!);
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 8-14 * 1"));
+    await waitFor(() => expect(storedCron(container)).toBe(""));
   });
 
   it("draws a stated day of month past 28 — 31 is drawn, never blanked", async () => {

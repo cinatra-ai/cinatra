@@ -1,6 +1,7 @@
 import "server-only";
 
-import { Queue, Worker, type JobsOptions, type Job } from "bullmq";
+import { Queue, Worker, defaultRepeatStrategy, type JobsOptions, type Job } from "bullmq";
+import { makeRepeatStrategy } from "@cinatra-ai/agents/trigger-recurrence";
 import IORedis from "ioredis";
 import { readMetadataValueFromDatabase, writeMetadataValueToDatabase } from "@/lib/database";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -127,11 +128,8 @@ type BackgroundJobRuntime = {
 
 export const QUEUE_NAME = process.env.BULLMQ_QUEUE_NAME ?? "cinatra-background-jobs";
 const DEFAULT_REDIS_URL = "redis://127.0.0.1:6379";
-// Use pid + boot timestamp instead of randomUUID() so re-imports of this
-// module under Turbopack/vitest hot-reload share the same RUNTIME_VERSION
-// within a single Node process. Per-import UUIDs would make getRuntime()
-// recreate the queue/worker on each module re-evaluation and trigger Redis
-// connection storms during dev hot-reload.
+const repeatStrategy = makeRepeatStrategy((...args: Parameters<typeof defaultRepeatStrategy>) => defaultRepeatStrategy(...args));
+// Stable across hot reloads: a new id per import would recreate queue and worker each time (Redis connection storms).
 const RUNTIME_VERSION = `${process.pid}-${process.env.CINATRA_RUNTIME_BOOT_TS ?? "boot"}`;
 const BACKGROUND_JOB_CANCELLATION_METADATA_KEY = "background_job_cancellation_requests";
 const BACKGROUND_JOB_ABORT_POLL_INTERVAL_MS = 750;
@@ -379,6 +377,7 @@ function createRuntime() {
   });
 
   const queue = new Queue(QUEUE_NAME, {
+    settings: { repeatStrategy },
     connection: queueConnection,
     defaultJobOptions: {
       removeOnComplete: 200,
@@ -440,6 +439,7 @@ function ensureWorker(runtime: BackgroundJobRuntime) {
   });
 
   const worker = new Worker(QUEUE_NAME, dispatchBackgroundJob, {
+    settings: { repeatStrategy },
     connection: workerConnection,
     concurrency: 4,
   });

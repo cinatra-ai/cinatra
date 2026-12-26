@@ -164,7 +164,7 @@ describe("the embedded renderer submits the cron the shared selectors built (cin
     expect(vi.mocked(setRunTrigger)).not.toHaveBeenCalled();
   });
 
-  it("a pressed Weekday and a changed week and weekday are the nth-weekday cron handed to the parent", async () => {
+  it("the parent receives the third Friday as a selection -7453", async () => {
     const onSubmit = vi.fn();
     const { container } = renderEmbedded(stated({ frequency: "monthly", nthWeek: 1, monthlyWeekday: 1 }), onSubmit);
     await waitFor(() => expect(buttonNamed(container, "Weekday")).not.toBeNull());
@@ -172,10 +172,21 @@ describe("the embedded renderer submits the cron the shared selectors built (cin
     await waitFor(() => expect(byLabel(container, "Week of month")).not.toBeNull());
     await pick(byLabel(container, "Week of month")!, "3rd");
     await pick(byLabel(container, "Weekday")!, "Fri");
-    await waitFor(() => expect(storedCron(container)).toBe("0 9 15-21 * 5"));
+    await waitFor(() => expect(storedCron(container)).toBe(""));
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({ cronExpression: "0 9 15-21 * 5" });
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      cronExpression: "",
+      selection: { frequency: "monthly", monthlyMode: "weekday", nthWeek: 3, monthlyWeekday: 5 },
+    });
+  });
+
+  it("the form fills in Monday for a weekly schedule without a day -7453", async () => {
+    const onSubmit = vi.fn();
+    renderEmbedded(stated({ frequency: "weekly", interval: 2, weekdays: [] }), onSubmit);
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ selection: { frequency: "weekly", interval: 2, weekdays: [1] } });
   });
 
   it("a changed month of a yearly schedule is the cron handed to the parent", async () => {

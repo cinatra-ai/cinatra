@@ -12,6 +12,7 @@ import "server-only";
 // are a parallel surface scoped to the trigger-agent's tool list.
 // ---------------------------------------------------------------------------
 
+import { judgeRecurrence, recurringToolFields } from "@cinatra-ai/agents/trigger-recurrence";
 import {
   setRunTriggerForActor,
   getRunTriggerForActor,
@@ -51,12 +52,22 @@ export function createTriggerHandlers() {
     ): Promise<unknown> => {
       const actor = actorContextFromRequest(request.actor);
       if (!actor) return { error: "unauthorized" };
-      const args = triggerConfigSetSchema.parse(request.input);
+      const parsed = triggerConfigSetSchema.safeParse(request.input);
+      if (!parsed.success) {
+        const input = request.input as Record<string, unknown> | null;
+        if (input?.triggerType === "recurring" && input.selection !== undefined) {
+          const result = judgeRecurrence({ selection: input.selection }, input.timezone, Date.now());
+          if ("error" in result) return { error: result.error };
+        }
+        throw parsed.error;
+      }
+      const args = parsed.data;
       const result = await setRunTriggerForActor(actor, {
         runId: args.runId,
         triggerType: args.triggerType,
         scheduledAt: args.scheduledAt ?? undefined,
         cronExpression: args.cronExpression ?? undefined,
+        selection: args.selection,
         timezone: args.timezone,
         enabled: args.enabled,
       });
@@ -79,6 +90,7 @@ export function createTriggerHandlers() {
         triggerType: trigger.triggerType,
         scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
         cronExpression: trigger.cronExpression,
+        ...recurringToolFields(trigger),
         timezone: trigger.timezone,
         enabled: trigger.enabled,
         releasedAt: trigger.releasedAt?.toISOString() ?? null,

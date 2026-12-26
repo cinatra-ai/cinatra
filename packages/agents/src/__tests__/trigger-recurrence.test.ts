@@ -31,13 +31,11 @@ describe("selections → cron", () => {
     ).toBe("0 9 * * 1,2,3,4,5");
   });
 
-  it("daily, and every N days", () => {
+  it("only daily interval one has a cron -7453", () => {
     expect(buildCron(cfg({ frequency: "daily", interval: 1, hour: 6, minute: 30 }))).toBe(
       "30 6 * * *",
     );
-    expect(buildCron(cfg({ frequency: "daily", interval: 3, hour: 6, minute: 30 }))).toBe(
-      "30 6 */3 * *",
-    );
+    expect(buildCron(cfg({ frequency: "daily", interval: 3, hour: 6, minute: 30 }))).toBeNull();
   });
 
   it("weekly sorts the chosen days, so the SAME selection always yields the same cron", () => {
@@ -46,7 +44,7 @@ describe("selections → cron", () => {
     );
   });
 
-  it("monthly by date and by nth weekday", () => {
+  it("only a monthly date has a cron -7453", () => {
     expect(
       buildCron(cfg({ frequency: "monthly", monthlyMode: "date", dayOfMonth: 15 })),
     ).toBe("0 9 15 * *");
@@ -54,7 +52,7 @@ describe("selections → cron", () => {
       buildCron(
         cfg({ frequency: "monthly", monthlyMode: "weekday", nthWeek: 2, monthlyWeekday: 3 }),
       ),
-    ).toBe("0 9 8-14 * 3");
+    ).toBeNull();
   });
 
   it("quarterly anchors to the start or the end months", () => {
@@ -81,17 +79,16 @@ describe("cron → selections round trip", () => {
     cfg({ frequency: "weekly", weekdays: [1, 2, 3, 4, 5], hour: 9, minute: 0 }),
     cfg({ frequency: "weekly", weekdays: [0, 6], hour: 18, minute: 45 }),
     cfg({ frequency: "monthly", monthlyMode: "date", dayOfMonth: 15, hour: 3, minute: 5 }),
-    cfg({ frequency: "monthly", monthlyMode: "weekday", nthWeek: 3, monthlyWeekday: 5 }),
     cfg({ frequency: "quarterly", monthlyMode: "date", dayOfMonth: 10 }),
-    cfg({ frequency: "quarterly", quarterAnchor: "end", monthlyMode: "weekday", nthWeek: 1, monthlyWeekday: 2 }),
     cfg({ frequency: "yearly", yearlyMonth: 6, monthlyMode: "date", dayOfMonth: 30 }),
   ];
 
   it("recovers the frequency and the time of day for every form-expressible shape", () => {
     for (const shape of shapes) {
-      const parsed = parseCronToRecurring(buildCron(shape));
-      expect(parsed, buildCron(shape)).not.toBeNull();
-      expect(parsed!.frequency, buildCron(shape)).toBe(shape.frequency);
+      const cron = buildCron(shape)!;
+      const parsed = parseCronToRecurring(cron);
+      expect(parsed, cron).not.toBeNull();
+      expect(parsed!.frequency, cron).toBe(shape.frequency);
       expect(parsed!.hour).toBe(shape.hour);
       expect(parsed!.minute).toBe(shape.minute);
     }
@@ -99,28 +96,14 @@ describe("cron → selections round trip", () => {
 
   it("re-building from the parsed selections yields the SAME cron — the fixpoint the form relies on", () => {
     for (const shape of shapes) {
-      const cron = buildCron(shape);
+      const cron = buildCron(shape)!;
       const parsed = parseCronToRecurring(cron)!;
       expect(buildCron({ ...shape, ...parsed }), cron).toBe(cron);
     }
   });
 
-  // KNOWN LIMIT, pinned deliberately (cinatra#2569). `daily` with an interval
-  // builds `M H */N * *`, and the parser's monthly-by-date arm claims any
-  // non-`*` day-of-month with a `*` day-of-week — so it reads that expression
-  // back as MONTHLY, not as "every N days". This asymmetry PREDATES the
-  // extraction: the assertion below is the shipped client behaviour, byte for
-  // byte, and it is here so the extraction is provably faithful rather than
-  // quietly improved.
-  //
-  // It costs this slice nothing: a proposal carries SELECTIONS, never a cron,
-  // so the confirm path never parses one. Closing it would change what the
-  // scheduling form shows an existing user with such a schedule, which is a
-  // behaviour change with no issue behind it — so it is pinned, not fixed, and
-  // closing it later reds this test and forces the change to be deliberate.
-  it("KNOWN LIMIT: an every-N-days cron reads back as monthly (pre-existing; proposals never parse cron)", () => {
-    const cron = buildCron(cfg({ frequency: "daily", interval: 4, hour: 7, minute: 15 }));
-    expect(cron).toBe("15 7 */4 * *");
+  it("still reads a legacy day step as monthly -7453", () => {
+    const cron = "15 7 */4 * *";
     expect(parseCronToRecurring(cron)!.frequency).toBe("monthly");
   });
 

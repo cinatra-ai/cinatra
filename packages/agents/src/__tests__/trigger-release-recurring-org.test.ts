@@ -114,6 +114,7 @@ function makeRecurringTrigger() {
     runId: "run-source",
     triggerType: "recurring" as const,
     enabled: true,
+    cronExpression: "0 9 * * *",
     timezone: "UTC",
     jobSchedulerId: "sched_1",
     // cinatra#2972 — the tick re-reads the row just before it clones and

@@ -47,12 +47,14 @@ import {
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { clearTriggerReleased, openTriggerGateFlag } from "./trigger-gate";
 // SAVE CHANGES translates §VI's selections into the scheduler's fields with the
-// SAME `buildCron` the scheduling step and the proposal producer submit with, so
+// SAME `storedSchedule` the proposal installer uses, so
 // a schedule saved from the card and one armed from the form cannot differ.
 import {
-  buildCron,
+  judgeRecurrence,
+  storedSchedule,
   SAVE_SCHEDULE_REFUSALS,
   mayChangeRunSchedule,
+  type Recurrence,
   type RecurringConfig,
 } from "./trigger-recurrence";
 // cinatra#2981 — the ONE serialization this service, **Cancel schedule** and the
@@ -175,7 +177,8 @@ export type SetTriggerForActorArgs = {
   runId: string;
   triggerType: TriggerType;
   scheduledAt?: string;
-  cronExpression?: string;
+  cronExpression?: string | null;
+  selection?: unknown;
   timezone?: string;
   enabled?: boolean;
 };
@@ -693,7 +696,13 @@ export async function setRunTriggerForActor(
 
   // Server-side validation — defence in depth + consistency between
   // server-action and MCP entry points.
-  if (args.triggerType === "recurring") {
+  const tz = args.timezone ?? "UTC";
+  let choice: Recurrence | undefined;
+  if (args.triggerType === "recurring" && args.selection !== undefined) {
+    const result = judgeRecurrence({ selection: args.selection }, tz, Date.now());
+    if ("error" in result) return { ok: false, error: result.error };
+    choice = result.recurrence;
+  } else if (args.triggerType === "recurring") {
     if (!args.cronExpression) {
       return {
         ok: false,
@@ -740,7 +749,7 @@ export async function setRunTriggerForActor(
       };
     }
   }
-  const tz = args.timezone ?? "UTC";
+  let cronExpression = args.cronExpression ?? null;
 
   if (args.triggerType === "scheduled") {
     if (!args.scheduledAt) {
@@ -904,11 +913,13 @@ export async function setRunTriggerForActor(
             : null);
         if (refusedNow) return { ok: false, error: refusedNow };
 
+        const schedule = choice ? storedSchedule(choice, tz, existing) : { cronExpression, recurrence: null };
+        cronExpression = schedule.cronExpression;
         const next: CreateOrUpdateTriggerInput = {
           runId: args.runId,
           triggerType: args.triggerType,
           scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : null,
-          cronExpression: args.cronExpression ?? null,
+          ...schedule,
           timezone: tz,
           enabled: args.enabled ?? true,
           jobSchedulerId: null,
@@ -944,7 +955,7 @@ export async function setRunTriggerForActor(
     scheduledAt: args.scheduledAt
       ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)).toISOString()
       : null,
-    cronExpression: args.cronExpression ?? null,
+    cronExpression,
     timezone: tz,
     enabled: args.enabled ?? true,
   }).catch((err) => {
@@ -1089,6 +1100,7 @@ async function installSchedule(
       triggerType,
       scheduledAt: next.scheduledAt ?? undefined,
       cronExpression: next.cronExpression ?? undefined,
+      recurrence: next.recurrence,
       timezone: next.timezone ?? "UTC",
       jobSchedulerId: jobSchedulerId ?? undefined,
     }));
@@ -1796,7 +1808,7 @@ const SCHEDULE_PENDING_STATUS = "pending_trigger";
 // dispatches an immediate row or arms a future one. There is no second ladder
 // here to drift from it.
 //
-// WHY THE MAPPING LIVES HERE rather than at the card: `buildCron` is this
+// WHY THE MAPPING LIVES HERE rather than at the card: `storedSchedule` is this
 // package's, the argument shape is this module's, and the card's whole rule is
 // that it "implements none of them — each op is handed to the canonical path
 // that already owns it".
@@ -1913,7 +1925,7 @@ export async function armRunScheduleForActor(
             {
               runId: args.runId,
               triggerType: "recurring",
-              cronExpression: buildCron(args.schedule.selection),
+              selection: args.schedule.selection,
               timezone: args.schedule.timezone,
             },
             strictness,
@@ -1972,7 +1984,7 @@ export async function updateRunTriggerScheduleForActor(
           {
             runId: args.runId,
             triggerType: "recurring",
-            cronExpression: buildCron(args.schedule.selection),
+            selection: args.schedule.selection,
             timezone: args.schedule.timezone,
           },
           strictness,

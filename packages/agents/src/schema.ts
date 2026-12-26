@@ -1655,6 +1655,7 @@ export const agentRunTriggers = cinatraSchema.table("agent_run_triggers", {
   triggerType:    text("trigger_type").notNull().default("immediate"), // 'immediate' | 'scheduled' | 'recurring'
   scheduledAt:    timestamp("scheduled_at", { withTimezone: true }),
   cronExpression: text("cron_expression"),
+  recurrence: jsonb("recurrence").$type<import("./trigger-recurrence").Recurrence>(),
   timezone:       text("timezone").notNull().default("UTC"),
   enabled:        boolean("enabled").notNull().default(true),
   releasedAt:     timestamp("released_at", { withTimezone: true }),
@@ -1759,6 +1760,7 @@ export const triggerScheduleInstallOutbox = cinatraSchema.table(
     triggerType:    text("trigger_type").notNull(),
     scheduledAt:    timestamp("scheduled_at", { withTimezone: true }),
     cronExpression: text("cron_expression"),
+    recurrence: jsonb("recurrence").$type<import("./trigger-recurrence").Recurrence>(),
     timezone:       text("timezone").notNull().default("UTC"),
     /** pending | installing | done | failed */
     status:         text("status").notNull().default("pending"),

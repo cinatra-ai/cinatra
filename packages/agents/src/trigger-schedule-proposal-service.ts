@@ -43,8 +43,14 @@ import { agentStartRefusalSentence } from "./auth-policy";
 import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
-  buildCron,
+  judgeRecurrence,
+  storedSchedule,
+  storedRecurrenceError,
+  sameSelection,
+  readRecurrence,
+  type StoredRecurrence,
   describeRecurrence,
+  describeStoredRecurrence,
   mayChangeRunSchedule,
   parseCronToRecurring,
   DEFAULT_RECURRING_CONFIG,
@@ -110,6 +116,7 @@ import {
   releaseInstallIntent,
   spendProposalWithinTx,
   type InstallIntentRow,
+  type ScheduleInstallIntent,
 } from "./trigger-schedule-proposal-store";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 
@@ -191,6 +198,9 @@ export async function confirmTriggerScheduleProposal(
   // else — the reader learns only that this card can no longer be confirmed.
   if (!proposal) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
 
+  const install = checkedInstallIntent(proposal.schedule);
+  if (!install) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+  if ("error" in install) return { ok: false, error: install.error };
   const consumeKey = proposalConsumeKey(proposal.nonce);
 
   // Fast path for the ordinary retry: already spent, answer with its run
@@ -220,9 +230,6 @@ export async function confirmTriggerScheduleProposal(
     { packageVersion: template.packageVersion ?? null },
   );
   if (notRunnable) return { ok: false, error: notRunnable.error };
-
-  const install = installIntentFor(proposal.schedule);
-  if (!install) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
 
   // THE PROPOSED MOMENT MAY HAVE PASSED (codex round-2 finding). A proposal is
   // good for its whole TTL, so a one-shot proposed for 09:00 can reach Confirm
@@ -363,7 +370,7 @@ async function settledOnAnotherSchedule(
 function installedOnAnotherSchedule(
   settled: Pick<
     InstallIntentRow,
-    "triggerType" | "scheduledAt" | "cronExpression" | "timezone"
+    "triggerType" | "scheduledAt" | "cronExpression" | "timezone" | "recurrence"
   > | null,
   schedule: ProposalSchedule,
 ): boolean {
@@ -371,6 +378,11 @@ function installedOnAnotherSchedule(
   if (!shown) return false;
   if (!settled) return false;
   if (settled.triggerType !== shown.triggerType) return true;
+  if (settled.recurrence === "unreadable") return false;
+  if (!!settled.recurrence !== !!shown.recurrence) return true;
+  if (settled.recurrence && shown.recurrence) {
+    return settled.timezone !== shown.timezone || !sameSelection(settled.recurrence.selection, shown.recurrence.selection);
+  }
   if ((settled.cronExpression ?? null) !== (shown.cronExpression ?? null)) return true;
   if (
     (settled.scheduledAt?.getTime() ?? null) !==
@@ -501,12 +513,18 @@ export async function installScheduleForIntent(
       return "installed";
     }
 
+    if (intent.triggerType === "recurring") {
+      const problem = storedRecurrenceError(intent);
+      if (problem) return await parkIntent(intent, leaseToken, problem);
+    }
+
     // 1. The durable row. No scheduler id yet — nothing can fire from this.
     await createOrUpdateRunTrigger({
       runId: intent.runId,
       triggerType: intent.triggerType,
       scheduledAt: intent.scheduledAt,
       cronExpression: intent.cronExpression,
+      recurrence: intent.recurrence,
       timezone: intent.timezone,
       enabled: true,
       jobSchedulerId: null,
@@ -563,6 +581,7 @@ export async function installScheduleForIntent(
       triggerType: intent.triggerType,
       scheduledAt: intent.scheduledAt ?? undefined,
       cronExpression: intent.cronExpression ?? undefined,
+      recurrence: intent.recurrence,
       timezone: intent.timezone,
     });
 
@@ -572,6 +591,7 @@ export async function installScheduleForIntent(
       triggerType: intent.triggerType,
       scheduledAt: intent.scheduledAt,
       cronExpression: intent.cronExpression,
+      recurrence: intent.recurrence,
       timezone: intent.timezone,
       enabled: true,
       jobSchedulerId: scheduled.jobSchedulerId,
@@ -606,20 +626,17 @@ async function parkIntent(
 /**
  * The proposal's SELECTIONS → the trigger row's fields. The one place the
  * conversation's vocabulary becomes the scheduler's, and it goes through the
- * same `buildCron` the scheduling step submits with, so a proposal and a
+ * same `storedSchedule` the scheduling step submits with, so a proposal and a
  * hand-built schedule that look the same ARE the same.
  */
-export function installIntentFor(
+export function installIntentFor(schedule: ProposalSchedule) {
+  const intent = checkedInstallIntent(schedule);
+  return intent && "error" in intent ? null : intent;
+}
+
+function checkedInstallIntent(
   schedule: ProposalSchedule,
-): Omit<
-  {
-    triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt: Date | null;
-    cronExpression: string | null;
-    timezone: string;
-  },
-  never
-> | null {
+): Omit<ScheduleInstallIntent, "runId" | "orgId" | "requestedBy"> | { error: string } | null {
   if (schedule.kind === "immediate") {
     return {
       triggerType: "immediate",
@@ -638,10 +655,12 @@ export function installIntentFor(
       timezone: schedule.timezone,
     };
   }
+  const result = judgeRecurrence(schedule, schedule.timezone, Date.now());
+  if ("error" in result) return result;
   return {
     triggerType: "recurring",
     scheduledAt: null,
-    cronExpression: buildCron(schedule.selection as RecurringConfig),
+    ...storedSchedule(result.recurrence, schedule.timezone),
     timezone: schedule.timezone,
   };
 }
@@ -925,32 +944,26 @@ export async function resolveProposalForReader(
     // the family settled, not that it settled on the rows THIS card is holding.
     // Same comparison Confirm refuses on, over the intent already in hand.
     const superseded = installedOnAnotherSchedule(intent, proposal.schedule);
+    const installed = trigger ?? intent ?? {
+      triggerType: "immediate" as const, scheduledAt: null, cronExpression: null, timezone: "UTC",
+    };
     return {
       phase: "settled",
       runId: consumed.runId,
       agentName,
       // Both already come from the DURABLE rows rather than from the token, so
       // a superseded card was never wrong about these two.
-      triggerType:
-        (trigger?.triggerType as "immediate" | "scheduled" | "recurring") ??
-        (intent?.triggerType ?? "immediate"),
+      triggerType: installed.triggerType,
       scheduleCopy: superseded
         ? SUPERSEDED_SCHEDULE_COPY
         : describeProposalSchedule(proposal.schedule),
-      timezone: trigger?.timezone ?? intent?.timezone ?? "UTC",
+      timezone: installed.timezone,
       // THE ROWS COME FROM THE INSTALLED ROW, not from `proposal.schedule`.
       // Under #2859's shared consume identity this card's own token may be
       // holding rows the family was corrected away from; the durable trigger
       // row is what is armed, and "shows the armed schedule in the same rows"
       // (plan (A) §7.2) is only true if the rows are read from it.
-      schedule: selectionsFromInstalled({
-        triggerType:
-          (trigger?.triggerType as "immediate" | "scheduled" | "recurring") ??
-          (intent?.triggerType ?? "immediate"),
-        scheduledAt: trigger?.scheduledAt ?? intent?.scheduledAt ?? null,
-        cronExpression: trigger?.cronExpression ?? intent?.cronExpression ?? null,
-        timezone: trigger?.timezone ?? intent?.timezone ?? "UTC",
-      }),
+      schedule: selectionsFromInstalled(installed),
       released: !!trigger?.releasedAt,
       // "Arming…" rather than controls over a schedule still being installed.
       arming: !!intent && intent.status !== "done" && intent.status !== "failed",
@@ -1175,15 +1188,13 @@ export async function resolveProposalForRun(
   if (!template) return { phase: "absent" };
   if (template.orgId && template.orgId !== actor.orgId) return { phase: "absent" };
 
-  const triggerType =
-    (trigger?.triggerType as "immediate" | "scheduled" | "recurring" | undefined) ??
-    intent?.triggerType ??
-    null;
+  const installed = trigger ?? intent;
+  const triggerType = installed?.triggerType;
   // Neither a trigger row nor an install intent means there is nothing armed to
   // draw the chrome of. TWO RUNS REACH THAT, and only one of them is an absence:
   // a run whose install never reached the outbox, and a run that is WAITING to
   // be given a schedule at all (cinatra#3044) — see the header.
-  if (!triggerType) {
+  if (!installed || !triggerType) {
     if (
       run.status === SCHEDULE_PENDING_STATUS &&
       run.lifecycleMoment === SCHEDULE_MOMENT
@@ -1265,21 +1276,12 @@ export async function resolveProposalForRun(
     triggerType,
     // The plain-language line is the SETTLED trigger's, read back from the row
     // the install wrote rather than from a token this host does not hold.
-    scheduleCopy: describeInstalledSchedule({
-      triggerType,
-      scheduledAt: trigger?.scheduledAt ?? intent?.scheduledAt ?? null,
-      cronExpression: trigger?.cronExpression ?? intent?.cronExpression ?? null,
-    }),
-    timezone: trigger?.timezone ?? intent?.timezone ?? "UTC",
+    scheduleCopy: describeInstalledSchedule(installed),
+    timezone: installed.timezone,
     // The same read-back the conversation's settled card uses, from the same
     // durable row, so the run page's schedule step and the chat card cannot
     // draw two different sets of rows for one armed trigger.
-    schedule: selectionsFromInstalled({
-      triggerType,
-      scheduledAt: trigger?.scheduledAt ?? intent?.scheduledAt ?? null,
-      cronExpression: trigger?.cronExpression ?? intent?.cronExpression ?? null,
-      timezone: trigger?.timezone ?? intent?.timezone ?? "UTC",
-    }),
+    schedule: selectionsFromInstalled(installed),
     released: !!trigger?.releasedAt,
     arming: !!intent && intent.status !== "done" && intent.status !== "failed",
     // THE TWO FAMILIES, TWO STAMPS (cinatra#2972). See `ProposalResolution`.
@@ -1456,6 +1458,7 @@ export function selectionsFromInstalled(input: {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: StoredRecurrence;
   timezone: string;
 }): ProposalSchedule {
   if (input.triggerType === "immediate") return { kind: "immediate" };
@@ -1466,7 +1469,9 @@ export function selectionsFromInstalled(input: {
       timezone: input.timezone,
     };
   }
-  const partial = input.cronExpression ? parseCronToRecurring(input.cronExpression) : null;
+  const partial = input.recurrence != null
+    ? readRecurrence(input.recurrence)?.selection
+    : input.cronExpression ? parseCronToRecurring(input.cronExpression) : null;
   return {
     kind: "recurring",
     selection: { ...DEFAULT_RECURRING_CONFIG, ...(partial ?? {}) },
@@ -1545,6 +1550,7 @@ function describeInstalledSchedule(input: {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: StoredRecurrence;
 }): string {
   if (input.triggerType === "immediate") return "Runs right after setup";
   if (input.triggerType === "scheduled") {
@@ -1552,7 +1558,7 @@ function describeInstalledSchedule(input: {
       ? `Once, at ${input.scheduledAt.toISOString().slice(0, 16).replace("T", " ")} UTC`
       : "Once, at the scheduled time";
   }
-  if (!input.cronExpression) return "On its recurring schedule";
+  if (!input.cronExpression) return describeStoredRecurrence(input.recurrence);
   // `parseCronToRecurring` answers a PARTIAL selection — it reads back only what
   // the expression actually pins — so it is completed against the vocabulary's
   // own defaults, exactly as the scheduling step completes it before drawing.

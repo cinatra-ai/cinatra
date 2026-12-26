@@ -1,3 +1,4 @@
+import { recurringToolFields } from "../trigger-recurrence";
 import { ARTIFACT_ALLOWED_CINATRA_KEYS } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import { buildAgentInstancePath, buildAgentWorkspacePath } from "@/lib/agent-url";
@@ -4360,6 +4361,7 @@ export async function handleAgentRunTriggerGet(
     triggerType: trigger.triggerType,
     scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
     cronExpression: trigger.cronExpression,
+    ...recurringToolFields(trigger),
     timezone: trigger.timezone,
     enabled: trigger.enabled,
     releasedAt: trigger.releasedAt?.toISOString() ?? null,

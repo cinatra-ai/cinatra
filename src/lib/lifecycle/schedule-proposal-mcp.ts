@@ -57,6 +57,7 @@ import {
 // everything it can reach lands on five locked dev-perf route graphs. The
 // confirm transaction and the install outbox are unreachable from a proposal
 // and must stay unreachable from here; the route-graph ratchet measures it.
+import { judgeRecurrence, DEFAULT_RECURRING_CONFIG } from "@cinatra-ai/agents/trigger-recurrence";
 import { proposeTriggerSchedule } from "@cinatra-ai/agents/trigger-schedule-propose";
 
 type McpToolResult = {
@@ -185,7 +186,16 @@ const inputSchema = z
       .describe(
         "The agent to schedule, by its canonical scoped package name (it looks like '@cinatra-ai/<slug>'). Prefer this — it is the name the person says.",
       ),
-    schedule: scheduleSchema,
+    schedule: z.preprocess((value, ctx) => {
+      const schedule = value as { kind?: unknown; selection?: unknown; timezone?: unknown } | null;
+      if (schedule?.kind !== "recurring") return value;
+      const result = judgeRecurrence({ selection: schedule.selection }, schedule.timezone, Date.now());
+      if ("error" in result) {
+        ctx.addIssue({ code: "custom", message: result.error });
+        return z.NEVER;
+      }
+      return { ...schedule, selection: { ...DEFAULT_RECURRING_CONFIG, ...(schedule.selection as object) } };
+    }, scheduleSchema),
   })
   .strict();
 

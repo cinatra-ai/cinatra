@@ -1,4 +1,5 @@
 import "server-only";
+import { assertSingleSchedule, readStoredRecurrence, type Recurrence, type StoredRecurrence } from "./trigger-recurrence";
 
 // ---------------------------------------------------------------------------
 // The trigger schedule PROPOSAL store (cinatra#2569, epic #2564 S5).
@@ -95,6 +96,7 @@ export type ScheduleInstallIntent = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: Recurrence | null;
   timezone: string;
 };
 
@@ -125,6 +127,7 @@ export async function spendProposalWithinTx(
     install: Omit<ScheduleInstallIntent, "runId" | "orgId" | "requestedBy">;
   },
 ): Promise<void> {
+  assertSingleSchedule(input.install);
   const dtx = tx as unknown as typeof db;
   try {
     await dtx.insert(triggerScheduleProposalConsumes).values({
@@ -148,6 +151,7 @@ export async function spendProposalWithinTx(
     triggerType: input.install.triggerType,
     scheduledAt: input.install.scheduledAt,
     cronExpression: input.install.cronExpression,
+    recurrence: input.install.recurrence ?? null,
     timezone: input.install.timezone,
     status: "pending",
   });
@@ -227,6 +231,8 @@ export type InstallIntentRow = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: StoredRecurrence;
+  recurrenceError?: string | null;
   timezone: string;
   status: string;
   attempts: number;
@@ -236,6 +242,9 @@ export type InstallIntentRow = {
 };
 
 function projectIntent(row: TriggerScheduleInstallOutboxRow): InstallIntentRow {
+  const checked = row.triggerType === "recurring"
+    ? readStoredRecurrence(row.recurrence, row.timezone, row.cronExpression)
+    : null;
   return {
     runId: row.runId,
     orgId: row.orgId,
@@ -243,6 +252,8 @@ function projectIntent(row: TriggerScheduleInstallOutboxRow): InstallIntentRow {
     triggerType: row.triggerType as InstallIntentRow["triggerType"],
     scheduledAt: row.scheduledAt,
     cronExpression: row.cronExpression,
+    recurrence: checked?.recurrence ?? null,
+    recurrenceError: checked?.error ?? null,
     timezone: row.timezone,
     status: row.status,
     attempts: row.attempts,

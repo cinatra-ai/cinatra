@@ -23,6 +23,7 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { usesPublishReleaseItself } from "@cinatra-ai/mcp-server/request-context";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { shapeTriggerConfig } from "./trigger-config-shaper";
 import { shapeArtifactMaterializeInput, type ShapedArtifactMaterializeInput } from "./artifact-materialize-shaper";
 import {
   shapeArtifactMaterializeListInput, type ShapedArtifactMaterializeListInput,
@@ -186,33 +187,7 @@ type InputShaper = (
 ) => Record<string, unknown>;
 
 const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
-  // trigger-agent.persist passes `runId` + `userResponse` (JSON string).
-  // Parse userResponse and merge so trigger_config_set sees its expected
-  // {runId, triggerType, scheduledAt?, cronExpression?, timezone, enabled}.
-  trigger_config_set(raw, agentRunId) {
-    // Run ID fallback chain. The trigger-agent OAS wires the persist
-    // node's `input.runId` from `cinatra_run_id`. The orphaned
-    // `start.parentRunId` input + its DFE are not valid sources because
-    // they break the WayFlow ApiNode mount. The dispatcher
-    // (execution.ts RUN-INJECT) injects `cinatra_run_id`, so `input.runId`
-    // arrives populated. The body's sibling `agent_run_id` is ALSO
-    // injected (= the run's own id); keep it as a defensive fallback so a
-    // future re-introduction of an un-injected source can't regress
-    // trigger_config_set's Zod `runId: z.string().min(1)` to `too_small`.
-    const rawRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
-    const runId = rawRunId.length > 0 ? rawRunId : agentRunId.trim();
-    const userResponse = typeof raw.userResponse === "string" ? raw.userResponse : "";
-    let parsed: Record<string, unknown> = {};
-    if (userResponse) {
-      try {
-        parsed = JSON.parse(userResponse) as Record<string, unknown>;
-      } catch {
-        // fall through — handler will reject with a schema error
-      }
-    }
-    // The LLM-based persist node defaulted enabled=true; preserve that.
-    return { runId, enabled: true, ...parsed };
-  },
+  trigger_config_set: shapeTriggerConfig,
   // `_shape` is a CLOSED discriminator (cinatra#3035), and no value of it is
   // accepted: a body that carries the field is refused (the shaper-throw
   // contract answers HTTP 400), so a retired opt-in never falls through with
