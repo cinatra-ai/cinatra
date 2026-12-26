@@ -184,6 +184,8 @@ export type ServeResolution = {
   storageKey: string;
   mime: string;
   sizeBytes: number;
+  /** The recorded sha256 of the bytes, for a reader that checks them (cinatra#4893). Never an address or a permission. */
+  sha256?: string;
   originKind: string;
 };
 
@@ -228,7 +230,7 @@ export function resolveArtifactVersionForServe(input: {
         // resource. The OR-clause below mirrors the invariant:
         // `o.deleted_at IS NULL` OR a pinning artifact_refs row exists on
         // (artifact, representation).
-        text: `SELECT b.storage_key, r.mime, r.size_bytes
+        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes
 FROM "${schema}"."representation" rep
 JOIN "${schema}"."resource" r
   ON r.id = rep.resource_id AND r.org_id = rep.org_id
@@ -344,6 +346,7 @@ LIMIT 1`,
   const row = res?.rows?.[0] as
     | {
         storage_key: string | null;
+        sha256?: string | null;
         mime: string;
         size_bytes: string | number;
       }
@@ -351,6 +354,7 @@ LIMIT 1`,
   if (!row || !row.storage_key) return null;
   return {
     storageKey: row.storage_key,
+    ...(row.sha256 ? { sha256: row.sha256 } : {}),
     mime: row.mime,
     sizeBytes:
       typeof row.size_bytes === "number"
