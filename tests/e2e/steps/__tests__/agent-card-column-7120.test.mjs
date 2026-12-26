@@ -4,8 +4,12 @@
 // The classes a card carries say nothing about what fits: a site name without a
 // space kept its full width inside a wrapping row and ran out of the 208px
 // column, where the card cuts it. So the real cards are rendered, styled with the
-// product stylesheet and measured. There is no page double for layout: without
-// E2E_STEPS_UNIT_BROWSER=1 the cases are skipped.
+// product stylesheet and measured.
+//
+// Two legs. The measurement needs a browser and runs with E2E_STEPS_UNIT_BROWSER=1
+// (the step tests job sets it and passes only when every case passed). Layout has
+// no page double, so the leg that runs everywhere reads what the compiled
+// stylesheet declares for the classes the drawn elements carry.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -28,13 +32,27 @@ const VIEWPORTS = [
   { width: 360, sidebar: 0 },
 ];
 
+const require = createRequire(resolve("package.json"));
+const postcss = createRequire(require.resolve("@tailwindcss/postcss"))("postcss");
+
 /** The product stylesheet, compiled as the application build compiles it. */
-async function productCss() {
-  const require = createRequire(resolve("package.json"));
-  const tailwind = require("@tailwindcss/postcss");
-  const postcss = createRequire(require.resolve("@tailwindcss/postcss"))("postcss");
+let compiled = null;
+function productCss() {
   const from = resolve("src/app/globals.css");
-  return (await postcss([tailwind()]).process(readFileSync(from, "utf8"), { from })).css;
+  compiled ??= postcss([require("@tailwindcss/postcss")()])
+    .process(readFileSync(from, "utf8"), { from })
+    .then((result) => result.css);
+  return compiled;
+}
+
+/** Every declaration the stylesheet makes for one of an element's classes, as "property: value". */
+function declared(css, element) {
+  const selectors = new Set([...element.classList].map((name) => `.${name.replace(/[^\w-]/g, "\\$&")}`));
+  const found = [];
+  postcss.parse(css).walkRules((rule) => {
+    if (selectors.has(rule.selector)) rule.walkDecls((decl) => found.push(`${decl.prop}: ${decl.value}`));
+  });
+  return found;
 }
 
 async function cards() {
@@ -74,6 +92,20 @@ async function cards() {
   });
   return renderToStaticMarkup(createElement(Fragment, null, assistant, agent));
 }
+
+describe("the card action column, as the product stylesheet declares it [stylesheet]", () => {
+  it("lets a site name break anywhere, gives the links their own padding and the column 208px", async () => {
+    const { JSDOM } = require("jsdom");
+    const { document } = new JSDOM(await cards()).window;
+    const css = await productCss();
+    const name = [...document.querySelectorAll("span")].find((span) => span.textContent === SITE_NAME);
+    const linkRow = document.querySelector('[data-slot="scope-assistant-settings"]').parentElement;
+
+    expect(declared(css, name)).toContain("overflow-wrap: anywhere");
+    expect(declared(css, linkRow).some((line) => line.startsWith("padding-inline:"))).toBe(true);
+    expect(declared(css, linkRow.parentElement)).toContain("width: 208px");
+  }, 180_000);
+});
 
 describe.skipIf(!inBrowser)(`the card action column, drawn [${inBrowser ? "browser" : "skipped: set E2E_STEPS_UNIT_BROWSER=1"}]`, () => {
   let browser;
