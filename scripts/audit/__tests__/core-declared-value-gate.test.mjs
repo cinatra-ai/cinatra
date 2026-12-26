@@ -17,6 +17,7 @@ const GATE = "scripts/audit/core-declared-value-gate.mjs";
 const FILE = "src/example.ts";
 const PACK = "@example-org/example-pack";
 const MODEL = "example-model-2";
+const INVENTORY = "src/lib/authz/__generated__/inventory.json";
 const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
@@ -26,7 +27,7 @@ const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
   kind: "connector",
-  llmProvider: { models: { default: MODEL, allowed: ["example-model-3"] } },
+  llmProvider: { models: { default: MODEL, allowed: [MODEL, "example-model-3"] } },
   mcpPrimitivePrefixes: ["examplemail_"],
 };
 
@@ -51,7 +52,7 @@ function git(cwd, ...args) {
 const REQUIRED = "cinatra-required-extensions.lock.json";
 const DEV = "cinatra-dev-extensions.lock.json";
 
-function pack(name, cinatra, moved, folder) {
+function pack(name, cinatra, moved, folder, previous = {}) {
   const dir = mkdtempSync(join(tmpdir(), "example-pack-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   git(dir, "init", "-q");
@@ -61,24 +62,26 @@ function pack(name, cinatra, moved, folder) {
     git(dir, "commit", "-qm", message);
     return { packageName: name, resolvedSha: git(dir, "rev-parse", "HEAD") };
   };
-  const before = moved ? pin({}, "before declarations") : undefined;
+  const before = moved ? pin(previous, "previous declarations") : undefined;
   if (folder) write(dir, `skills/${folder}/SKILL.md`, "# Example");
   return { dir, before, after: pin(cinatra, "declare values") };
 }
 
 async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
-  folder, missing, base, dirty = false, files = {},
-  change = "moved", secondPack, missingLock, unreadable,
+  folder, missing, base, main, dirty = false, files = {},
+  change = "moved", previous, secondPack, missingLock, unreadable,
 } = {}) {
   const g = await load();
-  const primary = pack(PACK, cinatra, base && change === "moved", folder);
-  const other = secondPack && pack("@example-org/second", secondPack === "empty" ? {} : manifest, secondPack === "moved");
+  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous);
+  const secondManifest = { empty: {}, unrelated }[secondPack] ?? manifest;
+  const other = secondPack && pack("@example-org/second", secondManifest, secondPack === "moved");
   const locks = (pins, second = other?.after) => ({
     [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
     [DEV]: { packages: missing === "dev" ? pins : [] },
   });
-  const head = { [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks([primary.after]) };
+  const headPins = change === "removed" ? [] : [primary.after];
+  const head = { [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
   let root;
   if (base) {
     const pins = change === "new" ? [] : [primary.before ?? primary.after];
@@ -87,6 +90,14 @@ async function check({
     const fixture = makeFloorRepo({ base: before, head });
     cleanup.push(fixture.cleanup);
     root = fixture.root;
+    if (main) {
+      git(root, "checkout", "-q", "--detach", "origin/main");
+      for (const [file, content] of Object.entries(main)) write(root, file, content);
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "main moves on");
+      git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+      git(root, "checkout", "-q", "-");
+    }
     if (unreadable) {
       // Keep the path in the base tree while withholding its blob.
       const id = git(root, "rev-parse", `origin/main:${unreadable}`);
@@ -99,14 +110,14 @@ async function check({
   }
 
   if (dirty) write(primary.dir, "package.json", { name: PACK, cinatra: {} });
-  for (const checkout of [!missing && primary, other]) {
+  for (const checkout of [!missing && change !== "removed" && primary, other]) {
     if (!checkout) continue;
     const dest = join(root, "extensions", checkout.after.packageName.slice(1));
     mkdirSync(dirname(dest), { recursive: true });
     renameSync(checkout.dir, dest);
   }
   write(root, "package.json", { cinatra: { devExtensions: {} } });
-  write(root, "src/lib/authz/__generated__/inventory.json", { primitives: rows });
+  write(root, INVENTORY, { primitives: rows });
   const env = base ? { ...envWithoutBase(), ...PULL_REQUEST_RUN } : envWithoutBase();
   return g.runCheck({ repoRoot: root, env });
 }
@@ -129,7 +140,7 @@ describe("model ids", () => {
     ["JSX text", "const x = <p>  example_id  </p>;", true],
   ])("checks %s", async (_, source, match) => {
     const file = "src/example.tsx";
-    const r = await check({ files: { [file]: source }, cinatra: { llmProvider: { models: { default: "example_id" } } } });
+    const r = await check({ files: { [file]: source }, cinatra: { llmProvider: { models: { default: "example_id", allowed: ["example_id"] } } } });
     expect(r.ok, text(r)).toBe(!match);
     if (match) expect(text(r)).toContain(`model id :: ${file} :: example_id`);
   });
@@ -231,6 +242,7 @@ describe("reading errors", () => {
   });
 
   it.each([
+    [{ llmProvider: { models: { default: "", allowed: [MODEL, ""] } } }, "models.default"],
     [{ llmProvider: { models: { allowed: [2] } } }, "models.allowed"],
     [{ mcpPrimitivePrefixes: "examplemail_" }, "mcpPrimitivePrefixes"],
     [{}, "no declared values"],
@@ -256,6 +268,45 @@ describe("against the base branch", () => {
     const r = await check({ base: floor(source, [entry()]), source, entries: [entry(2)] });
     expect(r.ok).toBe(false);
     expect(text(r)).toContain("count 1 -> 2");
+  });
+
+  it.each([
+    ["model declaration", entry(), { previous: manifest, cinatra: unrelated }],
+    ["tool declaration", entry(1, TOOL, "tool prefix"), { previous: manifest, cinatra: unrelated }],
+    ["pack from both locks", entry(), { change: "removed", secondPack: "unrelated" }],
+  ])("keeps the entry until core drops the value after removing the %s", async (_, item, options) => {
+    const source = code(item.value);
+    const rows = [row(item.kind === "tool prefix" ? TOOL : "example_lookup")];
+    const base = { ...floor(source, [item]), [INVENTORY]: { primitives: rows } };
+    const r = await check({ base, source, rows, ...options });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("GREW against");
+    expect(text(r)).toContain(`${item.kind} :: ${FILE} :: ${item.value}`);
+    expect(text(r)).toContain("The base records this value and core still holds it here. Keep its entry until core drops the value.");
+
+    const cleaned = await check({ base, ...options });
+    expect(cleaned.ok, text(cleaned)).toBe(true);
+  });
+
+  it("passes when only main records a value already in core after the branch point", async () => {
+    const source = code(MODEL);
+    const r = await check({
+      source, cinatra: unrelated, change: "unchanged",
+      base: floor(source), main: { [LIST]: list([entry()]) },
+    });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain("does not grow against the merge base");
+  });
+
+  it("refuses a branch that drops the entry while main moves on", async () => {
+    const source = code(MODEL);
+    const r = await check({
+      source, cinatra: unrelated, change: "unchanged",
+      base: floor(source, [entry()]), main: { "other.txt": "main" },
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("moved since the merge base");
+    expect(text(r)).toContain(`model id :: ${FILE} :: ${MODEL}. The base records this value`);
   });
 
   it("accepts removal", async () => {

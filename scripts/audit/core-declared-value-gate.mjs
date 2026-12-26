@@ -187,8 +187,18 @@ export function recordedGrowth(base, head, found, lines) {
   const growth = [];
   for (const e of head.entries) {
     const old = before.get(keyOf(e));
+    before.delete(keyOf(e));
     if (!old && !admitted(e)) growth.push(`${keyOf(e)} (new)`);
     if (old && e.count > old.count) growth.push(`${keyOf(e)} (count ${old.count} -> ${e.count})`);
+  }
+  const dropped = [...before.values()];
+  if (dropped.length) {
+    for (const item of scan(base.repoRoot, dropped).items) {
+      const key = keyOf(item);
+      if (before.has(key)) {
+        growth.push(`${key}. The base records this value and core still holds it here. Keep its entry until core drops the value.`);
+      }
+    }
   }
   return growth.sort();
 }

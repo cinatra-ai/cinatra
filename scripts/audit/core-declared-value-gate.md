@@ -51,10 +51,18 @@ The report gives the first matching literal's line or line 1.
 ## The recorded list
 
 `core-declared-value-gate.recorded.json` records a count and an issue for
-each kind, file and value. For a tool, the value is its full name. An
-unlisted item or a count mismatch fails. Lower the count when places go
-away. Remove the entry when the last place goes away. A recorded string or
-tool row still counts if the declaration disappears or the pack is absent.
+each kind, file and value. For a tool, the value is its full name.
+
+The check scans core for current declarations and entries in the head
+list. An unlisted match or a count mismatch fails. If a base list contains
+entries missing from the head list, the base comparison scans the head
+tree again for those entries. Each entry that still matches counts as
+growth against that base. If the branch left the list untouched and the
+base moved, the guard rechecks growth against the merge base.
+
+Lower the count when core drops some matches. Remove the entry only when
+the last match of that kind leaves the file. This applies even if the
+declaration disappears or the pack leaves both locks.
 
 The check uses `CORE_DECLARED_VALUE_BASE` first, then `origin/<branch>`
 from `GITHUB_BASE_REF`. A pull request run without either fails. A merge
@@ -79,26 +87,27 @@ the check names the entry and asks for those packs to be checked out.
 - A new model id entry: the base passed this check with the string in the file and no entry, so the declaration is new; only the packs that declare the value can supply the moved pin, and all packs must be read.
 - The change that introduces the check: Git lists neither the gate nor its list at the base; a failed read proves nothing.
 - A run without a base: it checks the tree alone; the pull request run compares the list with the base.
-- A recorded value that no pack declares any more: it stays an item while it stands in core, so a lost declaration exempts nothing.
+- A recorded value that no pack declares any more: an entry in either list still counts if core holds the same value of the same kind in the recorded file.
 - The tree with only the required extensions: the runner's marker (`requiredOnlyTree()`) says so, not the missing packs. The repository test leaves the base comparison to the full tree there. In every tree it expects exactly the missing development-only packs to be named.
 
 ## Stated limits
 
 The literal scan excludes comments, unquoted property names, longer text
 and templates with substitutions. It does not evaluate expressions.
-Tool matches cover only inventory registrations with a prefix at the start
-of the name. The scan covers declared and recorded values. A place can
-also appear in the border ledger.
+The tool check covers only inventory registrations. A place can also
+appear in the border ledger.
+
+Once a declaration is gone, the check does not follow a recorded value
+to another file.
 
 A checkout holds only the pinned commit of a pack. For a moved pin the
 check therefore compares the two pins, not the two manifests.
 
 ## Next stage
 
-Skill names come first. A skill can have the same name as one of core's own
-background jobs, and such a name belongs to core. Core's job names must be
-read from the module that exports them, not from its source text.
-
-Read declared model ids inside longer text such as SQL statements. Main
-holds three such places in `src/lib/drizzle-store.ts` (cinatra#5066).
-Also cover templates with a substitution and core's JSON files.
+- Read model ids inside longer text such as SQL statements (cinatra#5066).
+- Check templates with substitutions.
+- Check core's JSON files.
+- Check skill names alongside core's own background job names. A skill can
+  share a name with a job. That name belongs to core. Read the job names
+  from the module's exports.
