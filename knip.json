@@ -24,6 +24,37 @@
         "src/index.{ts,tsx,mjs,mts}"
       ]
     },
+    "packages/agents": {
+      "vitest": false,
+      "entry": [
+        "src/index.{ts,tsx,mjs,mts}",
+        "vitest.config.ts",
+        "src/**/__tests__/**/*.test.{ts,tsx}",
+        "src/**/*.integration.test.ts",
+        "src/__tests__/__mocks__/auth.ts",
+        "src/__tests__/__mocks__/extension-protection-host.ts",
+        "src/__tests__/__mocks__/mcp-instructions.ts",
+        "src/__tests__/__mocks__/mcp-server.ts",
+        "src/__tests__/__mocks__/modelcontextprotocol-server.ts",
+        "src/__tests__/__mocks__/primitive-handlers.ts",
+        "src/__tests__/__mocks__/server-only.ts",
+        "src/__tests__/__mocks__/toast.ts",
+        "src/__tests__/__mocks__/verdaccio-config.ts"
+      ]
+    },
+    "packages/agent-ui-protocol": {
+      "entry": [
+        "src/index.{ts,tsx,mjs,mts}",
+        "src/conformance-entry.ts"
+      ]
+    },
+    "packages/execution-plane": {
+      "entry": [
+        "src/index.{ts,tsx,mjs,mts}",
+        "src/__tests__/e2e/support/kill-broker-harness.ts",
+        "src/service/__tests__/audit-spool-kill-child.ts"
+      ]
+    },
     "packages/cli": {
       "entry": [
         "src/index.{ts,tsx,mjs,mts}",
