@@ -1,8 +1,16 @@
 #!/usr/bin/env node
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
-// Two rules: core depends on no vendor SDK (the dependency rule), and core writes no
+// Core depends on no vendor SDK (the dependency rule), and core writes no
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
-// stage 3).
+// stage 3). Connected systems' paths belong to their connectors.
+//
+// THE ADDRESS RULE. In the host scan, derive address fields from instance,
+// connection and server records and tables. Follow them within a file for
+// literal joins and pathname tests. Also read const path tables. Exempt
+// src/app routes and pages and first-party endpoint files. An unrelated
+// provider baseUrl, renamed cross-file values, untraced prefix tests, paths
+// assembled from fragments and connector package.json declarations are outside
+// this reading. Only a base missing the address key can seed its list.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -24,6 +32,7 @@
 //   core-outside-system-gate.recorded.json  what is on main today and goes away: `dependencies`
 //                                           ({ name, manifest, issue }) and
 //                                           `fixed-outside-host-in-call` ({ file, name, issue })
+//                                           `connected-address-path` ({ file, name, path, issue })
 //
 // WHAT THE DEPENDENCY RULE READS (the stated scope):
 //   - Files: the root `package.json` and every `packages/<name>/package.json`.
@@ -56,7 +65,7 @@
 //     fails (remove it). The recorded list names the stage of the host rule
 //     (`fixed-outside-host-in-call-stage`); it must equal HOST_RULE_STAGE in this script.
 //
-// BOTH RECORDED LISTS only shrink against the base branch: a new recorded entry fails
+// ALL RECORDED LISTS only shrink against the base branch: a new recorded entry fails
 //   (scripts/audit/lib/floor-base-guard.mjs, the same base guard the other floors use:
 //   CORE_OUTSIDE_SYSTEM_BASE, else the pull request's base branch, fetched one commit deep
 //   when the checkout lacks it; no base on a push, a merge group or a local run). A base
@@ -93,12 +102,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
+import { coreRoutes, deriveFields, readPaths } from "./lib/connected-address-paths.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 const TAG = "[core-outside-system]";
+const PATH_RULE = "connected-address-path";
+const pathKey = ({ name, file, path }) => `${name} @ ${file} ${path}`;
 
 export const ALLOW_REL = "scripts/audit/core-outside-system-gate.allow.json";
 export const RECORDED_REL = "scripts/audit/core-outside-system-gate.recorded.json";
@@ -133,7 +145,7 @@ export function scanDependencies(repoRoot) {
 export const depKey = (name, manifest) => `${name} @ ${manifest}`;
 
 /**
- * The recorded list as maps: `{ dependencies: { "name @ manifest": 1 }, hosts: { "name @ file": 1 } }`.
+ * Each recorded key counts once.
  * `hasHosts` is false when the list has no host rule key (a base from before the host rule).
  */
 export function recordedCounts(recorded) {
@@ -142,7 +154,9 @@ export function recordedCounts(recorded) {
   const hosts = {};
   for (const r of Array.isArray(recorded?.[HOST_RULE]) ? recorded[HOST_RULE] : []) hosts[hostKey(r.name, r.file)] = 1;
   const stage = recorded?.[HOST_STAGE_KEY];
-  return { dependencies, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]), hostStage: Number.isInteger(stage) ? stage : 1 };
+  const paths = {};
+  for (const r of Array.isArray(recorded?.[PATH_RULE]) ? recorded[PATH_RULE] : []) paths[pathKey(r)] = 1;
+  return { dependencies, paths, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]), hostStage: Number.isInteger(stage) ? stage : 1 };
 }
 
 /** Problems in the shape of the two data files (one line each). */
@@ -184,6 +198,17 @@ export function dataProblems(allow, recorded) {
     if (seenHosts.has(k)) problems.push(`${RECORDED_REL}: ${HOST_RULE} entry "${k}" is recorded twice`);
     seenHosts.add(k);
   }
+  const seenPaths = new Set();
+  if (!Array.isArray(recorded?.[PATH_RULE])) problems.push(`${RECORDED_REL}: "${PATH_RULE}" must be an array`);
+  else for (const r of recorded[PATH_RULE]) {
+    if (!["file", "name", "path", "issue"].every((key) => typeof r?.[key] === "string" && r[key].trim())) {
+      problems.push(`${RECORDED_REL}: ${PATH_RULE} entry needs file, name, path and issue`);
+      continue;
+    }
+    const key = pathKey(r);
+    if (seenPaths.has(key)) problems.push(`${RECORDED_REL}: ${PATH_RULE} entry "${key}" is recorded twice`);
+    seenPaths.add(key);
+  }
   return problems;
 }
 
@@ -191,7 +216,7 @@ export function dataProblems(allow, recorded) {
  * Judge a scan against the two lists. Returns
  * `{ newDeps, goneDeps, unusedDepAllow, counts }` (string lines and counts).
  */
-export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exempted: 0 }, allow, recorded }) {
+export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exempted: 0 }, paths = [], allow, recorded }) {
   const allowDeps = allow?.dependencies ?? {};
   const rec = recordedCounts(recorded);
 
@@ -236,13 +261,20 @@ export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exem
     .filter((k) => !liveHosts.has(k))
     .sort();
 
+  const livePaths = new Set(paths.map(pathKey));
+  const newPaths = paths.filter((f) => !Object.hasOwn(rec.paths, pathKey(f)));
   return {
+    newPaths: newPaths.map((f) => `${f.file}:${f.line} ${f.name} ${f.path}`),
+    gonePaths: Object.keys(rec.paths).filter((k) => !livePaths.has(k)).sort(),
     newDeps,
     goneDeps,
     unusedDepAllow,
     newHosts,
     goneHosts,
     counts: {
+      pathFindings: paths.length,
+      pathRecorded: paths.length - newPaths.length,
+      pathRecordedEntries: Object.keys(rec.paths).length,
       dependenciesRead: dependencies.length,
       dependenciesAllowed: allowedDeps,
       dependenciesRecorded: recordedDeps,
@@ -272,6 +304,11 @@ export function recordedGrowth(base, head) {
   if (b.hasHosts && b.hostStage >= h.hostStage) {
     for (const k of Object.keys(h.hosts)) {
       if (!Object.hasOwn(b.hosts, k)) out.push(`${HOST_RULE} ${k} (new)`);
+    }
+  }
+  if (Object.hasOwn(base, PATH_RULE)) {
+    for (const k of Object.keys(h.paths)) {
+      if (!Object.hasOwn(b.paths, k)) out.push(`${PATH_RULE} ${k} (new)`);
     }
   }
   return out.sort();
@@ -679,8 +716,7 @@ export function outsideHostOf(text, hostComplete = true) {
  * `findings` are `{ file, name, host, line }`, one per call; `exempted` counts
  * the calls whose URL is a const of a first-party endpoint file.
  */
-export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
-  const read = makeReader(repoRoot);
+export function scanHosts(repoRoot, { endpointFiles = {}, files, read = makeReader(repoRoot) } = {}) {
   const scan = files ?? listHostScanFiles(repoRoot);
   const ctx = { repoRoot, read };
   const texts = new Map();
@@ -746,6 +782,19 @@ export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
 }
 
 export const hostKey = (name, file) => `${name} @ ${file}`;
+
+function scanCode(repoRoot, endpointFiles) {
+  const files = listHostScanFiles(repoRoot);
+  const read = makeReader(repoRoot);
+  const hosts = scanHosts(repoRoot, { endpointFiles, files, read });
+  const sources = files.map(read).filter((sf) => sf && !isUseClient(sf));
+  const fields = new Set();
+  for (const sf of sources) deriveFields(sf, fields, unwrap);
+  const serves = coreRoutes(files);
+  const paths = sources.flatMap((sf) => Object.hasOwn(endpointFiles, sf.fileName)
+    ? [] : readPaths(sf, fields, serves, unwrap, enclosingName));
+  return { hosts, paths, fields: [...fields].sort() };
+}
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -825,8 +874,12 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const missingEndpointFiles = Object.keys(endpointFiles)
     .filter((f) => !existsSync(join(repoRoot, f)))
     .sort();
-  const hosts = scanHosts(repoRoot, { endpointFiles });
-  const verdict = judge({ dependencies: scanDependencies(repoRoot), hosts, allow, recorded });
+  const { hosts, paths, fields } = scanCode(repoRoot, endpointFiles);
+  lines.push(`${TAG} ${PATH_RULE} derived fields: ${fields.join(", ")}`);
+  if (!fields.length) fail(PATH_RULE, ["no address fields derived"], "!");
+  const verdict = judge({ dependencies: scanDependencies(repoRoot), hosts, paths, allow, recorded });
+  fail(`${PATH_RULE}: a connected system's path belongs to its connector`, verdict.newPaths, "+");
+  fail(`${PATH_RULE}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, verdict.gonePaths, "-");
   fail(
     "a core package depends on a package that is not on the allow list (a vendor SDK belongs to its connector; " +
       `a dependency of core's own goes on ${ALLOW_REL} with its category)`,
@@ -850,7 +903,8 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     `${TAG} ${ok ? "OK" : "FAILED"} — dependencies read ${c.dependenciesRead}, allowed ${c.dependenciesAllowed}, ` +
       `recorded ${c.dependenciesRecorded}; ${HOST_RULE}: files read ${c.hostFilesRead}, findings ${c.hostFindings} ` +
       `(recorded calls ${c.hostRecordedCalls} under ${c.hostRecordedEntries} entries), endpoint-file exemptions ` +
-      `${c.hostEndpointExempted}. See scripts/audit/core-outside-system-gate.md (cinatra#5059).`,
+      `${c.hostEndpointExempted}; ${PATH_RULE}: findings ${c.pathFindings} (recorded ${c.pathRecorded} under ` +
+      `${c.pathRecordedEntries} entries). See scripts/audit/core-outside-system-gate.md (cinatra#5059).`,
   );
   return { ok, lines, counts: c };
 }
@@ -860,7 +914,10 @@ function main() {
   if (args.includes("--census")) {
     for (const d of scanDependencies(REPO_ROOT)) console.log(depKey(d.name, d.manifest));
     const allow = readJson(join(REPO_ROOT, ALLOW_REL));
-    for (const f of scanHosts(REPO_ROOT, { endpointFiles: allow[ENDPOINT_FILES_KEY] ?? {} }).findings) {
+    const { hosts, paths, fields } = scanCode(REPO_ROOT, allow[ENDPOINT_FILES_KEY] ?? {});
+    console.log(`${PATH_RULE} derived fields: ${fields.join(", ")}`);
+    for (const f of paths) console.log(`${PATH_RULE} ${pathKey(f)} line ${f.line}`);
+    for (const f of hosts.findings) {
       console.log(`${HOST_RULE} ${hostKey(f.name, f.file)} line ${f.line} host ${f.host}`);
     }
     return;

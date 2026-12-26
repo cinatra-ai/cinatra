@@ -39,11 +39,13 @@ function tree(files) {
 }
 
 /** A minimal core tree with its two data files. */
-function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3 } = {}) {
+function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [],
+  endpointFiles = {}, hostStage = 3, recordedPaths = [] } = {}) {
   const files = {
     "package.json": { name: "core", dependencies: rootDeps },
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles },
-    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts },
+    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts, "connected-address-path": recordedPaths },
+    "src/model.ts": "type KiteInstanceRow = { kiteUrl: string };",
     ...code,
   };
   for (const [name, manifest] of Object.entries(pkgs)) files[`packages/${name}/package.json`] = manifest;
@@ -285,7 +287,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
     );
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
-    expect(r.counts.hostFilesRead).toBe(1);
+    expect(r.counts.hostFilesRead).toBe(2);
+    expect(r.counts.pathFindings).toBe(0);
   });
 
   it("passes a URL returned by a function, a parameter without a default and a host built in a substitution (stated limits)", () => {
@@ -304,7 +307,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
     });
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
-    expect(r.counts.hostFilesRead).toBe(0);
+    expect(r.counts.hostFilesRead).toBe(1);
+    expect(r.counts.pathFindings).toBe(0);
   });
 
   it("RED: reads a route or page file under src/app in a folder named test, and still leaves out the tests there (stage 3)", () => {
@@ -326,7 +330,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(findingLines(r)).toContain("src/app/settings/probe/test/route.ts:1 a (host api.vendor-zed.example)");
     expect(findingLines(r)).toContain("src/app/settings/probe/test/page.tsx:1 a (host api.vendor-zed.example)");
     expect(findingLines(r)).toContain("src/app/settings/other/test/page.jsx:2 a (host api.vendor-zed.example)");
-    expect(r.counts.hostFilesRead).toBe(3);
+    expect(r.counts.hostFilesRead).toBe(4);
+    expect(r.counts.pathFindings).toBe(0);
   });
 
   it.each([
@@ -336,7 +341,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
   ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
     const src = 'export const a = () => fetch("https://api.vendor-zed.example/x");\n';
     const r = hostCheck(src, { rel: `src/app/${name}/route.ts`, more: { [`src/app/${name}/helper.ts`]: src } });
-    expect(r.counts.hostFilesRead).toBe(read ? 1 : 0);
+    expect(r.counts.hostFilesRead).toBe(read ? 2 : 1);
+    expect(r.counts.pathFindings).toBe(0);
     if (read) expect(findingLines(r)).toContain(`src/app/${name}/route.ts:1 a (host api.vendor-zed.example)`);
   });
 
@@ -408,4 +414,136 @@ describe("the real tree", () => {
     },
     120_000,
   );
+});
+
+describe("connected-address-path", () => {
+  const file = "src/read.ts";
+  const entry = { file, name: "open", path: "/kites/view", issue: "cinatra#1" };
+  const scan = (source, { more, ...options } = {}) => check(coreTree({ code: { [file]: source, ...more }, ...options }));
+  function rejects(source, path = entry.path) {
+    const r = scan(source);
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain("connected-address-path");
+    expect(failText(r)).toContain(path);
+    expect(r.counts.pathFindings).toBe(1);
+  }
+  function passes(source, options) {
+    const r = scan(source, options);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.pathFindings).toBe(0);
+  }
+
+  it("derives address fields from stored types across files", () => {
+    const r = scan('interface KiteServerState { wingOrigin?: string | null; url: string; badUrl: number }');
+    expect(r.lines.join("\n")).toContain("derived fields: kiteUrl, wingOrigin");
+    expect(r.ok).toBe(true);
+  });
+
+  it("derives a text column from a connection table", () => {
+    rejects('const t = pgTable("kite_connections", { wingUri: text("wing_uri").notNull() }); row.wingUri + "/kites/view"');
+  });
+
+  it("reads a template joined to an address", () => {
+    rejects('const open = (kiteUrl) => `${kiteUrl}/kites/view?x=3`');
+  });
+  it("keeps the fixed path before an interpolated suffix", () => {
+    rejects('const open = (kiteUrl, suffix) => `${kiteUrl}/kites/view${suffix}`');
+  });
+  it("reads addition to an address", () => {
+    rejects('row.kiteUrl + "/kites/view"');
+  });
+  it("reads addition with a template on the right", () => {
+    rejects('row.kiteUrl + `/kites/${id}`', "/kites/${}");
+  });
+  it("reads a URL constructor with a saved base", () => {
+    rejects('new URL("/kites/view", row.kiteUrl)');
+  });
+  it("follows assignment through a helper", () => {
+    rejects('let x; x = clean(row.kiteUrl); x + "/kites/view"');
+  });
+  it("follows renamed destructuring", () => {
+    rejects('const { kiteUrl: x } = row; x + "/kites/view"');
+  });
+  it("follows destructuring assignment", () => {
+    rejects('let x; ({ kiteUrl: x } = row); x + "/kites/view"');
+  });
+  it("follows a same-file return", () => {
+    rejects('function read() { return row.kiteUrl } read() + "/kites/view"');
+  });
+  it("follows a destructured return through a local parameter", () => {
+    rejects('const read = x => ({ root: x }); const {root: y} = read(row.kiteUrl); y + "/kites/view"');
+  });
+  it("keeps a returned address separate from a sibling property", () => {
+    passes('function read(x) { return { root: x, dir: local } } const {dir} = read(row.kiteUrl); dir + "/kites/view"');
+  });
+  it("follows a same-file argument to a parameter", () => {
+    rejects('function open(x) { return x + "/kites/view" } open(row.kiteUrl)');
+  });
+  it.each(["origin", "pathname", "href"])("follows a saved URL's %s", (key) => {
+    rejects(`const root = new URL(row.kiteUrl); root.${key} + "/kites/view"`);
+  });
+  it("follows a matching origin and counts the test and slice once", () => {
+    rejects('const a = new URL(input), b = new URL(row.kiteUrl); if (a.origin !== b.origin) throw Error(); ' +
+      'if (a.pathname.startsWith("/kites/view")) a.pathname.slice("/kites/view".length)');
+  });
+  it.each(["===", "!=="])("reads a pathname comparison with %s", (op) => {
+    rejects(`const p = new URL(row.kiteUrl).pathname; "/kites/view" ${op} p`);
+  });
+  it.each(["startsWith", "endsWith", "includes"])("reads %s on a traced pathname", (method) => {
+    rejects(`const p = new URL(row.kiteUrl).pathname.trim(); p.${method}("/kites/view")`);
+  });
+  it("reads one named path in a nested table", () => {
+    rejects('const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const');
+  });
+  it("reads a single unnamed path in an all-path table", () => {
+    rejects('const routes = { home: "/kites/view" }');
+  });
+  it("passes single segments and mixed strings without a path key", () => {
+    passes('const routes = { path: "/kites", label: "home", other: "/kites/view" }');
+  });
+  it("passes a static core route through groups and slots", () => {
+    passes('row.kiteUrl + "/kites/view"', { more: { "src/app/(tools)/@panel/kites/view/route.ts": "" } });
+  });
+  it("passes dynamic core pages, substitutions and catch-all routes", () => {
+    passes('row.kiteUrl + "/kites/view"; row.kiteUrl + `/flight/${id}`; const routes = { a: "/sky/a/b", b: "/air/all" }', {
+      more: {
+        "src/app/kites/[id]/page.tsx": '"use client";',
+        "src/app/flight/view/page.tsx": "",
+        "src/app/sky/[...items]/route.ts": "",
+        "src/app/air/all/[[...items]]/route.ts": "",
+      },
+    });
+  });
+  it("passes an endpoint file", () => {
+    passes('row.kiteUrl + "/kites/view"', { endpointFiles: { [file]: "our service" } });
+  });
+  it("passes a connector manifest declaration", () => {
+    passes("", { pkgs: { kite: { name: "kite", connector: { path: "/kites/view" } } } });
+  });
+  it("passes a filesystem join", () => {
+    passes('const dir = join(root, "store"); dir + "/kites/view"');
+  });
+  it("passes unrelated values even with a saved address in another scope", () => {
+    passes('function one() { const x = row.kiteUrl } function two(x) { return x + "/kites/view" } ' +
+      'client.baseUrl + "/kites/view"; raw.pathname.startsWith("/kites/view")');
+  });
+  it("skips client and test files for paths", () => {
+    passes('"use client"; row.kiteUrl + "/kites/view"', { more: { "src/f.test.ts": 'row.kiteUrl + "/kites/view"' } });
+  });
+  it("counts repeated findings under one key", () => {
+    const options = { recordedPaths: [entry] };
+    const r = scan('function open() { row.kiteUrl + "/kites/view"; row.kiteUrl + "/kites/view" }', options);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.pathRecorded).toBe(2);
+  });
+  it("fails a stale recorded path", () => {
+    const r = scan("", { recordedPaths: [entry] });
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain("connected-address-path: a recorded finding is gone");
+  });
+  it("fails closed without a derived address", () => {
+    const r = scan("", { more: { "src/model.ts": "type KiteInstanceRow = { url: string }; type Client = { baseUrl: string }" } });
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain("no address fields derived");
+  });
 });

@@ -2,11 +2,12 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Two rules:
+Three rules apply.
 
-- the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 3): core writes no fixed outside URL
+- The dependency rule keeps vendor SDKs out of core.
+- The host rule (`fixed-outside-host-in-call`, stage 3) prevents writing a fixed outside URL
   into a network call.
+- The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
 
 ## The dependency rule
 
@@ -21,8 +22,8 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
+| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. |
 
 The recorded dependencies today:
 
@@ -139,9 +140,50 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 - a const re-exported, or imported by a package name;
 - deliberate evasion.
 
+## Connected system addresses (`connected-address-path`)
+
+The TypeScript reader shares the host rule's file walk and skips `"use client"`.
+It prints the derived field names and fails if it finds none. It reads string
+properties ending in `Url`, `Uri` or `Origin` with a nonempty prefix on interfaces
+and type aliases containing `Instance`, `Connection` or `Server` and ending in
+`Row`, `Record` or `State`. It also reads similarly named text columns in table
+calls whose literal table name contains instance, connection or server.
+
+A matching name on a binding or property starts the trace. Within one file,
+the reader follows assignments, destructuring, calls, parameters and returns
+of directly named functions, including returned object fields. It follows URL
+`.origin`, `.href` and `.pathname`. A strict equality or inequality test between
+two origins links the URLs. The reader repeats until stable or for 32 passes.
+
+- A template, addition or `new URL(path, base)` joins a saved value to a path
+  starting with a slash and a literal first segment. Queries and fragments
+  are dropped. A substitution after a slash stands for a segment. A suffix
+  appended directly to a literal segment leaves the literal prefix as the key.
+- A const object, including a nested object, holds a literal absolute path
+  with at least two segments under `path` or a name ending in `Path`. Any key
+  counts if all string literals there are such paths. One entry suffices.
+- A saved pathname or its alias is tested against a literal path by `===`,
+  `!==`, `startsWith`, `endsWith` or `includes`. A following slice using the
+  literal's length adds no finding.
+
+The rule exempts `first-party-endpoint-files` and paths served by `src/app`
+page and route files, including client pages. Route groups and parallel slots
+drop out. Dynamic segments match one segment and catch-alls match the rest
+(possibly empty for optional catch-alls).
+
+Each recorded entry has `{ file, name, path, issue }`. The key uses the file,
+enclosing function or table const, and path. Repeated matches count under
+one key. Unrecorded findings and entries with no remaining match both fail.
+
+The trace merges callers and assignments without checking control flow.
+It does not resolve indirect calls or follow renamed values across files.
+An unrelated model provider's `baseUrl`, a prefix test on an untraced value,
+and paths that need reconstruction from parts are outside the reading.
+A connector may declare paths in its own `package.json`.
+
 ## Base guard
 
-Both recorded lists only shrink against the base branch. A new recorded entry fails.
+All three recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -152,6 +194,9 @@ It finds the base in this order:
 3. else (a push, a merge group or a local run) there is no base, and nothing is compared.
 
 Special cases:
+
+- A base without `connected-address-path` allows its initial entries. The
+  head must always have that array, even when empty.
 
 - If the base holds neither the script nor the list, this is the change that introduces
   the check, and nothing is compared.
@@ -188,7 +233,7 @@ file, is added in the pull request that needs it, and the reviewer sees it there
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest, and every host finding
+node scripts/audit/core-outside-system-gate.mjs --census   # dependencies, hosts, derived fields and paths
 ```
 
 Tests:

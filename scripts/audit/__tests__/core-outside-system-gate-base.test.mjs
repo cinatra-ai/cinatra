@@ -29,7 +29,8 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
  */
 function treeFor(recorded, { hosts = true } = {}) {
   recorded = hosts ? { [HOST_STAGE]: 3, [HOST_RULE]: [], ...recorded } : recorded;
-  const code = {};
+  recorded = { "connected-address-path": [], ...recorded };
+  const code = { "src/model.ts": "interface KiteConnectionRecord { kiteUrl: string }" };
   for (const h of recorded[HOST_RULE] ?? []) {
     code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.vendor-zed.example";\nexport const call${h.name} = () => fetch(${h.name});\n`;
   }
@@ -160,5 +161,34 @@ describe("the recorded list against the base", () => {
     const r = run(base, treeFor(BASE));
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("cannot be compared with the base");
+  });
+});
+
+describe("connected-address-path against the base", () => {
+  const key = "connected-address-path";
+  const entry = { name: "open", file: "src/a.ts", path: "/kite/view", issue: "cinatra#1" };
+  const seeded = () => ({
+    ...treeFor({ ...BASE, [key]: [entry] }),
+    [entry.file]: 'function open(kiteUrl) { return kiteUrl + "/kite/view" }',
+  });
+
+  it("fails a new recorded path against a base with the key", () => {
+    const r = run(treeFor(BASE), seeded());
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("connected-address-path open @ src/a.ts /kite/view (new)");
+  });
+
+  it("seeds paths once on a base without the key", () => {
+    const base = treeFor(BASE);
+    delete base[RECORDED_REL][key];
+    const r = run(base, seeded());
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.counts.pathRecordedEntries).toBe(1);
+  });
+
+  it("requires the path key on the head", () => {
+    const head = treeFor(BASE);
+    delete head[RECORDED_REL][key];
+    expect(run(treeFor(BASE), head).ok).toBe(false);
   });
 });
