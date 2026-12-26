@@ -29,6 +29,7 @@
  * label, geometry contract and a screenshot are captured mid-flight.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { waitForHydration } from "../config/hydration";
 
 import { HARNESS_PATH, SEEDED_HARNESS_PATH } from "./conformance/contract";
 import { CONFORMANCE_CARD_FIXTURES } from "../../../src/app/design-fixtures/conformance/fixture-data";
@@ -178,6 +179,9 @@ for (const bp of ["md", "xl"] as const) {
     // to the PANEL's submit, and the geometry that matters at that moment is
     // that the card's own box does not move while the install is in flight.
     const { root, cta } = cardSlots(page, "extension-listing-card-installing");
+    await waitForHydration(page, {
+      selectors: ['[data-surface-id="extension-listing-card-installing"] [data-testid="extension-card-cta"] button'],
+    });
     await expect(cta).toHaveText("Install now");
     const idleBox = await size(root.locator('[data-testid="extension-listing-card"]'));
     await cta.click();
@@ -225,6 +229,9 @@ for (const bp of ["md", "lg", "xl"] as const) {
     const root = page.locator('[data-surface-id="extension-install-panel"]');
     const idle = root.locator('[data-testid="extension-listing-card"]');
     await expect(idle).toBeVisible();
+    await waitForHydration(page, {
+      selectors: ['[data-surface-id="extension-install-panel"] [data-testid="extension-install-panel-open"]'],
+    });
     const idleBox = await size(idle);
 
     await root.locator('[data-testid="extension-install-panel-open"]').click();
@@ -539,6 +546,7 @@ test("collapsing the sidebar re-columns the grid at a FIXED viewport", async ({
   await page.goto(SEEDED_HARNESS_PATH, { waitUntil: "domcontentloaded" });
   await expect(page.locator(GRID).locator('[data-testid="marketplace-grid"]')).toBeVisible();
 
+  await waitForHydration(page, { selectors: ['[data-slot="sidebar-trigger"]'] });
   const expanded = await gridGeometry(page);
   expect(expanded.columns).toBe(marketplaceGridColumns(expanded.containerWidth));
 

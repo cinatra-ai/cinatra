@@ -297,11 +297,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── email ─────
   email_send: { resourceType: "connector_instance", action: "execute", status: "enforced" },
-  // Run-scoped campaign-recipients-review persist (#1960) — persists the reviewed
-  // (kept) recipient set onto the run's own recipients bundle object under
-  // respondToHitl (update-tier) run authz; run + declaring package + actor are
-  // context-derived.
-  email_outreach_recipients_update: { resourceType: "agent_run", action: "update", status: "enforced" },
 
   // ───── extensions ─────
   extensions_archive:             { resourceType: "extension_registry", action: "uninstall", status: "enforced" },
@@ -615,7 +610,6 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   artifacts_list:          { resourceType: "artifact",  action: "list",    status: "passthrough_route" },
   // The route's own branch (run-dashboard-create.ts) calls the host dashboards_create handler.
   dashboards_create: viaHostHandler("dashboards_create"),
-  email_outreach_recipients_update: viaHostHandler("email_outreach_recipients_update"),
   extension_data:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   extension_tool:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   // The route's own scoped binding (extension-scoped-tools.ts → flow-list-bind.ts):

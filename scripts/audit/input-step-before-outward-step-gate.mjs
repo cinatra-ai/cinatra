@@ -89,7 +89,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
-import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { FLOW_REL, forEachPinnedAgentFlow, listGrowth, loadProduct as loadStepReaders, parseList, readOutwardSet } from "./outward-tool-publishing-step-gate.mjs";
 import { namedTools } from "./step-tools-provided-gate.mjs";
 

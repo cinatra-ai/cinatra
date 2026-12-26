@@ -20,7 +20,7 @@ import { NextResponse } from "next/server";
 
 import { authorizeCliRequest } from "@/lib/cli-api/route-guard";
 import { importAgentTemplate } from "@/lib/cli-api/agent-transfer";
-import { readZipFiles } from "@/lib/cli-api/zip";
+import { CompressedZipMemberError, readZipFiles } from "@/lib/cli-api/zip";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,7 +75,10 @@ export async function POST(request: Request): Promise<Response> {
   let files: Map<string, string>;
   try {
     files = readZipFiles(zipBuf);
-  } catch {
+  } catch (error) {
+    if (error instanceof CompressedZipMemberError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     return NextResponse.json(
       { error: "Invalid archive: could not be parsed as a ZIP." },
       { status: 400 },

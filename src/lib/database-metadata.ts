@@ -149,6 +149,22 @@ export function buildBumpSkillCatalogGenerationQuery(schema: string) {
   );
 }
 
+/** What a catalog write fails with when another writer committed since its snapshot. */
+export const SKILL_CATALOG_MOVED = "cinatra.skill_catalog_moved";
+
+/**
+ * Query fragment for a catalog write built from a snapshot read AFTER `token`
+ * (cinatra#6807). The write replaces the whole catalog, so under its lock the
+ * batch is aborted once the generation token has moved on.
+ */
+export function buildSkillCatalogUnmovedGuardQuery(schema: string, token: string | null) {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return {
+    text: `SELECT CASE WHEN (SELECT value FROM ${s}."metadata" WHERE key = $1) IS NOT DISTINCT FROM $2 THEN 1 ELSE current_setting('${SKILL_CATALOG_MOVED}')::int END AS skill_catalog_guard`,
+    values: [SKILL_CATALOG_GENERATION_METADATA_KEY, token],
+  };
+}
+
 /**
  * GUARDED metadata upsert (cinatra#1364 completeness fence): writes `writeKey`
  * in one single-statement transaction that LOCKS the `guardKey` row

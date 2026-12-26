@@ -140,7 +140,6 @@
     {"item": "cinatra: dashboards_list", "issue": "cinatra#6471"},
     {"item": "cinatra: dashboards_publish", "issue": "cinatra#6471"},
     {"item": "cinatra: dashboards_update", "issue": "cinatra#6471"},
-    {"item": "cinatra: email_outreach_recipients_update", "issue": "cinatra#6471"},
     {"item": "cinatra: extensions_archive", "issue": "cinatra#6471"},
     {"item": "cinatra: extensions_force_delete", "issue": "cinatra#6471"},
     {"item": "cinatra: extensions_install", "issue": "cinatra#6471"},

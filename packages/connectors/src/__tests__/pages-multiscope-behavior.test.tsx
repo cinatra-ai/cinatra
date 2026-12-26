@@ -99,6 +99,9 @@ vi.mock("@/lib/installed-connectors.server", () => ({
     { packageName: RT_TEAM_PKG, vendor: "x", slug: "rt-team", displayName: "RT Team", logo: null },
     { packageName: RT_BARE_PKG, vendor: "x", slug: "rt-bare", displayName: "RT Bare", logo: null },
   ]),
+  readRuntimeInstalledCatalogLogo: vi.fn(async (packageId: string) =>
+    packageId === BARE_PKG ? "data:image/svg+xml;base64,PHN2Zy8+" : null,
+  ),
 }));
 vi.mock("@/lib/connector-policy", () => ({
   isConnectorVisibleToActor: vi.fn(() => true),
@@ -197,5 +200,15 @@ describe("ConnectorsPage multi-scope ?scope= OR-filter (behavioral, cinatra#1074
     expect(await visibleSlugs("team:t1,team:evil,bogus")).toEqual(["rt-team", "team-connector"]);
     expect(await visibleSlugs("workspace,team:t1")).toEqual(await visibleSlugs());
     expect(await visibleSlugs("bogus")).toEqual(await visibleSlugs());
+  });
+});
+
+describe("the logo of a catalog connector that is not in the image (cinatra#4517)", () => {
+  it("is the one its installed package declares; the others keep none", async () => {
+    const client = findClientElement(await ConnectorsPage({ searchParams: Promise.resolve({}) }));
+    const cards = (client!.props as { cards: Array<{ slug: string; logo: string | null }> }).cards;
+    expect(cards.filter((card) => card.logo).map((card) => [card.slug, card.logo])).toEqual([
+      ["bare-connector", "data:image/svg+xml;base64,PHN2Zy8+"],
+    ]);
   });
 });

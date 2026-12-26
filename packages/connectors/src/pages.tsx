@@ -34,6 +34,7 @@ import {
 import {
   resolveInstalledCatalogConnectorIds,
   listRuntimeOnlyConnectorCards,
+  readRuntimeInstalledCatalogLogo,
 } from "@/lib/installed-connectors.server";
 import { isConnectorVisibleToActor } from "@/lib/connector-policy";
 import { connectorCatalogDefaultVisibility } from "@/lib/connector-access-config-host";
@@ -180,12 +181,14 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
       // Prefer the extension's own self-describing identity (manifest
       // displayName + sanitized logo data URI) over the static host catalog, so
       // a connector renders its own card. Falls back to the catalog displayName
-      // (always present) and, for the logo, to the client icon map when null.
+      // (always present) and, for the logo, to the client icon map when null. A
+      // connector installed at run time is not in the manifest; its declared logo
+      // is read from its verified package.
       const manifest = STATIC_EXTENSION_MANIFEST[entry.packageId];
       return {
         slug: entry.slug,
         name: manifest?.displayName ?? entry.displayName,
-        logo: manifest?.logo ?? null,
+        logo: manifest?.logo ?? (await readRuntimeInstalledCatalogLogo(entry.packageId, actor)),
         connected: readiness.connected,
         connectedLabel: readiness.connectedLabel,
         href: entry.setupHref,

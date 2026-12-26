@@ -591,6 +591,8 @@ export async function listReviewGatesForRun(runId: string, executor: GateStoreEx
 
 /** cinatra#5649 — one review of a revision, as the publish fence reads it (personApproved and the settled outcome). */
 export type ReviewOfRevision = {
+  /** The run whose review it is. */
+  runId: string;
   status: string;
   disposition: string | null;
   fingerprint: string | null;
@@ -617,6 +619,7 @@ export async function listReviewsOfRevisionsInOrg(
     sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: t.artifactId, representationRevisionId: t.representationRevisionId }])}::jsonb`);
   const rows = await executor
     .select({
+      runId: artifactReviewGates.runId,
       orgId: artifactReviewGates.orgId,
       status: artifactReviewGates.status,
       pinnedTargets: artifactReviewGates.pinnedTargets,
@@ -635,6 +638,7 @@ export async function listReviewsOfRevisionsInOrg(
           (p as PinnedReviewTargetRow).artifactId === t.artifactId &&
           (p as PinnedReviewTargetRow).representationRevisionId === t.representationRevisionId))
       .map((row) => ({
+        runId: row.runId,
         status: row.status,
         disposition: row.disposition ?? null,
         fingerprint: row.fingerprint ?? null,

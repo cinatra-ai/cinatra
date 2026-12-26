@@ -72,6 +72,36 @@
       "timeoutMinutes": null
     },
     {
+      "context": "Agent validation queue path selection",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 5
+    },
+    {
       "context": "Agents integration — gated set (+ full-tier report)",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
@@ -392,6 +422,7 @@
         "scripts/extensions/lib/conformance-rules.mjs",
         "scripts/audit/lib/strip-comments.mjs",
         "scripts/audit/connector-access-config-gate.mjs",
+        "packages/extensions/check/**",
         "scripts/audit/extension-conformance-known-findings.json",
         "packages/sdk-extensions/src/host-context.ts",
         "packages/sdk-extensions/src/artifact-contract.ts",
@@ -436,6 +467,7 @@
         "scripts/extensions/lib/conformance-rules.mjs",
         "scripts/audit/lib/strip-comments.mjs",
         "scripts/audit/connector-access-config-gate.mjs",
+        "packages/extensions/check/**",
         "scripts/audit/extension-conformance-known-findings.json",
         "packages/sdk-extensions/src/host-context.ts",
         "packages/sdk-extensions/src/artifact-contract.ts",
@@ -884,6 +916,96 @@
       "timeoutMinutes": 30
     },
     {
+      "context": "Validate agent definitions (cinatra/oas.json) and pin-advance host tools",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 10
+    },
+    {
+      "context": "Validate OAS runtime invariants",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 10
+    },
+    {
+      "context": "WayFlow mount guard (standalone + orchestrated, pinned tree)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 10
+    },
+    {
       "context": "Workspace package unit suites",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
@@ -1022,6 +1144,14 @@
     ".github/workflows/ui-design-system-gate.yml": {
       "pull_request": {
         "branches": null,
+        "branches-ignore": null
+      }
+    },
+    ".github/workflows/validate-agents.yml": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
         "branches-ignore": null
       }
     },

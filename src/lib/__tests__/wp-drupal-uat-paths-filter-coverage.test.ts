@@ -81,6 +81,11 @@ const REQUIRED_BOOT_DEPENDENCY_PATHS = [
   "src/app/api/agents/*/token/**",
   // Boot orchestration/phases the mount + assistant seeding depend on:
   "src/lib/boot/**",
+  // The stack and the launcher the suite boots (cinatra#6989): which ports the
+  // sites publish, and which addresses `pnpm dev` listens on.
+  "docker-compose.yml",
+  "scripts/dev-server.mjs",
+  "scripts/lib/dev-*.mjs",
 ];
 
 /**

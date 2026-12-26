@@ -2,10 +2,10 @@
 
 // Side-effect import publishes the per-concern host connector services in
 // this server-action bundle (separate Turbopack graph from instrumentation
-// boot). Without it the gmail connector's registered email-sender-identities
-// impl throws "host service not registered" — here it's swallowed by the
-// resolver's per-provider isolation so gmail aliases silently never load.
-// Same pattern as src/app/api/chat/runner.ts.
+// boot). Without it a connector's registered email-sender-identities impl
+// throws "host service not registered" — here it's swallowed by the
+// resolver's per-provider isolation so the provider silently never counts
+// as connected. Same pattern as src/app/api/chat/runner.ts.
 import "@/lib/register-host-connector-services";
 
 import { requireActorContext, requireAuthSession } from "@/lib/auth-session";
@@ -52,41 +52,29 @@ export type SkillForChip = {
 };
 
 /**
- * Loads FieldRendererContext data (connected apps + Gmail aliases) for use
- * in AgenticRunPanel HITL renderers. Same shape as the chat-package
- * field-renderer-context loader. Kept in agent-builder to avoid a reverse
- * dependency from agent-builder to chat.
+ * Loads FieldRendererContext data (connected apps) for use in AgenticRunPanel
+ * HITL renderers. Same shape as the chat-package field-renderer-context loader.
+ * Kept in agent-builder to avoid a reverse dependency from agent-builder to
+ * chat.
  *
- * Registration-driven (cinatra#151 Stage 4): sender identities resolve from
- * the `email-sender-identities` capability (registered by the gmail
- * connector's register(ctx)) instead of value-importing the connector
- * package. `connectedApps` derives from the providers' app slugs with
- * non-empty identities (today: ["gmail"] iff aliases are synced — behavior
- * preserved); `gmailAliases` keeps its gmail-specific field name because the
- * consuming HITL renderer is gmail-specific (renderer inversion is Stage 5).
+ * Registration-driven (cinatra#151 Stage 4): `connectedApps` derives from the
+ * app slugs of the providers of the `email-sender-identities` capability
+ * (registered by a connector's register(ctx)) with non-empty identities,
+ * instead of value-importing a connector package.
  *
- * Degrades gracefully: returns empty arrays if unauthenticated, the
- * connector is absent (acquirable-on-demand, not required), or a provider
- * read fails (per-provider isolation in the resolver).
+ * Degrades gracefully: returns an empty list if unauthenticated, no provider is
+ * installed, or a provider read fails (per-provider isolation in the resolver).
  */
 export async function getFieldRendererContextForAgentBuilderAction(): Promise<{
   connectedApps: string[];
-  gmailAliases: { sendAsEmail: string; displayName?: string }[];
 }> {
   const session = await requireAuthSession().catch(() => null);
-  if (!session?.user?.id) return { connectedApps: [], gmailAliases: [] };
+  if (!session?.user?.id) return { connectedApps: [] };
   try {
     const contributions = await listEmailSenderIdentities(session.user.id);
-    const connectedApps = contributions.map((c) => c.app);
-    const gmailAliases = (
-      contributions.find((c) => c.app === "gmail")?.identities ?? []
-    ).map((a) => ({
-      sendAsEmail: a.email,
-      displayName: a.displayName,
-    }));
-    return { connectedApps, gmailAliases };
+    return { connectedApps: contributions.map((c) => c.app) };
   } catch {
-    return { connectedApps: [], gmailAliases: [] };
+    return { connectedApps: [] };
   }
 }
 

@@ -8,6 +8,7 @@ import {
   registerSavedConnectionIdentity,
   ConnectionIdentityConflictError,
 } from "@/lib/connection-identity-seam";
+import "@/lib/register-connection-ownership-readers";
 
 export const dynamic = "force-dynamic";
 
