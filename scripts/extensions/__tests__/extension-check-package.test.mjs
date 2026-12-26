@@ -595,7 +595,10 @@ describe("the limits of a file list", () => {
   });
 
   it.each(["../out.ts", "/etc/out.ts", "src\\out.ts", "C:/out.ts"])("is the whole result of the entry for %j, and no other rule runs", (path) => {
-    expect(rulesOf(checkExtensionFiles(fileList({ ...connector, [path]: "import x from 'react';" })))).toEqual(["files.unsafe-path"]);
+    const broken = { ...connector };
+    delete broken["logo.svg"];
+    expect(rulesOf(checkExtensionFiles(fileList(broken)))).toEqual(["manifest.logo-unresolved"]);
+    expect(rulesOf(checkExtensionFiles(fileList({ ...broken, [path]: "" })))).toEqual(["files.unsafe-path"]);
   });
 });
 

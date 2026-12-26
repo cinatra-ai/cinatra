@@ -78,7 +78,7 @@ import "server-only";
 // `files` field or an ignore file would exclude them from a published package.
 // Exceeding a file list limit triggers a warning and does not block installation.
 // The rules use the SDK constants the check reads (`manifestRuleValues`).
-// Advisory findings and the eleven rules below do not block installation.
+// Advisory findings and the ten rules below do not block installation.
 // MANIFEST_RULES_NOT_AT_INSTALL explains each exception (shipping, the
 // build road's exports, an access declaration without a scope, the LLM
 // provider list). NOT AT INSTALL (other parts of the check, a next stage): the
@@ -311,7 +311,10 @@ function manifestFindings(storeDir: string, judged: Record<string, unknown>, fil
  * - whether a file the manifest names ships in the package tarball. The
  *   store dir is the unpacked tarball, or every file a repository or an
  *   archive gave. A named file that is not there stands as its own finding
- *   (`*-unresolved`, `manifest.agent-missing-oas`).
+ *   (`*-unresolved`, `manifest.agent-missing-oas`). One rule of this question
+ *   refuses all the same, `manifest.agent-oas-unpublished`: every regular file
+ *   of the store folder counts as shipped there, so it says that
+ *   `cinatra/oas.json` is no regular file and no assistant is declared.
  * - whether an artifact publishes its display through its own `exports` (the
  *   packaging rule of cinatra#3025): the build road imports a pinned artifact's
  *   display by that name. An artifact installed while the app runs reaches its
@@ -332,7 +335,6 @@ const MANIFEST_RULES_NOT_AT_INSTALL: ReadonlySet<string> = new Set([
   "manifest.artifact-ui-entry-out-of-scope",
   "manifest.artifact-ui-registry-item-entry-out-of-scope",
   "manifest.chat-views-entry-out-of-scope",
-  "manifest.agent-oas-unpublished",
   "manifest.agent-assistant-config-unpublished",
   "manifest.artifact-ui-exports-invalid",
   "manifest.artifact-ui-exports-missing",
