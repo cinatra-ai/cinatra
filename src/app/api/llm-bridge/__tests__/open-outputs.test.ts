@@ -127,6 +127,22 @@ const FIVE = ANSWERS.map((answers) => {
 });
 const SCRAPE = FIVE[3]!.schema;
 
+describe.each(["output_schema", "open_output_schema"])("%s", (key) => {
+  const schema = root({ output: key === "open_output_schema" ? OPEN : TEXT });
+
+  it.each([undefined, "", " \n\t"])("stops on an empty answer (%s)", async (text) => {
+    vi.mocked(runResolvedSkillAwareDeterministicLlmTask).mockResolvedValueOnce({ text, status: "completed" } as never);
+    expect(await step({ [key]: schema }, "")).toMatchObject({
+      status: 422,
+      body: { code: "STEP_OUTPUT_MISMATCH", message: "The step stopped: the model gave an empty answer." },
+    });
+  });
+
+  it("finishes with an empty answer when the only output is optional", async () => {
+    expect(await step({ [key]: { ...schema, required: [] } }, "")).toEqual({ status: 200, body: { output: "" } });
+  });
+});
+
 describe("a step with an output whose fields it does not name", () => {
   it.each(FIVE)("returns the filled answer and asks no provider to enforce the schema: $of", async ({ schema, filled }) => {
     expect(await step({ open_output_schema: schema }, filled)).toEqual({ status: 200, body: filled });
@@ -179,7 +195,6 @@ describe("a step with an output whose fields it does not name", () => {
 
   it.each([
     ["prose", "SECRET words of the page"],
-    ["nothing", ""],
     ["a list", "[1, 2]"],
     ["a cut-off answer", '{"items":[{"name":"SECRET"},{"na'],
   ])("stops the step on an answer that is no JSON object, without a word of it: %s", async (_kind, answer) => {
@@ -319,6 +334,42 @@ describe("a failure of the bridge after the model answered", () => {
 
 describe("a step whose outputs are fully declared", () => {
   const schema = root({ title: TEXT });
+
+  it("keeps empty text without a schema and prose for output", async () => {
+    expect(await step({}, "")).toEqual({ status: 200, body: { output: "" } });
+    expect(await step({ output_schema: root({ output: TEXT }) }, "done")).toEqual({ status: 200, body: { output: "done" } });
+  });
+
+  it("reports a declared failure before a missing output", async () => {
+    expect(await step({ output_schema: schema }, { error: { code: "failed" } })).toMatchObject({
+      status: 422, body: { code: "STEP_DECLARED_FAILURE", stepErrorCode: "failed" },
+    });
+  });
+
+  it.each([["other fields", { other: "SECRET" }], ["a list", ["SECRET"]], ["prose", "SECRET words"]])(
+    "stops on an answer that holds none of its outputs: %s", async (_kind, answer) => {
+      const message = "The step stopped: its answer holds none of the declared outputs title, note.";
+      expect(await step({ output_schema: root({ title: TEXT, note: TEXT }) }, answer)).toEqual({
+        status: 422,
+        body: { error: "The step's answer does not hold its declared outputs", code: "STEP_OUTPUT_MISMATCH", message },
+      });
+      expect(console.warn).toHaveBeenCalledExactlyOnceWith(`[llm-bridge] ${message} (agent="worker") (422 STEP_OUTPUT_MISMATCH)`);
+    });
+
+  it("goes on when the answer leaves out one of its outputs", async () => {
+    const body = { output_schema: root({ title: TEXT, proposal: TEXT }) };
+    expect(await step(body, { title: "T" })).toEqual({ status: 200, body: { title: "T" } });
+  });
+
+  it("keeps the answer and skill selection without checking nested fields", async () => {
+    const skillSelection = { droppedSkillIds: ["a"], selectionReason: "limit" };
+    vi.mocked(runResolvedSkillAwareDeterministicLlmTask).mockResolvedValueOnce({
+      text: '{"record":{}}', status: "completed", skillSelection,
+    } as never);
+    expect(await step({ output_schema: root({ record: schema }) }, "")).toEqual({
+      status: 200, body: { record: {}, skillSelection },
+    });
+  });
 
   // red-first-pin: is asked exactly as before, with its schema enforced
   it("is asked exactly as before, with its schema enforced", async () => {

@@ -126,6 +126,21 @@ function sentence(reason: string): string {
   return `The step stopped: ${reason.replace(/[^\x20-\x7e]/g, "?").slice(0, REASON_MAX)}.`;
 }
 
+const EMPTY_ANSWER = "the model gave an empty answer";
+
+/**
+ * For a step with `output_schema`: the sentence that stops it when its answer is
+ * empty or holds none of the outputs its root requires. One missing output does
+ * not stop it: the loader requires every declared output, and a step can be told
+ * to leave one out, for example when nothing changed. Types are not checked here.
+ */
+export function requiredOutputMismatch(text: string, answer: unknown, required: unknown): string | null {
+  if (!Array.isArray(required) || !required.length) return null;
+  if (!text.trim()) return sentence(EMPTY_ANSWER);
+  if (isObject(answer) && required.some((name) => Object.hasOwn(answer, String(name)))) return null;
+  return sentence(`its answer holds none of the declared outputs ${required.join(", ")}`);
+}
+
 /**
  * Reads the step's answer. The JSON may stand in a code fence or between other
  * text (`parseStructuredJson`). `said` is that JSON as the model wrote it; in it
@@ -139,6 +154,10 @@ export function readOpenOutputs(
   schema: OpenOutputSchema,
 ): { said: string; text: string; removed: string[]; mismatch: string | null } {
   const stopped = (said: string, reason: string) => ({ said, text: said, removed: [], mismatch: sentence(reason) });
+  if (!raw.trim()) {
+    const optional = !(schema.required as string[] | undefined)?.length;
+    return optional ? { said: raw, text: raw, removed: [], mismatch: null } : stopped(raw, EMPTY_ANSWER);
+  }
   const parsed = parseStructuredJson<unknown>(raw);
   if (!isObject(parsed)) {
     const names = Object.keys((schema.properties ?? {}) as object).join(", ");
