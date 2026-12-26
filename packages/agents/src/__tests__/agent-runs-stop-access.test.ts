@@ -1,6 +1,7 @@
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 
 const store = vi.hoisted(() => ({
   readAgentTemplateById: vi.fn(),
@@ -179,6 +180,30 @@ describe("agent_runs_stop follows each run's execute access", { timeout: 30000 }
     expect(await stop(teamMember, { templateId, runIds: [own.id] })).toEqual(one);
     expect(store.readStoppableRunIdsByTemplate).not.toHaveBeenCalled();
     expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([own.id], authority);
+  });
+
+  it("an empty runIds list selects no runs with or without templateId", async () => {
+    seed(own);
+    const schema = AGENT_BUILDER_TOOL_META["agent_runs_stop"].inputSchema;
+    for (const input of [{ templateId, runIds: [] }, { runIds: [] }]) {
+      expect(schema.safeParse(input).success).toBe(true);
+      expect(await stop({}, input)).toEqual(zero);
+    }
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(store.readAgentTemplateById).not.toHaveBeenCalled();
+    expect(store.readStoppableRunIdsByTemplate).not.toHaveBeenCalled();
+    expect(store.bulkStopAgentRuns).not.toHaveBeenCalled();
+  });
+
+  it("the allowed bulk stop records the supplied run IDs or the template ID", async () => {
+    seed(own, other);
+    const runIds = [own.id, other.id];
+    expect(await stop({}, { templateId, runIds })).toEqual(one);
+    expect(await stop()).toEqual(one);
+    const allowed = audit.mock.calls.filter(([event]) =>
+      event.operation === "bulk_stop" && event.decision === "allowed",
+    );
+    expect(allowed.map(([event]) => event.resourceId)).toEqual([runIds.join(","), templateId]);
   });
 
   // red-first-pin: missing and other organization templates give the same answer

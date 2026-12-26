@@ -2214,9 +2214,9 @@ async function handleAgentBuilderRunsStop(
   request: PrimitiveRequest<{ templateId?: string; runIds?: string[] }>,
 ): Promise<unknown> {
   const { templateId, runIds } = request.input;
-  const hasRunIds = Array.isArray(runIds) && runIds.length > 0;
-  if (!hasRunIds && (!templateId || typeof templateId !== "string")) {
-    return { error: "Provide either templateId or a non-empty runIds array." };
+  const hasRunIds = runIds !== undefined;
+  if (hasRunIds ? !Array.isArray(runIds) : !templateId || typeof templateId !== "string") {
+    return { error: "Provide either templateId or runIds." };
   }
   try {
     const organizationId = await resolveOrgIdFromSession(
@@ -2276,7 +2276,7 @@ async function handleAgentBuilderRunsStop(
       actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
       authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
       resourceType: "agent_run",
-      resourceId: templateId ?? (runIds ?? []).join(","),
+      resourceId: hasRunIds ? runIds.join(",") : templateId!,
       operation: "bulk_stop",
       decision: "allowed",
       policyVersion: POLICY_VERSION,

@@ -118,6 +118,31 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
     expect(await statusOf(other)).toBe("stopped");
   });
 
+  it("agent_runs_stop leaves both runs running with an empty list and stops both by template alone", async () => {
+    const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+    const stop = createAgentBuilderPrimitiveHandlers().agent_runs_stop;
+    const templateId = await seedTemplate();
+    const ids = [await seed("running", templateId), await seed("running", templateId)];
+    const request = {
+      primitiveName: "agent_runs_stop", mode: "deterministic" as const,
+      actor: {
+        actorType: "human" as const, source: "ui" as const, userId: "user-a", orgId: ORG,
+        orgRole: "member" as const, platformRole: "member" as const,
+        teamIds: [], projectGrants: [], orgWriteAuthority: SESSION,
+      },
+    };
+
+    expect(await stop({ ...request, input: { templateId, runIds: [] } })).toEqual({
+      stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0,
+    });
+    expect(await Promise.all(ids.map(statusOf))).toEqual(["running", "running"]);
+
+    expect(await stop({ ...request, input: { templateId } })).toEqual({
+      stopped: 2, alreadyTerminal: 0, resuming: 0, total: 2,
+    });
+    expect(await Promise.all(ids.map(statusOf))).toEqual(["stopped", "stopped"]);
+  });
+
   it("no ids: the empty answer carries the new count", async () => {
     expect(await store.bulkStopAgentRuns([], SESSION)).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
   });
