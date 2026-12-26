@@ -6,6 +6,7 @@
  * These are rendered CI pins, not screenshots or a local rendering claim.
  */
 import { test, expect } from "@playwright/test";
+import { waitForHydration } from "../../config/hydration";
 import { HARNESS_PATH } from "./contract";
 import { openInPack } from "../pack-state";
 
@@ -19,8 +20,10 @@ for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.addInitScript((value) => localStorage.setItem("theme", value), theme);
       await page.goto(HARNESS_PATH, { waitUntil: "domcontentloaded" });
-      const mount = page.locator('[data-surface-id="connector-setup-tabbed"][data-variant="populated"]');
+      const selector = '[data-surface-id="connector-setup-tabbed"][data-variant="populated"]';
+      const mount = page.locator(selector);
       await expect(mount).toHaveCount(1);
+      await waitForHydration(page, { selectors: [`${selector} [role="tablist"] [role="tab"]`] });
       const tabs = mount.getByRole("tablist");
       const names = await tabs.getByRole("tab").allTextContents();
       expect(names.at(-1)).toBe("Help");
