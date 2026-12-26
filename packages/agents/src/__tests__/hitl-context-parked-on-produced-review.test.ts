@@ -155,14 +155,29 @@ describe("a run parked on the review of what it produced derives no question (ci
     readLatestAgUiInterrupt.mockResolvedValue(null);
     readLatestDurableHitlGateArtifact.mockResolvedValue({
       runId: "run-3007-fx20",
-      reviewTaskId: "durable-task",
+      reviewTaskId: "wayflow-task-3007-fx20",
       xRenderer: CONTEXT_RENDERER,
       inputSchema: { type: "object" },
       values: { stepNumber: 2 },
     });
     const context = await deriveRunHitlContext(run());
-    expect(context?.reviewTaskId).toBe("durable-task");
+    expect(context?.reviewTaskId).toBe("wayflow-task-3007-fx20");
     expect(context?.xRenderer).toBe(CONTEXT_RENDERER);
+  });
+
+  it("does not draw the row of an earlier pause as the present question", async () => {
+    const { deriveRunHitlContext } = await import("../hitl-context");
+    readLatestAgUiInterrupt.mockResolvedValue(null);
+    readLatestDurableHitlGateArtifact.mockResolvedValue({
+      runId: "run-3007-fx20",
+      reviewTaskId: "wayflow-earlier-task",
+      xRenderer: CONTEXT_RENDERER,
+      inputSchema: { type: "object" },
+      values: { candidates: ["earlier"] },
+    });
+    const context = await deriveRunHitlContext(run());
+    expect(context?.xRenderer).toBe("");
+    expect(context?.currentValues).not.toHaveProperty("candidates");
   });
 
   it("R2: the run page then draws no row for the answered question, elects the run detail, and the pending review entry is the one current step", async () => {

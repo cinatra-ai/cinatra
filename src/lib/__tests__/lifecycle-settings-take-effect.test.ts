@@ -289,7 +289,12 @@ const SCOPE_WEIGHT: Record<Scope, number> = { project: 0, user: 1, team: 2, orga
 
 let parkedValues: Record<string, unknown>;
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readLatestDurableHitlGateArtifact: async () => ({ values: parkedValues }),
+  readLatestDurableHitlGateArtifact: async () => ({
+    reviewTaskId: "wayflow-pause", xRenderer: "context", values: parkedValues,
+  }),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => null,
 }));
 
 vi.mock("@/lib/artifacts/context-route-io", () => ({
@@ -333,6 +338,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
     actor: { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", authSource: "ui", policyVersion: "v2" },
     run: {
       id: body.parentRunId,
+      a2aTaskId: "pause",
       orgId: "org-1",
       runBy: "user-1",
       sourceType: null,

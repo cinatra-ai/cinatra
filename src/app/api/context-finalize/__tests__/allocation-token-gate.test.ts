@@ -4,7 +4,10 @@ import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
 
-const readOffer = vi.fn(async () => null);
+const readOffer = vi.fn();
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => null,
+}));
 vi.mock("@cinatra-ai/agents/store", () => ({
   readLatestDurableHitlGateArtifact: () => readOffer(),
 }));
@@ -21,7 +24,8 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
   readInstalledOasForPackage: vi.fn(),
 }));
-vi.mock("@/lib/artifacts/context-allocation-gate", () => ({
+vi.mock("@/lib/artifacts/context-allocation-gate", async (original) => ({
+  ...await original<typeof import("@/lib/artifacts/context-allocation-gate")>(),
   planAllocationForGate: (...a: unknown[]) => planAllocationForGate(...a),
   __clearContextAllocationGateCache: vi.fn(),
 }));
@@ -119,9 +123,13 @@ function finalizeRequest(allocationToken?: string): Request {
 describe("cinatra#2815 S3 part 3 — the allocation token across resolve and finalize", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    readOffer.mockResolvedValue({
+      reviewTaskId: "wayflow-pause", xRenderer: "context",
+      values: { slotMeta: { slotId: SLOT_ID }, candidates: [candidate("a")] },
+    });
     deriveContextRouteContext.mockResolvedValue({
       actor: { sub: "user-1", organizationId: "org-1" },
-      run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
+      run: { id: "run-1", a2aTaskId: "pause", orgId: "org-1", runBy: "user-1" },
       servedBy: "run_token",
       projectId: undefined,
       trustedPackageName: "@cinatra-ai/blog-draft-writer-agent",
@@ -168,19 +176,19 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       outcome: "bound", candidates: [], selectedRefs: [], wrote: true,
       contextSlotBindings: [{ slotId: SLOT_ID, refs: [candidate("a")] }],
     });
-    expect(readOffer).not.toHaveBeenCalled();
+    expect(readOffer).toHaveBeenCalledOnce();
     expect(finalizeContextSelectionPinsAtomic).toHaveBeenCalledTimes(1);
   });
 
   it("drift without a stored offer is a structured conflict and writes NOTHING", async () => {
+    readOffer.mockResolvedValueOnce(null);
     planAllocationForGate.mockResolvedValue(
       gateAllocation("ContextAllocationTokenV1.moved", [candidate("a")]),
     );
     const res = await FINALIZE(finalizeRequest("ContextAllocationTokenV1.drawn"));
     expect(res.status).toBe(409);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body.error).toBe("allocation_drift");
-    expect(String(body.message)).toContain("ContextAllocationTokenV1.drawn");
+    expect(body.error).toBe("offer_unavailable");
     expect(finalizeContextSelectionPinsAtomic).not.toHaveBeenCalled();
   });
 
@@ -219,7 +227,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     expect(planAllocationForGate.mock.calls[0][1]).toEqual({ fresh: true });
   });
 
-  it("without a stored offer only the matching allocation counts", async () => {
+  it("a candidate outside the stored offer is refused", async () => {
     // An override slot resolves several candidates and is allocated exactly
     // one. Submitting the other one used to pass, because the submission was
     // checked against the re-resolved POOL rather than against the allocation
@@ -258,13 +266,13 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     expect(finalizeContextSelectionPinsAtomic).not.toHaveBeenCalled();
   });
 
-  it("a matching allocation needs no second pool read", async () => {
+  it("a matching allocation still checks presence", async () => {
     planAllocationForGate.mockResolvedValue(
       gateAllocation("ContextAllocationTokenV1.same", [candidate("a")]),
     );
     const res = await FINALIZE(finalizeRequest("ContextAllocationTokenV1.same"));
     expect(res.status).toBe(200);
-    expect(resolveCandidates).not.toHaveBeenCalled();
+    expect(resolveCandidates).toHaveBeenCalledOnce();
   });
 
   it("a slot the manifest allocated nothing for is refused, never written", async () => {

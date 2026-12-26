@@ -119,7 +119,7 @@ describe("deriveRunHitlContext — the durable row answers when the log expired"
     const { deriveRunHitlContext } = await import("../hitl-context");
     const ctx = await deriveRunHitlContext(wayflowRun(), { template });
 
-    expect(readLatestDurableHitlGateArtifact).toHaveBeenCalledWith("run-2748");
+    expect(readLatestDurableHitlGateArtifact).toHaveBeenCalledWith("run-2748", { reviewTaskId: "wayflow-task-a" });
     expect(ctx).toEqual({
       xRenderer: WAYFLOW_RENDERER,
       childRunId: null,
@@ -227,7 +227,6 @@ describe("deriveRunHitlContext — a stored step pause without the drawing hint 
   const HINT = { type: "card_list", title: "Plinths", items: [{ title: "Plinth one" }] };
   const OLD_SCHEMA = { type: "object", properties: { approve: { type: "boolean" } } };
 
-  // red-first-expect: expected { type: 'card_list', …(2) } to be null
   it("reads no hint from its values when restored from the event log", async () => {
     readLatestAgUiInterrupt.mockResolvedValue({
       schema: OLD_SCHEMA,
@@ -244,7 +243,6 @@ describe("deriveRunHitlContext — a stored step pause without the drawing hint 
     expect(gateCarriesPresentationHint(ctx!)).toBe(false);
   });
 
-  // red-first-expect: expected { type: 'card_list', …(2) } to be null
   it("reads no hint from its values when restored from the durable row", async () => {
     readLatestAgUiInterrupt.mockResolvedValue(null);
     readLatestDurableHitlGateArtifact.mockResolvedValue({

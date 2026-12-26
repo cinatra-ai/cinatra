@@ -31,7 +31,15 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
   readInstalledOasForPackage: vi.fn(),
 }));
-vi.mock("@/lib/artifacts/context-allocation-gate", () => ({
+vi.mock("@cinatra-ai/agents/store", () => ({}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => ({
+    reviewTaskId: "wayflow-pause",
+    values: { slotMeta: { slotId: SLOT_ID }, candidates: [candidate("a")] },
+  }),
+}));
+vi.mock("@/lib/artifacts/context-allocation-gate", async (original) => ({
+  ...await original<typeof import("@/lib/artifacts/context-allocation-gate")>(),
   planAllocationForGate: (...a: unknown[]) => planAllocationForGate(...a),
   __clearContextAllocationGateCache: vi.fn(),
 }));
@@ -132,7 +140,7 @@ beforeEach(() => {
   debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
   deriveContextRouteContext.mockResolvedValue({
     actor: { sub: "user-1", organizationId: "org-1" },
-    run: { id: RUN_ID, orgId: "org-1", runBy: "user-1" },
+    run: { id: RUN_ID, a2aTaskId: "pause", orgId: "org-1", runBy: "user-1" },
     servedBy: "run_token",
     projectId: undefined,
     trustedPackageName: PACKAGE,

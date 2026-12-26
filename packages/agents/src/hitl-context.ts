@@ -16,10 +16,8 @@
 //      reading from "$" (only-new) and misses the past event.
 //   2. Fall back to the DURABLE gate row (cinatra#2748) when no interrupt is
 //      readable. The Redis log expires, and a paused run whose key is gone used
-//      to lose its only answerable artifact permanently. The park seam writes a
-//      Postgres row for every VERIFIED gate, so the row renders the same form
-//      the frame did. Redis stays first: the row is a fallback, never the
-//      source of truth for a live gate.
+//      to lose its only answerable artifact permanently. The durable write
+//      can fail after verification, so a WayFlow fallback must match the pause.
 //   3. Fall back to a synthetic gate identity when neither is readable:
 //        - runs with an a2aTaskId  → `wayflow-<a2aTaskId>` (updated per gate
 //          by handleWayflowTaskState, so it is a stable "which gate is the
@@ -41,7 +39,6 @@ import {
   type AgentTemplateRecord,
 } from "./store";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
-import { isParkedOnProducedReview } from "./run-produced-review-hold";
 import { runInputsForGate } from "./gate-keys-not-from-run-inputs";
 
 export type HitlContext = {
@@ -67,6 +64,23 @@ export type HitlContext = {
  *  persisted INTERRUPT is readable for a setup-loop run. */
 const SETUP_FALLBACK_RENDERER = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
 
+/** Raw values only. Polling normalizes thin interrupts below, but an answer
+ * must name the exact pause even when the latest interrupt belongs elsewhere. */
+export async function readRunHitlGate(
+  run: Pick<AgentRunRecord, "id" | "a2aTaskId">,
+  requiredReviewTaskId?: string,
+) {
+  const interrupt = await readLatestAgUiInterrupt(run.id).catch(() => null);
+  if (interrupt && (!requiredReviewTaskId || interrupt.reviewTaskId === requiredReviewTaskId)) {
+    return { source: "interrupt", gate: interrupt } as const;
+  }
+
+  const reviewTaskId = requiredReviewTaskId ?? (run.a2aTaskId ? `wayflow-${run.a2aTaskId}` : undefined);
+  const durable = await readLatestDurableHitlGateArtifact(run.id, { reviewTaskId }).catch(() => null);
+  if (!durable?.xRenderer || (reviewTaskId && durable.reviewTaskId !== reviewTaskId)) return null;
+  return { source: "durable", gate: durable } as const;
+}
+
 /**
  * Derive the HITL context for a run, or null when the run is not paused on a
  * gate (status !== "pending_approval", or parked on the review of what it
@@ -88,15 +102,17 @@ export async function deriveRunHitlContext(
   // the rail's current row while the pending review was not. The run panel and
   // the HITL screen's reader already refuse it off the same predicate; this
   // answers the same way at the one source every surface reads.
+  const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
   if (isParkedOnProducedReview(run)) return null;
 
-  const interrupt = await readLatestAgUiInterrupt(run.id).catch(() => null);
+  const stored = await readRunHitlGate(run);
   const runInputParams =
     run.inputParams && typeof run.inputParams === "object"
       ? (run.inputParams as Record<string, unknown>)
       : {};
 
-  if (interrupt) {
+  if (stored?.source === "interrupt") {
+    const interrupt = stored.gate;
     // NORMALIZATION BOUNDARY. A setup-loop interrupt is the one
     // interrupt shape that legitimately arrives WITHOUT a review-task identity:
     // setup gates have no review_task row at all (the synthetic `setup-<runId>`
@@ -150,8 +166,8 @@ export async function deriveRunHitlContext(
   // that lost its renderer is NOT usable — it would pass the panel's "has
   // xRenderer" check and then render nothing — so it is treated as no row and
   // the synthetic identities below take over.
-  const durable = await readLatestDurableHitlGateArtifact(run.id).catch(() => null);
-  if (durable?.xRenderer) {
+  if (stored) {
+    const durable = stored.gate;
     return {
       xRenderer: durable.xRenderer,
       childRunId: null,

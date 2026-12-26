@@ -188,13 +188,18 @@ async function readPool(input: PoolInput, unbound?: ReadonlyMap<string, number> 
   );
 }
 
+/** A newer version still counts, but another extension on the same item does not. */
+export function artifactExtensionKey(ref: { artifactId: string; extension: string }): string {
+  return JSON.stringify([ref.artifactId, ref.extension]);
+}
+
 /** A new item at a narrower scope must not hide a person's earlier pick. */
-export async function presentArtifactIds(input: PoolInput): Promise<Set<string>> {
+export async function presentArtifactExtensionKeys(input: PoolInput): Promise<Set<string>> {
   const pool = await readPool({
     ...input,
     slot: { ...input.slot, resolutionMode: "accumulate" },
   }, "all");
-  return new Set(pool.map((c) => c.artifactId));
+  return new Set(pool.map(artifactExtensionKey));
 }
 
 /**

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { readLatestDurableHitlGateArtifact } from "@cinatra-ai/agents/store";
+import { readRunHitlGate } from "@cinatra-ai/agents/hitl-context";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -21,7 +21,7 @@ import {
   recordContextRouteRejection,
   recordContextRouteSuccess,
 } from "@/lib/artifacts/context-route-observability";
-import { planAllocationForGate, presentArtifactIds } from "@/lib/artifacts/context-allocation-gate";
+import { artifactExtensionKey, planAllocationForGate, presentArtifactExtensionKeys } from "@/lib/artifacts/context-allocation-gate";
 import { allocationForSlot } from "@/lib/artifacts/context-allocation-planner";
 import {
   effectiveSelectionMode,
@@ -263,19 +263,18 @@ export async function POST(req: Request): Promise<Response> {
     };
 
     const submitted = envelope.selectedRefs;
-    const keys = new Set(allocated.refs.map(refTripleKey));
     const retry = interactive && body.onGone === "choose_again";
     let trusted: ContextCandidate[];
-    if (interactive && (drifted || submitted.some((ref) => !keys.has(refTripleKey(ref))))) {
-      const step = await readLatestDurableHitlGateArtifact(ctx.run.id);
-      const offered = OfferedValues.safeParse(step?.values).data;
+    if (interactive) {
+      // The resume claim keeps the answered task id until WayFlow returns its next task.
+      const step = run.a2aTaskId ? await readRunHitlGate(run, `wayflow-${run.a2aTaskId}`) : null;
+      const offered = OfferedValues.safeParse(step?.gate.values).data;
       if (!offered || offered.slotMeta.slotId !== body.slotId) {
-        if (drifted) throw drift();
-        throw new ContextRouteError(422, "ref_not_in_candidates", "No matching offer for this slot");
+        throw new ContextRouteError(409, "offer_unavailable", "No matching offer for this pause and slot");
       }
       trusted = revalidateSelectedRefs({ submitted, candidates: offered.candidates, slot });
-      const present = await presentArtifactIds({ actor: ctx.actor, slot, projectId: ctx.projectId });
-      const gone = new Set(trusted.filter((ref) => !present.has(ref.artifactId)).map(refTripleKey));
+      const present = await presentArtifactExtensionKeys({ actor: ctx.actor, slot, projectId: ctx.projectId });
+      const gone = new Set(trusted.filter((ref) => !present.has(artifactExtensionKey(ref))).map(refTripleKey));
       if (gone.size) {
         if (!retry) throw drift();
         return chooseAgain(trusted, gone);
@@ -292,9 +291,8 @@ export async function POST(req: Request): Promise<Response> {
       // and nothing then enforced it.
       //
       // The allocation the token names IS the trusted set. One authority, and the
-      // token now means what it says.
-      // On drift or a later offer outside this allocation, the interactive
-      // path above validates against the run's stored offer for this slot.
+      // token now means what it says. A person's answer is checked above against
+      // the list the run showed last.
       trusted = revalidateSelectedRefs({ submitted, candidates: allocated.refs, slot });
     }
 

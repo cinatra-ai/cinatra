@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import type { AgentRunRecord } from "@cinatra-ai/agents/store";
+import { parkRunOnHumanGate, type HumanGateArtifact } from "../../../../../packages/agents/src/human-gate-park";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { compareContextRefs, refTripleKey, type ContextCandidate } from "@/lib/artifacts/context-route-support";
 
@@ -16,6 +18,13 @@ let assigned: string[];
 let hidden: Set<string>;
 let parked: { candidates: ContextCandidate[]; slotMeta: { slotId: string } };
 let allocationToken: string;
+let taskId: string;
+let durableTaskId: string | null;
+let event: HumanGateArtifact | null;
+
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
+  readLatestAgUiInterrupt: async () => event,
+}));
 
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   deriveContextRouteContext: async () => ({
@@ -23,7 +32,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
     trustedPackageName: parentPackageName,
     trustedSlotPackageName: parentPackageName,
     run: {
-      id: "run", orgId: "org", runBy: "reader",
+      id: "run", a2aTaskId: taskId, orgId: "org", runBy: "reader",
       assignmentScopeSnapshot: {
         v: 1, orgId: "org", projectId: projectId ?? null, teamIds: [], originatingHumanUserId: "reader",
       },
@@ -36,6 +45,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   }) => {
     expect(input.actor).toBe(actor);
     const visible = world
+      .filter((r) => input.slot.acceptedArtifactExtensions.includes(r.extension))
       .filter((r) => !hidden.has(r.artifactId))
       .filter((r) => input.projectId === (r.sourceScope === "project" ? "project" : undefined))
       .sort(compareContextRefs);
@@ -52,7 +62,9 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   readLatestDurableHitlGateArtifact: async (id: string) => {
     expect(id).toBe("run");
-    return { values: parked };
+    return durableTaskId && {
+      reviewTaskId: `wayflow-${durableTaskId}`, xRenderer: "context", inputSchema: {}, values: parked,
+    };
   },
 }));
 vi.mock("@/lib/artifacts/context-selection-finalize", async (original) => ({
@@ -65,6 +77,14 @@ const { SelectionCoherenceError, MissingRepresentationError } =
 const { __clearContextAllocationGateCache } = await import("@/lib/artifacts/context-allocation-gate");
 const { POST: resolve } = await import("@/app/api/context-resolve/route");
 const { POST: finalize } = await import("../route");
+const { deriveRunHitlContext } = await import("@cinatra-ai/agents/hitl-context");
+
+async function shown() {
+  const page = await deriveRunHitlContext({
+    id: "run", a2aTaskId: taskId, status: "pending_approval", inputParams: {},
+  } as AgentRunRecord);
+  return page?.currentValues.candidates;
+}
 
 function note(artifactId: string, sourceScope: ContextCandidate["sourceScope"] = "team"): ContextCandidate {
   return {
@@ -83,6 +103,9 @@ beforeEach(() => {
     slotId: "notes", acceptedArtifactExtensions: [extension],
     selectionMode: "interactive", resolutionMode: "accumulate", minItems: 0, maxItems: 3,
   };
+  taskId = "first";
+  durableTaskId = taskId;
+  event = null;
   world = [a, b];
   projectId = undefined;
   assigned = [];
@@ -191,6 +214,87 @@ it("accepts a second offer when the original token matches again -7456", async (
   await bound([c]);
 });
 
+it("refuses a pick missing from the second list when the original allocation returns -7456", async () => {
+  slot.maxItems = 2;
+  await pause();
+  world = [b, c];
+  const again = await answer([a, b]);
+  expect(again.candidates).toEqual([c, b]);
+  parked = { slotMeta: parked.slotMeta, candidates: again.candidates };
+  world = [a, b, { ...c, sourceScope: "workspace" }];
+  expect(await answer([a])).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("checks the list the page shows when the second durable write fails -7456", async () => {
+  await pause();
+  world.push(c);
+  taskId = "second";
+  const persistArtifact = vi.fn(async () => { throw new Error("store unavailable"); });
+  const result = await parkRunOnHumanGate({
+    runId: "run", gateLabel: "notes", alreadyParked: false,
+    buildArtifact: async () => ({
+      reviewTaskId: "wayflow-second", schema: {}, xRenderer: "context",
+      values: { slotMeta: parked.slotMeta, candidates: [b, c] },
+    }),
+    emitInterrupt: (artifact) => { event = artifact; },
+    readBackGate: async () => event,
+    persistArtifact,
+    parkRun: async () => {},
+    failRun: async (error) => { throw new Error(error); },
+  });
+  expect(result.outcome).toBe("parked");
+  expect(persistArtifact).toHaveBeenCalledOnce();
+  expect(await shown()).toEqual([b, c]);
+  expect(await answer([a])).toMatchObject({ status: 422, error: "ref_not_in_candidates" });
+  expect(write).not.toHaveBeenCalled();
+  await bound([c]);
+});
+
+it("uses only the answered pause's row after the interrupt expires -7456", async () => {
+  await pause();
+  taskId = "second";
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+  expect(await shown()).toBeUndefined();
+  durableTaskId = taskId;
+  expect(await shown()).toEqual([a, b]);
+  await bound([a]);
+});
+
+it("ignores an earlier interrupt and needs the answered pause's row -7456", async () => {
+  await pause();
+  event = {
+    reviewTaskId: "wayflow-first", schema: {}, xRenderer: "context",
+    values: { ...parked, candidates: [a] },
+  };
+  taskId = "second";
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+  durableTaskId = taskId;
+  parked = { ...parked, candidates: [b] };
+  await bound([b]);
+});
+
+it("asks again with the same item under its newly accepted extension -7456", async () => {
+  const other = { ...a, extension: "@example/other-artifact", semanticAssertionId: "other-sem" };
+  world = [a, other];
+  await pause();
+  expect(parked.candidates).toEqual([a]);
+  slot.acceptedArtifactExtensions = [other.extension];
+  expect(await answer([a])).toMatchObject({
+    status: 200, outcome: "choose_again", candidates: [other], selectedRefs: [], contextSlotBindings: [],
+  });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("refuses an answer without a stored list even without drift -7456", async () => {
+  await pause();
+  durableTaskId = null;
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("keeps an empty answer after a change -7456", async () => {
   await pause();
   world.push(c);
@@ -213,7 +317,7 @@ it("refuses a stored step for another slot -7456", async () => {
   await pause();
   parked.slotMeta.slotId = "other";
   world.push(c);
-  expect(await answer([a])).toMatchObject({ status: 409, error: "allocation_drift" });
+  expect(await answer([a])).toMatchObject({ status: 409, error: "offer_unavailable" });
   expect(write).not.toHaveBeenCalled();
 });
 
