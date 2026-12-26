@@ -41,10 +41,16 @@ pull() {
 
 # Docker can end a registry URL with a digest followed by ': 502'.
 # Require HTTP context or a status line, never digits within a layer ID.
-http_error='(http(/[0-9.]+)?|status( code)?|response)[ :=]+(5[0-9]{2}|429)([^[:alnum:]]|$)'
-status_line='(^|[[:space:]])5[0-9]{2} (internal server error|bad gateway|service unavailable|gateway timeout)'
-registry_error='unexpected status .*: (5[0-9]{2}|429)([^[:alnum:]]|$)'
-network_error='timeout|timed out|deadline exceeded|connection reset|unexpected EOF|TLS handshake (failure|failed)|too many requests|toomanyrequests|rate limit'
+transient='(^|[[:space:]])(http(/[0-9.]+)?|status( code)?|response|unexpected status .*):? (5[0-9]{2}|429)([[:space:]]|$)
+(^|[[:space:]])(500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|429 Too Many Requests)
+(^|: )toomanyrequests(:|$)
+net/http: (TLS handshake timeout|timeout awaiting response headers)|Client\.Timeout exceeded while awaiting headers
+context deadline exceeded|i/o timeout|connection timed out
+connection reset by peer|broken pipe|unexpected EOF|(^|: )EOF$
+tls: (handshake failure|internal error|bad record MAC)|TLS handshake (failure|failed)
+stream error: stream ID [0-9]+; INTERNAL_ERROR; received from peer
+http2: server sent GOAWAY and closed the connection'
+permanent='not found|manifest unknown|denied|unauthorized|no matching manifest|no space left on device|failed to verify certificate|x509:|invalid reference format'
 
 for ref in "$@"; do
   if docker image inspect "$ref" >/dev/null 2>&1; then
@@ -66,12 +72,12 @@ for ref in "$@"; do
 
     printf '%s\n' "$output" >&2
     retry=yes
-    if grep -Eiq 'not found|manifest unknown|denied|unauthorized' <<< "$output"; then
-      reason="permanent registry error"
+    if grep -Eiq "$permanent" <<< "$output"; then
+      reason="permanent error"
       retry=no
-    elif (( rc == 124 || rc == 137 )); then
+    elif (( (rc == 124 || rc == 137) && elapsed >= limit )); then
       reason="timeout after ${limit}s"
-    elif grep -Eiq "$http_error|$registry_error|$status_line|$network_error" <<< "$output"; then
+    elif (( rc != 124 && rc != 137 )) && grep -Eiq "$transient" <<< "$output"; then
       reason="registry or network error"
     else
       reason="unrecognised error (exit $rc)"
