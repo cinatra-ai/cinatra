@@ -1,7 +1,6 @@
 // cinatra#6601 — the server-side road that sends an extension of this instance
 // to the marketplace for review. The marketplace client is mocked; nothing
 // here reaches a network.
-// red-first-expect: Cannot find module '/src/marketplace-submit'
 import { createHash } from "node:crypto";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
