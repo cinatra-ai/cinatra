@@ -180,6 +180,57 @@ describe("T-B1b the typeHint form reads the canonical type id grammar", () => {
   });
 });
 
+describe("T-B1c the typeHint form reads same-file const bindings", () => {
+  const hint = `const typeHint = "@example-org/widget:card";`;
+  function roads(declaration, property, setup = "", parameter = "input: string") {
+    const live = scan({
+      ...CASE_TWO,
+      "src/lib/example-review-capture.ts": [
+        `import { saveObject } from "@/lib/example-objects";`,
+        declaration,
+        `export async function captureStagedWrite(${parameter}) {`,
+        setup,
+        `  return saveObject({ ${property} });`,
+        `}`,
+      ].join("\n"),
+    });
+    return Object.keys(live.roads);
+  }
+
+  it("typeHint written by name reads a same-file const string", () => {
+    expect(roads(`const CARD = "@example-org/widget:card" as const;`, "typeHint: (CARD!)")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a literal member of a same-file const object", () => {
+    const declaration = `const ids = { ...{}, card: ("@example-org/widget:card" satisfies string) } as const;`;
+    expect(roads(declaration, "typeHint: ids.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("shorthand typeHint reads a same-file const string", () => {
+    expect(roads(hint, "typeHint")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  // red-first-pin: a let reassigned from input shadows the outer const
+  it("a let reassigned from input shadows the outer const", () => {
+    expect(roads(hint, "typeHint: typeHint", `let typeHint = "@example-org/widget:card"; typeHint = input;`)).toEqual([]);
+  });
+
+  // red-first-pin: a parameter shadows the outer const
+  it("a parameter shadows the outer const", () => {
+    expect(roads(hint, "typeHint", "", "typeHint: string")).toEqual([]);
+  });
+
+  // red-first-pin: a destructured input shadows the outer const
+  it("a destructured input shadows the outer const", () => {
+    expect(roads(hint, "typeHint: typeHint", "const { typeHint } = input;", "input: { typeHint: string }")).toEqual([]);
+  });
+
+  // red-first-pin: a later spread can overwrite the literal member
+  it("a later spread can overwrite the literal member", () => {
+    expect(roads(`const ids = { card: "@example-org/widget:card", ...{ card: "other" } };`, "typeHint: ids.card")).toEqual([]);
+  });
+});
+
 describe("T-B2 the slot — a capability that reaches its work through a globalThis slot", () => {
   const files = {
     "src/lib/register-example-slot.ts": [
