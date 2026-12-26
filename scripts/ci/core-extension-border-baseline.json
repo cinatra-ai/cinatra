@@ -1846,11 +1846,6 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the pack moved its pointer type into its own namespace, and the host keeps the former id registered and read-only, so stored rows of it stay listed and fail closed on writes. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },

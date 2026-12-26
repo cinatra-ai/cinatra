@@ -178,11 +178,10 @@ describe("checkEventEligibility", () => {
   });
 });
 
-// A type with no entry in the retention table gets the default policy
-// (indefinite), the same as every entry the table once held for a type of an
-// extension (cinatra#4523). Core's own entries still resolve.
 describe("retention policy fallback", () => {
-  it("gives a type with no entry the default policy: indefinite", () => {
+  it("defaults to indefinite retention for types without a declaration", () => {
+    expect(hasRetentionDeclaration("blog.post")).toBe(false);
+    expect(getRetentionPolicy("blog.post")).toEqual({ kind: "indefinite" });
     expect(hasRetentionDeclaration("@cinatra-ai/email:sent-email")).toBe(false);
     expect(getRetentionPolicy("@cinatra-ai/email:sent-email")).toEqual({ kind: "indefinite" });
     expect(getRetentionPolicy("@cinatra-ai/unknown:never-seen")).toEqual({ kind: "indefinite" });

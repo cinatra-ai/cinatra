@@ -2,7 +2,7 @@
   "note": "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, agent or connector. ceilings = the top-level value declarations of each module that the core/extension border ledger records under pack-type-id-in-core (class 3; the type ids themselves are recorded there once, cinatra#4531); setup = an SDK setup-page element the application gives setup content (class 4, cinatra#3968). Each entry names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with `node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See scripts/audit/extension-coupling-gates.md.",
   "ceilings": {
     "packages/objects/src/integration/register-types.ts": {
-      "count": 29,
+      "count": 28,
       "owner": "the claiming artifact extension of each id (@cinatra-ai/email-artifacts, @cinatra-ai/linkedin-artifacts, @cinatra-ai/drupal-artifacts)"
     },
     "src/lib/register-email-providers.ts": {

@@ -12,60 +12,9 @@
 
 import type { RetentionPolicy } from "./types";
 
-// Object type -> policy. Keys are dotted lower-case object types as used
-// in cinatra.objects.type column. When a type is not present in this map,
-// the default is `indefinite`; a type an extension declares needs no entry
-// here and is never named in this table (cinatra#4523). The retention gate
-// checks that every entry is a valid policy and that the default stays valid;
-// see scripts/audit/retention-policy-gate.mjs.
+// Only the two CMS records declare retention explicitly. All other object
+// types use DEFAULT_POLICY, including types declared by extensions.
 const RETENTION_POLICIES: Record<string, RetentionPolicy> = {
-  // Default declaration: every versioned object type ships `indefinite` in
-  // the PoC. A future ops milestone owns finite retention + a cleanup job.
-  "go_to_market.account": { kind: "indefinite" },
-  "go_to_market.contact": { kind: "indefinite" },
-  "go_to_market.campaign": { kind: "indefinite" },
-  "go_to_market.email_draft": { kind: "indefinite" },
-  "go_to_market.email_recipient": { kind: "indefinite" },
-  "go_to_market.recipient_selection": { kind: "indefinite" },
-  "blog.project": { kind: "indefinite" },
-  "blog.post": { kind: "indefinite" },
-  "blog.idea": { kind: "indefinite" },
-  "blog.transcript": { kind: "indefinite" },
-  "blog.media": { kind: "indefinite" },
-  "media.feed": { kind: "indefinite" },
-  "media.media_item": { kind: "indefinite" },
-  "scrape.source": { kind: "indefinite" },
-  "scrape.result": { kind: "indefinite" },
-  "research.target": { kind: "indefinite" },
-  "research.result": { kind: "indefinite" },
-  "enrichment.target": { kind: "indefinite" },
-  "enrichment.result": { kind: "indefinite" },
-  "ross.source": { kind: "indefinite" },
-  "ross.index": { kind: "indefinite" },
-  "system.note": { kind: "indefinite" },
-  "list.list": { kind: "indefinite" },
-  "list.member": { kind: "indefinite" },
-  "dashboard.dashboard": { kind: "indefinite" },
-  "artifact.semantic": { kind: "indefinite" },
-  "artifact.representation": { kind: "indefinite" },
-  "artifact.assertion": { kind: "indefinite" },
-  // Namespaced types discovered in packages/objects/src/integration/register-types.ts.
-  "@cinatra-ai/objects:object": { kind: "indefinite" },
-  "@cinatra-ai/campaigns:campaign": { kind: "indefinite" },
-  "@cinatra-ai/campaigns:context": { kind: "indefinite" },
-  "@cinatra-ai/campaigns:recipients": { kind: "indefinite" },
-  // Namespaced types registered in production via objectTypeRegistry.register
-  // with a fully-qualified @cinatra-ai/<ns>:<id> identifier — surfaced by
-  // scripts/audit/retention-policy-gate.mjs.
-  "@cinatra-ai/entity-contacts:contact": { kind: "indefinite" },
-  "@cinatra-ai/entity-accounts:account": { kind: "indefinite" },
-  "@cinatra-ai/agent-builder:agent-template": { kind: "indefinite" },
-  "@cinatra-ai/lists:list": { kind: "indefinite" },
-  "@cinatra-ai/assets:blog-project": { kind: "indefinite" },
-  "@cinatra-ai/assets:blog-idea": { kind: "indefinite" },
-  "@cinatra-ai/assets:blog-post": { kind: "indefinite" },
-  "@cinatra-ai/artifacts:artifact-ref": { kind: "indefinite" },
-  "@cinatra-ai/artifact:object": { kind: "indefinite" },
   // The pinned CMS preview capture (cinatra#2044 S6): the page as it stood when
   // a review gate was opened. Kept INDEFINITELY on purpose — re-opening an old
   // gate must still show its ORIGINAL picture, which is the whole immutability
