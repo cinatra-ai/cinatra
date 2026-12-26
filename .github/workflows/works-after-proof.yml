@@ -177,13 +177,23 @@ jobs:
         if: ${{ needs.detect.outputs.run != 'true' }}
         run: echo "No upgrade-relevant path changed — reporting works-after proof as a green stub (the real six-service harness runs on upgrade/dispatch/merge_group)."
 
-      - name: Checkout
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        name: Checkout
         if: ${{ needs.detect.outputs.run == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history so the derive step can read the PR BASE ref's
           # docker-compose.yml (to compute the postgres/nango-db FROM tag = the
           # pin BEFORE this PR, so a 17→18 bump runs 17→18, not 18→18).
+          fetch-depth: 0
+      - name: Check out again (the first try did not finish)
+        if: ${{ (needs.detect.outputs.run == 'true') && steps.checkout.outcome != 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
 
       # Derive each service's CANDIDATE version FROM THE CHECKED-OUT REPO so the
