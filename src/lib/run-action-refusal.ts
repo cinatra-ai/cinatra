@@ -16,13 +16,13 @@
 // (`@/lib/passthrough-refusal`) answers it from its issues or with its fixed
 // sentence.
 
+import { EARLIER_RELEASE, SETTLED_ITEM } from "@/lib/outward-call-outcome";
 import { carriesZodMarker } from "@/lib/passthrough-refusal";
 
 /** The one sentence a refused run tool call is answered with. */
 export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
 
-export const EARLIER_RELEASE = "action_already_used_in_run";
-export const SETTLED_ITEM = "This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.";
+export { EARLIER_RELEASE, SETTLED_ITEM };
 
 export function runActionRefusalText(code: string): string {
   return code === EARLIER_RELEASE ? SETTLED_ITEM : RUN_ACTION_REFUSED;
