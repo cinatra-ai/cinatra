@@ -54,7 +54,7 @@ import {
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
-import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import { compareAndSetExtensionSetting, deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
@@ -1044,6 +1044,14 @@ function makeSettings(
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
       deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
+    compareAndSet: async (key, expected, next) => {
+      const orgId = await requireExtensionOrganizationId(packageName);
+      const applied = await compareAndSetExtensionSetting(`ext:${packageName}:${orgId}:${key}`, expected, next);
+      if (applied && (expected !== null || next !== null)) {
+        deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
+      }
+      return applied;
+    },
     delete: async (key: string) => {
       const orgId = await requireExtensionOrganizationId(packageName);
       // True row delete (not a write of JSON "null"), so an extension's config
@@ -1914,7 +1922,7 @@ export function createNonDefaultVersionHostContext(
   // (same lazy-construction rule the probe follows), and an ungranted write must
   // keep failing loud exactly as in real activation.
   const settings: ExtensionHostContext["settings"] = granted.has("settings")
-    ? { get: base.settings.get.bind(base.settings), set: inertVoid, delete: inertVoid }
+    ? { get: base.settings.get.bind(base.settings), set: inertVoid, compareAndSet: async () => false, delete: inertVoid }
     : base.settings;
   const secrets: ExtensionHostContext["secrets"] = granted.has("secrets")
     ? { get: base.secrets.get.bind(base.secrets), set: inertVoid, delete: inertVoid }

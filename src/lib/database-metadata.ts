@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
+import type { JsonValue } from "@cinatra-ai/sdk-extensions";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
@@ -77,6 +79,17 @@ export function readRawMetadataStringInternal(key: string): string | null {
   return row?.value ?? null;
 }
 
+function buildInsertMetadataIfAbsentQuery(key: string, value: unknown) {
+  // Raw SQL kept HERE (not a drizzle-store builder): drizzle-store.ts sits at
+  // its file-size-ratchet ceiling, and this module already owns the sibling
+  // raw guarded-fence statement below.
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
+  return {
+    text: `INSERT INTO ${table} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
+    values: [key, JSON.stringify(value)],
+  };
+}
+
 // INSERT-IF-ABSENT: seed a metadata row ONLY when no row exists yet. Unlike
 // `writeMetadataValueInternal` (unconditional upsert) this can NEVER clobber a
 // concurrent writer's value — the lease-bootstrap path depends on that
@@ -84,19 +97,31 @@ export function readRawMetadataStringInternal(key: string): string | null {
 // and the CAS that follows elects exactly one lease winner.
 export function writeMetadataValueIfAbsentInternal(key: string, value: unknown) {
   ensurePostgresSchema();
-  // Raw SQL kept HERE (not a drizzle-store builder): drizzle-store.ts sits at
-  // its file-size-ratchet ceiling, and this module already owns the sibling
-  // raw guarded-fence statement below.
-  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `INSERT INTO ${table} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
-        values: [key, JSON.stringify(value)],
-      },
-    ],
+    queries: [buildInsertMetadataIfAbsentQuery(key, value)],
   });
+}
+
+export async function compareAndSetMetadataValueInternal(key: string, expected: JsonValue, next: JsonValue) {
+  const raw = readRawMetadataStringInternal(key);
+  const stored = raw === null ? null : JSON.parse(raw);
+  if (!isDeepStrictEqual(stored, expected)) return false;
+  if (stored === null && next === null) return true;
+
+  // A stored JSON null matches absence but still needs a guarded update.
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
+  const query = raw === null
+    ? buildInsertMetadataIfAbsentQuery(key, next)
+    : next === null
+      ? { text: `DELETE FROM ${table} WHERE key = $1 AND value = $2`, values: [key, raw] }
+      : buildCompareAndSwapMetadataQuery(postgresSchema, key, JSON.stringify(next), raw);
+  const { runPostgresQueriesAsync } = await import("@/lib/db/pooled");
+  const [result] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [query],
+  });
+  return result?.rowCount === 1;
 }
 
 // Atomically update a metadata row's value to `newValue` ONLY when the stored

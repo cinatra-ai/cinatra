@@ -13,12 +13,14 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 // Shared mutable state — hoisted so the vi.mock factories below can close over it.
-const { kv, orgRef } = vi.hoisted(() => ({
+const { kv, orgRef, compare } = vi.hoisted(() => ({
+  compare: vi.fn(),
   kv: new Map<string, unknown>(),
   orgRef: { current: null as string | null },
 }));
 
 vi.mock("@/lib/database", () => ({
+  compareAndSetExtensionSetting: compare,
   readConnectorConfigFromDatabase: <T>(id: string, fallback: T): T =>
     kv.has(id) ? (kv.get(id) as T) : fallback,
   writeConnectorConfigToDatabase: (id: string, value: unknown): void => {
@@ -54,7 +56,7 @@ vi.mock("@/lib/instance-secrets", () => ({
   },
 }));
 
-import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { createExtensionHostContext, createNonDefaultVersionHostContext } from "@/lib/extension-host-context";
 
 const PKG = "@cinatra-ai/test-ext";
 const ctx = () => createExtensionHostContext(PKG, ["settings", "secrets"]);
@@ -63,6 +65,33 @@ describe("extension host context — org-scoped settings", () => {
   beforeEach(() => {
     kv.clear();
     orgRef.current = null;
+  });
+
+  it("scopes compareAndSet to the actor and clears provenance only after a write", async () => {
+    const { settings } = ctx();
+    compare.mockReset();
+    await expect(settings.compareAndSet("pref", null, 1)).rejects.toThrow(/organizationId/);
+    expect(compare).not.toHaveBeenCalled();
+
+    orgRef.current = "orgA";
+    const provenance = `ext-fixture-prov:${PKG}:orgA:pref`;
+    kv.set(provenance, true);
+    compare.mockResolvedValueOnce(false).mockResolvedValue(true);
+    expect(await settings.compareAndSet("pref", 1, null)).toBe(false);
+    expect(compare).toHaveBeenCalledWith(`ext:${PKG}:orgA:pref`, 1, null);
+    expect(kv.has(provenance)).toBe(true);
+    expect(await settings.compareAndSet("pref", null, null)).toBe(true);
+    expect(kv.has(provenance)).toBe(true);
+    expect(await settings.compareAndSet("pref", null, 2)).toBe(true);
+    expect(kv.has(provenance)).toBe(false);
+  });
+
+  it("returns false without writing for a non-default version's compareAndSet", async () => {
+    orgRef.current = "orgA";
+    compare.mockClear();
+    const { settings } = createNonDefaultVersionHostContext(PKG, ["settings"]);
+    expect(await settings.compareAndSet("pref", null, 1)).toBe(false);
+    expect(compare).not.toHaveBeenCalled();
   });
 
   it("isolates settings across orgs (A's value invisible to B)", async () => {

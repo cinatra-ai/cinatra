@@ -14,6 +14,7 @@ import {
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
+import type { JsonValue } from "@cinatra-ai/sdk-extensions";
 import { DEFAULT_OPENAI_MODEL_ID } from "@cinatra-ai/agents/llm-provider-policy";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
@@ -50,6 +51,7 @@ import {
 import {
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
+  compareAndSetMetadataValueInternal,
   compareAndSwapMetadataValueInternal,
   deleteMetadataByPrefixInternal,
   deleteMetadataValueInternal,
@@ -844,6 +846,11 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
 function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   if (!hasSecretFields(connectorId)) return value;
   return unsealSecretFields(connectorId, value).value as T;
+}
+
+export function compareAndSetExtensionSetting(id: `ext:${string}`, expected: JsonValue, next: JsonValue) {
+  const key = `connector_config:${id}`;
+  return compareAndSetMetadataValueInternal(key, expected, next).finally(() => getConnectorConfigCache().delete(key));
 }
 
 export function writeConnectorConfigToDatabase(connectorId: string, value: unknown) {

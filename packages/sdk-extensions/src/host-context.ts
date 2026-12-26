@@ -65,10 +65,15 @@ export type HostDbPort = {
   readonly schema: string;
 };
 
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] |
+  { readonly [key: string]: JsonValue };
+
 /** Non-secret per-extension / per-connector configuration persistence. */
 export type HostSettingsPort = {
   get<T = unknown>(key: string): Promise<T | null>;
   set<T = unknown>(key: string, value: T): Promise<void>;
+  /** Atomically match stored JSON and write next. Null means absence or deletion. Read again on false. */
+  compareAndSet(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;
   delete(key: string): Promise<void>;
 };
 
