@@ -172,6 +172,7 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
 });
 
 describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
+  // red-first-expect: readStoppableRunIdsByTemplate is not a function
   it("transitions every returned (pre-filtered stoppable) row, threading authority", async () => {
     shared.rows = [
       { id: "t-1", status: "running", orgId: ORG },
@@ -188,6 +189,7 @@ describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
     ]);
   });
 
+  // red-first-expect: readStoppableRunIdsByTemplate is not a function
   it("no matching rows is a no-op", async () => {
     shared.rows = [];
     const ids = await readStoppableRunIdsByTemplate("tmpl-empty");
@@ -196,6 +198,7 @@ describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
     expect(shared.calls).toHaveLength(0);
   });
 
+  // red-first-expect: readStoppableRunIdsByTemplate is not a function
   it("stale-swallow (terminal re-read) applies per row", async () => {
     shared.rows = [
       { id: "t-1", status: "running", orgId: ORG },
