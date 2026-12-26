@@ -179,11 +179,6 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
     justification:
       "Dev-only extension fixture seeder; dev-boot, fire-and-forget, soft-fail. Never on a production request path.",
   },
-  "src/lib/email-system-persistence.ts": {
-    class: "migratable-background-setup",
-    justification:
-      "Persists email-system configuration (settings state). Configured on cold/admin paths, not per-request.",
-  },
   "src/lib/external-mcp-registry.ts": {
     class: "migratable-background-setup",
     justification:
