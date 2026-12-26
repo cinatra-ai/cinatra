@@ -19,7 +19,7 @@
       "extractAuthorDraftFromText — rejection paths (typed-artifact gate) rejects invalid package.name regex (invalid_name_shape)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
     },
     "packages/agents/src/__tests__/field-renderer-props-sdk-mirror.test.ts": {
-      "field-renderer props — host mirror of @cinatra-ai/sdk-ui re-exports type-identical props/context/mode/alias from the SDK leaf": "a type-level check (expectTypeOf), no runtime assertion"
+      "field-renderer props — host mirror of @cinatra-ai/sdk-ui re-exports type-identical props/context/mode from the SDK leaf": "a type-level check (expectTypeOf), no runtime assertion"
     },
     "packages/agents/src/__tests__/oas-runtime-invariants-environment-placeholders-5062.test.ts": {
       "compileOasAgentJson refuses another environment placeholder (cinatra#5062) does not refuse a flow that carries only the base URL placeholder": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"

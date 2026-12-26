@@ -150,4 +150,4 @@ export {
   InMemoryTaskStore,
   JsonRpcTransportHandler,
 } from "@a2a-js/sdk/server";
-export { getOrAddWayflowGateIndex, getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLatestWayflowGateTask, resolveLatestWayflowGateTaskId, rememberWayflowGateNodeClaim, resolveWayflowGateNodeClaim, type WayflowGateNodeClaim, resolveRunIdByWayflowTaskId, rememberAnsweredGateSubmission, consumeAnsweredGateSubmission, answeredGatePayloadDigest, type AnsweredGateConsumeResult } from "./event-log";
+export { getOrAddWayflowGateIndex, getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLatestWayflowGateTask, resolveLatestWayflowGateTaskId, rememberWayflowGateNodeClaim, resolveWayflowGateNodeClaim, type WayflowGateNodeClaim, resolveRunIdByWayflowTaskId } from "./event-log";

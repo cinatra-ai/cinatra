@@ -185,6 +185,52 @@ describe("review 1: test files, lexical scope, computed keys", () => {
   });
 });
 
+describe("admission statements and logical shaper assignments", () => {
+  async function expectNames(code, position, names) {
+    const r = await check({ code });
+    expect(r.ok, text(r)).toBe(false);
+    const reported = r.lines.filter((line) => line.startsWith("  + ")).map((line) => line.split(" (")[0]);
+    expect(reported.sort()).toEqual(names.map((name) => `  + ${ROUTE} :: ${position} :: ${name}`).sort());
+    const listed = await check({ code, entries: names.map((name) => entry(position, name)) });
+    expect(listed.ok, text(listed)).toBe(true);
+  }
+
+  it("RED: a statement adding a literal to the admission set is an item", async () => {
+    const code = route() + `ALLOWED_TOOLS.add("alpha_beta_send");\n`;
+    await expectNames(code, "admission set", ["alpha_beta_send"]);
+  });
+
+  it("RED: a statement setting a literal key on a map matched against the tool name is an item", async () => {
+    const extra = `  const allowed = new Map();\n  allowed.set("alpha_beta_parse", 1);\n  if (!allowed.has(tool)) return null;\n`;
+    await expectNames(route({ extra }), "admission set", ["alpha_beta_parse"]);
+  });
+
+  it("RED: logical assignments to shaper properties and quoted elements are items", async () => {
+    const code =
+      route() +
+      `TOOL_INPUT_SHAPERS.alpha_beta_one ??= (raw) => raw;\n` +
+      `TOOL_INPUT_SHAPERS["alpha_beta_two"] ??= (raw) => raw;\n` +
+      `TOOL_INPUT_SHAPERS.alpha_beta_three ||= (raw) => raw;\n` +
+      `TOOL_INPUT_SHAPERS["alpha_beta_four"] ||= (raw) => raw;\n` +
+      `TOOL_INPUT_SHAPERS.alpha_beta_five &&= (raw) => raw;\n` +
+      `TOOL_INPUT_SHAPERS["alpha_beta_six"] &&= (raw) => raw;\n`;
+    await expectNames(code, "input shaper table", [
+      "alpha_beta_one", "alpha_beta_two", "alpha_beta_three", "alpha_beta_four", "alpha_beta_five", "alpha_beta_six",
+    ]);
+  });
+
+  it("a variable argument and writes to containers unrelated to the tool name stay clean", async () => {
+    const extra =
+      `  const name = "alpha_beta_send";\n  ALLOWED_TOOLS.add(name);\n` +
+      `  const other = new Set();\n  other.add("alpha_beta_x");\n` +
+      `  const map = new Map();\n  map.set("alpha_beta_x", 1);\n` +
+      `  const table: Record<string, number> = {};\n  table.alpha_beta_x ??= 1;\n`;
+    const r = await check({ code: route({ extra }) });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.items).toBe(0);
+  });
+});
+
 describe("the recorded list", () => {
   it("passes a listed name that stands exactly as often as its entry", async () => {
     const code = route({ admit: ["alpha_beta_send"], extra: `  if (tool === "alpha_beta_send") return {};\n` });

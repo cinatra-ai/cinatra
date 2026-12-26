@@ -9,6 +9,7 @@
  * colour, opacity or timing.
  */
 import { expect } from "@playwright/test";
+import { waitForHydration } from "../../config/hydration";
 import type { SurfaceDriver } from "./contract";
 
 const ROOT = '[data-surface-id="agent-card-accent-hover"]';
@@ -36,9 +37,8 @@ export const AGENT_CARD_ACCENT_HOVER_DRIVER: SurfaceDriver = {
       run: async (page, root) => {
         const banner = root.locator(BANNER);
         const modal = page.locator(MODAL);
-        // A press that lands before React hydration is swallowed, so it is
-        // retried until the modal answers (openViaHydrated of
-        // tests/e2e/design/agents-card-accent.spec.ts).
+        // A pre-hydration click follows the fallback href and leaves a hash even after a retry.
+        await waitForHydration(page, { selectors: [`${ROOT} ${BANNER}`] });
         await expect(async () => {
           await banner.click();
           await expect(modal).toBeVisible({ timeout: 2_000 });
