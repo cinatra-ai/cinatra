@@ -5,9 +5,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //
 // The MCP transport resolves the caller's org-membership role ONCE at
 // context-build time and stamps it on mcpRequestContextStorage.orgRole so MCP
-// handlers can evaluate org role natively (issue #83). The mapping must stay
-// identical to cachedResolveOrgRole in src/lib/auth-session.ts:
-//   owner → org_owner, admin → org_admin, member → member, else undefined.
+// handlers can evaluate org role natively (issue #83). The mapping is the one
+// cachedResolveOrgRole in src/lib/auth-session.ts uses:
+//   owner → org_owner, admin → org_admin, member → member, else undefined;
+//   of several roles in one value the highest known one counts.
 //
 // RBAC-sensitive invariants covered here:
 //   - no membership row → undefined (no role is ever synthesized)
@@ -31,6 +32,22 @@ describe("mapMembershipRoleToOrgRole", () => {
     expect(mapMembershipRoleToOrgRole("owner")).toBe("org_owner");
     expect(mapMembershipRoleToOrgRole("admin")).toBe("org_admin");
     expect(mapMembershipRoleToOrgRole("member")).toBe("member");
+  });
+
+  it.each([
+    ["owner,admin", "org_owner"],
+    ["admin,owner", "org_owner"],
+    ["owner,member", "org_owner"],
+    ["member,admin", "org_admin"],
+    [" admin , member ", "org_admin"],
+    ["guest,member", "member"],
+    ["guest,admin", "org_admin"],
+    ["member,platform_admin", "member"],
+    ["guest,superuser", undefined],
+    ["owners", undefined],
+    [",", undefined],
+  ])("reads the highest known role of the stored value %j", (stored, role) => {
+    expect(mapMembershipRoleToOrgRole(stored)).toBe(role);
   });
 
   it("returns undefined for unknown / null / undefined roles (never synthesizes)", () => {
