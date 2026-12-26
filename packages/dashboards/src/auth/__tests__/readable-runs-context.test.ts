@@ -30,8 +30,9 @@ let withReadableRunsForCube: (ctx: SecurityContext, cubeId: string) => Promise<S
 
 describe("withReadableRunsForCube", () => {
   beforeEach(async () => {
-    await expect(import("../readable-runs-context")).resolves.toHaveProperty("withReadableRunsForCube");
-    ({ withReadableRunsForCube } = await import("../readable-runs-context"));
+    const loaded = await import("../readable-runs-context").catch(() => null);
+    expect(loaded).not.toBeNull();
+    ({ withReadableRunsForCube } = loaded!);
     vi.clearAllMocks();
     readUserIsPlatformAdmin.mockResolvedValue(false);
     readRunIdsForDashboard.mockResolvedValue(["r1"]);
