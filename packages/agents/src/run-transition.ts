@@ -622,12 +622,19 @@ async function settleLeaseInTx(
   tx: GuardedRunTx,
   orgId: string,
   runId: string,
+  keepPausedTask = false,
 ): Promise<void> {
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
-  // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
-  await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+  // A stopped human wait can reopen. Retain only its exact encrypted
+  // conversation until the real answer consumes it or retention expires.
+  const schema = sql.identifier(orgWriteLeaseSchemaName());
+  const stale = keepPausedTask ? sql`AND NOT EXISTS (
+    SELECT 1 FROM ${schema}.agent_runs r WHERE r.id = w.run_id
+      AND r.a2a_task_id = w.task_id AND r.a2a_context_id = w.context_id
+  )` : sql``;
+  await tx.execute(sql`DELETE FROM ${schema}.agent_run_waiting_conversations w WHERE run_id = ${runId} ${stale}`);
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
@@ -1282,7 +1289,7 @@ export async function transitionRunStatus(
     // lease in the SAME guarded tx as the CAS + meta — status and lease
     // settlement commit atomically (order: CAS → meta → lease DELETE).
     if (isTerminal) {
-      await settleLeaseInTx(guardedTx, orgId, runId);
+      await settleLeaseInTx(guardedTx, orgId, runId, from === "pending_approval" && to === "stopped");
     }
   });
 

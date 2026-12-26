@@ -6,7 +6,7 @@
  * at that step in its context, and the resume after a stop sends its fixed
  * text into that context, which answers no decision. The resume reads the
  * paused step through the same check the other roads call and, as for a
- * declared choice, puts the run back to stopped and sends nothing. The same
+ * declared choice, leaves the run stopped and sends nothing. The same
  * check refuses an answer that changes a fact shown read-only, names a
  * property the step does not declare, or answers a declaration that cannot be
  * read, with its reason. Setup follows stop-resume-choice-step-5290.test.ts;
@@ -36,6 +36,8 @@ const storeMock = vi.hoisted(() => ({
     code = "stale_from_status";
   },
 }));
+vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: vi.fn(), assertResumeBindingCurrent: vi.fn() }));
+vi.mock("../artifact-review-gate-store", () => ({ listReviewGatesForRun: vi.fn(async () => []) }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
 vi.mock("../regenerate-segment", async (orig) => ({
@@ -141,14 +143,14 @@ beforeEach(() => {
 const lastMove = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 3)).at(-1);
 
 describe("cinatra#6455 — the resume after a stop runs the decision check", () => {
-  it("refuses a run stopped at a step that still waits for its decision, puts it back to stopped and sends nothing", async () => {
+  it("refuses a run stopped at a step that still waits for its decision, leaves it stopped and sends nothing", async () => {
     useSteps(reviewSchema());
     pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
     expect((outcome as { error?: string }).error).toBe('Decision answer rejected: "verdict" has no answer');
     expect(sendTask).not.toHaveBeenCalled();
-    expect(lastMove()).toEqual(["queued", "stopped"]);
+    expect(lastMove()).toBeUndefined();
   });
 
   it("refuses a run stopped at a step whose decision cannot be read, with the reason", async () => {
@@ -160,28 +162,43 @@ describe("cinatra#6455 — the resume after a stop runs the decision check", () 
       'Decision answer rejected: the step\'s decision cannot be read: "verdict" declares an answer whose value is not a text',
     );
     expect(sendTask).not.toHaveBeenCalled();
-    expect(lastMove()).toEqual(["queued", "stopped"]);
+    expect(lastMove()).toBeUndefined();
   });
 
-  it("resumes a run stopped after its decision was answered", async () => {
+  it("puts the run back if its decision is discovered under the claim", async () => {
+    useSteps(reviewSchema());
+    pause.gate = { inputSchema: {}, values: {} };
+    storeMock.transitionRunStatus.mockImplementationOnce((async () => {
+      pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
+      const run = await storeMock.readAgentRunById();
+      storeMock.readAgentRunById.mockResolvedValue({ ...run, status: "queued" });
+    }) as never);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({
+      ok: false, error: 'Decision answer rejected: "verdict" has no answer',
+    });
+    expect(lastMove()).toEqual(["queued", "stopped"]);
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+
+  it("refuses a run stopped after its decision was answered", async () => {
     useSteps(reviewSchema());
     pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN } };
     pause.answered = true;
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
-  it("resumes a run whose last task recorded no pause", async () => {
+  it("refuses a run whose last task recorded no pause", async () => {
     useSteps(reviewSchema());
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("resumes a run stopped at a step of a flow that declares no decision", async () => {
     useSteps({ type: "object", properties: { note: { type: "string", title: "Note" } } });
     pause.gate = { inputSchema: { type: "object", properties: { note: { type: "string" } } }, values: {} };
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(sendTask).not.toHaveBeenCalled();
   });
 });
 

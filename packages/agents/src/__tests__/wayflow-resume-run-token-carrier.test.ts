@@ -192,7 +192,6 @@ describe("a publish release names its decision in the resume message (cinatra#37
 
 describe("every WayFlow resume sendTask site is wired to the carrier", () => {
   const SITES = [
-    "orchestrator-actions.ts",
     "review-task-actions.ts",
     "artifact-review-resume-delivery.ts",
     "run-resume-under-claim.ts",

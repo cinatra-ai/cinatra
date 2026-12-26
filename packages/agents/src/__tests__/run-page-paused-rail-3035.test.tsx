@@ -43,6 +43,7 @@ import {
 } from "../run-step-rail-extra-entry";
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
+import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
 // --- Test doubles (the panel harness gate-card-alone-in-the-run-frame uses) ----
@@ -82,6 +83,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -571,4 +573,33 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     fireEvent.click(voiceTrigger);
     expect(select).toHaveBeenCalledWith("detail");
   });
+});
+
+it("7462 shows Resume on a fresh stopped flow mount without a thread", async () => {
+  const view = render(<OrchestratorStepperPanel {...panelProps({ initialStatus: "stopped", lgThreadId: null })} />);
+  expect(await view.findByRole("button", { name: "Resume" })).toBeTruthy();
+  expect(view.container.textContent).toContain("You stopped this run during review.");
+  expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035");
+});
+
+it.each([true, false])("7462 a live Pause uses the stopped read (allowed=%s)", async allowed => {
+  vi.mocked(canResumeStoppedOrchestratorAction).mockResolvedValueOnce(allowed);
+  const panel = (initialStatus: string) => (
+    <OrchestratorStepperPanel {...panelProps({ initialStatus, lgThreadId: "legacy" })} />
+  );
+  const view = render(panel("running"));
+  fireEvent.click(await view.findByRole("button", { name: "Pause" }));
+  await waitFor(() => expect(view.queryByRole("button", { name: "Pause" })).toBeNull());
+  expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+  view.rerender(panel("stopped"));
+  await waitFor(() => expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035"));
+  if (allowed) {
+    const button = await view.findByRole("button", { name: "Resume" });
+    expect(view.container.textContent).toContain("Agent paused at current step.");
+    fireEvent.click(button);
+    await waitFor(() => expect(resumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035"));
+  } else {
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(view.container.textContent).toContain("You stopped this run mid-execution.");
+  }
 });

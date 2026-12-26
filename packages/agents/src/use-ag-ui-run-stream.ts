@@ -204,7 +204,9 @@ function subscribeToRunStream(
       if (!event || typeof event.type !== "string") return;
       shared.history.push({ event });
       for (const subscriber of [...shared.listeners]) subscriber(event);
-      if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") {
+      // A stopped frame ends this SSE response. Let EventSource reconnect
+      // with Last-Event-ID so both live and replay reach a reopened gate.
+      if ((event.type === "RUN_FINISHED" && event.status !== "stopped") || event.type === "RUN_ERROR") {
         closeRunStream(shared);
       }
     };

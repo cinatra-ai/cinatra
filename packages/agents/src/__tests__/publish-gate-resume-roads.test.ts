@@ -47,8 +47,6 @@ const ROADS: Record<string, "resume" | "initial-dispatch" | "new-conversation"> 
   "packages/agents/src/run-resume-under-claim.ts": "resume",
   // the artifact-review resume delivery
   "packages/agents/src/artifact-review-resume-delivery.ts": "resume",
-  // the stopped-orchestrator resume
-  "packages/agents/src/orchestrator-actions.ts": "resume",
   // the run's first message; the publish gate is reached only after it
   "packages/agents/src/execution.ts": "initial-dispatch",
   // the content-editor dispatch: a NEW carrier run, sent with no context id, so it
@@ -82,11 +80,6 @@ const RESUME_ROAD_ANCHORS: Record<string, { from: string; claim: string; hold: s
     claim: "claimPause(",
     hold: "recheckPublishHoldUnderClaim(",
     fence: "pauseFence:",
-  },
-  "packages/agents/src/orchestrator-actions.ts": {
-    from: "export async function resumeStoppedOrchestratorAction(",
-    claim: 'transitionRunStatus(runId, "stopped", "queued"',
-    hold: "assertNoOpenPublishDecision(",
   },
 };
 
@@ -211,9 +204,7 @@ describe("the facts the hold rests on", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The stopped-orchestrator resume, driven. A declined or expired run is stopped while
-// its context still holds the publish gate, so this road is the one that would send
-// "[Resumed by operator after stop]" into it.
+// A stopped orchestrator must never reopen a publish gate.
 // ---------------------------------------------------------------------------
 
 const session = vi.hoisted(() => ({
@@ -226,6 +217,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
+  readRunPauseSteps: vi.fn(async () => null),
   readAgentRunsByParent: vi.fn(async () => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
@@ -233,6 +225,12 @@ const storeMock = vi.hoisted(() => ({
   RunTransitionError: class RunTransitionError extends Error {
     code = "stale_from_status";
   },
+}));
+vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: vi.fn(), assertResumeBindingCurrent: vi.fn() }));
+vi.mock("../agent-run-hitl-prompts", async orig => ({
+  ...(await orig<Record<string, unknown>>()),
+  hasHitlPromptForStep: async () => false,
+  readDurableHitlGateForContinue: async () => ({ inputSchema: {}, values: {}, xRenderer: "question" }),
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
@@ -263,8 +261,11 @@ import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 describe("the stopped-orchestrator resume and a publish decision", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    storeMock.transitionRunStatus.mockImplementation((async (_id: string, _from: string, to: string) => {
+      storeMock.readAgentRunById.mockResolvedValue({ ...stoppedRun(null), status: to });
+    }) as never);
     storeMock.readAgentRunById.mockResolvedValue({
-      id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1",
+      id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1", a2aTaskId: "task-1",
     });
     storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@cinatra-ai/web-research-agent" });
     decisions.readLatestDecisionForRun.mockResolvedValue(null);
@@ -275,7 +276,7 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
   it.each(["declined", "expired", "run_ended", "parked"])(
     "a run whose newest decision is %s is refused publish_decision_required, sent nothing, and put back to stopped",
     async (status) => {
-      decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: "run-1", status });
+      decisions.readLatestDecisionForRun.mockResolvedValueOnce(null).mockResolvedValue({ id: "d1", runId: "run-1", status });
       expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_decision_required" });
       expect(moves()).toEqual([["run-1", "stopped", "queued"], ["run-1", "queued", "stopped"]]);
       expect(sendTask).not.toHaveBeenCalled();
@@ -283,7 +284,7 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
   );
 
   it("an unreadable decision record refuses too with one fixed text that names no run or store error, and the run is put back to stopped", async () => {
-    decisions.readLatestDecisionForRun.mockRejectedValue(new Error("db down: select ... where run_id = run-1"));
+    decisions.readLatestDecisionForRun.mockResolvedValueOnce(null).mockRejectedValue(new Error("db down: select ... where run_id = run-1"));
     const err = (await resumeStoppedOrchestratorAction("run-1").catch((e: unknown) => e)) as Error & { code?: string };
     expect(err.code).toBe("publish_decision_unavailable");
     expect(err.message).toBe("Resume failed: the publish hold could not be checked.");
@@ -294,7 +295,7 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
   });
 
   it("a refusal whose put-back to stopped also fails still answers the refusal; the run stays queued and is sent nothing (pre-review 3 finding 4)", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: "run-1", status: "declined" });
+    decisions.readLatestDecisionForRun.mockResolvedValueOnce(null).mockResolvedValue({ id: "d1", runId: "run-1", status: "declined" });
     storeMock.transitionRunStatus.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("db down: run-1"));
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_decision_required" });
     expect(moves()).toEqual([["run-1", "stopped", "queued"], ["run-1", "queued", "stopped"]]);
@@ -303,39 +304,44 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
 
   it("the hold is read after the claim (pre-review 2 finding 3)", async () => {
     await resumeStoppedOrchestratorAction("run-1");
+    expect(decisions.readLatestDecisionForRun.mock.invocationCallOrder[0]!).toBeLessThan(
+      storeMock.transitionRunStatus.mock.invocationCallOrder[0]!,
+    );
     expect(storeMock.transitionRunStatus.mock.invocationCallOrder[0]!).toBeLessThan(
-      decisions.readLatestDecisionForRun.mock.invocationCallOrder[0]!,
+      decisions.readLatestDecisionForRun.mock.invocationCallOrder[1]!,
     );
   });
 
   it("a run with no decision, or a released one, is resumed as before", async () => {
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
+    storeMock.readAgentRunById.mockResolvedValue(stoppedRun(null));
     decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: "run-1", status: "released" });
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(2);
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(moves().filter(m => m[2] === "pending_approval")).toHaveLength(2);
   });
 
   // cinatra#4762: the publish gate stops a run that reached it with no approved review and writes no decision row; the
   // stop's recorded reason is its hold.
   const NO_REVIEW = "No approved review came before this change outside Cinatra.";
   const stoppedRun = (error: string | null) => ({
-    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1", error,
+    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1", a2aTaskId: "task-1", error,
   });
 
-  it("a run stopped for want of an approved review is refused, sent nothing, and put back to stopped", async () => {
+  it("a run stopped for want of an approved review is refused, sent nothing, and remains stopped", async () => {
     storeMock.readAgentRunById.mockResolvedValue(stoppedRun(NO_REVIEW));
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_review_not_approved" });
-    expect(moves()).toEqual([["run-1", "stopped", "queued"], ["run-1", "queued", "stopped"]]);
+    expect(moves()).toEqual([]);
     expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("the reason is read again under the claim: a record read before it, of an earlier stop, does not let the run pass", async () => {
-    storeMock.readAgentRunById.mockResolvedValueOnce(stoppedRun("stopped by operator")).mockResolvedValue(stoppedRun(NO_REVIEW));
+    storeMock.readAgentRunById.mockResolvedValueOnce(stoppedRun("stopped by operator")).mockResolvedValueOnce({ ...stoppedRun(NO_REVIEW), status: "queued" });
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_review_not_approved" });
     expect(sendTask).not.toHaveBeenCalled();
     // A run row that cannot be read under the claim refuses too.
     vi.clearAllMocks();
-    storeMock.readAgentRunById.mockResolvedValueOnce(stoppedRun(null)).mockResolvedValue(null);
+    storeMock.readAgentRunById.mockResolvedValueOnce(stoppedRun(null)).mockResolvedValueOnce(null);
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_review_not_approved" });
     expect(moves().at(-1)).toEqual(["run-1", "queued", "stopped"]);
     expect(sendTask).not.toHaveBeenCalled();
@@ -344,7 +350,8 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
   it("a run stopped for another reason is resumed as before", async () => {
     storeMock.readAgentRunById.mockResolvedValue(stoppedRun("stopped by operator"));
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(moves().at(-1)).toEqual(["run-1", "running", "pending_approval"]);
   });
 
   it("this resume is the only road out of a stopped run: every other resume road starts from pending_approval", async () => {

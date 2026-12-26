@@ -66,6 +66,7 @@ const h = vi.hoisted(() => ({
   sentAttempts: [] as Array<unknown>,
   // Runs once inside the next carrier call, before the carrier builds its metadata.
   onMint: null as null | (() => Promise<void>),
+  beforePark: null as null | (() => Promise<void>),
   // The real carrier (real token store and run read) instead of the fixed token.
   realMint: false,
   staleRead: null as unknown,
@@ -127,6 +128,14 @@ vi.mock("../store", async (orig) => {
   const actual = await orig<typeof import("../store")>();
   return {
     ...actual,
+    transitionRunStatus: async (...args: Parameters<typeof actual.transitionRunStatus>) => {
+      if (args[1] === "running" && args[2] === "pending_approval" && h.beforePark) {
+        const hook = h.beforePark;
+        h.beforePark = null;
+        await hook();
+      }
+      return actual.transitionRunStatus(...args);
+    },
     // The real row read, without the session-derived visibility filter. `runPatch`
     // models a caller snapshot taken before another writer moved the row (T11).
     readAgentRunById: async (id: string) => {
@@ -246,6 +255,14 @@ async function callback(signedAttempt?: string | null): Promise<Callback> {
   }
 }
 
+async function storeQuestion() {
+  const { writeDurableHitlGateArtifact } = await import("../store");
+  await writeDurableHitlGateArtifact({
+    runId: h.runId, reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question",
+    inputSchema: { type: "object", properties: { note: { type: "string" } } }, values: {},
+  });
+}
+
 /** A run that dispatched for real: running under attempt A, its graph bound to A
  *  by the real first-dispatch bind, then moved to `toStatus` by the real CAS. */
 async function seedDispatchedRun(toStatus: "pending_approval" | "stopped" | "failed") {
@@ -261,7 +278,13 @@ async function seedDispatchedRun(toStatus: "pending_approval" | "stopped" | "fai
   );
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: h.runId, executionAttemptId: attemptA,
     policy: attestation().policy, authority: AUTHORITY as never });
-  await transitions.transitionRunStatus(h.runId, "running", toStatus, undefined, AUTHORITY as never);
+  if (toStatus === "stopped") {
+    await storeQuestion();
+    await transitions.transitionRunStatus(h.runId, "running", "pending_approval", { pauseTaskId: h.taskId }, AUTHORITY as never);
+    await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
+  } else {
+    await transitions.transitionRunStatus(h.runId, "running", toStatus, undefined, AUTHORITY as never);
+  }
   return attemptA;
 }
 
@@ -349,6 +372,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  h.beforePark = null;
   h.callbacks = [];
   h.handled = [];
   h.onSend = callback;
@@ -407,6 +431,13 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     const attemptA = await seedDispatchedRun("stopped");
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
+    expect(h.sends).toBe(0);
+    expect((await rows()).status).toBe("pending_approval");
+    const { readDurableHitlGateForContinue } = await import("../agent-run-hitl-prompts");
+    expect(await readDurableHitlGateForContinue(h.runId, `wayflow-${h.taskId}`)).toMatchObject({
+      runId: h.runId, reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question",
+    });
+    await resumeByMcp();
     expect(h.callbacks).toHaveLength(1);
     const cb = h.callbacks[0] as Callback;
     expect(cb).toMatchObject({ admitted: true, current: true, status: "running" });
@@ -433,56 +464,38 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     const state = await rows();
     expect(state.runAttempt).not.toBe(attemptA);
     expect(state.boundAttempt).toBe(state.runAttempt);
+    await resumeByMcp();
     expect(await callback(attemptA)).toMatchObject({ admitted: false, code: "run_source_mismatch",
       cause: "step_tool_run_source_inactive" });
     expect(await callback()).toMatchObject({ admitted: true, current: true });
   });
 
-  // cinatra#3745 pre-2 finding 1: resume R1 claims attempt B and stalls before its message is built; the
-  // run is stopped and resume R2 claims attempt C, carrying the binding to C. R1's task must never go out
-  // labeled C (its run credential stays valid, so a C label would be admitted), and R1's failure must not
-  // move the run that R2 now runs.
-  it("a delayed resume never labels its task with the attempt of a later resume", async () => {
+  it.each([false, true])("a delayed park cannot claim or stop a later attempt (fault=%s)", async fault => {
     await seedDispatchedRun("stopped");
-    h.realMint = true;
-    h.onSend = () => callback((h.sentAttempts.at(-1) as string | null) ?? "");
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     let attemptB: string | null = null;
     let second: unknown;
-    h.onMint = async () => {
+    h.beforePark = async () => {
       attemptB = (await rows()).runAttempt;
       await transitions.transitionRunStatus(h.runId, "running", "stopped", undefined, AUTHORITY as never);
       second = await resumeStoppedOrchestratorAction(h.runId);
+      if (fault) throw new Error("park failed");
     };
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
+    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({
+      ok: false, error: fault ? "resume failed" : "race condition — run status changed",
+    });
     expect(second).toEqual({ ok: true });
     const after = await rows();
-    expect(after.status).toBe("running");
+    expect(after.status).toBe("pending_approval");
     expect(after.runAttempt).not.toBe(attemptB);
     expect(after.boundAttempt).toBe(after.runAttempt);
-    // Only R2 sent, labeled with its own attempt, and only its callback is admitted.
+    expect(h.sends).toBe(0);
+    h.realMint = true;
+    h.onSend = () => callback((h.sentAttempts.at(-1) as string | null) ?? "");
+    await resumeByMcp();
     expect(h.sends).toBe(1);
     expect(h.sentAttempts).toEqual([after.runAttempt]);
-    expect(h.callbacks).toEqual([{ admitted: true, current: true, ...after }]);
-  });
-
-  it("a delayed resume whose send fails never stops the attempt of a later resume", async () => {
-    await seedDispatchedRun("stopped");
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    let second: unknown;
-    // R1's send is in flight: the run is stopped and resumed again (R2), then R1's send fails.
-    h.onSend = async () => {
-      h.onSend = callback;
-      await transitions.transitionRunStatus(h.runId, "running", "stopped", undefined, AUTHORITY as never);
-      second = await resumeStoppedOrchestratorAction(h.runId);
-      h.sendError = new Error("wayflow unreachable");
-      return "r1-send";
-    };
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
-    expect(second).toEqual({ ok: true });
-    const after = await rows();
-    expect(after).toEqual({ status: "running", runAttempt: after.runAttempt, boundAttempt: after.runAttempt });
-    expect(h.callbacks).toEqual([{ admitted: true, current: true, ...after }, "r1-send"]);
+    expect(h.callbacks).toEqual([{ admitted: true, current: true, ...after, status: "running" }]);
   });
 
   // cinatra#3745: the policy a run's tool call is checked against is read in the
@@ -492,6 +505,7 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     const { policy, attestation: pair } = attestation();
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     await resumeStoppedOrchestratorAction(h.runId);
+    await resumeByMcp();
     const { runAttempt } = await rows();
     expect(runAttempt).not.toBe(attemptA);
     await expect(serde.readCurrentRunStepToolPolicy(h.runId, ORG, { ...pair, executionAttemptId: attemptA }))
@@ -514,37 +528,43 @@ describe.skipIf(!HAS_DB)("the claim's other exits", () => {
   it("(c) a binding held by a foreign attempt sends nothing and puts the run back to stopped", async () => {
     await seedDispatchedRun("stopped");
     const foreign = await rebindToForeignAttempt();
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    const { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
     expect(h.sends).toBe(0);
     expect(await rows()).toMatchObject({ status: "stopped", boundAttempt: foreign });
   });
 
-  it("(c) a failed send puts the run back to stopped, and its binding stays on the attempt that dispatched", async () => {
+  it("(c) a failed park puts the run back to stopped, and its binding stays on the attempt that dispatched", async () => {
     await seedDispatchedRun("stopped");
-    h.sendError = new Error("wayflow unreachable");
+    h.beforePark = async () => { throw new Error("park failed"); };
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
     const after = await rows();
     expect(after.status).toBe("stopped");
     expect(after.boundAttempt).toBe(after.runAttempt);
     // A second resume carries it forward again from that attempt.
-    h.sendError = null;
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
+    expect(h.sends).toBe(0);
+    await resumeByMcp();
     expect(h.callbacks.at(-1)).toMatchObject({ admitted: true, current: true, status: "running" });
   });
 
   it("(c) a run that was never bound stays unbound: the resume is not a first bind", async () => {
     h.runId = `run-${randomUUID()}`;
     h.contextId = `ctx-${randomUUID()}`;
+    h.taskId = randomUUID();
     await pool(
       `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs"
-         (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id)
-       VALUES ($1, 'tpl-3745', $2, 'stopped', '{}', $3, $4, $5)`,
-      [h.runId, ORG, USER, randomUUID(), h.contextId],
+         (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, a2a_task_id)
+       VALUES ($1, 'tpl-3745', $2, 'stopped', '{}', $3, $4, $5, $6)`,
+      [h.runId, ORG, USER, randomUUID(), h.contextId, h.taskId],
     );
+    await storeQuestion();
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
+    expect(h.sends).toBe(0);
+    await resumeByMcp();
     expect(h.callbacks).toMatchObject([{ admitted: false, code: "run_source_mismatch", boundAttempt: null }]);
   });
 });
@@ -685,7 +705,7 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
       await holder.query("COMMIT");
       expect(await resumed).toEqual({ ok: true });
       const after = await rows();
-      expect(after.status).toBe("running");
+      expect(after.status).toBe("pending_approval");
       expect(after.runAttempt).not.toBe(attemptA);
       expect(after.boundAttempt).toBe(after.runAttempt);
     } finally {
@@ -701,7 +721,7 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
     const after = await rows();
-    expect(after.status).toBe("running");
+    expect(after.status).toBe("pending_approval");
     expect(after.runAttempt).not.toBe(attemptB);
     expect(after.boundAttempt).toBe(after.runAttempt);
   });

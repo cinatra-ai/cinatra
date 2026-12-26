@@ -66,8 +66,7 @@ export const CHOICE_STOP_RESUME_REFUSAL =
  * own rule); else they are not known here, and the picks are checked against
  * the declaration only.
  *
- * `afterStop`: the resume of a stopped run, which answers whatever the run's
- * last task waits at. A task with no gate record never paused (a run stopped
+ * `afterStop`: the read-only check before reopening a stopped pause. A task with no gate record never paused (a run stopped
  * before any pause), and a gate the run already answered (its answer is
  * recorded under the task: `hasHitlPromptForStep`) waits no more: both are
  * nothing to check. A step that still waits for a pick is refused with its own
@@ -108,6 +107,7 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
+  if (input.afterStop) return CHOICE_STOP_RESUME_REFUSAL;
   const gateValues = gate?.values;
   const rowsFrom = choice.declaration.rowsFrom;
   const rows =
@@ -116,7 +116,7 @@ export async function choiceAnswerRefusalForPause(input: {
       : undefined;
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
   if (refusal === null) return null;
-  return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
+  return `Choice answer rejected: ${refusal}.`;
 }
 
 /**
@@ -138,8 +138,7 @@ export async function choiceAnswerRefusalForPause(input: {
  *    told from a step that declares nothing, and the flow declares a decision.
  *  - A record: its stored schema and values decide (`declaredDecisionRefusal`).
  *
- * `afterStop`: the resume of a stopped run, which answers whatever the run's
- * last task waits at, as for a declared choice. A task with no gate record
+ * `afterStop`: the same read-only check as for a declared choice. A task with no gate record
  * never paused, and a gate the run already answered waits no more: both are
  * nothing to check. A step that still waits for its decision is checked on the
  * resume's fixed text, which answers no decision.

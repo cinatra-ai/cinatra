@@ -267,16 +267,21 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
   };
 
   // red-first-pin: cinatra#5989: a task the runtime refused for want of a conversation fails the run with the plain reason
-  it("cinatra#5989: a task the runtime refused for want of a conversation fails the run with the plain reason", async () => {
+  it.each([
+    ["conversation_unknown", "The agent was restarted while this run was waiting. Start the run again."],
+    ["flow_changed", "The agent was changed while this run was waiting. Start the run again."],
+  ])("cinatra#5989: a task the runtime refused (%s) fails the run with the plain reason", async (code, reason) => {
     sendTask.mockImplementationOnce(async () => ({
       id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "failed" },
       history: [
         { role: "user", parts: [{ kind: "text", text: "the answer" }] },
-        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] },
+        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: code } }] },
       ],
     }) as never);
     await run();
-    expect(failedWith()).toBe("The agent was restarted while this run was waiting. Start the run again.");
+    expect(failedWith()).toBe(reason);
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    expect(publishAgUiEvent).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ type: "RUN_ERROR", message: reason }));
   });
 
   // red-first-pin: cinatra#5989: any other failed task keeps its own reason, and a refusal in the sent message is not read

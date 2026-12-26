@@ -32,7 +32,6 @@ const FIRST_TASK_SENDS = ["packages/agents/src/execution.ts", "src/lib/host-cont
 /** Resumes of a dispatched run: not first tasks. */
 const RESUME_SENDS = [
   "packages/agents/src/artifact-review-resume-delivery.ts",
-  "packages/agents/src/orchestrator-actions.ts",
   "packages/agents/src/review-task-actions.ts",
   // The agent_run_resume WayFlow send (cinatra#4245): mcp/handlers.ts now calls it here.
   "packages/agents/src/run-resume-under-claim.ts",
@@ -115,10 +114,11 @@ describe("T-P1a-census: every direct first-task send to WayFlow binds the execut
     });
   }
 
-  it("the stopped-orchestrator resume carries the binding in its queued -> running claim, before it sends", () => {
+  it("the stopped-orchestrator resume carries the binding in its queued -> running claim without sending", () => {
     const text = read("packages/agents/src/orchestrator-actions.ts");
-    const [send] = sends(text);
-    const prefix = functionPrefix(text, send!);
+    expect(sends(text)).toEqual([]);
+    const prefix = code(text);
+    expect(prefix).not.toContain("bindRunStepToolPolicy(");
     const claim = prefix.search(/transitionRunStatus\(runId, "queued", "running", \{\s*dispatch: \{ attemptId, carryBoundStepToolPolicy: true \}/);
     expect(claim).toBeGreaterThan(-1);
   });
