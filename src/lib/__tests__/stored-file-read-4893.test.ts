@@ -148,6 +148,48 @@ describe("readStoredFileForRun", () => {
     expect(h.audit.mock.calls[0]![0].metadata).toEqual({ reader: READER, readerVersion: "2.0.0", reason: code });
   });
 
+  const damagedFile = () => h.openRange.mockImplementation(fileOf(BYTES.length, new Uint8Array(BYTES.length)));
+
+  it.each([
+    ["the file is damaged", damagedFile, "damaged"],
+    ["the stream fails", () => h.openRange.mockResolvedValue({
+      totalSize: BYTES.length,
+      stream: (async function* () {
+        yield BYTES.slice(0, 3);
+        throw new Error("stream");
+      })(),
+    }), "read-failed"],
+    ["the store cannot open the file", () => h.openRange.mockRejectedValue(new Error("open")), "read-failed"],
+    ["the person's rights cannot be read", () => h.actorFromRun.mockRejectedValue(new Error("db")), "read-failed"],
+    ["the allowed record fails", () => h.audit.mockRejectedValueOnce(new Error("audit")), "not-recorded"],
+    ["the tool does not take the type", () => h.resolveVersion.mockReturnValue({ ...VERSION, mime: "image/jpeg" }), "type-not-accepted"],
+    ["the file is damaged and the last lookup fails", () => {
+      damagedFile();
+      h.readRun.mockRejectedValue(new Error("db"));
+    }, "damaged"],
+  ])("records only the run id when the run can no longer be read and %s", async (_name, arrange, code) => {
+    h.readRun.mockResolvedValue(null);
+    arrange();
+    // Each admission reads the run before and after the manifest.
+    const admissions = code === "not-recorded" ? 2 : 1;
+    for (let i = 0; i < admissions; i++) h.readRun.mockResolvedValueOnce(RUN).mockResolvedValueOnce(RUN);
+    await expect(read()).rejects.toMatchObject({ code });
+    expect(h.readRun).toHaveBeenCalledTimes(2 * admissions + 1);
+    const denied = h.audit.mock.calls.map(([event]) => event).filter((event) => event.decision === "denied");
+    expect(denied).toMatchObject([{
+      runId: RUN.id, organizationId: undefined, actorPrincipalId: undefined, metadata: { reason: code },
+    }]);
+  });
+
+  it("records the organisation and person of a run that still exists when the file is damaged", async () => {
+    damagedFile();
+    await expect(read()).rejects.toMatchObject({ code: "damaged" });
+    expect(h.audit).toHaveBeenCalledTimes(1);
+    expect(h.audit.mock.calls[0]![0]).toMatchObject({
+      decision: "denied", runId: RUN.id, organizationId: RUN.orgId, actorPrincipalId: RUN.runBy, metadata: { reason: "damaged" },
+    });
+  });
+
   it("tells the tool nothing of a store failure's own text", async () => {
     h.openRange.mockRejectedValue(new Error("ENOENT /srv/private/path"));
     await expect(read()).rejects.toMatchObject({

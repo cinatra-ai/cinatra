@@ -92,7 +92,7 @@ const RUN_ID = "run-w7-reads";
 const PUBLIC_FLOOR: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS public."user" (id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS public."organization" (id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int)`,
-  `CREATE TABLE IF NOT EXISTS public."team" (id text PRIMARY KEY, "organizationId" text, name text NOT NULL, slug text NOT NULL, "createdAt" timestamptz NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS public."team" (id text PRIMARY KEY, "organizationId" text, name text)`,
   `CREATE TABLE IF NOT EXISTS public."teamMember" (id text PRIMARY KEY, "teamId" text, "userId" text)`,
   `CREATE TABLE IF NOT EXISTS public."member" (id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text)`,
   `CREATE TABLE IF NOT EXISTS public."oauthClient" (id text PRIMARY KEY, "clientId" text)`,
@@ -101,6 +101,17 @@ const PUBLIC_FLOOR: readonly string[] = [
 let admin: Client;
 let dataRoot: string;
 const auditEvents: Record<string, unknown>[] = [];
+
+async function insertPublic(table: string, row: Record<string, unknown>) {
+  const { rows } = await admin.query<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+    [table],
+  );
+  const columns = rows.map((r) => r.column_name).filter((key) => Object.hasOwn(row, key));
+  const names = columns.map((key) => `"${q(key)}"`).join(", ");
+  const params = columns.map((_, i) => `$${i + 1}`).join(", ");
+  await admin.query(`INSERT INTO public."${q(table)}" (${names}) VALUES (${params})`, columns.map((key) => row[key]));
+}
 
 /** The admission the reads run under: ONE declared artifact dependency. */
 async function admissionFor(deps: unknown[]) {
@@ -234,17 +245,9 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     for (const stmt of PUBLIC_FLOOR) await admin.query(stmt);
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
     for (const stmt of buildCreateStoreSchemaQueries(SCHEMA)) await admin.query(stmt.text);
-    await admin.query(
-      `INSERT INTO public."user" (id, username, name, email, "emailVerified")
-       VALUES ($1,$2,$3,$4,false)`,
-      [PERSON, USERNAME, "w7reads", `${USERNAME}@example.test`],
-    );
+    await insertPublic("user", { id: PERSON, username: USERNAME, name: "w7reads", email: `${USERNAME}@example.test`, emailVerified: false });
     for (const org of [ORG, OTHER_ORG]) {
-      await admin.query(
-        `INSERT INTO public."organization" (id, slug, name, "createdAt")
-         VALUES ($1,$1,$1, now())`,
-        [org],
-      );
+      await insertPublic("organization", { id: org, slug: org, name: org, createdAt: new Date() });
     }
 
     // Two artifact TYPES, each owned by its own package — which is what makes
@@ -466,15 +469,8 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     let runId = "";
 
     const joinAll = async () => {
-      await admin.query(
-        `INSERT INTO public."member" (id, "organizationId", "userId", "createdAt", role)
-         VALUES ($1, $2, $3, now(), 'member')`,
-        [MEMBER, ORG, PERSON],
-      );
-      await admin.query(
-        `INSERT INTO public."teamMember" (id, "teamId", "userId") VALUES ($1, $2, $3)`,
-        [TEAM_MEMBER, TEAM, PERSON],
-      );
+      await insertPublic("member", { id: MEMBER, organizationId: ORG, userId: PERSON, createdAt: new Date(), role: "member" });
+      await insertPublic("teamMember", { id: TEAM_MEMBER, teamId: TEAM, userId: PERSON });
       await admin.query(
         `INSERT INTO "${s}"."project_co_owners" (project_id, user_id, granted_by) VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`,
         [PROJECT, PERSON],
@@ -495,7 +491,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       }
       await rm(join(dataRoot, `orgs/${ORG}/artifacts/file-gone`), { recursive: true });
       await seedArtifact({ id: "file-none", type: IDEA_TYPE, orgId: ORG, createdAt });
-      await admin.query(`INSERT INTO public."team" (id, "organizationId", name, slug, "createdAt") VALUES ($1, $2, $1, $1, now())`, [TEAM, ORG]);
+      await insertPublic("team", { id: TEAM, organizationId: ORG, name: TEAM, slug: TEAM, createdAt: new Date() });
       await admin.query(
         `UPDATE "${s}"."objects" SET owner_level = 'team', owner_id = $1, visibility = 'team' WHERE id = 'file-team'`,
         [TEAM],
@@ -652,6 +648,24 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
         decision: "denied",
         metadata: { reason: code },
       }]);
+    });
+
+    it("records only the run id when the run disappears while a damaged file is read", async () => {
+      const revisionId = "rev-damaged-deleted-run";
+      const bytes = Buffer.from([...PNG, 42]);
+      const path = await seedRevision({ artifactId: "file-ok", orgId: ORG, revisionId, revision: 100, bytes, mime: "image/png" });
+      h.whileReading = async () => {
+        await admin.query(`DELETE FROM "${s}"."agent_runs" WHERE id = $1`, [runId]);
+      };
+      try {
+        await writeFile(path, Buffer.alloc(bytes.length));
+        await expect(readFile("file-ok", { representationRevisionId: revisionId })).rejects.toMatchObject({ code: "damaged" });
+        expect(await recorded()).toMatchObject([{
+          org: null, actor: null, decision: "denied", metadata: { reason: "damaged" },
+        }]);
+      } finally {
+        await writeFile(path, bytes);
+      }
     });
 
     it("gives nothing when the item was removed while its file is read", async () => {

@@ -879,18 +879,23 @@ type AdmittedFile = {
   sha256: string | null;
 };
 
-/** The run's row as it is now. A run that is unknown or has ended is given nothing. */
-async function liveRun(known: KnownRun) {
+async function lookAtRun(known: KnownRun) {
+  known.orgId = undefined;
+  known.actorPrincipalId = undefined;
   const { readAgentRunById } = await import("@cinatra-ai/agents/store");
-  const { TERMINAL_RUN_STATUSES } = await import("@cinatra-ai/agents/run-status");
   const run = await readAgentRunById(known.runId);
-  if (!run) {
-    known.orgId = undefined;
-    known.actorPrincipalId = undefined;
-    throw new StoredFileRefusal("no-run", "the run of this call could not be found.");
+  if (run) {
+    known.orgId = run.orgId;
+    known.actorPrincipalId = run.runBy ?? undefined;
   }
-  known.orgId = run.orgId;
-  known.actorPrincipalId = run.runBy ?? undefined;
+  return run;
+}
+
+/** A run that is unknown or has ended is given nothing. */
+async function liveRun(known: KnownRun) {
+  const { TERMINAL_RUN_STATUSES } = await import("@cinatra-ai/agents/run-status");
+  const run = await lookAtRun(known);
+  if (!run) throw new StoredFileRefusal("no-run", "the run of this call could not be found.");
   if ((TERMINAL_RUN_STATUSES as ReadonlySet<string>).has(run.status)) {
     throw new StoredFileRefusal("run-ended", "the run of this call has ended.");
   }
@@ -1055,6 +1060,8 @@ export async function readStoredFileForRun(input: {
     return file;
   } catch (e) {
     const stated = statedRefusal(e);
+    // A refusal names only what the run's row says at the time of the refusal.
+    await lookAtRun(known).catch(() => null);
     await record("denied", { reason: stated.code }).catch(() => {
       console.warn(`[stored-file-read] a refusal in run ${known.runId} could not be recorded: ${stated.code}`);
     });
