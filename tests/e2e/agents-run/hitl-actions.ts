@@ -498,6 +498,11 @@ async function driveGenericForm(
   for (const choice of screen.choices ?? []) {
     await page.getByRole("checkbox", { name: choice, exact: true }).check({ timeout: 90_000 });
   }
+  for (const choice of screen.unticked ?? []) {
+    const checkbox = page.getByRole("checkbox", { name: choice, exact: true });
+    await expect(checkbox).toBeVisible({ timeout: 90_000 });
+    await expect(checkbox).not.toBeChecked();
+  }
   for (const [name, value] of Object.entries(screen.inputs)) {
     await page.getByLabel(name).fill(value);
   }

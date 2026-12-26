@@ -379,7 +379,7 @@ describe("the pinned flow compiles both gates as choices", () => {
       if (!res.ok) throw new Error(res.error);
       const gates = res.value.approvalPolicy.steps.filter((s) => s.nodeType === "input_message");
       const byNode = new Map(gates.map((g) => [g.choiceGateNode, g]));
-      expect([...byNode.keys()].sort()).toEqual(["approval_gate", "scope_gate"]);
+      expect(gates.map((g) => g.choiceGateNode).sort()).toEqual(["approval_gate", "scope_gate"]);
 
       for (const [node, expected] of [
         ["scope_gate", { rowsFrom: "lists", selection: "several", minSelected: 1 }],
@@ -387,6 +387,8 @@ describe("the pinned flow compiles both gates as choices", () => {
       ] as const) {
         const gate = byNode.get(node)!;
         expect(gate.choice, node).toMatchObject(expected);
+        // Each step keeps its own declared texts.
+        expect(gate.choice, node).toMatchObject(choiceOf(node));
         expect(gate.xRenderer, node).toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
         expect(gate.a2uiSurfaceId, node).toBeUndefined();
         for (const key of ["question", "submitLabel", "emptyText", "errorText"]) {
@@ -406,8 +408,11 @@ describe("the recipient selection agent writes its exclusions through objects_up
   it("its apply step is the one write of the flow: a passthrough call of objects_update on the list the agent saved", () => {
     const steps = refsOf() as Record<string, {
       component_type: string;
+      metadata?: { cinatra?: { tools?: unknown } };
       data?: { tool?: string; input?: Record<string, unknown> };
     }>;
+    const toolSteps = Object.keys(steps).filter((id) => steps[id].metadata?.cinatra?.tools !== undefined);
+    expect(toolSteps.sort()).toEqual(["fetch_lists", "generate"]);
     const passthroughTools = Object.entries(steps)
       // The refusal steps call run_refuse, which fails the run and writes nothing.
       .filter(([, node]) => node.component_type === "ApiNode" && typeof node.data?.tool === "string" && node.data.tool !== "run_refuse")
@@ -418,8 +423,53 @@ describe("the recipient selection agent writes its exclusions through objects_up
     expect(steps.apply.data?.input).toEqual({ objectId: "{{ listRef }}", data: "{{ patch }}" });
   });
 
+  it("writes the list the run saved with a patch from the review answer", () => {
+    const steps = refsOf();
+    expect(dataEdgesInto("review_ref_wrap")).toEqual(["generate.confirmedRecipientsRef->confirmedRecipientsRef"]);
+    expect(dataEdgesInto("review_ref")).toEqual(["review_ref_wrap.output->text"]);
+    expect(dataEdgesInto("read_recipients")).toEqual([
+      "review_ref.listRef->listRef",
+      "start.agent_run_id->agent_run_id",
+    ]);
+    expect(dataEdgesInto("review_rows_wrap")).toEqual(["read_recipients.data->data", "read_recipients.type->type"]);
+    expect(dataEdgesInto("review_rows")).toEqual(["review_rows_wrap.output->text"]);
+    expect(dataEdgesInto("apply_wrap")).toEqual([
+      "approval_gate.userResponse->userResponse",
+      "read_recipients.data->data",
+      "review_rows.verdict->review",
+    ]);
+    expect(dataEdgesInto("apply_pick")).toEqual(["apply_wrap.output->text"]);
+    expect(dataEdgesInto("apply")).toEqual([
+      "apply_pick.patch->patch",
+      "review_ref.listRef->listRef",
+      "start.agent_run_id->agent_run_id",
+    ]);
+
+    function templateInputs(id: string) {
+      const step = steps[id];
+      expect(step.component_type, id).toBe("PluginTemplateNode");
+      const pairs = (step.template as string).matchAll(/"([^"]+)"\s*:\s*\{\{\s*(\w+)/g);
+      return Array.from(pairs, ([, key, input]) => [key, input]).sort();
+    }
+    expect(templateInputs("review_ref_wrap")).toEqual([["recipientsRef", "confirmedRecipientsRef"]]);
+    expect(templateInputs("review_rows_wrap")).toEqual([["data", "data"], ["type", "type"]]);
+    expect(templateInputs("apply_wrap")).toEqual([
+      ["answer", "userResponse"],
+      ["data", "data"],
+      ["review", "review"],
+    ]);
+
+    const passthrough = { url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST" };
+    expect(steps.read_recipients).toMatchObject(passthrough);
+    expect((steps.read_recipients.data as { input: unknown }).input).toEqual({ objectId: "{{ listRef }}" });
+    expect(steps.apply).toMatchObject(passthrough);
+  });
+
   it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
     const edges = controlEdges();
+    expect(edges.filter((e) => e.endsWith("->approval_gate"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
+    expect(edges.filter((e) => e.startsWith("review_rows_branch[ok]->"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
+    expect(edges.filter((e) => /^approval_gate(?:\[|->)/.test(e))).toEqual(["approval_gate->apply_wrap"]);
     const reachable = new Set(["approval_gate"]);
     // Set iteration visits newly added steps once, even if the flow has cycles.
     for (const step of reachable) {
@@ -437,8 +487,10 @@ describe("the recipients write has no second road (cinatra#4513)", () => {
   it("no recipients update tool is registered beside the generic objects_update write", () => {
     const second = Object.keys(AGENT_BUILDER_TOOL_META).filter((name) => name.endsWith("recipients_update"));
     expect(second, "a second recipients write is registered").toEqual([]);
+    expect(Object.keys(AGENT_BUILDER_TOOL_META).filter((name) => /recipient/i.test(name))).toEqual([]);
     const handlers = Object.keys(createAgentBuilderPrimitiveHandlers());
     expect(handlers).toContain("agent_list");
     expect(handlers.filter((name) => name.endsWith("recipients_update"))).toEqual([]);
+    expect(handlers.filter((name) => /recipient/i.test(name))).toEqual([]);
   });
 });

@@ -91,6 +91,8 @@ export async function resolveTestActor(): Promise<{ userId: string; orgId: strin
   });
 }
 
+export const SEEDED_CONTACT_NAME = "Pat Casey";
+
 /**
  * Deterministic seed IDs — fixtures reference them so hitlScreens actions
  * can be authored statically. Idempotent via ON CONFLICT.
@@ -341,7 +343,7 @@ export async function seedConfirmedRecipients(
       {
         contactId: "00000000-0000-0000-0000-00000000abcd",
         accountId: "00000000-0000-0000-0000-00000000acc1",
-        name: "Pat Casey",
+        name: SEEDED_CONTACT_NAME,
         email: "pat@example.com",
         title: "VP Engineering",
         accountName: "Example Co",
@@ -470,7 +472,7 @@ export async function seedCrmRecipientList(page: Page, baseURL: string, name: st
   if (contact === null) {
     const account = await call<RecordId>("crm_account_create", { name: "Example Co" });
     contact = await call<RecordId>("crm_contact_create", {
-      name: "Pat Casey",
+      name: SEEDED_CONTACT_NAME,
       email,
       accountId: account.id,
     });

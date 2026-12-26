@@ -24,6 +24,7 @@ import {
   seedCampaignContext,
   seedConfirmedRecipients,
   seedCrmRecipientList,
+  SEEDED_CONTACT_NAME,
   SEED_IDS,
 } from "./seed";
 
@@ -103,6 +104,8 @@ export type HitlScreenSpec =
       expectedTitle?: string;
       inputs: Record<string, string>;
       choices?: string[];
+      /** Choices that must be visible and unticked before submission. */
+      unticked?: string[];
       primaryButtonText?: string;
     };
 
@@ -200,12 +203,15 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
       {
         // Gate 1: pick the seeded recipient list.
         kind: "generic-form",
+        expectedTitle: "Which views or lists in your CRM should this run take its recipients from?",
         inputs: {},
         choices: [recipientListName],
       },
       {
         // Leave the exclusions empty to keep all recipients.
         kind: "generic-form",
+        expectedTitle: "Which recipients should this run leave out?",
+        unticked: [SEEDED_CONTACT_NAME],
         inputs: {},
       },
     ],
