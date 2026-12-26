@@ -72,6 +72,7 @@ import {
 // RESERVED_SYSTEM_CAPABILITIES below.
 import {
   NANGO_SYSTEM_CAPABILITY,
+  NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
@@ -357,6 +358,12 @@ export function storeCopyRefusal(packageName: string, storeServerEntry: string |
  */
 const RESERVED_SYSTEM_CAPABILITIES: ReadonlySet<string> = new Set<string>([
   NANGO_SYSTEM_CAPABILITY,
+  // cinatra#6790: the connection rows of the two LLM connectors in the image,
+  // and the materializer the connection-service save runs. Image code is the
+  // only consumer of each.
+  NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
+  HOST_CONNECTOR_SERVICE_CAPABILITIES.openaiConnection,
+  HOST_CONNECTOR_SERVICE_CAPABILITIES.anthropicConnection,
   // The per-instance connection use-gate seam (#975 Wave 3, epic #978):
   // identity-row SEEDING is an authz-adjacent mutation (it establishes the
   // ownership/grant material the use-gate later evaluates), so the surface is
