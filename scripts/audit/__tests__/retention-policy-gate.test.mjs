@@ -16,11 +16,14 @@ import { join } from "node:path";
 
 import {
   loadDiscoveredTypes,
-  loadDeclaredTypes,
   runGate,
   policyProblems,
   stripComments,
 } from "../retention-policy-gate.mjs";
+import {
+  hasRetentionDeclaration,
+  listRetentionDeclarations,
+} from "../../../src/lib/object-history/retention-policy";
 
 describe("retention-policy-gate — discovery excludes tests (recurrence guard)", () => {
   let synthRoot;
@@ -286,18 +289,18 @@ describe("retention-policy-gate — core's own table", () => {
     "@cinatra-ai/linkedin:post-draft",
   ];
 
-  it("names no type id of an extension", async () => {
-    const declared = await loadDeclaredTypes();
+  // Both cases read the table the product imports, not the text of its file.
+  it("names no type id of an extension", () => {
     for (const t of EXTENSION_TYPE_IDS) {
-      expect(declared.has(t), `RETENTION_POLICIES still names "${t}"`).toBe(false);
+      expect(hasRetentionDeclaration(t), `RETENTION_POLICIES still names "${t}"`).toBe(false);
     }
   });
 
-  it("declares only the two CMS policies", async () => {
-    expect(await loadDeclaredTypes()).toEqual(new Set([
+  it("declares only the two CMS policies", () => {
+    expect(listRetentionDeclarations().map((d) => d.objectType).sort()).toEqual([
       "@cinatra-ai/objects:cms-content-snapshot",
       "@cinatra-ai/objects:cms-preview-capture",
-    ]));
+    ]);
   });
 });
 
