@@ -36,6 +36,8 @@ import {
   buildInsertReconcileOutboxQuery,
   buildInsertUploadGcOutboxQuery,
 } from "@/lib/skill-lifecycle-store";
+import { buildBumpSkillCatalogGenerationQuery, buildSkillCatalogUnmovedGuardQuery } from "@/lib/database-metadata";
+import { buildPrivateSkillUnchangedGuard } from "../../../../packages/skills/src/skill-packages";
 import { skillUploadConsentSchemaQueries } from "@/lib/skill-lifecycle-schema";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -699,5 +701,124 @@ describe.skipIf(!hasDb)("S5 upload-on-install outbox + consent projection (real 
     const gcRows = (await outboxRows()).filter((r) => r.kind === "gc");
     expect(gcRows).toHaveLength(2);
     expect(gcRows.map((r) => r.reason).sort()).toEqual(["uninstall-a", "uninstall-b"]);
+  });
+});
+
+// cinatra#6807: the two guards a catalog write runs under its lock, as real SQL.
+// The statements run in the order `replaceSkillCatalogInDatabase` sends them
+// (lock, guards, generation bump); that function itself is not called here.
+describe.skipIf(!hasDb)("catalog write guards on the personal skill and the generation", () => {
+  const S = "cinatra_test_catalog_guard_6807";
+  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", content: "Text." };
+  const policy = (...tokens: string[]) => ({ runListVisibility: tokens });
+  let one: Client;
+  let two: Client;
+
+  type Query = { text: string; values?: unknown[] };
+  const run = (on: Client, q: Query) => on.query(q.text, (q.values ?? []) as never[]);
+  const token = async () =>
+    (await one.query(`SELECT value FROM "${S}"."metadata" WHERE key = 'skills_catalog_generation'`)).rows[0]?.value ?? null;
+
+  async function write(on: Client, guards: Query[]): Promise<"written" | "aborted"> {
+    await on.query("BEGIN");
+    try {
+      for (const q of [buildSkillUploadConsentLockQuery(S), ...guards, buildBumpSkillCatalogGenerationQuery(S)]) {
+        await run(on, q);
+      }
+      await on.query("COMMIT");
+      return "written";
+    } catch (err) {
+      await on.query("ROLLBACK");
+      if (/cinatra\.(private_skill_changed|skill_catalog_moved)/.test((err as Error).message)) return "aborted";
+      throw err;
+    }
+  }
+
+  async function seed(skill: Record<string, unknown> = {}, pkg: Record<string, unknown> = {}, coOwner?: string) {
+    for (const table of ["skill_co_owners", "skills", "skill_packages", "metadata"]) {
+      await one.query(`DELETE FROM "${S}"."${table}"`);
+    }
+    await one.query(`INSERT INTO "${S}"."skill_packages" VALUES ('p1', $1)`, [JSON.stringify(pkg)]);
+    await one.query(`INSERT INTO "${S}"."skills" VALUES ('s1', $1)`, [
+      JSON.stringify({ ...read, packageId: "p1", level: "personal", ...skill }),
+    ]);
+    if (coOwner) await one.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', $1)`, [coOwner]);
+  }
+
+  beforeAll(async () => {
+    one = new Client({ connectionString: dbUrl });
+    two = new Client({ connectionString: dbUrl });
+    await one.connect();
+    await two.connect();
+    await one.query(`DROP SCHEMA IF EXISTS "${S}" CASCADE`);
+    await one.query(`CREATE SCHEMA "${S}"`);
+    for (const table of ["skills", "skill_packages"]) {
+      await one.query(`CREATE TABLE "${S}"."${table}" (id text PRIMARY KEY, payload text NOT NULL)`);
+    }
+    await one.query(`CREATE TABLE "${S}"."skill_co_owners" (skill_id text REFERENCES "${S}"."skills"(id), user_id text)`);
+    await one.query(`CREATE TABLE "${S}"."metadata" (key text PRIMARY KEY, value text NOT NULL)`);
+  });
+
+  afterAll(async () => {
+    await one.query(`DROP SCHEMA IF EXISTS "${S}" CASCADE`);
+    await one.end();
+    await two.end();
+  });
+
+  it.each([
+    ["has no access policy", {}, {}, undefined],
+    ["names its owner as scope and grant", { scope: "u1", accessPolicy: policy("owner") }, {}, undefined],
+    ["has its own owner-only policy over a shared package", { accessPolicy: policy("owner") }, { accessPolicy: policy("workspace") }, undefined],
+    ["lists only its owner as co-owner", {}, {}, "u1"],
+  ])("lets the write through when the skill %s", async (_case, skill, pkg, coOwner) => {
+    await seed(skill, pkg, coOwner);
+    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("written");
+  });
+
+  it.each([
+    ["has another text", { content: "Edited." }, {}, undefined],
+    ["has another name", { name: "Other" }, {}, undefined],
+    ["has another agent", { agentId: "other-agent" }, {}, undefined],
+    ["has another owner", { ownerUserId: "u2" }, {}, undefined],
+    ["is at team level", { level: "team" }, {}, undefined],
+    ["is scoped elsewhere", { scope: "t1" }, {}, undefined],
+    ["grants a team", { accessPolicy: policy("owner", "team:t1") }, {}, undefined],
+    ["grants the workspace as a bare value", { accessPolicy: { runListVisibility: "workspace" } }, {}, undefined],
+    ["inherits a grant from its package", { accessPolicy: null }, { accessPolicy: policy("org:o1") }, undefined],
+    ["has another co-owner", {}, {}, "u2"],
+  ])("aborts the write when the skill %s", async (_case, skill, pkg, coOwner) => {
+    await seed(skill, pkg, coOwner);
+    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
+  });
+
+  it("holds a new co-owner back while the guarded write is open", async () => {
+    await seed();
+    await one.query("BEGIN");
+    for (const q of buildPrivateSkillUnchangedGuard(S, read)) await run(one, q);
+    await two.query("SET lock_timeout = '500ms'");
+    await expect(two.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', 'u2')`)).rejects.toThrow("lock timeout");
+    await two.query("SET lock_timeout = 0");
+    await one.query("ROLLBACK");
+  });
+
+  it("lets a write through while the generation is the one its snapshot was read at", async () => {
+    await seed();
+    expect(await write(one, [buildSkillCatalogUnmovedGuardQuery(S, await token())])).toBe("written");
+    expect(await write(one, [buildSkillCatalogUnmovedGuardQuery(S, await token())])).toBe("written");
+  });
+
+  it("aborts a write that waited for the lock while another writer committed", async () => {
+    await seed();
+    await write(one, []);
+    const before = await token();
+    await one.query("BEGIN");
+    await run(one, buildSkillUploadConsentLockQuery(S));
+    const waiting = write(two, [buildSkillCatalogUnmovedGuardQuery(S, before)]);
+    await expect
+      .poll(async () => (await one.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows[0].n)
+      .toBeGreaterThan(0);
+    await run(one, buildBumpSkillCatalogGenerationQuery(S));
+    await one.query("COMMIT");
+    expect(await waiting).toBe("aborted");
   });
 });
