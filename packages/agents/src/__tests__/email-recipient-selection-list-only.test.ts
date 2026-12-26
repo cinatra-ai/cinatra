@@ -1,4 +1,5 @@
 // red-first-pin: only the verdict ok leads to the recipients review
+// red-first-pin: the two refusal steps call run_refuse
 /**
  * email-recipient-selection-agent: list-only scope.
  *
@@ -406,6 +407,44 @@ describe("the pinned flow compiles both gates as choices", () => {
 });
 
 describe("the recipient selection agent writes its exclusions through objects_update, read from its pinned flow", () => {
+  function callOf(steps: ReturnType<typeof refsOf>, id: string) {
+    const { component_type, url, http_method, data } = steps[id];
+    return { component_type, url, http_method, tool: (data as { tool?: string } | undefined)?.tool };
+  }
+
+  it("the two refusal steps call run_refuse", () => {
+    const steps = refsOf();
+    const expected = {
+      component_type: "ApiNode",
+      url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      http_method: "POST",
+      tool: "run_refuse",
+    };
+    for (const [id, check, end] of [
+      ["review_refuse", "review_rows", "review_refused"],
+      ["apply_refuse", "apply_pick", "apply_refused"],
+    ]) {
+      const step = steps[id];
+      const data = step.data as Record<string, unknown>;
+      expect(callOf(steps, id), id).toEqual(expected);
+      expect(data, id).toEqual({
+        tool: "run_refuse",
+        input: { sentence: "{{ sentence }}" },
+        agent_run_id: "{{ agent_run_id }}",
+      });
+      expect(dataEdgesInto(id)).toEqual([`${check}.sentence->sentence`, "start.agent_run_id->agent_run_id"]);
+      expect(controlEdges().filter((e) => e.startsWith(`${id}->`) || e.startsWith(`${id}[`))).toEqual([`${id}->${end}`]);
+
+      for (const copy of [
+        { ...step, data: { ...data, tool: "objects_read" } },
+        { ...step, url: "{{CINATRA_BASE_URL}}/api/other" },
+        { ...step, component_type: "PluginTemplateNode" },
+      ]) {
+        expect(callOf({ [id]: copy }, id), id).not.toEqual(expected);
+      }
+    }
+  });
+
   it("its apply step is the one write of the flow: a passthrough call of objects_update on the list the agent saved", () => {
     const steps = refsOf() as Record<string, {
       component_type: string;
