@@ -265,7 +265,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (the root integration tiers it names) and
      `required-only-root-integration-files.list.json` (the root test files a
      full-tree step runs one by one, each with the environment of the step it
-     declares), both in "Presence-degraded root integration suites". A file
+     declares). Each sorted list alternates between "Presence-degraded root
+     integration suites, shard 1 of 2 (required-only universe)" and
+     "Presence-degraded root integration suites, shard 2 of 2 (required-only
+     universe)". "Presence-degraded root integration suites (required-only
+     universe)" gathers both. A file
      added to a list, or to a package, tier or test file that the base
      already lists, fails, and a listed file that passes fails; a package or
      tier the base lists cannot leave. A package, tier or test file that the
@@ -305,9 +309,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      exists but is disabled. (GitHub settings read on 2026-12-05.)
      `merge-readiness / merge-readiness` (`scripts/ci/merge-readiness.mjs`)
      waits for every context of `.github/merge-readiness.json` whose paths
-     match the change; the seven Presence-degraded contexts match every path.
+     match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
-     (all seven) accepts one other conclusion: `skipped`, which their `if:`
+     (all of them) accepts one other conclusion: `skipped`, which their `if:`
      guard gives when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller

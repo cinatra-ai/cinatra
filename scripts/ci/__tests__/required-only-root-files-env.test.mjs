@@ -27,14 +27,28 @@ const lib = await import("../lib/integration-file-envs.mjs").catch(() => ({}));
 
 const A = "src/a.integration.test.ts";
 const FULL = { workflow: "build-image.yml", job: "full", step: "the file" };
-const RO = {
-  job: "presence-degraded-root-integration-suites",
-  step: "Root integration test files with only the required extensions (listed files must still fail)",
-};
+const first = "presence-degraded-root-integration-suites-1";
+const second = "presence-degraded-root-integration-suites-2";
 
-/** A made-up build-image.yml: a full-tree job `full` and the required-only job. */
-const workflow = ({ wf = "", fullJob = "", fullStep = "", roJob = "", run = `pnpm exec vitest run ${A}`, extraStep = "" } = {}) =>
-  `on: [pull_request]\n${wf}jobs:\n  full:\n    runs-on: ubuntu-latest\n${fullJob}    steps:\n      - name: the file\n${fullStep}        run: ${run}\n${extraStep}  ${RO.job}:\n    runs-on: ubuntu-latest\n${roJob}    steps:\n      - name: ${RO.step}\n        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files\n`;
+function part(job, jobEnv, stepEnv = "") {
+  return `  ${job}:
+    runs-on: ubuntu-latest
+${jobEnv}    steps:
+      - name: Root integration test files with only the required extensions (listed files must still fail)
+${stepEnv}        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files
+`;
+}
+
+function workflow({ wf = "", fullJob = "", fullStep = "", roJob = "", part2 = part(second, roJob), run = `pnpm exec vitest run ${A}`, extraStep = "" } = {}) {
+  return `on: [pull_request]
+${wf}jobs:
+  full:
+    runs-on: ubuntu-latest
+${fullJob}    steps:
+      - name: the file
+${fullStep}        run: ${run}
+${extraStep}${part(first, roJob)}${part2}`;
+}
 
 /** The comparison over one made-up workflow. */
 function compare(yamlText, own = {}, decl = FULL) {
@@ -47,6 +61,17 @@ function compare(yamlText, own = {}, decl = FULL) {
 const clean = (r) => [r.unplaced, r.differences, [...r.extras.keys()]];
 
 describe("the member env against the full-tree step it declares (cinatra#5528)", () => {
+  it("refuses different part environments by variable name alone", () => {
+    const part2 = part(second, "    env:\n      JOB_VAR: changed\n", "        env:\n          STEP_VAR: private\n");
+    expect(compare(workflow({ roJob: "    env:\n      JOB_VAR: original\n", part2 })).unplaced).toEqual([
+      `${first} and ${second} differ on JOB_VAR, STEP_VAR. The parts must set the same environment because each member runs in one of them.`,
+    ]);
+  });
+
+  it("refuses a missing second part", () => {
+    expect(compare(workflow({ part2: "" })).unplaced).toEqual([expect.stringContaining(`no job ${second} with steps`)]);
+  });
+
   it("passes a member whose env carries what the step, job and workflow set", () => {
     const yml = workflow({ wf: 'env:\n  W: "3"\n', fullJob: "    env:\n      J: j\n", fullStep: "        env:\n          S: '1'\n" });
     expect(clean(compare(yml, { W: "3", J: "j", S: "1" }))).toEqual([[], [], []]);

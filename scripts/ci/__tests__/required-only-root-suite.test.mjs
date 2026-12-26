@@ -1492,15 +1492,74 @@ describe("the workflow jobs", () => {
       expect(own.steps[stop].if).toBe("${{ always() }}");
     });
 
-    // The root integration tiers (cinatra#5058): their own job, with the same
-    // services and the same pruned tree.
-    describe("the root integration job", () => {
-      const RI = "presence-degraded-root-integration-suites";
+    const RI = "presence-degraded-root-integration-suites";
+    const jobs = parseYaml(workflow).jobs;
+    const partIds = Object.keys(jobs).filter((id) => new RegExp(`^${RI}-[0-9]+$`).test(id));
+
+    describe.each(["root-integration", "root-integration-files"])("%s shards", (suite) => {
+      const expectedIds = () => {
+        const { parts } = SUITES[suite];
+        expect(parts).toBeGreaterThan(0);
+        return Array.from({ length: parts }, (_, i) => `${RI}-${i + 1}`);
+      };
+
+      it("runs every part exactly once across all jobs", async () => {
+        await load();
+        const ids = expectedIds();
+        expect([...partIds].sort()).toEqual([...ids].sort());
+        const commands = [];
+        for (const [id, { steps }] of Object.entries(jobs)) {
+          for (const { run = "" } of steps ?? []) {
+            for (const [, name, args] of run.matchAll(/required-only-root-suite\.mjs\s+--run\s+--suite\s+([^\s;&|]+)([^\n;&|]*)/g)) {
+              if (name === suite) commands.push([id, args.trim()]);
+            }
+          }
+        }
+        const byId = ([a], [b]) => a.localeCompare(b, "en", { numeric: true });
+        expect(commands.sort(byId)).toEqual(ids.map((id, i) => [id, `--shard ${i + 1}/${SUITES[suite].parts}`]));
+      });
+
+      it("covers every listed member exactly once", async () => {
+        await load();
+        const { shareOf } = await import("../required-only-root-suite.mjs");
+        const { list, key, parts } = SUITES[suite];
+        const members = Object.keys(JSON.parse(readFileSync(join(REPO_ROOT, list), "utf8"))[key]);
+        expect(members.length).toBeGreaterThan(0);
+        const shares = Array.from({ length: parts }, (_, i) => shareOf(members, { index: i + 1, count: parts }));
+        expect(shares.flat().sort()).toEqual(members.sort());
+      });
+
+      it("requires detect and every part to succeed", async () => {
+        await load();
+        const ids = expectedIds();
+        const gate = jobs[RI];
+        expect(gate.needs).toEqual(["detect", ...ids]);
+        expect(gate.if).toBe("${{ always() && needs.detect.outputs.skip_runtime != 'true' }}");
+        // Check the literal script without executing it.
+        const pairs = ids.map((id, i) => `"shard-${i + 1}=\${{ needs['${id}'].result }}"`);
+        expect(gate.steps).toEqual([{
+          name: "Gate - both root integration shards must have succeeded",
+          run: `fail=0
+for pair in "detect=\${{ needs.detect.result }}" ${pairs.join(" ")}; do
+  case "$pair" in *"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;; esac
+done
+[ "$fail" = 0 ] && echo "both root integration shards green"
+exit "$fail"
+`,
+        }]);
+        for (const id of [RI, ...ids]) {
+          for (const item of [jobs[id], ...jobs[id].steps]) expect(item, id).not.toHaveProperty("continue-on-error");
+        }
+      });
+    });
+
+    if (partIds.length) describe.each(partIds)("the root integration job %s", (id) => {
+      const index = id.slice(RI.length + 1);
 
       it("prunes like the build job (its record in its own $RUNNER_TEMP), provisions the Better Auth tables, then checks the lists and runs both passes", async () => {
         await load();
         expect(Object.keys(SUITES)).toContain("root-integration");
-        const block = job(RI);
+        const block = job(id);
         for (const key of ["needs", "if"]) expect(header(block, key), key).toBe(header(build, key));
         expect(header(block, "runs-on")).toBe(header(job(INT), "runs-on"));
         expect(block).toMatch(/^          fetch-depth: 0$/m);
@@ -1510,10 +1569,10 @@ describe("the workflow jobs", () => {
           ...prune.slice(1),
           "node scripts/apply-public-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
+          `node scripts/ci/required-only-root-suite.mjs --run --suite root-integration --shard ${index}/${SUITES["root-integration"].parts}`,
           "node --import tsx scripts/ci/apply-store-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files",
+          `node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files --shard ${index}/${SUITES["root-integration-files"].parts}`,
         ]);
         expect(block).not.toContain("/tmp/");
       });
@@ -1522,7 +1581,7 @@ describe("the workflow jobs", () => {
         await load();
         expect(Object.keys(SUITES)).toContain("root-integration-files");
         const stepOf = (b, text) => b.split(/^      - /m).find((s) => s.includes(text));
-        const own = stepOf(job(RI), "apply-store-schema.mjs");
+        const own = stepOf(job(id), "apply-store-schema.mjs");
         const full = stepOf(job("extension-lifecycle-db-tests"), "apply-store-schema.mjs");
         expect(own, "the store schema step").toBeTypeOf("string");
         const envOf = (s) => s.split("\n").filter((l) => /^ {10}[A-Z_]+: /.test(l)).map((l) => l.trim());
@@ -1531,18 +1590,18 @@ describe("the workflow jobs", () => {
       });
 
       it("has the service containers of the agents integration job, exports the database and Redis URLs, and runs one test file at a time", () => {
-        const block = job(RI);
+        const block = job(id);
         expect(services(block)).toMatch(/^    services:\n      postgres:\n/);
         expect(services(block)).toBe(services(job(INT)));
         const exportsOf = (b) => b.split("\n").filter((l) => l.trim().startsWith('echo "') && l.includes("job.services.")).map((l) => l.trim().split("=")[0]);
         expect(exportsOf(block)).toEqual(['echo "SUPABASE_DB_URL', 'echo "REDIS_URL']);
         expect(block).toMatch(/^      VITEST_MAX_WORKERS: "1"$/m);
       });
+    });
 
-      it("merge-readiness lists it under the name the workflow produces", () => {
-        const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
-        expect(contexts).toContain(nameOf(RI));
-      });
+    it("merge-readiness lists the root integration job under the name the workflow produces", () => {
+      const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
+      expect(contexts).toContain(nameOf(RI));
     });
   });
 });
