@@ -256,6 +256,7 @@ describe("createOrUpdateChatCaptureSkill", () => {
     changeDuringDistillation(shared);
     expect(await save()).toBeNull();
     expect(row).toEqual(shared);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(2);
     expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
   });
 
@@ -288,50 +289,83 @@ describe("createOrUpdateChatCaptureSkill", () => {
     const result = await outcome();
     if (shared) expect(result).toBeNull();
     else expect(result).toEqual(new Error("cinatra.private_skill_changed"));
+    expect(readSnapshotMock).toHaveBeenCalledTimes(4);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(3);
     expect(upsertSkillMock).toHaveBeenCalledTimes(3);
   });
 
-  it.each([true, false])("rechecks after a model failure (shared: %s)", async (shared) => {
+  it.each([true, false])("propagates a model failure (shared: %s)", async (shared) => {
     row = { ...original };
     const failure = new Error("Model unavailable");
     runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
       if (shared) packages = [sharedPackage];
       throw failure;
     });
-    expect(await outcome()).toBe(shared ? null : failure);
+    expect(await outcome()).toBe(failure);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
     expect(upsertSkillMock).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("rechecks a failed insert (shared row appeared: %s)", async (shared) => {
+  it.each([true, false])("propagates a preparation failure (shared row appeared: %s)", async (shared) => {
     const failure = new Error("Write failed");
     upsertSkillMock.mockImplementationOnce(async () => {
       if (shared) row = { ...original, ownerUserId: "someone-else" };
       throw failure;
     });
-    expect(await outcome()).toBe(shared ? null : failure);
+    expect(await outcome()).toBe(failure);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat a model error containing the guard marker as a refusal", async () => {
+    const failure = new Error("Model unavailable: cinatra.private_skill_changed");
+    runResolvedDeterministicLlmTaskMock.mockRejectedValueOnce(failure);
+    expect(await outcome()).toBe(failure);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(upsertSkillMock).not.toHaveBeenCalled();
+  });
+
+  it("propagates exhausted catalog retries without reading again", async () => {
+    const moved = new Error("cinatra.skill_catalog_moved");
+    upsertSkillMock.mockRejectedValue(moved);
+    const result = await outcome();
+    expect(result).toBeInstanceOf(Error);
+    expect((result as Error).cause).toBe(moved);
+    expect(upsertSkillMock).toHaveBeenCalledTimes(5);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(row).toBeUndefined();
+  });
+
+  it("propagates a disk failure after the committed skill is shared", async () => {
+    row = { ...original };
+    const failure = new Error("Disk full");
+    upsertSkillMock.mockImplementationOnce(async ({ content, description }) => {
+      row = { ...original, content, description };
+      row.accessPolicy = { runListVisibility: ["workspace"] };
+      throw failure;
+    });
+    expect(await outcome()).toBe(failure);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(row.content).toContain("Always answer in German.");
   });
 
   it.each([true, false])("propagates a read failure (initial read: %s)", async (initial) => {
     const failure = new Error("Catalog unavailable");
     if (!initial) {
       readSnapshotMock.mockResolvedValueOnce({ skills: [original], skillPackages: [] });
-      runResolvedDeterministicLlmTaskMock.mockRejectedValueOnce(new Error("Model unavailable"));
+      upsertSkillMock.mockRejectedValueOnce(new Error("cinatra.private_skill_changed"));
     }
     readSnapshotMock.mockRejectedValueOnce(failure);
     expect(await outcome()).toBe(failure);
-    expect(upsertSkillMock).not.toHaveBeenCalled();
+    expect(readSnapshotMock).toHaveBeenCalledTimes(initial ? 1 : 2);
+    expect(upsertSkillMock).toHaveBeenCalledTimes(initial ? 0 : 1);
   });
 
   it("fails loudly when no LLM runtime is configured", async () => {
     resolveConfiguredLlmRuntimeMock.mockResolvedValue(null as never);
-    await expect(
-      createOrUpdateChatCaptureSkill({
-        ownerUserId: "user-1",
-        instruction: "Always answer in German.",
-        provenance: PROVENANCE,
-      }),
-    ).rejects.toThrow(/No LLM provider configured/);
+    expect(await outcome()).toEqual(new Error("No LLM provider configured for chat-capture distillation."));
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(upsertSkillMock).not.toHaveBeenCalled();
   });
 
   it("requires ownerUserId and instruction", async () => {

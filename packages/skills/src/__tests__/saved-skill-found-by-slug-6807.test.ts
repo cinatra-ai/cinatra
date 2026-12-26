@@ -7,6 +7,7 @@
  * run are doubled.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { writeFile } from "fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +30,7 @@ const db = vi.hoisted(() => ({
   coOwners: [] as Array<Record<string, unknown>>,
   runAgent: "",
   generation: 0,
+  revisions: [] as unknown[],
   duringRecheck: undefined as undefined | (() => Promise<unknown>),
 }));
 
@@ -57,7 +59,10 @@ vi.mock("@/lib/database", () => ({
   writeConnectorConfigToDatabase: vi.fn(),
   readSkillCatalogFromDatabase: () => db.catalog,
   // Stands in for the database running the guard's statements before the write.
-  replaceSkillCatalogInDatabase: (next: typeof db.catalog & { rowGuard?: Array<{ text: string; values?: unknown[] }> }) => {
+  replaceSkillCatalogInDatabase: (next: typeof db.catalog & {
+    rowGuard?: Array<{ text: string; values?: unknown[] }>;
+    lifecycleWrites?: unknown[];
+  }) => {
     const unmoved = next.rowGuard?.find((q) => q.text.includes("cinatra.skill_catalog_moved"));
     if (unmoved && unmoved.values?.[1] !== String(db.generation)) {
       throw new Error('unrecognized configuration parameter "cinatra.skill_catalog_moved"');
@@ -75,6 +80,7 @@ vi.mock("@/lib/database", () => ({
       if (own?.values?.length === 1 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
+    db.revisions.push(...(next.lifecycleWrites ?? []));
     db.generation += 1;
   },
   upsertCustomSkillAssignment: vi.fn(),
@@ -145,6 +151,7 @@ const saveOnThePage = (agentId: string, skillId?: string) =>
 
 beforeEach(async () => {
   db.names = {};
+  db.revisions = [];
   db.installed = [FULL, OTHER];
   db.installedReadable = true;
   db.agentsOnDisk = "/nonexistent";
@@ -221,19 +228,39 @@ describe("the skill the person made on the skills page", () => {
     id, agentId: SLUG, name: "Mine", content: expect.stringContaining("Write short sentences."),
   });
 
+  const saveChat = () => createOrUpdateChatCaptureSkill({
+    ownerUserId: USER,
+    instruction: "Write short sentences.",
+    provenance: { threadId: "thread-1", turnId: "turn-1" },
+  }).catch((error: unknown) => error);
+
   it("creates an owner-only chat skill in a workspace-shared Custom Skills package", async () => {
     const packageId = "custom:personal-skills";
     db.catalog.skillPackages.push({
       id: packageId, packageId, name: "Custom Skills", slug: "custom-skills", description: "",
       isCustom: true, level: "personal", accessPolicy: policy("workspace"),
     });
-    const result = await createOrUpdateChatCaptureSkill({
-      ownerUserId: USER,
-      instruction: "Write short sentences.",
-      provenance: { threadId: "thread-1", turnId: "turn-1" },
-    }).catch((error: unknown) => error);
+    const result = await saveChat();
     expect(result).toMatchObject({ packageId });
     expect(saved()?.accessPolicy).toEqual(policy("owner"));
+  });
+
+  it("surfaces a disk error after the committed chat skill is shared", async () => {
+    const failure = new Error("Disk full");
+    vi.mocked(writeFile).mockImplementationOnce(async () => {
+      saved().accessPolicy = policy("workspace");
+      throw failure;
+    });
+
+    const result = await saveChat();
+    expect(result).toBe(failure);
+    expect(saved()).toMatchObject({
+      accessPolicy: policy("workspace"),
+      content: expect.stringContaining("Write short sentences."),
+    });
+    expect(db.revisions).toContainEqual(expect.objectContaining({
+      skillId: saved().id, source: "chat-capture", content: saved().content,
+    }));
   });
 
   it("is updated by the autosave, under its own key and name, instead of getting a second one", async () => {

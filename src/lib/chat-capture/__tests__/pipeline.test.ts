@@ -134,6 +134,35 @@ describe("runChatCaptureDetectionJob", () => {
     expect(logAuditEventMock).not.toHaveBeenCalled();
   });
 
+  it("records a disk failure and rethrows without auditing a capture", async () => {
+    seedThread("always answer in German please");
+    const failure = new Error("Disk full");
+    captureSkillMock.mockRejectedValueOnce(failure);
+
+    const outcome = await runChatCaptureDetectionJob(payload(), "job-1").catch((error: unknown) => error);
+    expect(outcome).toBe(failure);
+    expect(finalizeMock).toHaveBeenCalledTimes(1);
+    expect(finalizeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", detail: failure.message }),
+    );
+    expect(logAuditEventMock).not.toHaveBeenCalled();
+  });
+
+  it("records an error if finalizing captured fails and rethrows before audit", async () => {
+    seedThread("always answer in German please");
+    const failure = new Error("Ledger unavailable");
+    finalizeMock.mockImplementationOnce(({ status }) => {
+      if (status === "captured") throw failure;
+    });
+
+    const outcome = await runChatCaptureDetectionJob(payload(), "job-1").catch((error: unknown) => error);
+    expect(outcome).toBe(failure);
+    expect(finalizeMock).toHaveBeenCalledTimes(2);
+    expect(finalizeMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ status: "captured" }));
+    expect(finalizeMock).toHaveBeenNthCalledWith(2, expect.objectContaining({ status: "error", detail: failure.message }));
+    expect(logAuditEventMock).not.toHaveBeenCalled();
+  });
+
   it("captures a flagged turn: ledger 'captured' with skill+revision, audit event emitted", async () => {
     seedThread("always answer in German please");
     await runChatCaptureDetectionJob(payload(), "job-1");

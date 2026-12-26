@@ -637,23 +637,21 @@ export async function createOrUpdateChatCaptureSkill(input: {
   const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
     await import("./skill-packages");
   const skillId = buildChatCaptureSkillId(ownerUserId);
-  async function readSkill() {
+  let thirdRefusal: Error | undefined;
+  for (let attempt = 1; ; attempt++) {
     const { skills, skillPackages } = await readSkillsCatalogSnapshot();
     const existing = skills.find((skill) => skill.id === skillId);
     const shared = !!existing && (
       existing.ownerUserId !== ownerUserId ||
       !(await isReadByItsOwnerOnly(existing, ownerUserId, skillPackages))
     );
-    return { existing, shared };
-  }
+    if (shared) return null;
+    if (thirdRefusal) throw thirdRefusal;
 
-  let snapshot = await readSkill();
-  if (snapshot.shared) return null;
-  for (let attempt = 1; ; attempt++) {
-    const { existing } = snapshot;
+    const { content, description } = await distillChatCaptureSkill(instruction, input.provenance, existing);
+    const name = existing?.name ?? CHAT_CAPTURE_SKILL_NAME;
+    const skillContent = syncSkillContentName(content, name);
     try {
-      const { content, description } = await distillChatCaptureSkill(instruction, input.provenance, existing);
-      const name = existing?.name ?? CHAT_CAPTURE_SKILL_NAME;
       return await retryWhileSkillCatalogMoves(() => upsertSkill({
         type: "personal",
         packageName: "Custom Skills",
@@ -661,7 +659,7 @@ export async function createOrUpdateChatCaptureSkill(input: {
         ownerUserId,
         name,
         description: attempt > 1 && existing ? existing.description : description,
-        content: syncSkillContentName(content, name),
+        content: skillContent,
         revisionSource: "chat-capture",
         ownerOnly: !existing,
         guardWrite: async () => existing
@@ -669,9 +667,8 @@ export async function createOrUpdateChatCaptureSkill(input: {
           : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId),
       }));
     } catch (err) {
-      snapshot = await readSkill();
-      if (snapshot.shared) return null;
-      if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) || attempt >= 3) throw err;
+      if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+      if (attempt === 3) thirdRefusal = err;
     }
   }
 }
