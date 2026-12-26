@@ -33,6 +33,7 @@ vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: () => [{ rows: [
 
 type Entry = OwnershipEvalRow & { id: string; type: string; data: unknown; version: number };
 const rows = new Map<string, Entry>();
+const archivedProjects = new Set<string>();
 vi.mock("@/lib/objects-store", () => ({
   getObjectById(id: string, scope: { orgId: string }) {
     const row = rows.get(id);
@@ -46,7 +47,12 @@ vi.mock("@/lib/objects-store", () => ({
     const binding = explicitProjectBinding === undefined
       ? frames.getStore()?.projectContext?.projectId
       : explicitProjectBinding;
-    const projectId = resolveProjectInheritanceForType(binding, input.type) ?? prior?.projectId ?? null;
+    const bound = resolveProjectInheritanceForType(binding, input.type);
+    // The store refuses a write into an archived project by the binding it is given.
+    if (bound !== null && archivedProjects.has(bound)) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "archived" });
+    }
+    const projectId = bound ?? prior?.projectId ?? null;
     const row = {
       ...(prior ?? input), data: input.data, projectId, version: (prior?.version ?? 0) + 1,
     };
@@ -90,6 +96,7 @@ function visible(overrides: Partial<Parameters<typeof evaluateOwnershipVisibilit
 
 beforeEach(() => {
   rows.clear();
+  archivedProjects.clear();
   for (const type of [contact, account, record]) {
     requireObjectsProvider().registerObjectType({ type, category: "record", description: "Entry" } as never);
   }
@@ -184,6 +191,30 @@ describe("entry ownership at the objects provider", () => {
     await frames.run({ projectContext: { projectId: "first" } }, () => save(record));
     await frames.run({ projectContext: { projectId: "second" } }, () => save(record));
     expect(row()).toMatchObject({ projectId: "first", version: 2 });
+  });
+
+  // red-first-expect: promise resolved
+  it.each([
+    ["source", { external_source: "@example/crm-two" }],
+    ["workspace", { external_workspace: "branch" }],
+  ])("a record of another %s with the same id is refused across projects", async (_part, other) => {
+    await frames.run({ projectContext: { projectId: "first" } }, () => save(record));
+    const original = structuredClone(row());
+    await expect(frames.run({ projectContext: { projectId: "second" } },
+      () => save(record, actor, { ...entry, ...other, name: "Another" })))
+      .rejects.toThrow(/bound to a different project/);
+    expect(row()).toEqual(original);
+  });
+
+  // red-first-expect: promise resolved
+  it.each([undefined, "second"])("a sourced record of an archived project is not saved again (ambient project %s)", async (ambient) => {
+    await frames.run({ projectContext: { projectId: "first" } }, () => save(record));
+    const original = structuredClone(row());
+    archivedProjects.add("first");
+    await expect(frames.run(ambient ? { projectContext: { projectId: ambient } } : {},
+      () => save(record, actor, { ...entry, name: "Ada A" })))
+      .rejects.toMatchObject({ name: "AuthzError", statusCode: 403 });
+    expect(row()).toEqual(original);
   });
 
   it("a later ambient project leaves the original project in place", async () => {

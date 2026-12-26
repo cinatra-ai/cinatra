@@ -51,3 +51,13 @@ export function namesItsSource(data: unknown): boolean {
   const nonBlank = (value: unknown) => typeof value === "string" && value.trim() !== "";
   return nonBlank(external_source) && (nonBlank(external_id) || nonBlank(externalId));
 }
+
+/** Whether both records name the same entry of the same source and workspace. */
+export function nameTheSameSource(stored: unknown, incoming: unknown): boolean {
+  if (!namesItsSource(stored) || !namesItsSource(incoming)) return false;
+  const identityOf = (data: unknown) => {
+    const { external_id, externalId, external_source, external_workspace } = data as Record<string, unknown>;
+    return JSON.stringify([external_id ?? externalId, external_source, external_workspace ?? null]);
+  };
+  return identityOf(stored) === identityOf(incoming);
+}

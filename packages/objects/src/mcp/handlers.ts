@@ -31,7 +31,7 @@ import {
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { classifyObject } from "../classifier";
 import type { ClassifierOutput } from "../classifier/schema";
-import { namesItsSource, resolveIdentity } from "../identity";
+import { nameTheSameSource, resolveIdentity } from "../identity";
 import {
   searchNodes,
   identityHashToUuid,
@@ -2556,9 +2556,9 @@ export function createObjectsPrimitiveHandlers() {
       const existingRow = identityHash
         ? getObjectById(objectId, { orgId }, undefined, { allowDeleted: true })
         : null;
-      // A sourced record keeps the project of its first write across ambient saves.
+      // A record saved again from the same source keeps the project of its first write.
       const keepStoredProject =
-        !!existingRow && !hasExplicitProjectBinding && namesItsSource(persistedData);
+        !!existingRow && !hasExplicitProjectBinding && nameTheSameSource(existingRow.data, persistedData);
       // An `ifAbsent` save never updates the row it finds, so it is authorized
       // as the READ its answer is (cinatra#6285), not as an update.
       if (existingRow && ifAbsent) {
@@ -2755,10 +2755,12 @@ export function createObjectsPrimitiveHandlers() {
         },
         operation: "upsert",
         payloadHash: identityHash ?? undefined,
-        // Null suppresses ambient inheritance and COALESCE retains the stored project.
-        ...(hasExplicitProjectBinding || keepStoredProject
-          ? { explicitProjectBinding: explicitProjectId }
-          : {}),
+        // A kept project is passed on, so the store checks that it may be written.
+        ...(keepStoredProject
+          ? { explicitProjectBinding: existingRow?.projectId ?? null }
+          : hasExplicitProjectBinding
+            ? { explicitProjectBinding: explicitProjectId }
+            : {}),
         // Make the collision authorization above BINDING rather than advisory.
         // The probe and this write are separate statements, so without a guard a
         // row inserted (or changed) in between would be written — and, with an
