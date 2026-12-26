@@ -3063,6 +3063,8 @@ export function isFileAt(tree, rel) {
 // but outside the extension→host boundary #979 polices; the actual shipped
 // runtime tree is what the manifest generator, the install pipeline, and
 // npm's own `pack` all agree on.
+// Entries are compared as path beginnings. The import rules and the two bans
+// also read npm's own list, so a pattern in `files` hides nothing from them.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {

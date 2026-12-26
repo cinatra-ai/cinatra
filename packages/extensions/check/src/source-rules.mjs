@@ -1,8 +1,9 @@
 import { extname, posix } from "node:path";
 import {
   candidateFile,
+  CODE_FILE_RE,
   CTX_NON_PORT_KEYS,
-  isFileAt,
+  declaredServerEntry,
   loadTypeScriptParser,
   moduleSpecifiers,
   moduleSpecifiersInFile,
@@ -103,46 +104,20 @@ export function checkImports(readText, pkg, rules, relFiles) {
 
 const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
 
-/**
- * Resolve `cinatra.serverEntry` (an exports-map key, e.g. "./register") to
- * the on-disk file it points at, the same resolution
- * `runtime-loader.resolveDeclaredServerEntry` performs host-side. Returns
- * null when it can't be resolved (reported as a separate, distinct finding
- * by the caller — a dangling serverEntry is itself a real problem, but not
- * this check's job to report twice).
- */
-function resolveServerEntryFile(tree, pkg) {
-  const entry = pkg?.cinatra?.serverEntry;
-  if (typeof entry !== "string") return null;
-  const target = pkg.exports?.[entry];
-  if (typeof target === "string") {
-    const rel = target.replace(/^\.\//, "");
-    return isFileAt(tree, rel) ? rel : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+function resolveCodeFile(tree, rel) {
+  let file = candidateFile(tree, rel);
+  const ext = extname(rel);
+  if (!file && [".js", ".mjs", ".cjs", ".jsx"].includes(ext)) {
+    file = candidateFile(tree, rel.slice(0, -ext.length));
   }
-  // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
-  // rather than a bare string — resolveDeclaredServerEntry's host-side
-  // authority handles the full conditions algorithm; this is a lighter mirror
-  // that just takes the conditional entry's "default" (or first string value)
-  // as the best-effort target.
-  if (target && typeof target === "object") {
-    const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
-    if (typeof candidate === "string") {
-      const rel = candidate.replace(/^\.\//, "");
-      if (isFileAt(tree, rel)) return rel;
-    }
-  }
-  // Literal-fallback: `serverEntry` not found in (or package has no)
-  // `exports` — treat it as a direct relative path (with a source extension
-  // guessed), the same fallback the host's `resolveDeclaredServerEntry`
-  // applies when an extension omits an exports map entirely.
-  const literal = entry.replace(/^\.\//, "");
-  return candidateFile(tree, literal);
+  return file && CODE_FILE_RE.test(file) ? file : null;
 }
 
 // Follow one level of local re-exports from the host entry.
 export function checkCtxPorts(tree, rules, pkg, paths = posix) {
   const findings = [];
-  const entryFile = resolveServerEntryFile(tree, pkg);
+  const relEntry = declaredServerEntry(pkg)?.rel;
+  const entryFile = relEntry && resolveCodeFile(tree, relEntry);
   if (!entryFile) return findings;
 
   const filesToScan = new Set([entryFile]);
@@ -151,14 +126,12 @@ export function checkCtxPorts(tree, rules, pkg, paths = posix) {
   const entry = parseCodeFile(ts, entryFile, entryText);
   for (const statement of entry.statements) {
     if (!ts.isExportDeclaration(statement) || statement.isTypeOnly || !statement.moduleSpecifier) continue;
+    const clause = statement.exportClause;
+    if (clause && ts.isNamedExports(clause) && clause.elements.length && clause.elements.every((item) => item.isTypeOnly)) continue;
     const spec = statement.moduleSpecifier.text;
     if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
     const rel = paths.join(paths.dirname(entryFile), spec);
-    let resolved = candidateFile(tree, rel);
-    const ext = extname(rel);
-    if (!resolved && [".js", ".mjs", ".cjs", ".jsx"].includes(ext)) {
-      resolved = candidateFile(tree, rel.slice(0, -ext.length));
-    }
+    const resolved = resolveCodeFile(tree, rel);
     if (resolved) filesToScan.add(resolved);
   }
 
@@ -192,7 +165,45 @@ const FS_MODULES = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"])
 // The names the global object goes by, on the server and in a browser.
 const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self"]);
 
+function fileChecker(ts, file) {
+  const owns = (name) => name === file.fileName;
+  const host = {
+    getSourceFile: (name) => owns(name) ? file : undefined,
+    fileExists: owns,
+    readFile: (name) => owns(name) ? file.text : undefined,
+    getDefaultLibFileName: () => "lib.d.ts",
+    getCurrentDirectory: () => "",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    writeFile: () => {},
+  };
+  const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
+  return ts.createProgram([file.fileName], options, host).getTypeChecker();
+}
+
+function bindsProcessModule(ts, decl) {
+  const isProcess = (spec) => spec && ts.isStringLiteralLike(spec) && ["process", "node:process"].includes(spec.text);
+  if (ts.isImportClause(decl)) return isProcess(decl.parent.moduleSpecifier);
+  if (ts.isNamespaceImport(decl)) return isProcess(decl.parent.parent.moduleSpecifier);
+  if (ts.isImportEqualsDeclaration(decl)) {
+    return ts.isExternalModuleReference(decl.moduleReference) && isProcess(decl.moduleReference.expression);
+  }
+  if (!ts.isVariableDeclaration(decl) || !(decl.parent.flags & ts.NodeFlags.Const)) return false;
+  const call = decl.initializer;
+  return call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) &&
+    call.expression.text === "require" && isProcess(call.arguments[0]);
+}
+
 function readsProcessEnv(ts, file) {
+  let checker;
+  function isGlobal(root) {
+    checker ??= fileChecker(ts, file);
+    const declarations = checker.getSymbolAtLocation(root)?.declarations ?? [];
+    return declarations.every((decl) => decl.getSourceFile() !== file ||
+      (decl.flags & ts.NodeFlags.Ambient) || (root.text === "process" && bindsProcessModule(ts, decl)));
+  }
+
   // Brackets and type wrappers (`(globalThis as any)`) leave the value as it is.
   const bare = (node) =>
     ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) ||
@@ -212,9 +223,9 @@ function readsProcessEnv(ts, file) {
     if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
     const target = receiver(node, "env");
     if (target) {
-      if (ts.isIdentifier(target) && target.text === "process") return true;
+      if (ts.isIdentifier(target) && target.text === "process" && isGlobal(target)) return true;
       const root = receiver(target, "process");
-      if (root && ts.isIdentifier(root) && GLOBAL_OBJECTS.has(root.text)) return true;
+      if (root && ts.isIdentifier(root) && GLOBAL_OBJECTS.has(root.text) && isGlobal(root)) return true;
     }
     return ts.forEachChild(node, visit);
   }

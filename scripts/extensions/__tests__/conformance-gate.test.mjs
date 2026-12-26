@@ -82,6 +82,53 @@ describe("conformance-gate — live rule derivation", () => {
 });
 
 describe("conformance-gate — a conformant connector fixture", () => {
+  const source = 'import "@/lib/thing"; import "node:fs"; process.env;\n';
+
+  it("checks imports and bans in files published by a glob", () => {
+    const file = "src/nested/runtime.js";
+    const packageDir = writeFixture({
+      ...cleanConnectorFiles({ pkg: { files: ["src/**/*.js", "src/index.ts", "src/register.ts", "cinatra"] } }),
+      [file]: source,
+    });
+    try {
+      const result = runConformanceGate({ packageDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(result.blocking).toEqual([
+        {
+          file,
+          rule: "imports.core-internal",
+          detail: 'imports core-internal path "@/lib/thing" — extensions may only reach the host through register(ctx) ports.',
+        },
+        {
+          file,
+          rule: "fs-ban.direct-filesystem-access",
+          detail: 'imports "node:fs"/"fs" — extension source must not perform direct filesystem logging/IO; use ctx.logger.capture (or the relevant host port) instead (cinatra#981).',
+        },
+        {
+          file,
+          rule: "env-ban.direct-process-env-access",
+          detail: "reads process.env directly — the manifest-declared env-override mapping on the settings/secrets ports is the only channel (cinatra#982).",
+        },
+      ]);
+    } finally {
+      rmSync(packageDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps root tooling outside the default scope without files", () => {
+    const packageDir = writeFixture({
+      ...cleanConnectorFiles({ pkg: { files: undefined } }),
+      "tool.js": source,
+    });
+    try {
+      const result = runConformanceGate({ packageDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(true);
+      expect(result.blocking).toEqual([]);
+    } finally {
+      rmSync(packageDir, { recursive: true, force: true });
+    }
+  });
+
   it("conforms cleanly", () => {
     const pkgDir = writeFixture(cleanConnectorFiles());
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });

@@ -755,14 +755,21 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     throw err;
   }
 
+  // npm expands the patterns of `files`, which isInScope does not: the import
+  // rules and the two bans read what npm would publish as well.
+  const packlist = resolvePacklist(packageDir);
+  const sourceFiles = Array.isArray(pkg.files) && pkg.files.length && packlist.files
+    ? [...new Set([...inScopeSource, ...packlist.files.filter(isSourceFile)])]
+    : inScopeSource;
+
   // These three parse the source files. A missing parser or a file that does
   // not parse is an error of the check (exit 2), never a pass.
   let source;
   try {
     source = {
-      imports: checkImports(readText, pkg, rules, inScopeSource),
+      imports: checkImports(readText, pkg, rules, sourceFiles),
       ctxPorts: checkCtxPorts(tree, rules, pkg, { join, dirname }),
-      bans: checkFsAndEnvBans(pkg, inScopeSource, readText, NODE_FS_ALLOWLIST, PROCESS_ENV_ALLOWLIST),
+      bans: checkFsAndEnvBans(pkg, sourceFiles, readText, NODE_FS_ALLOWLIST, PROCESS_ENV_ALLOWLIST),
     };
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
@@ -773,7 +780,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     ...source.imports,
     ...checkManifest(packageDir, pkg, rules),
     ...source.ctxPorts,
-    ...checkPacklist(pkg, resolvePacklist(packageDir), () => tree.exists(".npmignore")),
+    ...checkPacklist(pkg, packlist, () => tree.exists(".npmignore")),
     ...checkHygiene(readText, hygieneScope),
     ...source.bans,
     // cinatra#3828: the kind role rules, over this package's manifest and its
@@ -787,7 +794,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+        (packlist.files ?? inScope).filter((rel) => {
           try {
             return lstatSync(join(packageDir, rel)).isFile();
           } catch {
@@ -824,7 +831,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));
+    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, packlist.files ?? inScope)));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
