@@ -49,6 +49,8 @@ export const AGENT_RUN_CONNECTIONS_UNCONFIGURED =
 
 /** One still-unconfigured required connector, named for the operator. */
 export type UnconfiguredConnector = {
+  /** The connection could not be read, so it may be there. */
+  unknown?: true;
   /** Human-readable manifest displayName — the primary rendered label. */
   displayName: string;
   /** The connector's canonical package id (muted secondary text). */
@@ -111,6 +113,7 @@ export function evaluateAgentRunReadiness(input: {
     displayName: n.displayName,
     packageName: n.packageName,
     settingsHref: n.settingsHref,
+    ...(n.unknown && { unknown: n.unknown }),
   }));
   const names = unconfiguredConnectors.map((c) => c.displayName).join(", ");
   // Human name first (cinatra #1234): the refusal names the agent by its
@@ -196,6 +199,9 @@ export async function assertAgentRunReadyByPackage(
   const agentRow = rows.find((r) => r.kind === "agent");
   if (!agentRow) return null; // no agent-kind canonical row → out of scope
 
+  // Register the probes here: the release job and the card's route do not load
+  // the pages that register them, and without a probe no connection is known.
+  if (!deps.resolveNeeds) await import("@/lib/connector-readiness.server");
   const resolveNeeds =
     deps.resolveNeeds ??
     (await import("@/lib/configuration-needs.server")).resolveAgentConfigurationNeeds;

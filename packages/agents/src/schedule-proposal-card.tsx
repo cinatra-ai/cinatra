@@ -273,6 +273,8 @@ function durationLineValue(copy: string | null | undefined): string {
  *  `cwu_` carries. */
 export const LIFECYCLE_VIEW_DECIDE_PATH = "/api/lifecycle-views/decide";
 
+const FOCUS_WAIT_MS = 500;
+
 /**
  * The per-host FRAME — spacing only.
  *
@@ -600,6 +602,15 @@ export function ScheduleProposalCard({
     if (delay === undefined) return;
     const deadline = Date.now() + Math.max(1000, delay);
     let timer: number | undefined;
+    function stop() {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", onFocus);
+    }
+    function onFocus() {
+      // The runtime reads on focus. Keep the wait if that read is early and fails.
+      if (Date.now() >= deadline) stop();
+    }
     function check() {
       window.clearTimeout(timer);
       const remaining = deadline - Date.now();
@@ -607,16 +618,17 @@ export function ScheduleProposalCard({
         // The longest wait a browser timer can carry.
         timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647));
       } else if (document.visibilityState !== "hidden") {
-        document.removeEventListener("visibilitychange", check);
-        refresh();
+        timer = window.setTimeout(() => {
+          if (document.visibilityState === "hidden") return;
+          stop();
+          refresh();
+        }, FOCUS_WAIT_MS);
       }
     }
     document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", onFocus);
     check();
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", check);
-    };
+    return stop;
   }, [resolved, refresh]);
 
   const state: LifecycleCardState | null = resolved?.state ?? null;

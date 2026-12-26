@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+// red-first-pin: reads once when visibility returns before focus -6981
+// red-first-pin: reads once when focus returns before visibility -6981
+// red-first-pin: reads once on focus during the 500 ms wait -6981
 // red-first-pin: skips a read without a delay and cancels it on unmount -6981
 /**
  * The card of a one-off that did not start (cinatra#6981) draws the server's
@@ -92,7 +95,7 @@ async function mountCard(delay?: number, blocked = false) {
 
 it("reads at the set time and just after the grace minute -6981", async () => {
   const { ask, line } = await mountCard(60_000);
-  await advance(59_999);
+  await advance(60_499);
   expect(ask).toHaveBeenCalledTimes(1);
   expect(line()).toBeUndefined();
   await advance(1);
@@ -110,26 +113,71 @@ it("reads at the set time and just after the grace minute -6981", async () => {
 it("shows the missing connection and keeps the unsaved time -6981", async () => {
   const { ask, row, line } = await mountCard(60_000, true);
   fireEvent.change(row(), { target: { value: "2099-03-04T10:00" } });
-  await advance(60_000);
+  await advance(60_500);
   expect(ask).toHaveBeenCalledTimes(2);
   expect(line()).toBe(missing);
   expect(row().value).toBe("2099-03-04T10:00");
 });
 
-it("waits for the hidden tab to become visible -6981", async () => {
+async function hiddenPastDue() {
   const { ask } = await mountCard(60_000);
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  await advance(60_000);
+  await advance(61_000);
   expect(ask).toHaveBeenCalledTimes(1);
-  visibility.mockReturnValue("visible");
-  fireEvent(document, new Event("visibilitychange"));
-  await advance(0);
+  function show() {
+    visibility.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  return { ask, show };
+}
+
+it("waits for the hidden tab to become visible -6981", async () => {
+  const { ask, show } = await hiddenPastDue();
+  show();
+  await advance(499);
+  expect(ask).toHaveBeenCalledTimes(1);
+  await advance(1);
   expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("reads once when visibility returns before focus -6981", async () => {
+  const { ask, show } = await hiddenPastDue();
+  show();
+  fireEvent(window, new Event("focus"));
+  await advance(500);
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("reads once when focus returns before visibility -6981", async () => {
+  const { ask, show } = await hiddenPastDue();
+  fireEvent(window, new Event("focus"));
+  show();
+  await advance(500);
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("reads once on focus during the 500 ms wait -6981", async () => {
+  const { ask } = await mountCard(60_000);
+  await advance(60_250);
+  fireEvent(window, new Event("focus"));
+  await advance(500);
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the wait when an early focus read fails -6981", async () => {
+  const { ask } = await mountCard(60_000);
+  await advance(30_000);
+  ask.mockRejectedValueOnce(new Error("read failed"));
+  fireEvent(window, new Event("focus"));
+  await advance(30_499);
+  expect(ask).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(ask).toHaveBeenCalledTimes(3);
 });
 
 it("waits all 40 days before reading again -6981", async () => {
   const { ask } = await mountCard(40 * DAY);
-  await advance(40 * DAY - 1);
+  await advance(40 * DAY + 499);
   expect(ask).toHaveBeenCalledTimes(1);
   await advance(1);
   expect(ask).toHaveBeenCalledTimes(2);

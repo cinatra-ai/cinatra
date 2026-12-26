@@ -74,6 +74,7 @@ import {
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
+import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
 import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
@@ -103,7 +104,7 @@ describe("built-in connector readiness probes", () => {
   it("a per-user probe resolves from the actor's saved connections", async () => {
     const gmail = getConnectorRegistryEntryBySlug("gmail-connector");
     await expect(gmail!.readinessProbe(CTX)).resolves.toEqual({ connected: true });
-    await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false });
+    await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false, unknown: true });
   });
 
   it("a connector without a probe (and a disconnected one) reports not connected", async () => {
@@ -114,8 +115,58 @@ describe("built-in connector readiness probes", () => {
     const drupal = getConnectorRegistryEntryBySlug("drupal-mcp-connector");
     await expect(drupal!.readinessProbe(CTX)).resolves.toEqual({
       connected: false,
-      connectedLabel: undefined,
+      unknown: true,
     });
+  });
+
+  it("a source that is not there is unknown, one that reports no connection is not -6981", async () => {
+    const read = (slug: string, userId: string | null = "user-1") =>
+      getConnectorRegistryEntryBySlug(slug)!.readinessProbe({ userId });
+    for (const slug of [
+      "openai-connector",
+      "anthropic-connector",
+      "gemini-connector",
+      "apify-connector",
+      "google-appointment-schedules-connector",
+    ]) {
+      expect(await read(slug), slug).toEqual({ connected: false, unknown: true });
+    }
+    expect(await read("linkedin-connector", null)).toEqual({ connected: false, unknown: true });
+    expect(await read("linkedin-connector")).toEqual({ connected: false });
+    vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce(null);
+    expect(await read("wordpress-mcp-connector")).toEqual({ connected: false, unknown: true });
+    vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
+      getAPISettings: () => ({ instances: [] }),
+    } as unknown as ReturnType<typeof resolveWordPressInstanceAdmin>);
+    expect((await read("wordpress-mcp-connector")).unknown).toBeUndefined();
+  });
+
+  it("the start check registers the probes when no page has done so -6981", async () => {
+    vi.resetModules();
+    const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
+    const check = (connector: string) =>
+      assertAgentRunReadyByPackage("@test/some-agent", "@test/some-agent", CTX, {
+        readInstalled: async () => [
+          {
+            kind: "agent",
+            packageName: "@test/some-agent",
+            dependencies: [
+              {
+                packageName: getConnectorRegistryEntryBySlug(connector)!.packageId,
+                kind: "connector",
+                edgeType: "runtime",
+                versionConstraint: { kind: "semver-range", range: "*" },
+                requirement: "required",
+              },
+            ],
+          },
+        ],
+        resolveAgentDisplayName: async () => null,
+      });
+    expect(await check("apollo-connector")).toBeNull();
+    const refusal = await check("linkedin-connector");
+    expect(refusal?.unconfiguredConnectors).toHaveLength(1);
+    expect(refusal?.unconfiguredConnectors[0]).not.toHaveProperty("unknown");
   });
 
   it("the wordpress-assistant widget probe reflects generated credentials", async () => {
@@ -138,9 +189,9 @@ describe("built-in connector readiness probes", () => {
     mocked.mockResolvedValueOnce({ read: () => null, generate: vi.fn() });
     await expect(wp!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
 
-    // connector not installed / no unique trusted owner (resolver null) → not connected
+    // connector not installed / no unique trusted owner (resolver null) → not known
     mocked.mockResolvedValueOnce(null);
-    await expect(wp!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
+    await expect(wp!.readinessProbe(CTX)).resolves.toEqual({ connected: false, unknown: true });
   });
 
   // cinatra#2073: WORKSPACE-scoped connectors resolve the grid badge from the

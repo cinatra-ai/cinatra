@@ -1591,7 +1591,8 @@ async function missedStartReason(input: {
       userId: input.runOwnerId,
     });
     if (!block) return notice;
-    const names = block.unconfiguredConnectors.map((c) => c.displayName).join(", ");
+    const names = block.unconfiguredConnectors.filter((c) => !c.unknown).map((c) => c.displayName).join(", ");
+    if (!names) return notice;
     // The card's schema takes at most 400 characters.
     const shown = names.length > 240 ? `${names.slice(0, 239)}…` : names;
     return `This run did not start at its set time. Missing connection: ${shown}. Connect it, then set a new time.`;

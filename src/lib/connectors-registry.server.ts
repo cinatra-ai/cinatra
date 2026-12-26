@@ -30,6 +30,8 @@ export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
 
 export type ConnectorReadiness = {
   connected: boolean;
+  /** The connection could not be read. Keep connected false for the badge and gate. */
+  unknown?: true;
   connectedLabel?: string;
 };
 
@@ -266,12 +268,7 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
  * truth for the host-injected setup-page badge: the badge and the card stay in
  * lock-step because both read this probe.
  *
- * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
- * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}),
- * and a probe that THROWS (the connector's host deps were never registered, a
- * status read fails) degrades to "not connected" rather than 500-ing the setup
- * page. A runtime-only connector (no catalog descriptor, hence no built-in
- * probe) therefore renders a disconnected badge — exactly as its card does.
+ * A missing or failed probe leaves the badge disconnected and the cause unknown.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch
@@ -282,6 +279,7 @@ export async function resolveConnectorBadgeState(
   ctx: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
   try {
+    if (!hasConnectorReadinessProbe(packageId)) return { connected: false, unknown: true };
     return await getConnectorReadinessProbe(packageId)(ctx);
   } catch (err) {
     // Same rule as the canonical-store read above: the user-provided
@@ -292,7 +290,7 @@ export async function resolveConnectorBadgeState(
       packageId,
       err instanceof Error ? err.message : err,
     );
-    return { connected: false };
+    return { connected: false, unknown: true };
   }
 }
 

@@ -1,3 +1,4 @@
+// red-first-pin: the release job refuses an unknown connection -6981
 /**
  * A ONE-OFF THAT NEVER RAN TAKES A NEW TIME ON ITS CARD (cinatra#6981).
  *
@@ -22,6 +23,7 @@ const state = vi.hoisted(() => ({
   jobs: [] as Array<{ id?: string; data: { runId: string }; dueAt: number; at: "waiting" | "in progress" | "done" }>,
   starts: [] as string[],
   missing: [] as string[],
+  unknown: [] as string[],
   missingFor: null as string | null,
   askedFor: [] as unknown[],
   duringCheck: null as null | (() => Promise<unknown>),
@@ -117,8 +119,15 @@ vi.mock("@/lib/agent-run-readiness", () => ({
     state.askedFor.push(asked);
     if (state.missingFor && (asked[2] as Row | undefined)?.userId !== state.missingFor) return null;
     if (state.checkFails) throw new Error("the check failed (test)");
-    const answer = state.missing.length
-      ? { error: `Connect ${state.missing.join(", ")} first`, unconfiguredConnectors: state.missing.map((displayName) => ({ displayName, packageName: "@example/x", settingsHref: null })) }
+    const names = [...state.missing, ...state.unknown];
+    const answer = names.length
+      ? {
+          error: `Connect ${names.join(", ")} first`,
+          unconfiguredConnectors: names.map((displayName) => ({
+            displayName, packageName: "@example/x", settingsHref: null,
+            ...(state.unknown.includes(displayName) && { unknown: true }),
+          })),
+        }
       : null;
     const hook = state.duringCheck;
     state.duringCheck = null;
@@ -183,7 +192,7 @@ beforeEach(async () => {
   Object.assign(state, {
     missingFor: null,
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", runBy: "user-1", orgId: "org-1", inputParams: {} },
-    trigger: null, jobs: [], starts: [], missing: [], askedFor: [], duringCheck: null, beforeClaim: null, checkFails: false, whileQueueing: null, consumed: null,
+    trigger: null, jobs: [], starts: [], missing: [], unknown: [], askedFor: [], duringCheck: null, beforeClaim: null, checkFails: false, whileQueueing: null, consumed: null,
   });
   expect(await setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: FIRST.slice(0, 16), timezone: "UTC" })).toMatchObject({ ok: true });
 });
@@ -237,6 +246,32 @@ it("an administrator sees the missing connection of the run owner -6981", async 
 });
 
 describe("a one-off that is still armed past its time", () => {
+  it("both cards wait a minute when every connection is unknown -6981", async () => {
+    state.unknown = ["Mail", "Calendar"];
+    for (const elapsed of [30_000, 60_000, 60_001]) {
+      vi.setSystemTime(Date.parse(FIRST) + elapsed);
+      const expected = elapsed > 60_000 ? MISSED_START : null;
+      expect((await card()).saveRefusal).toBe(expected);
+      expect((await cardInTheConversation()).saveRefusal).toBe(expected);
+    }
+  });
+
+  it("both cards name only the known missing connection -6981", async () => {
+    state.missing = ["Made-up CRM"];
+    state.unknown = ["Mail"];
+    vi.setSystemTime(Date.parse(FIRST) + 30_000);
+    expect((await card()).saveRefusal).toBe(NOT_STARTED);
+    expect((await cardInTheConversation()).saveRefusal).toBe(NOT_STARTED);
+  });
+
+  it("the release job refuses an unknown connection -6981", async () => {
+    state.unknown = ["Mail"];
+    await clockTo("2027-01-12T10:05:00.000Z");
+    expect(state.askedFor).toHaveLength(1);
+    expect(state.starts).toEqual([]);
+    expect(state.trigger?.releasedAt).toBeNull();
+  });
+
   it("both cards report a missed start when nothing is missing -6981", async () => {
     vi.setSystemTime(Date.parse(FIRST) + 90_000);
     expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
