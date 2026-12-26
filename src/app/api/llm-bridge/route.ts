@@ -1283,8 +1283,8 @@ function toPersonalDelta(
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
-): Promise<{ refused: Response; stepToolPolicy?: undefined; filed?: undefined } |
-  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: { source: string; invocation: string } }> {
+): Promise<{ refused: Response; stepToolPolicy?: undefined } |
+  { refused: null; stepToolPolicy: StepToolReading | undefined }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   let source: string;
@@ -1295,12 +1295,25 @@ async function readRunPolicyBeforeProvider(
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
-  // cinatra#6472: a step whose answer another step files opens its record before the provider is reached, so an earlier
-  // answer of the step is gone before there can be a new one.
+  return { refused: null, stepToolPolicy };
+}
+
+type FiledAnswer = { source: string; invocation: string };
+
+async function openFiledAnswerAtEntry(
+  run: { id: string; orgId?: string | null },
+  verifiedExecutedSource: VerifiedExecutedRunSource,
+): Promise<{ refused: Response; filed?: undefined } | { refused: null; filed?: FiledAnswer }> {
+  let source: string;
+  try {
+    ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
+  } catch {
+    return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
+  }
   try {
     const { executionAttemptId, stepId } = verifiedExecutedSource;
     const invocation = await openFiledAnswer({ source, runId: run.id, executionAttemptId, stepId });
-    return { refused: null, stepToolPolicy, ...(invocation === null ? {} : { filed: { source, invocation } }) };
+    return { refused: null, ...(invocation === null ? {} : { filed: { source, invocation } }) };
   } catch {
     return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
@@ -1311,7 +1324,7 @@ async function readRunPolicyBeforeProvider(
 async function recordFiledAnswer(
   run: { id: string } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
-  filed: { source: string; invocation: string } | undefined,
+  filed: FiledAnswer | undefined,
   answer: unknown,
 ): Promise<void> {
   if (!run || !verifiedExecutedSource || !filed || answer === undefined) return;
@@ -1562,6 +1575,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }) ?? undefined)
       : undefined;
 
+  let filed: FiledAnswer | undefined;
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
   // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
   // takes a claim below must name it (cinatra#6042).
@@ -1591,6 +1605,12 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } catch {
       return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
     }
+
+    // cinatra#6472: the last opening owns the record. Open once before any further wait,
+    // or a slow older call can erase a newer answer when it resumes.
+    const opened = await openFiledAnswerAtEntry(runFromToken, verifiedExecutedSource);
+    if (opened.refused) return opened.refused;
+    filed = opened.filed;
   } else if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
       req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
     // A decision is signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
@@ -1785,7 +1805,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
       const answer = { text: nativeUrlText };
-      await recordFiledAnswer(runFromToken, verifiedExecutedSource, nativeUrlRead.filed, answer);
+      await recordFiledAnswer(runFromToken, verifiedExecutedSource, filed, answer);
       return NextResponse.json(answer);
     }
 
@@ -1921,7 +1941,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
       const answer = { text: fileText };
-      await recordFiledAnswer(runFromToken, verifiedExecutedSource, fileRead.filed, answer);
+      await recordFiledAnswer(runFromToken, verifiedExecutedSource, filed, answer);
       return NextResponse.json(answer);
     } finally {
       if (adapter.deleteFile) {
@@ -2760,7 +2780,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } catch {
       answer = skillSelection ? { output: text, skillSelection } : { output: text };
     }
-    await recordFiledAnswer(runForPorts, verifiedExecutedSource, policyRead.filed, answer);
+    await recordFiledAnswer(runForPorts, verifiedExecutedSource, filed, answer);
     return NextResponse.json(answer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal server error";

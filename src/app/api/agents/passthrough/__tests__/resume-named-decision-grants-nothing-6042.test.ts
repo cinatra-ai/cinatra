@@ -33,6 +33,7 @@ vi.mock("../../../../../../packages/agents/src/store", () => ({
   transitionRunStatus: async () => undefined,
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  openFiledAnswer: async () => null,
   readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
   assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
 }));
