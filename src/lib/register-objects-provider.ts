@@ -9,7 +9,7 @@ import "server-only";
 // rather than importing `@cinatra-ai/objects` by name. This module binds that
 // slot at boot.
 //
-// This file imports ONLY the SDK setter + `@cinatra-ai/objects` LEAF subpaths
+// The binding uses the SDK setter + `@cinatra-ai/objects` LEAF subpaths
 // (`/registry`, `/sync-adapters/registry`, `/graphiti-client`, `/mcp-handlers`) —
 // `@cinatra-ai/objects` is a host `packages/` package (NOT an extension), so this
 // adds NO core→extension edge (host→host binding, the preferred IoC mechanism).
@@ -22,6 +22,8 @@ import "server-only";
 // projector / pointer-repair worker paths resolve the slot too).
 // ---------------------------------------------------------------------------
 
+import { scopeOwnershipFromCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { setObjectsProvider } from "@cinatra-ai/sdk-extensions";
 import type { ObjectSyncAdapter, ObjectTypeDefinition } from "@cinatra-ai/sdk-extensions";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
@@ -89,19 +91,26 @@ setObjectsProvider({
   },
 
   async saveObject(request) {
-    // The REAL `objects_save` primitive (classify → identity-resolve → authz →
-    // upsert + enqueue Graphiti projection). Built per call. It runs in the
-    // caller's ALS frame —
-    // `mcpRequestContextStorage` propagates across this await — so the inline
-    // request-path actor/run/projectContext fallback resolves; the worker path
-    // passes an explicit actor with orgId/userId in `request.actor`.
-    const handlers = createObjectsPrimitiveHandlers();
-    const result = await handlers.objects_save({
+    // Only the request frame carries the verified run area.
+    const frame = mcpRequestContextStorage.getStore();
+    const actor = { ...(request.actor as Record<string, unknown>) };
+    delete actor.oboCeiling;
+    const chain = frame?.oboCeiling;
+    if (chain) actor.oboCeiling = chain;
+
+    const save = () => createObjectsPrimitiveHandlers().objects_save({
       primitiveName: "objects_save",
       input: { typeHint: request.typeHint, rawData: request.rawData },
-      actor: request.actor as never,
+      actor: actor as never,
       mode: request.mode,
     });
+    const orgId = actor.orgId ?? actor.organizationId;
+    const projectId = chain && typeof orgId === "string"
+      ? scopeOwnershipFromCeilingChain(chain, orgId).projectId
+      : null;
+    const result = await (projectId
+      ? mcpRequestContextStorage.run({ ...frame, projectContext: { projectId } }, save)
+      : save());
     return result as {
       objectId: string;
       type: string;

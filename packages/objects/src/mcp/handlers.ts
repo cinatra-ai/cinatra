@@ -31,7 +31,7 @@ import {
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { classifyObject } from "../classifier";
 import type { ClassifierOutput } from "../classifier/schema";
-import { resolveIdentity } from "../identity";
+import { namesItsSource, resolveIdentity } from "../identity";
 import {
   searchNodes,
   identityHashToUuid,
@@ -2510,7 +2510,7 @@ export function createObjectsPrimitiveHandlers() {
 
       // --- Explicit binding vs substrate types (cinatra#1377) ---------------
       //
-      // Substrate types (catalog / CRM rows) are NEVER project-scoped — the
+      // Substrate types (skills and extensions) are NEVER project-scoped — the
       // ambient path drops the tag silently through
       // `resolveProjectInheritanceForType` because auto-tagging is an accident
       // of whichever project happened to run the write. An EXPLICIT binding is
@@ -2529,15 +2529,6 @@ export function createObjectsPrimitiveHandlers() {
           details: { attemptedType: persistedType },
         });
       }
-
-      // The project tag the WRITER will resolve on the ambient path: the frame
-      // value run through the same pure helper the store uses, so the collision
-      // rule below compares what the write actually does, not what the caller
-      // said. `null` on the explicit path — that branch is compared against the
-      // caller's own request instead.
-      const ambientResolvedProjectId = hasExplicitProjectBinding
-        ? null
-        : resolveProjectInheritanceForType(probeProjectId, persistedType);
 
       // --- Collision semantics (cinatra#1377) -------------------------------
       //
@@ -2565,6 +2556,9 @@ export function createObjectsPrimitiveHandlers() {
       const existingRow = identityHash
         ? getObjectById(objectId, { orgId }, undefined, { allowDeleted: true })
         : null;
+      // A sourced record keeps the project of its first write across ambient saves.
+      const keepStoredProject =
+        !!existingRow && !hasExplicitProjectBinding && namesItsSource(persistedData);
       // An `ifAbsent` save never updates the row it finds, so it is authorized
       // as the READ its answer is (cinatra#6285), not as an update.
       if (existingRow && ifAbsent) {
@@ -2605,11 +2599,6 @@ export function createObjectsPrimitiveHandlers() {
         // project" and "explicit null on a project-tagged row" alike; the last
         // one would otherwise be silently swallowed by the writer's
         // `COALESCE(EXCLUDED.project_id, objects.project_id)` preserve arm.
-        //
-        // An OMITTED projectId requests nothing — but the writer's preserve arm
-        // is `COALESCE(EXCLUDED.project_id, objects.project_id)`, so a resolved
-        // ambient project does NOT preserve: it overwrites. The ambient half of
-        // the rule is below.
         if (
           hasExplicitProjectBinding &&
           explicitProjectId !== (existingRow.projectId ?? null)
@@ -2622,22 +2611,12 @@ export function createObjectsPrimitiveHandlers() {
             details: { objectId },
           });
         }
-        // The AMBIENT half. A save with no `projectId`, made inside a frame that
-        // resolves to project P, lands on a row already bound to project Q: the
-        // COALESCE arm writes P over Q. That takes the row OUT of Q's sealed
-        // room — with none of the move path's source-side authorization on Q
-        // (which this caller may hold nothing on) and no `resource_project_moves`
-        // audit row. Same defect the explicit refusal above prevents, so it gets
-        // the same refusal and the same remedy.
-        //
-        // Deliberately NOT refused: an UNTAGGED row (`project_id` NULL) that
-        // inherits the active frame. That is the documented write-time
-        // inheritance, and it is purely additive — the row becomes visible in
-        // P's project-mode reads and is removed from nobody's, because a NULL
-        // tag was never inside any project's room. Only a change that DEPRIVES a
-        // project of a row it holds needs the audited move path.
+        // Other ambient saves can tag an unbound row, but moving a bound
+        // row to another project requires the audited move path.
+        const ambientResolvedProjectId = hasExplicitProjectBinding || keepStoredProject
+          ? null
+          : resolveProjectInheritanceForType(probeProjectId, persistedType);
         if (
-          !hasExplicitProjectBinding &&
           ambientResolvedProjectId !== null &&
           existingRow.projectId != null &&
           ambientResolvedProjectId !== existingRow.projectId
@@ -2776,12 +2755,8 @@ export function createObjectsPrimitiveHandlers() {
         },
         operation: "upsert",
         payloadHash: identityHash ?? undefined,
-        // Explicit project binding (cinatra#1377). Forwarded ONLY when the
-        // caller actually supplied the field: its absence is what tells the
-        // writer to fall back to ambient frame inheritance, so spreading an
-        // `undefined` key would be indistinguishable but a `null` key would
-        // not — pass the key or don't.
-        ...(hasExplicitProjectBinding
+        // Null suppresses ambient inheritance and COALESCE retains the stored project.
+        ...(hasExplicitProjectBinding || keepStoredProject
           ? { explicitProjectBinding: explicitProjectId }
           : {}),
         // Make the collision authorization above BINDING rather than advisory.

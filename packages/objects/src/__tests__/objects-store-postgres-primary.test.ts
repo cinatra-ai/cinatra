@@ -379,7 +379,8 @@ describe("upsertObjectAndEnqueue — explicit project binding (cinatra#1377)", (
     upsertObjectAndEnqueue({
       upsertInput: {
         id: "abc",
-        type: "@cinatra-ai/entity-contacts:contact",
+        // Skills stay shared across projects, while contacts can belong to a project.
+        type: "@cinatra-ai/skill",
         data: {},
         orgId: "org-1",
       },

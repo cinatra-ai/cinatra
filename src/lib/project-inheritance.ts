@@ -23,43 +23,12 @@ import {
  * and (when the type is NOT on the substrate-exclusion list) propagates
  * `projectId` to `objects.project_id` at INSERT time.
  *
- * Substrate exclusion: these types are pan-project catalog/CRM substrate
- * and MUST NOT be auto-tagged inside a project frame. Tagging them would
- * silently scope catalog/CRM rows to the project that happened to create
- * them, breaking sharing.
- *
- * Type strings: the exclusion list covers the "${vendor}/${kind}" prefix
- * (e.g. `@cinatra-ai/contact`, `@cinatra-ai/account`, `@cinatra-ai/skill`,
- * `@cinatra-ai/extension`). The actual registered object types are vendored
- * under longer namespaces (e.g. `@cinatra-ai/entity-contacts:contact`,
- * `@cinatra-ai/entity-accounts:account`) — we cover BOTH the exact prefix
- * literals AND the vendored variants registered in packages/entity-contacts
- * and packages/entity-accounts. Skills and extensions are not currently
- * stored as objects rows (they have their own tables outside the objects
- * layer), but keeping them in the set is defense-in-depth in case they later
- * become object rows.
- *
- * **Fail-closed unknown types:** if the type cannot be classified
- * positively (the registry of known project-scoped types has not been
- * threaded through here), the helper STILL propagates the project frame —
- * the substrate-exclusion list is exhaustive for substrate; everything
- * else is project-scoped-by-default per the nullable `objects.project_id`
- * refinement, and the writer only auto-tags when a project frame is active.
- * The console.warn surfaces the unrecognised type to the developer for the
- * case where they expected exclusion.
+ * Contacts and accounts written by a project run belong to that project.
+ * Only catalog types stay shared across projects.
  */
 export const SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED: ReadonlySet<string> = new Set([
-  // Exact prefix-literal list (defense-in-depth):
-  "@cinatra-ai/contact",
-  "@cinatra-ai/account",
   "@cinatra-ai/skill",
   "@cinatra-ai/extension",
-  // Vendored canonical type strings actually registered by the
-  // packages/* registers (cross-checked via
-  // packages/entity-contacts/src/integration/register-object-types.ts and
-  // packages/entity-accounts/src/integration/register-object-types.ts):
-  "@cinatra-ai/entity-contacts:contact",
-  "@cinatra-ai/entity-accounts:account",
 ]);
 
 /**
@@ -92,9 +61,6 @@ export function resolveProjectInheritanceForType(
   // auto-tag.
   if (!frameProjectId) return null;
 
-  // Substrate types are NEVER project-scoped — defense-in-depth at the
-  // writer layer even if a project frame is active (e.g. a project-scoped
-  // chat triggers contact discovery; the contact row STAYS pan-project).
   if (!shouldAutoTagProject(objectType)) return null;
 
   return frameProjectId;

@@ -102,7 +102,8 @@ vi.mock("../../graphiti-client", () => ({
 }));
 
 /** The fixture type's identity is its `key` field; no key, no identity. */
-vi.mock("../../identity", () => ({
+vi.mock("../../identity", async (original) => ({
+  ...(await original<typeof import("../../identity")>()),
   resolveIdentity: vi.fn((_type: string, data: Record<string, unknown>) =>
     typeof data.key === "string" && data.key !== "" ? `k-${data.key}` : null,
   ),

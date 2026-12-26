@@ -317,7 +317,7 @@ node /tmp/test-graphiti-crud.mjs
 
 `objects` is the canonical write surface for both raw objects AND artifacts: artifacts are `objects` rows of `SEMANTIC_ARTIFACT_OBJECT_TYPE`; there is NO physical `artifacts` table. The schema includes `objects.project_id text NULL` + composite/partial indexes.
 
-- **Write-time inheritance** — `upsertObject` + `upsertObjectAndEnqueue` read `mcpRequestContextStorage.projectContext.projectId`, propagate to the INSERT unless the type is in `SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED` (CRM + catalog types). Fail-closed for unknown types. Helper: `src/lib/project-inheritance.ts`.
+- **Write-time inheritance** — `upsertObject` + `upsertObjectAndEnqueue` read `mcpRequestContextStorage.projectContext.projectId`, propagate to the INSERT unless the type is in `SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED` (skills and extensions). Contacts and accounts written by a project run belong to that project. Helper: `src/lib/project-inheritance.ts`.
 - **Sealed-room re-filter** — `listObjectsByFilter` accepts `projectId?: string|null` and adds `AND project_id = $projectId` at the data layer. Non-bypassable from any handler — including the `ids = ANY(...)` semantic-search candidate path (Graphiti returns from P+Q+ambient → re-filtered to P only).
 - **Write-block** — both writers call `assertProjectWritableSync(projectIdForRow)` when the resolved inheritance projectId is non-NULL → archived targets reject at the writer layer.
 - **Move** — `objects_update` accepts optional `project_id` change with source+target authz + transactional cascade via `runResourceProjectMove`.
@@ -350,7 +350,7 @@ anything the actor cannot satisfy. Widening beyond that is promotion, not a save
 
 | Input | Behavior |
 |---|---|
-| omitted | ambient inheritance (frame `projectId`, substrate exclusion applied); on a collision with a row bound to another project, refused — see collision semantics |
+| omitted | ambient inheritance except for catalog types and repeat saves with a sourced external identity (see collision semantics) |
 | `null` | no project (substrate write); the ambient frame is **ignored, not consulted** |
 | `"<id>"` | bind the row to that project; the ambient frame is **ignored, not consulted** |
 
@@ -383,7 +383,9 @@ grants.
 - an explicit `projectId` that differs from the row's current project is
   **refused** with a pointer to `objects_update`'s move path, which carries the
   move authorization and the `resource_project_moves` audit row;
-- an *omitted* `projectId` requests nothing, but the writer's preserve arm is
+- with `projectId` omitted, an external id paired with a nonblank `external_source`
+  keeps the stored project, including a null project, on repeat saves.
+  For other identities the writer's preserve arm is
   `COALESCE(EXCLUDED.project_id, objects.project_id)` — a resolved ambient
   project overwrites rather than preserves. So a save inside a frame for project
   P that lands on a row already bound to project **Q** is **refused** with the
@@ -408,8 +410,8 @@ onto the run's tool result by `normalizePrimitiveError`).
 
 | Code | Raised when |
 |---|---|
-| `OBJECTS_SUBSTRATE_TYPE_NOT_PROJECT_SCOPED` | an explicit binding names a pan-project substrate type (CRM / catalog); dropping it silently would misreport where the row landed |
-| `OBJECTS_COLLISION_PROJECT_MOVE_REQUIRED` | the save resolves to an existing row whose project differs from the requested `projectId`, or (no `projectId` supplied) from the project the active frame resolves to while the row is bound to another one |
+| `OBJECTS_SUBSTRATE_TYPE_NOT_PROJECT_SCOPED` | an explicit binding names a pan-project substrate type (skill or extension); dropping it silently would misreport where the row landed |
+| `OBJECTS_COLLISION_PROJECT_MOVE_REQUIRED` | an explicit `projectId` differs from the stored project, or ambient inheritance would move a bound row to another project |
 | `OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED` | the save resolves to an existing row and requests a different `ownerLevel` / `ownerId` / `visibility` |
 | `OBJECTS_COLLISION_ROW_DELETED` | the save resolves to a soft-deleted row, which this writer would rewrite without undeleting |
 | `OBJECTS_WRITE_PRECONDITION_FAILED` | the writer's armed `collisionGuard` blocked the `DO UPDATE` arm and nothing was written |

@@ -44,3 +44,10 @@ export function hashIdentity(type: string, key: string): string {
     .update(`${type} ${key.trim().toLowerCase()}`)
     .digest("base64url");
 }
+
+export function namesItsSource(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const { external_id, externalId, external_source } = data as Record<string, unknown>;
+  const nonBlank = (value: unknown) => typeof value === "string" && value.trim() !== "";
+  return nonBlank(external_source) && (nonBlank(external_id) || nonBlank(externalId));
+}

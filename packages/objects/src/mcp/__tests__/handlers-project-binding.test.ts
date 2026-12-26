@@ -126,7 +126,8 @@ vi.mock("@/lib/auth-session", () => ({
 
 // --- classifier / identity --------------------------------------------------
 
-const SUBSTRATE_TYPE = "@cinatra-ai/entity-contacts:contact";
+// Contacts written by a project run belong to that project, so use a catalog type here.
+const SUBSTRATE_TYPE = "@cinatra-ai/skill";
 const PROJECTABLE_TYPE = "@cinatra-ai/memory:concept-binding-fixture";
 let classifiedType = PROJECTABLE_TYPE;
 
@@ -149,7 +150,8 @@ vi.mock("../../graphiti-client", () => ({
 
 /** null → a fresh random id (no collision possible); a string → a stable id. */
 let identityHash: string | null = null;
-vi.mock("../../identity", () => ({
+vi.mock("../../identity", async (original) => ({
+  ...(await original<typeof import("../../identity")>()),
   resolveIdentity: vi.fn(() => identityHash),
   hashIdentity: vi.fn(() => "h"),
 }));
@@ -234,8 +236,8 @@ objectTypeRegistry.register(
   "@cinatra-ai/memory",
 );
 objectTypeRegistry.register(
-  { type: SUBSTRATE_TYPE, category: "record", description: "Contact" } as never,
-  "@cinatra-ai/entity-contacts",
+  { type: SUBSTRATE_TYPE, category: "record", description: "Skill" } as never,
+  "@cinatra-ai/skill",
 );
 
 const ORG = "org-1";
