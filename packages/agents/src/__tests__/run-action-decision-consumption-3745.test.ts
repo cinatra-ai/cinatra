@@ -1293,6 +1293,116 @@ describe("the values a bound outward call takes from the released decision (cina
       if (released) expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBeNull();
     });
 
+    describe("a cached refusal across handler calls", () => {
+      const a = ITEMS[0]!;
+      const b = ITEM;
+      const c = { artifactId: "item-3", representationRevisionId: "rev-3" };
+      const surfaced = { ...SURFACED, items: [a, b, c] };
+      let failure: Error;
+      const refuse = () => { throw failure; };
+
+      beforeEach(() => {
+        failure = Object.assign(new Error("refused"), { code: "tool_error" });
+        h.tables.set(agentRunPublishDecisions, [row(surfaced)]);
+        h.revisions.push({ id: "rev-3", orgId: "org-1", artifactId: c.artifactId, createdByRunId: "run-1" });
+      });
+
+      async function prepare(subject: typeof ITEM) {
+        const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
+        const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+        const release = await consume(itemInput({ subject }));
+        const observe = observeOutwardCall(() => release.recordOutcome, true);
+        return (handler: () => unknown) => observe(() => dispatchPlannedExtensionMcpTool({
+          expected: "default", tool: { name: BOUND_TOOL, packageName: boundAction.packageName, handler },
+        }, subject));
+      }
+
+      async function checkRelease(...outcomes: ("error" | null | "success")[]) {
+        expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(outcomes);
+        const again = restart(row(surfaced));
+        for (const [index, outcome] of outcomes.entries()) {
+          const subject = surfaced.items[index]!;
+          expect(await codeOf(itemInput({ ...again, subject }))).toBe(
+            outcome === "error" ? null : "action_already_used_in_run");
+        }
+      }
+
+      it("reopens both independent items", async () => {
+        for (const subject of [a, b]) {
+          const call = await prepare(subject);
+          await expect(call(refuse)).rejects.toBe(failure);
+        }
+        await checkRelease("error", "error");
+      });
+
+      it("keeps the caller used when it passes on the refusal", async () => {
+        const outer = await prepare(a);
+        const inner = await prepare(b);
+        await expect(outer(() => inner(refuse))).rejects.toBe(failure);
+        await checkRelease(null, "error");
+      });
+
+      it("keeps the caller used when it catches the refusal and throws the same object itself", async () => {
+        const outer = await prepare(a);
+        const inner = await prepare(b);
+        await expect(outer(async () => {
+          await expect(inner(refuse)).rejects.toBe(failure);
+          refuse();
+        })).rejects.toBe(failure);
+        await checkRelease(null, "error");
+      });
+
+      it("reopens both parallel children and leaves their caller unanswered", async () => {
+        const outer = await prepare(a);
+        const left = await prepare(b);
+        const right = await prepare(c);
+        await expect(outer(async () => {
+          const [first, second] = await Promise.allSettled([left(refuse), right(refuse)]);
+          expect(second.status).toBe("rejected");
+          if (first.status === "rejected") throw first.reason;
+        })).rejects.toBe(failure);
+        await checkRelease(null, "error", "error");
+      });
+
+      it("records a late refusal and a later independent refusal without changing the caller", async () => {
+        const outer = await prepare(a);
+        const inner = await prepare(b);
+        let started!: () => void;
+        const running = new Promise<void>((resolve) => { started = resolve; });
+        let resume!: () => void;
+        const gate = new Promise<void>((resolve) => { resume = resolve; });
+        let pending!: Promise<unknown>;
+        await outer(async () => {
+          pending = inner(async () => { started(); await gate; refuse(); });
+          await Promise.race([running, pending]);
+          return { ok: true };
+        });
+        expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(["success", null]);
+        resume();
+        await expect(pending).rejects.toBe(failure);
+        const later = await prepare(c);
+        await expect(later(refuse)).rejects.toBe(failure);
+        await checkRelease("success", "error", "error");
+      });
+
+      it("withdraws the writer before a late handler starts", async () => {
+        const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
+        const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+        const release = await consume(itemInput({ subject: a }));
+        let resume!: () => void;
+        const gate = new Promise<void>((resolve) => { resume = resolve; });
+        let pending!: Promise<unknown>;
+        await observeOutwardCall(() => release.recordOutcome, true)(() => {
+          pending = gate.then(() => dispatchPlannedExtensionMcpTool({
+            expected: "default", tool: { name: BOUND_TOOL, packageName: boundAction.packageName, handler: refuse },
+          }, a));
+        });
+        resume();
+        await expect(pending).rejects.toBe(failure);
+        await checkRelease(null);
+      });
+    });
+
     it("keeps a successful send used when toJSON throws tool_error", async () => {
       const failure = Object.assign(new Error("serialization failed"), { code: "tool_error" });
       await expect(publish(() => ({ toJSON() { throw failure; } }))).rejects.toBe(failure);

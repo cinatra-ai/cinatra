@@ -16,11 +16,11 @@ function record(value: unknown): Record<string, unknown> {
 // Only the host's registration checks have this scope. Close it before
 // entering extension code so a nested dispatch cannot reopen its caller.
 type Registration = { writer?: () => OutcomeWriter | undefined; refusal?: Error };
-const registration = new AsyncLocalStorage<Registration>();
+const registration = new AsyncLocalStorage<Registration | undefined>();
 
 export function refuseRegistration(error: Error): never {
   const check = registration.getStore();
-  if (check) check.refusal = error;
+  if (check?.writer) check.refusal = error;
   throw error;
 }
 
@@ -28,14 +28,21 @@ export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T
   const check = registration.getStore();
   const writer = check?.writer;
   if (check) delete check.writer;
-  return registration.exit(() => observeOutwardCall(writer)(invoke));
+  return observeOutwardCall(writer)(invoke);
 }
 
-// Only the first boundary to catch an object may judge it. The transport
-// already knows its peer failures aren't the calling handler's refusals.
-const seenErrors = new WeakSet<object>();
+type Frame = { nested: WeakSet<object>; parent: Frame | undefined; finished: boolean };
+const calls = new AsyncLocalStorage<Frame>();
+
+function passTo(parent: Frame | undefined, error: unknown) {
+  if (parent && !parent.finished && isObject(error)) parent.nested.add(error);
+}
+
+// The transport makes a new error object for every failure, so its mark may stay
+// on the object. A peer failure never opens an item.
+const peerErrors = new WeakSet<object>();
 export function markPeerError(error: Error): Error {
-  seenErrors.add(error);
+  peerErrors.add(error);
   return error;
 }
 
@@ -53,7 +60,7 @@ function classifyAnswer(value: unknown): "success" | null {
   }
   // Returned data can signal uncertainty, but can never reopen an item.
   return fields.some((part) =>
-    seenErrors.has(part) || part.isError === true || part.ok === false || part.success === false || part.error
+    peerErrors.has(part) || part.isError === true || part.ok === false || part.success === false || part.error
   ) ? null : "success";
 }
 
@@ -78,21 +85,37 @@ export function observeOutwardCall(
   checksRegistration = false,
 ): ObserveCall {
   return async (invoke) => {
-    const check: Registration | undefined = checksRegistration ? { writer } : undefined;
+    const parent = calls.getStore();
+    if (checksRegistration) {
+      const check: Registration = { writer };
+      try {
+        return await registration.run(check, invoke);
+      } catch (error) {
+        const refused = check.writer && check.refusal !== undefined && check.refusal === error;
+        delete check.writer;
+        if (refused) await settle(writer, () => "error");
+        passTo(parent, error);
+        throw error;
+      } finally {
+        delete check.writer;
+        delete check.refusal;
+      }
+    }
+
+    const frame: Frame = { nested: new WeakSet(), parent, finished: false };
     try {
-      if (check) return await registration.run(check, invoke);
-      const answer = await invoke();
+      const answer = await calls.run(frame, () => registration.run(undefined, invoke));
       await settle(writer, () => classifyAnswer(answer));
       return answer;
     } catch (error) {
-      if (!isObject(error) || seenErrors.has(error)) throw error;
-      seenErrors.add(error);
-      if (!check) {
+      if (isObject(error) && !frame.nested.has(error) && !peerErrors.has(error)) {
         await settle(writer, () => Object.hasOwn(error, "code") && record(error).code === "tool_error" ? "error" : null);
-      } else if (check.writer && check.refusal === error) {
-        await settle(writer, () => "error");
       }
+      passTo(frame.parent, error);
       throw error;
+    } finally {
+      frame.finished = true;
+      frame.parent = undefined;
     }
   };
 }
