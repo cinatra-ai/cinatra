@@ -252,12 +252,12 @@ describe("only a registered extension reads", () => {
   });
 
   /** Drives one loader and keeps the context it gave each version, with what a read during `register` answered. */
-  type Seen = { ctx: ExtensionHostContext; during: Promise<unknown> };
-  const seeing = (seen: Seen[], fail: boolean) => async (ctx: ExtensionHostContext) => {
+  type Seen = { version?: string; ctx: ExtensionHostContext; during: Promise<unknown> };
+  const seeing = (seen: Seen[], fail: boolean | string, version?: string) => async (ctx: ExtensionHostContext) => {
     const during = ask(ctx).catch((e: { code?: string }) => e.code);
-    seen.push({ ctx, during });
+    seen.push({ version, ctx, during });
     await during;
-    if (fail) throw new Error("register failed");
+    if (fail === true || fail === version) throw new Error("register failed");
   };
   const bundled = async (fail: boolean) => {
     const seen: Seen[] = [];
@@ -265,16 +265,16 @@ describe("only a registered extension reads", () => {
     await reactivateBundledFallbackInProcess(CONNECTOR);
     return seen;
   };
-  const installed = async (fail: boolean) => {
+  const installed = async (fail: boolean | string) => {
     const seen: Seen[] = [];
     h.runtimeDriver.mockImplementation(async (_root: string, deps: {
-      records: { packageName: string; requestedHostPorts: string[] }[];
+      records: { packageName: string; version: string; requestedHostPorts: string[] }[];
       makeContext: (p: string, ports: string[], r: unknown) => ExtensionHostContext;
       onRegisterSettled: (r: unknown, ok: boolean) => void;
     }) => {
       const results: ActivationResult[] = [];
       for (const record of deps.records) {
-        const ok = await seeing(seen, fail)(deps.makeContext(record.packageName, record.requestedHostPorts, record))
+        const ok = await seeing(seen, fail, record.version)(deps.makeContext(record.packageName, record.requestedHostPorts, record))
           .then(() => true, () => false);
         deps.onRegisterSettled(record, ok);
         results.push({ packageName: record.packageName, status: ok ? "registered" : "failed" } as ActivationResult);
@@ -310,5 +310,24 @@ describe("only a registered extension reads", () => {
     const seen = await load(true);
     expect(seen).toHaveLength(contexts);
     for (const { ctx } of seen) await expect(ask(ctx)).rejects.toMatchObject(NOT_REGISTERED);
+  });
+
+  it.each([
+    ["0.2.0", "0.1.0"],
+    ["0.1.0", "0.2.0"],
+  ])("when %s fails to register, only %s reads in the same load", async (failed, committed) => {
+    const seen = await installed(failed);
+    expect(seen.map(({ version }) => version).sort()).toEqual(["0.1.0", "0.2.0"]);
+    const reader = seen.find(({ version }) => version === committed)!.ctx;
+    const refused = seen.find(({ version }) => version === failed)!.ctx;
+    expect(reader === refused).toBe(false);
+
+    h.audit.mockClear();
+    await expect(ask(reader)).resolves.toMatchObject({ bytes: BYTES });
+    await expect(ask(refused)).rejects.toMatchObject(NOT_REGISTERED);
+    expect(h.audit.mock.calls.map(([e]) => e)).toMatchObject([
+      { decision: "allowed", metadata: { reader: CONNECTOR, readerVersion: committed } },
+      { decision: "denied", metadata: { reader: CONNECTOR, readerVersion: failed, reason: "not-registered" } },
+    ]);
   });
 });
