@@ -10,7 +10,7 @@ import {
   JOB_NAMES_FILE, PRODUCT_ROOTS, coreDeclaredJobs, exactStringLiterals,
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
-import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
+import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { declaredPrefixes } from "./step-tools-provided-gate.mjs";
 
@@ -48,7 +48,7 @@ function declarations(root) {
     };
     const add = (map, value, field) => {
       if (!nonempty(value)) throw new Error(`${name}: ${field} needs a non-empty string`);
-      if (map === skills && (!/[-_]/.test(value) || jobs.has(value))) return;
+      if (map === skills && (/^[\p{L}\p{Nd}]+$/u.test(value) || jobs.has(value))) return;
       if (!map.has(value)) map.set(value, new Set());
       map.get(value).add(name);
     };
@@ -73,11 +73,11 @@ function declarations(root) {
   }
   const packsRead = pinned.length - notRead.length;
   if (packsRead && !models.size && !skills.size && !prefixes.size) throw new Error("no declared values were read");
-  return { models, skills, prefixes, packsRead, notRead };
+  return { models, skills, prefixes, packsRead, notRead, pinned };
 }
 
 export function scan(root, entries = []) {
-  const { models, skills, prefixes, packsRead, notRead } = declarations(root);
+  const { models, skills, prefixes, packsRead, notRead, pinned } = declarations(root);
   const recorded = new Set(entries.map(keyOf));
   const recordedFiles = new Set(entries.map((e) => e.file));
   const found = new Map();
@@ -102,7 +102,9 @@ export function scan(root, entries = []) {
     if (!tools.has(file)) tools.set(file, []);
     tools.get(file).push({ value: primitiveName, owners });
   }
-  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root));
+  const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
+  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root))
+    .filter((path) => !relative(root, path).split(sep).some((part) => excluded.has(part)));
   for (const path of files) {
     const file = relative(root, path).split(sep).join("/");
     const tokens = exactStringLiterals({ file, text: readFileSync(path, "utf8") });
@@ -120,7 +122,7 @@ export function scan(root, entries = []) {
   }
   const items = [...found.values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
   const counts = { filesRead: files.length, packsRead, modelIds: models.size, skillNames: skills.size, prefixes: prefixes.size };
-  return { items, counts, notRead };
+  return { items, counts, notRead, pinned, models, skills };
 }
 
 export function dataProblems(doc) {
@@ -159,12 +161,44 @@ function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }) {
   }
 }
 
-export function recordedGrowth(base, head) {
+function movedPins({ repoRoot, ref }, pinned) {
+  const prior = new Map();
+  try {
+    for (const file of LOCK_FILES) {
+      const r = readFileAtBase(repoRoot, ref, file);
+      if (!r.ok) return new Set();
+      const { packages } = JSON.parse(r.text);
+      if (!Array.isArray(packages)) return new Set();
+      for (const { packageName, resolvedSha } of packages) {
+        if (!nonempty(packageName) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(resolvedSha)) return new Set();
+        if (prior.has(packageName) && prior.get(packageName) !== resolvedSha) return new Set();
+        prior.set(packageName, resolvedSha);
+      }
+    }
+  } catch {
+    return new Set();
+  }
+  return new Set(pinned.filter(({ name, sha }) => prior.get(name) !== sha).map(({ name }) => name));
+}
+
+export function recordedGrowth(base, head, found, lines) {
+  let moved;
+  function admitted(e) {
+    if (!stoodAtBase(base, e)) return false;
+    moved ??= movedPins(base, found.pinned);
+    const names = (e.kind === "model id" ? found.models : found.skills).get(e.value);
+    if (names) return [...names].every((name) => moved.has(name));
+    const absent = found.notRead.filter((name) => moved.has(name));
+    if (!absent.length) return false;
+    lines.push(`${TAG} ${keyOf(e)} is judged on the full tree (not read: ${absent.join(", ")}).`);
+    return true;
+  }
+
   const before = new Map(base.entries.map((e) => [keyOf(e), e]));
   const growth = [];
   for (const e of head.entries) {
     const old = before.get(keyOf(e));
-    if (!old && !stoodAtBase(base, e)) growth.push(`${keyOf(e)} (new)`);
+    if (!old && !admitted(e)) growth.push(`${keyOf(e)} (new)`);
     if (old && e.count > old.count) growth.push(`${keyOf(e)} (count ${old.count} -> ${e.count})`);
   }
   return growth.sort();
@@ -193,11 +227,12 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const lines = [];
   try {
     const recorded = parseList(read(repoRoot, RECORDED_REL));
+    const found = scan(repoRoot, recorded.entries);
     const guard = compareFloorWithBase({
       gate: "core-declared-value", envVar: "CORE_DECLARED_VALUE_BASE",
       floorPath: RECORDED_REL, headFloor: recorded, repoRoot, env,
       parse: (text, context) => ({ ...parseList(text), ...context }),
-      grown: recordedGrowth,
+      grown: (base, head) => recordedGrowth(base, head, found, lines),
     });
     const absent = (path) => {
       const r = readFileAtBase(repoRoot, guard.ref, path);
@@ -207,7 +242,6 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     if (first) lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither the gate nor its list (the change that introduces the check).`);
     else lines.push(...guard.lines);
 
-    const found = scan(repoRoot, recorded.entries);
     if (found.notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${found.notRead.join(", ")}`);
     const v = judge(found.items, recorded.entries);
     const fail = (title, items, mark) => {

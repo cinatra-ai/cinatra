@@ -15,53 +15,79 @@ current declarations match. Use `--root <dir>` to read another checkout.
 ## Scope
 
 The check reads each checked-out pack at the commit in the required or
-development lock. A missing required pack fails. The output names missing
-development-only packs and skips them. Reading errors fail. So does reading
-packs and finding no values across all three kinds.
+development lock. It names and skips development-only packs that are absent.
+A missing required pack or a read error fails the check. If the check reads
+any packs, it must find at least one value across the three kinds.
 
-- **Model id.** Read `cinatra.llmProvider.models.default` and every string in
+- **Model ids** come from `cinatra.llmProvider.models.default` and
   `cinatra.llmProvider.models.allowed`.
-- **Skill name.** Read the string values of the `cinatra.capabilities` object
-  and the folder name of each regular file `skills/<name>/SKILL.md`.
-  Skip names with neither `-` nor `_` because they can be ordinary words.
-  Skip names core declares in `src/lib/background-jobs-names.ts`.
-- **Tool prefix.** Read each string in `cinatra.mcpPrimitivePrefixes` with
-  the step tools check's prefix reader.
+- **Skill names** come from the values of `cinatra.capabilities` and the
+  folder of each regular file `skills/<name>/SKILL.md`. The check skips
+  names made up entirely of Unicode letters and decimal digits. It also
+  skips exact job names from `src/lib/background-jobs-names.ts`.
+- **Tool prefixes** come from `cinatra.mcpPrimitivePrefixes`. The step tools
+  check reads the same field.
 
-The border gate's product file walker reads TypeScript and JavaScript under
-`src/` and `packages/`. It leaves out tests, fixtures, stories, generated
-maps and design fixtures. Model ids and skill names must match a whole
-string literal, a template without substitutions or a trimmed JSX text
-node. A quoted object key counts. Comments do not.
+The literal scan reads regular files under `src/` and `packages/` with the
+extensions `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`.
+It skips these folders and files.
 
-For tools, the check reads core registration rows in
+- At any depth, folders named `node_modules`, `.git`, `.next`, `.turbo`,
+  `dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`,
+  `__fixtures__`, `__snapshots__`, `fixtures`, `test-support`, `mocks` or `e2e`.
+  A folder named `test` stays in scope.
+- The exact trees `src/lib/generated/`, `src/lib/authz/__generated__/`,
+  `src/lib/object-history/__generated__/` and `src/app/design-fixtures/`.
+- File names containing `.test.`, `.spec.`, `.fixture.` or `.stories.`,
+  or starting with `vitest.` or `vite.config.`.
+- Files ending in `.d.ts`, `.d.mts` or `.d.cts`. The helper modules
+  `fixtures`, `conformance-fixtures` and `testing` are also excluded with
+  any of the listed source extensions.
+
+A model id or skill name must match a whole string literal, a template
+without substitutions or a trimmed JSX text node. A quoted key counts.
+
+The check reads core tool registrations separately from
 `src/lib/authz/__generated__/inventory.json`. It skips `passthrough` admissions.
 Each row whose `primitiveName` starts with a declared prefix counts once.
-The report gives the first whole string match for that tool or line 1.
+The report gives the first matching literal's line or line 1.
 
 ## The recorded list
 
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name. An
-unlisted item or a higher count fails. Lower the count when places go away.
-Remove the entry when the last place goes away. A recorded string or tool
-row still counts if the declaration disappears or the pack is absent.
+unlisted item or a count mismatch fails. Lower the count when places go
+away. Remove the entry when the last place goes away. A recorded string or
+tool row still counts if the declaration disappears or the pack is absent.
 
 The check compares the list with `CORE_DECLARED_VALUE_BASE` or the pull
-request's base branch. A raised count fails. A new entry fails unless it
-records a model id or skill name already present at least that many times
-in the same file at the base. This covers a change in a pin. A missing or
-unparseable base file admits nothing. The first change may introduce the
-list when the base holds neither the check nor its list.
+request's base branch. A raised count or a new tool entry fails.
+A new model id or skill name entry needs at least the recorded number of
+whole matches in the same file at the base. The base source and both base
+locks must be readable and parseable.
+
+Every pack read that declares the value must have a new or moved pin.
+The check looks for the package in both base locks. A new pin has no base
+entry. A moved pin has a different `resolvedSha`. One unchanged declaring
+pack rules out the entry.
+
+If no pack read declares the value, an absent development-only pack must
+have a new or moved pin. The check then admits the entry, names the pack
+and says the entry is judged on the full tree.
+
+The first change may introduce the list when the base holds neither the
+check nor its list.
 
 ## Stated limits
 
-The check misses values built at run time or joined to other text, unquoted
-property names and one-word skill names. It misses tool registrations the
-inventory does not read and tool names close to a prefix without starting
-with it. A value no pinned manifest declares and no skill folder supplies
-is outside the scan unless recorded. A place may stand in both this list
-and the border ledger.
+The literal scan excludes comments, unquoted property names, longer text
+and templates with substitutions. It does not evaluate expressions.
+Tool matches cover only inventory registrations with a prefix at the start
+of the name. The scan covers declared and recorded values. A place can
+also appear in the border ledger.
+
+A checkout holds only the pinned commit of a pack. For a moved pin the
+check therefore compares the two pins, not the two manifests.
 
 ## Next stage
 
