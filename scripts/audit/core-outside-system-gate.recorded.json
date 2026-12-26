@@ -7,7 +7,33 @@
       "issue": "cinatra#5067"
     }
   ],
-  "connected-address-path": [],
+  "connected-address-path-stage": 2,
+  "connected-address-path": [
+    {
+      "file": "src/lib/assistant-remote-target.ts",
+      "name": "buildRemoteChatHref",
+      "path": "/wp-admin/",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/blog/wordpress.ts",
+      "name": "buildWordPressAdminEditUrl",
+      "path": "/wp-admin/post.php",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/wordpress-mcp-connection.ts",
+      "name": "resolveWordPressMcpEndpoint",
+      "path": "/wp-json",
+      "issue": "cinatra#4520"
+    },
+    {
+      "file": "src/lib/wordpress-mcp-connection.ts",
+      "name": "resolveWordPressMcpFallbackEndpoint",
+      "path": "/index.php",
+      "issue": "cinatra#4520"
+    }
+  ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [
     {

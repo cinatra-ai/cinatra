@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { ALLOW_REL, GATE_REL, RECORDED_REL, runCheck } from "../core-outside-system-gate.mjs";
+import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
+
+const rule = "connected-address-path";
+const stage = "connected-address-path-stage";
+const entry = { file: "src/read.ts", name: "open", path: "/kites/view", issue: "cinatra#1" };
+
+function tree(version, paths, source) {
+  return {
+    "package.json": { name: "core", dependencies: {} },
+    [GATE_REL]: "// fixture",
+    [ALLOW_REL]: { categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {} },
+    [RECORDED_REL]: {
+      dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
+      [stage]: version, [rule]: paths,
+    },
+    "src/app/api/flight/route.ts": "",
+    [entry.file]: source,
+  };
+}
+
+function check(source, baseStage, headStage, paths) {
+  const fixture = makeFloorRepo({ base: tree(baseStage, [], ""), head: tree(headStage, paths, source) });
+  try {
+    return runCheck({ repoRoot: fixture.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+describe("connected address values", () => {
+  it.each([
+    ["helper", '`${trimEndSlashes(siteUrl)}/kites/view`', `
+      cacheKey(siteUrl) + "/other";
+      probe(siteUrl) + "/other";
+      normalizeRoot(other, siteUrl) + "/other";
+      trimEndSlashes(siteUrl) + "/api/flight";`],
+    ["method", 'tools["normaliseRoot"](row.serverUrl!, opts) + "/kites/view"', 'check(siteUrl) + "/other"'],
+    ["constant", 'const base = stripSlash(instanceUrl); base + "/kites/view"', `
+      function inner(base) { return base + "/other" }
+      function local() { if (x) { var base = siteUrl } return base + "/other" }
+      { let base = siteUrl; base + "/other" }
+      { const base = other; base + "/other" }
+      { const { nested: [base] } = row; base + "/other" }
+      { function base() {} base + "/other" }
+      { class base {} base + "/other" }
+      try {} catch (base) { base + "/other" }
+      const a = b, b = a, self = self;
+      a + "/other"; self + "/other";`],
+    ["template constant", 'const root = `${siteUrl ?? other}${suffix}`; new URL("/kites/view", root)',
+      'const skip = tag`${siteUrl}`; skip + "/other"'],
+    ["addition constant", 'const root = (serverUrl || other) + suffix; root + "/kites/view"',
+      'const skip = other + siteUrl; skip + "/other"; (other ?? siteUrl) + "/other"'],
+    ["parsed URL", 'new URL("/kites/view", new URL(siteUrl)["origin"])', `
+      const parsed = new URL(siteUrl);
+      parsed.hostname + "/other"; parsed.host + "/other"; parsed.search + "/other";
+      parsed.port + "/other"; parsed.protocol + "/other";
+      new URL(siteUrl, other).href + "/other";
+      new globalThis.URL(siteUrl).origin + "/other";`],
+    ["parsed path", 'const base = parseRoot(siteUrl); `${base.pathname.trim()}/kites/view`',
+      'new URL("/other", base.hostname)'],
+    ["string conversion", 'String(new URL(siteUrl).href).toString() + "/kites/view"',
+      'StringKey(siteUrl) + "/other"'],
+  ])("reports only the outside path through a %s", (_, refused, accepted) => {
+    const r = check(`function open() { ${refused}; ${accepted} }`, 2, 2, []);
+    expect(r.lines.join("\n")).toContain("src/read.ts:1 open /kites/view");
+    expect(r.counts.pathFindings).toBe(1);
+    expect(r.ok).toBe(false);
+  });
+});
+
+describe("connected address stage", () => {
+  const source = 'function open() { return resolveRoot(siteUrl) + "/kites/view" }';
+
+  it("allows new paths once when the base has no stage", () => {
+    const r = check(source, undefined, 2, [entry]);
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.counts.pathRecorded).toBe(1);
+    expect(r.lines.filter((line) => line.includes(rule) && line.includes("not compared"))).toHaveLength(1);
+  });
+
+  it.each([2, 3])("rejects new paths at base stage %i", async (version) => {
+    const gate = await import("../core-outside-system-gate.mjs");
+    const r = check(source, version, 2, [entry]);
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("open @ src/read.ts /kites/view (new)");
+    expect(r.counts.pathRecorded).toBe(1);
+    expect(gate.PATH_RULE_STAGE).toBe(2);
+  });
+
+  it.each([undefined, 1, 3])("rejects head stage %s", (version) => {
+    const r = check(source, 2, version, [entry]);
+    expect(r.lines.join("\n")).toContain(`"${stage}" must be 2`);
+    expect(r.ok).toBe(false);
+  });
+});
