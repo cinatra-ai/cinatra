@@ -1721,7 +1721,7 @@
       "@cinatra-ai/wordpress-agent": 1
     },
     "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts": {
-      "@cinatra-ai/twenty-connector": 4
+      "@cinatra-ai/twenty-connector": 3
     },
     "src/lib/__tests__/dev-fleet-boot-materialize.test.ts": {
       "@cinatra-ai/blog-idea-generator-agent": 1
