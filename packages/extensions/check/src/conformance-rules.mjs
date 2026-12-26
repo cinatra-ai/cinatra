@@ -1805,6 +1805,14 @@ export function readmeFindings(pkg, readText) {
 
 /** The host tool that runs a module of the calling package. */
 export const EXTENSION_TOOL = "extension_tool";
+/**
+ * What a catch around the reading of the JSON file `rel` may answer itself: text
+ * that is no JSON, or a folder in place of the file. Every other failure to read
+ * goes on to the caller, a listed file that is gone included, so it never counts
+ * as a file that was judged.
+ */
+const isNoJson = (err, tree, rel) => err instanceof SyntaxError || (tree.exists(rel) && !tree.isFile(rel));
+
 /** A flow file of a package: `cinatra/<name>.json` at the package root. */
 export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
 
@@ -1850,7 +1858,9 @@ export function extensionToolStepFindings(pkg, files, readText) {
     let flow;
     try {
       flow = JSON.parse(readText(rel));
-    } catch {
+    } catch (err) {
+      // `files` holds regular files only, so every failure to read one goes on.
+      if (!(err instanceof SyntaxError)) throw err;
       // The agent definition the product reads must parse; another JSON file that does not parse
       // holds no flow the product runs, and the rules that read that file judge it.
       if (AGENT_DEFINITION_PATHS.includes(rel)) {
@@ -3707,13 +3717,16 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
 
 /**
  * The module a display entry names: the file itself; for a folder, what its name
- * resolves to (a file with a source extension beside it, or its index file); for
- * a path that is not there, the same name with a source extension. A folder is
- * no module of its own. Null when nothing resolves.
+ * resolves to (a file with a source extension beside it, or its index file). For
+ * a path that is not there: the full name with `.ts` or `.tsx`, the extensions
+ * the generator adds (a name with a dot, `detail.v2`), and then the name without
+ * its last part with a source extension. Null when nothing resolves.
  */
 function resolveDisplayEntry(tree, rel) {
   if (tree.isFile(rel)) return rel;
-  return candidateFile(tree, tree.exists(rel) ? rel : rel.replace(/\.[^./]+$/, ""));
+  if (tree.exists(rel)) return candidateFile(tree, rel);
+  const whole = [`${rel}.ts`, `${rel}.tsx`].find((candidate) => tree.isFile(candidate));
+  return whole ?? candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
 }
 
 // Per-slot renderer checks (cinatra#1621), extracted so the registryItems
@@ -3956,6 +3969,7 @@ function checkConnectorAccessConfig(tree, rules) {
   try {
     raw = JSON.parse(tree.readText(configPath));
   } catch (err) {
+    if (!isNoJson(err, tree, configPath)) throw err;
     findings.push({
       rule: "manifest.connector-access-config-invalid-json",
       file: "cinatra/config.json",
@@ -4413,6 +4427,7 @@ function checkAgentManifest(tree, pkg) {
       JSON.parse(tree.readText(oasRel));
       return config.findings;
     } catch (err) {
+      if (!isNoJson(err, tree, oasRel)) throw err;
       return [
         {
           rule: "manifest.agent-oas-invalid-json",
@@ -4468,7 +4483,8 @@ function checkAgentConfig(tree, pkg, published) {
     let unpublished;
     try {
       unpublished = JSON.parse(tree.readText(configPath));
-    } catch {
+    } catch (err) {
+      if (!isNoJson(err, tree, configPath)) throw err;
       return { assistant: false, findings: [] };
     }
     if (!hasAssistantBlock(unpublished)) return { assistant: false, findings: [] };
@@ -4489,6 +4505,7 @@ function checkAgentConfig(tree, pkg, published) {
   try {
     config = JSON.parse(tree.readText(configPath));
   } catch (err) {
+    if (!isNoJson(err, tree, configPath)) throw err;
     return {
       assistant: false,
       findings: [
@@ -4538,7 +4555,8 @@ export function checkConnectorManifestBorder(tree, pkg, rules) {
     let oas = null;
     try {
       oas = JSON.parse(tree.readText(oasPath));
-    } catch {
+    } catch (err) {
+      if (!isNoJson(err, tree, oasPath)) throw err;
       oas = null; // a file that does not parse adds no finding here
     }
     const meta = oas?.metadata?.cinatra;

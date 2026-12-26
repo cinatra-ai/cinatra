@@ -4,11 +4,11 @@ import "server-only";
 // The kind role rules at install (cinatra#5304, under #3828).
 //
 // The install road runs the SAME role rules CI runs for every extension
-// repository (`checkKindRoles` in scripts/extensions/lib/conformance-rules.mjs,
+// repository (`checkKindRoles` in packages/extensions/check/,
 // called by scripts/extensions/conformance-gate.mjs), over the package it is
 // about to install, and refuses on a finding with the rule's own message. There
 // is no second copy of a rule here: this file only reads the two inputs the
-// rules take (the parsed package.json and the package's published files) off
+// rules take (the parsed package.json and the store's regular files) off
 // the materialized store dir.
 //
 // What is read: the store dir of a registry install is the unpacked package
@@ -71,14 +71,15 @@ import "server-only";
 // connector border rules of its manifest, `border.connector-declares-produces`
 // and `border.connector-claims-artifact`), `checkManifestShape` (dependencies,
 // requested host ports, server entry, first-party dependencies, setup form,
-// artifact descriptor) and `extensionKindFindings`. They read package.json,
-// cinatra/config.json, cinatra/oas.json and the files the manifest names, over
-// the store dir. Where a rule asks what the package publishes, the check asks
-// npm (`npm pack --dry-run --ignore-scripts`) as in CI, and falls back to the
-// `files` list when npm cannot run. The values the rules compare with come from
-// the SDK constants the check reads (`manifestRuleValues`). An advisory finding
-// does not refuse, and neither do the eleven rules of
-// MANIFEST_RULES_NOT_AT_INSTALL (below, each with its reason: shipping, the
+// artifact descriptor) and `extensionKindFindings`. The shared check gets the store's
+// regular files as they are and starts no process (cinatra#7010). When the store
+// holds a whole repository, the manifest rules judge every file in it. That
+// includes the agent definition and assistant declaration even when the
+// `files` field or an ignore file would exclude them from a published package.
+// Exceeding a file list limit triggers a warning and does not block installation.
+// The rules use the SDK constants the check reads (`manifestRuleValues`).
+// Advisory findings and the eleven rules below do not block installation.
+// MANIFEST_RULES_NOT_AT_INSTALL explains each exception (shipping, the
 // build road's exports, an access declaration without a scope, the LLM
 // provider list). NOT AT INSTALL (other parts of the check, a next stage): the
 // import rules (`imports.*`), the host ports a server entry uses (`ctx.*`), the
@@ -117,15 +118,17 @@ import {
   checkManifestShape,
   extensionKindFindings,
   checkMoreRoleRules,
+  fileListFindings,
   isAgentPack,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
+  packageTree,
   programFileInAgentFindings,
   SETUP_PAGE_FILES,
   SHARING_PANELS_SPECIFIERS,
   sharingPanelsImportFindings,
   uiImportFindings,
-} from "../../scripts/extensions/lib/conformance-rules.mjs";
+} from "../../packages/extensions/check/src/index.mjs";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -190,18 +193,29 @@ export class KindRoleRuleError extends Error {
   }
 }
 
-async function regularFilesUnder(storeDir: string, rel: string): Promise<string[]> {
+/**
+ * The regular files at and below `rel`. With `optional`, `rel` is a path the
+ * caller looks for and nothing may stand there; an entry a folder listed must be
+ * there. Every other failure ends the check, so the install is refused.
+ */
+async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<string, number>, optional = false): Promise<string[]> {
   let st;
   try {
     st = await lstat(path.join(storeDir, rel));
-  } catch {
-    return [];
+  } catch (err) {
+    // ENOTDIR: a file stands where a folder of `rel` would, so nothing is there.
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (optional && (code === "ENOENT" || code === "ENOTDIR")) return [];
+    throw err;
   }
-  if (st.isFile()) return [rel];
+  if (st.isFile()) {
+    sizes?.set(rel, st.size);
+    return [rel];
+  }
   if (!st.isDirectory()) return [];
   const out: string[] = [];
   for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name)));
+    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes)));
   }
   return out;
 }
@@ -226,7 +240,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const kind = expectedKind ?? declaredKind;
   const judged = kind === undefined ? pkg : { ...pkg, cinatra: { ...(block ?? {}), kind } };
   const published: string[] = [];
-  for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
+  for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel, undefined, true)));
   // cinatra#3828: the UI imports rule and the program file rule read every file
   // of the package (the program file rule only the shipped ones of a whole tree).
   // The UI imports rule reads code only for an agent, a skill or a workflow; a file that does not parse is an error, so the
@@ -234,7 +248,10 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // As in CI, every rule here but the program file rule leaves out a
   // `node_modules` folder; that rule reads it (bundled code in an agent is
   // program code).
-  const files = (await regularFilesUnder(storeDir, "")).sort();
+  const sizes = new Map<string, number>();
+  const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
+  const sized = files.map((rel) => ({ path: rel, size: sizes.get(rel) ?? 0 }));
+  for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`);
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
@@ -261,15 +278,25 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
 /**
  * The blocking findings of the conformance check's manifest rules for the
  * package at `storeDir`, read as the product treats it (`judged`). `files` are
- * its regular files; as in CI, a `node_modules` folder is left out.
+ * its regular files (a symlink never reaches the store); as in CI, the shape
+ * rules leave out a `node_modules` folder.
  */
 function manifestFindings(storeDir: string, judged: Record<string, unknown>, files: string[]): KindRoleFinding[] {
   const rules = manifestRuleValues();
+  // A file is read only when a rule reads it.
+  const tree = packageTree(
+    files.map((rel) => ({
+      path: rel,
+      get bytes() {
+        return readFileSync(path.join(storeDir, rel));
+      },
+    })),
+  );
   const regular = files.filter((rel) => !rel.split("/").includes("node_modules") && !rel.split("/").includes(".git"));
   const found: Array<KindRoleFinding & { severity?: string }> = [
     // The rules not judged at install are named, so a step that serves only
-    // them (the logo's dry-run pack) does not run here (cinatra#6387).
-    ...checkManifest(storeDir, judged, rules, { unusedRules: MANIFEST_RULES_NOT_AT_INSTALL }),
+    // them does not run here (cinatra#6387).
+    ...checkManifest(tree, judged, rules, { unusedRules: MANIFEST_RULES_NOT_AT_INSTALL }),
     ...checkManifestShape(judged, regular, rules),
     ...(judged.cinatra && typeof judged.cinatra === "object" ? extensionKindFindings(judged) : []),
   ];
@@ -281,9 +308,8 @@ function manifestFindings(storeDir: string, judged: Record<string, unknown>, fil
 /**
  * The manifest rules of the check that do not refuse an install (cinatra#5421).
  * Each asks a question an installed package answers otherwise:
- * - whether a file the manifest names ships in the package tarball (the
- *   `files` list, npm's file list). An installed package holds what it ships:
- *   the store dir is the unpacked tarball, or every file a repository or an
+ * - whether a file the manifest names ships in the package tarball. The
+ *   store dir is the unpacked tarball, or every file a repository or an
  *   archive gave. A named file that is not there stands as its own finding
  *   (`*-unresolved`, `manifest.agent-missing-oas`).
  * - whether an artifact publishes its display through its own `exports` (the
