@@ -1013,6 +1013,13 @@ jobs:
           VITEST_MAX_WORKERS: "1"
         run: pnpm test:async-notification-seam
 
+      # Pinned writers must publish through a named step tool. Do not allow
+      # stops the run without delivery. Allow delivers once per outward call.
+      - name: Pinned writer approval card (cinatra#7511)
+        env:
+          CINATRA_DB_INTEGRATION_TESTS: '1'
+        run: pnpm exec vitest run src/lib/__tests__/integration/pinned-writing-agents-card-7511.integration.test.ts
+
   # packages/agents INTEGRATION tier (cinatra#2226). Replaces the dead step that
   # used to live at the end of the `test` job:
   #
