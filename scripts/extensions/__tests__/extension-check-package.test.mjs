@@ -335,6 +335,7 @@ describe("a display module ships when the file list holds it", () => {
     ["an index with a file target", "./ui/detail", "./ui/detail/index.tsx", { "ui/detail/index.tsx": display }, []],
     ["an index with a folder target", "./ui/detail", "./ui/detail", { "ui/detail/index.tsx": display }, []],
     ["a dotted folder with an index", "./ui/detail.v2", "./ui/detail.v2", { "ui/detail.v2/index.tsx": display }, []],
+    ["a dotted name with only a file the generator does not try", "./ui/detail.v2", "./ui/detail.v2.jsx", { "ui/detail.v2.jsx": display }, UNRESOLVED],
     ["a module beside a folder", "./ui/detail", "./ui/detail.tsx", { "ui/detail.tsx": display, "ui/detail/view.tsx": display }, []],
     ["a folder without a module", "./ui/detail", "./ui/detail", { "ui/detail/view.tsx": display }, UNRESOLVED],
   ])("checks %s regardless of the files field", (_, entry, target, modules, expected) => {

@@ -125,11 +125,11 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
-  it("warns about a file list beyond the limits without printing a file name", async () => {
-    const dir = storeDir({ "package.json": JSON.stringify(agent()), "notes\n[install] success": "" });
+  it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await readKindRoleFindingsFromStore(dir);
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
       const lines = warn.mock.calls.map((call) => call.join(" "));
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain(`${dir}: [files.unsafe-path] Use a relative path`);

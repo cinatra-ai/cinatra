@@ -3706,15 +3706,17 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
 }
 
 /**
- * Try the file itself, then a source module or index under the full name.
- * Only for a missing path, retry without the last extension.
- * Return null when nothing resolves.
+ * The module a display entry names: the file itself; for a folder, what its name
+ * resolves to (a file with a source extension beside it, or its index file). For
+ * a path that is not there: the full name with `.ts` or `.tsx`, the extensions
+ * the generator adds (a name with a dot, `detail.v2`), and then the name without
+ * its last part with a source extension. Null when nothing resolves.
  */
 function resolveDisplayEntry(tree, rel) {
-  const resolved = candidateFile(tree, rel);
-  if (resolved || tree.exists(rel)) return resolved;
-  const stem = rel.replace(/\.[^./]+$/, "");
-  return stem === rel ? null : candidateFile(tree, stem);
+  if (tree.isFile(rel)) return rel;
+  if (tree.exists(rel)) return candidateFile(tree, rel);
+  const whole = [`${rel}.ts`, `${rel}.tsx`].find((candidate) => tree.isFile(candidate));
+  return whole ?? candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
 }
 
 // Per-slot renderer checks (cinatra#1621), extracted so the registryItems
