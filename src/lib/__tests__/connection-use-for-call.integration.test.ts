@@ -58,6 +58,7 @@ import { attachActorContextToJobData, runJobHandlerWithActorContext } from "@/li
 import { issueChatMcpActorToken, verifyChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
 import * as gate from "@/lib/connection-use-gate";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import { registerExtensionJobAccess } from "@/lib/extension-job-access";
 import { dispatchPackageJob } from "@/lib/extension-job-dispatch";
 import { outwardActionPolicyDdlSql } from "../../../migrations/core/core__0132_run-outward-action-policy-and-resume-claim.mjs";
@@ -305,7 +306,7 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
       throw new Error("This suite runs only in the database its own config creates for it.");
     }
     await db.query(`CREATE SCHEMA IF NOT EXISTS "${SCHEMA}"`);
-    for (const query of buildCreateStoreSchemaQueries(SCHEMA)) await db.query(query.text);
+    await replayStoreSchema(db, buildCreateStoreSchemaQueries(SCHEMA));
 
     await db.query(`SET search_path TO "${SCHEMA}"; ${outwardActionPolicyDdlSql}; RESET search_path`);
 

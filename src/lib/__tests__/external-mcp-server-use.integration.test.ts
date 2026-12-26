@@ -13,6 +13,7 @@ import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { writeConnectorConfigToDatabase } from "@/lib/database";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import {
   buildRegisteredExternalMcpServerTools,
   buildSingleExternalMcpTool,
@@ -126,7 +127,7 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     if (!rows[0].name.startsWith("connection_use_")) {
       throw new Error("This suite runs only in the database its own config creates for it.");
     }
-    for (const query of buildCreateStoreSchemaQueries(SCHEMA)) await db.query(query.text);
+    await replayStoreSchema(db, buildCreateStoreSchemaQueries(SCHEMA));
     for (const organization of [OWN, OTHER]) {
       await db.query(
         'INSERT INTO public."organization"(id, slug, name, "createdAt") VALUES ($1, $1, $1, now())',
