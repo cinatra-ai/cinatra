@@ -2145,7 +2145,7 @@ export function packageScriptInvocation(seg) {
 //      every positional narrows the run to a filter;
 //   b) a package SCRIPT — `cd packages/x && pnpm test`, `pnpm --filter <pkg>
 //      run test …` — whose package.json body is itself (a), and whose forwarded
-//      arguments are wholesale-safe. A script forwarding only `--shard=<i>/<n>`
+//      arguments are wholesale-safe. Adding one `--shard=<i>/<n>`
 //      contributes one shard. Enforcing segments in the same workflow file
 //      must cover every index 1..n for that package and a single count n.
 //
@@ -2166,8 +2166,11 @@ export function findWholesalePackageRuns(repoRoot = REPO_ROOT, workflowDir = WOR
       const scriptCall = packageScriptInvocation(seg);
       if (!scriptCall) continue;
       const { script, forwarded } = scriptCall;
-      const shard = forwarded.length === 1 ? vitestShardOf(forwarded[0]) : null;
-      if (!shard && !wholesaleVitestArgv(forwarded, PACKAGE_VITEST_CONFIG)) continue;
+      const shardArgs = forwarded.filter((arg) => arg.startsWith("--shard="));
+      const shard = vitestShardOf(shardArgs[0]);
+      if (shardArgs.length > 1 || (shardArgs.length && !shard)) continue;
+      const rest = forwarded.filter((arg) => arg !== shardArgs[0]);
+      if (!wholesaleVitestArgv(rest, PACKAGE_VITEST_CONFIG)) continue;
       if (!packageScriptIsWholesaleVitest(repoRoot, target, script, PACKAGE_VITEST_CONFIG)) continue;
       if (shard) {
         if (!shardsByFile.has(file)) shardsByFile.set(file, new Map());

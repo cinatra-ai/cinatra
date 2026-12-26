@@ -856,6 +856,11 @@ describe("direction 3 — sharded package scripts", () => {
     }).unwired).toEqual([]);
   });
 
+  it("allows different wholesale-safe flags before or after a shard", () => {
+    expect(runs(fixture([first, second + " --no-coverage"])).size).toBe(1);
+    expect(runs(fixture([first.replace("test ", "test --no-coverage "), second])).size).toBe(1);
+  });
+
   it.each([
     ["one shard", [first]],
     ["duplicate indices", [first, first]],
@@ -865,7 +870,8 @@ describe("direction 3 — sharded package scripts", () => {
     ["out-of-range index", [first, second.replace("2/2", "3/2")]],
     ["different packages", [first, second.replace("packages/p", "packages/q")]],
     ["two-token flag", [first, second.replace("=", " ")]],
-    ["additional safe flag", [first, second + " --no-coverage"]],
+    ["narrowing flag", [first, second + " --changed"]],
+    ["two shard arguments", [first, second + " --shard=2/2"]],
     ["positional filter", [first, second.replace("test --", "test src/a.test.ts --")]],
     ["non-enforcing segment", [first, second + " || true"]],
     ["direct runner", [first, second.replace("pnpm test", "pnpm exec vitest run")]],

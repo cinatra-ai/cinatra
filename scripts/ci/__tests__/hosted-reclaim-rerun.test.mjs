@@ -1,5 +1,5 @@
 // Hosted-runner reclaim re-run watcher (cinatra#3316, items 1 and 2): unit
-// tests over the PURE decision core.
+// tests over the decision core and checked-out workflows.
 //
 // The watcher itself cannot be exercised end to end before it sits on the
 // default branch — a `workflow_run` workflow only ever runs from there — so
@@ -65,6 +65,43 @@ const base = (over = {}) => ({
 const failedJob = (jobs) => jobs.find((j) => j.conclusion === "failure");
 const stepOf = (job, name) => job.steps.find((s) => s.name === name);
 
+function designReclaim(index) {
+  const input = base();
+  input.run.path = ".github/workflows/design-visual-verify.yml";
+  const [, first, second] = input.jobs;
+  if (index === 2) {
+    [first.steps, second.steps] = [second.steps, first.steps];
+    first.conclusion = "success";
+    second.conclusion = "failure";
+    input.logByJobId = { [second.id]: LOG_SHUTDOWN };
+  }
+  input.jobs.push(
+    { id: 8800000004, name: "/design-fixtures pixel-diff + axe", conclusion: "failure" },
+    { id: 8800000005, name: "design suite verdict", conclusion: "failure" },
+  );
+  return input;
+}
+
+function imageReclaim() {
+  const file = ".github/workflows/build-image.yml";
+  const workflow = parseYaml(fs.readFileSync(path.resolve(FIXTURES, "../../../../..", file), "utf8"));
+  const image = clone(failedJob(JOBS_IMG));
+  const jobs = Object.entries(workflow.jobs).map(([key, job], i) => {
+    if (key === "image") return image;
+    const publish = job.if?.includes("github.event_name == 'push'") && !job.if.includes("pull_request");
+    return {
+      id: 8800000100 + i,
+      name: job.name ?? key,
+      conclusion: key === "build" ? "failure" : publish ? "skipped" : "success",
+    };
+  });
+  return base({
+    run: { ...RUN, id: image.run_id, name: workflow.name, path: file },
+    jobs,
+    logByJobId: { [image.id]: LOG_SHUTDOWN },
+  });
+}
+
 describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows", () => {
   it("carries exactly the four build jobs and their build steps", () => {
     expect(ALLOWLIST).toEqual([
@@ -97,15 +134,12 @@ describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows"
 });
 
 describe("hosted-reclaim-rerun: the positive case", () => {
-  it.each([1, 2])("re-runs reclaimed design shard %i and names it", (index) => {
-    const input = base();
+  it.each([1, 2])("re-runs design shard %i when both gates also fail", (index) => {
+    const input = designReclaim(index);
     const name = `/design-fixtures pixel-diff + axe, shard ${index} of 2`;
-    const failed = failedJob(input.jobs);
-    const target = input.jobs.find((job) => job.name === name);
-    [failed.name, target.name] = [target.name, failed.name];
     const out = decide(input);
     expect(out).toEqual({
-      rerun: 8800000002,
+      rerun: input.jobs[index].id,
       reason: RERUN_REASON,
       workflow: "design-visual-verify",
       job: name,
@@ -130,17 +164,11 @@ describe("hosted-reclaim-rerun: the positive case", () => {
     expect(out.step).toBe("Build app (production)");
   });
 
-  it("re-runs the reclaimed image job (the job id is its displayed name — that job has no name: key)", () => {
-    const run = clone(RUN);
-    run.name = "Build and publish image";
-    run.id = 9910000003;
-    const out = decide(
-      base({
-        run,
-        jobs: clone(JOBS_IMG),
-        logByJobId: { 8800000021: LOG_SHUTDOWN },
-      }),
-    );
+  it("re-runs image when build also fails", () => {
+    const input = imageReclaim();
+    expect(input.jobs.filter((job) => job.conclusion === "failure").map((job) => job.name))
+      .toEqual(["image", "build"]);
+    const out = decide(input);
     expect(out.rerun).toBe(8800000021);
     expect(out.job).toBe("image");
     expect(out.step).toBe("Build image (load for prod-boot e2e)");
@@ -243,6 +271,68 @@ describe("hosted-reclaim-rerun: every guard the issue names refuses the re-run",
     const run = clone(RUN);
     run.pull_requests = [];
     refuses(base({ run }), SKIP_REASONS.NO_PULL_REQUEST_ATTACHED);
+  });
+
+  it("refuses when both design shards fail", () => {
+    const input = designReclaim(1);
+    input.jobs[2].conclusion = "failure";
+    refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+  });
+
+  it("refuses when image and an unrelated job fail", () => {
+    const input = imageReclaim();
+    input.jobs.find((job) => job.name === "Actions SHA-pin gate").conclusion = "failure";
+    refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+  });
+
+  it("counts a failed gathering job when both shards succeeded", () => {
+    const input = designReclaim(1);
+    for (const job of input.jobs) {
+      if (job.name !== "/design-fixtures pixel-diff + axe") job.conclusion = "success";
+    }
+    refuses(input, SKIP_REASONS.JOB_NOT_ALLOWLISTED);
+  });
+
+  it("counts a failed unit test gate with green prerequisites alongside image", () => {
+    const input = imageReclaim();
+    input.jobs.find((job) => job.name === "Typecheck and unit tests").conclusion = "failure";
+    refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+  });
+
+  it("follows indirect needs only when names and dependencies resolve", () => {
+    const input = designReclaim(1);
+    input.jobs[3].conclusion = "success";
+    const indirect = `jobs:
+  shard:
+    name: ${input.jobs[1].name}
+  gather:
+    name: ${input.jobs[3].name}
+    needs: shard
+  verdict:
+    name: design suite verdict
+    needs: gather
+`;
+    const read = vi.spyOn(fs, "readFileSync");
+    try {
+      read.mockReturnValueOnce(indirect);
+      expect(decide(input).rerun).toBe(8800000002);
+      read.mockReturnValueOnce(indirect.replace("needs: gather", "needs: [gather, missing]"));
+      refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+      read.mockReturnValueOnce(indirect + "\n  duplicate:\n    name: design suite verdict\n");
+      refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+      input.jobs[4].name = "unknown";
+      refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("counts every failure when the workflow cannot be read", () => {
+    const input = designReclaim(1);
+    input.run.path = ".github/workflows/missing.yml";
+    refuses(input, SKIP_REASONS.MULTIPLE_FAILED_JOBS);
+    input.jobs = clone(JOBS_DVV);
+    expect(decide(input).rerun).toBe(8800000002);
   });
 
   it("two failed jobs in the same run", () => {

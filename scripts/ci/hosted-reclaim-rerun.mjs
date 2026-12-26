@@ -10,7 +10,7 @@
 // Until then a green pull request sits red waiting for a person to notice.
 //
 // WHAT THIS DOES: on the completion of one of the three build-carrying
-// workflows, it re-runs EXACTLY ONE job through the job-specific re-run
+// workflows, it requests a re-run of ONE job through the job-specific re-run
 // endpoint, and only when every guard below holds. It never calls the
 // run-level re-run-all-failed-jobs endpoint, never re-runs a second attempt,
 // and writes nothing anywhere except its own step summary and ONE ledger
@@ -27,8 +27,8 @@
 //      watcher again; this is what stops it);
 //   5. the run carries a pull request (a fork run carries none);
 //   6. the run's head is still the pull request's CURRENT head (fresh read);
-//   7. exactly ONE job failed, and it is on the allowlist below (workflow name
-//      plus job name);
+//   7. exactly one failed job has no failed prerequisite, and it is allowlisted.
+//      GitHub also re-runs the jobs that depend on it, directly or indirectly;
 //   8. that job's own build step — by its exact name — concluded `cancelled`,
 //      and every step before it is green;
 //   9. the job's log carries the exact reclaim marker.
@@ -53,8 +53,8 @@
 // never fire. A `failure`, `cancelled` or `timed_out` earlier step still
 // refuses the re-run.
 //
-// Pre-install-safe: node builtins only. The decision is a PURE function so
-// every guard is unit-testable — see
+// Pre-install-safe: node builtins only. Guard 7 reads workflow definitions
+// from the watcher's default-branch checkout. For guard tests see
 // scripts/ci/__tests__/hosted-reclaim-rerun.test.mjs. The watcher itself can
 // only run from the default branch (that is how `workflow_run` works), so the
 // unit tier is the acceptance surface until it is merged.
@@ -121,8 +121,70 @@ export const SKIP_REASONS = Object.freeze({
 const EARLIER_STEP_OK = new Set(["success", "skipped"]);
 const SHA_RE = /^[0-9a-f]{40}$/;
 
+// Read the job-level name and scalar or inline-list needs used by these workflows.
+function workflowJobs(file) {
+  if (!/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(file)) return null;
+  let text;
+  try {
+    text = fs.readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+  } catch {
+    return null;
+  }
+  const definitions = new Map();
+  let job;
+  const section = text.split(/^jobs:[ \t]*(?:#.*)?$/m)[1] ?? "";
+  for (const line of section.split(/\r?\n/)) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const key = line.match(/^  ([\w-]+):\s*(?:#.*)?$/)?.[1];
+    if (key) {
+      if (definitions.has(key)) return null;
+      job = { name: key, needs: [] };
+      definitions.set(key, job);
+      continue;
+    }
+    if (/^  \S/.test(line)) return null;
+    const field = line.match(/^    (name|needs):\s*(.*)$/);
+    if (!job || !field) continue;
+    const value = field[2].replace(/\s+#.*$/, "").trim();
+    if (field[1] === "name") job.name = value.replace(/^['"]|['"]$/g, "");
+    else job.needs = value.replace(/^\[(.*)\]$/, "$1").split(/\s*,\s*/);
+  }
+  return definitions;
+}
+
+function independentFailures(run, jobs) {
+  const failed = (Array.isArray(jobs) ? jobs : []).filter((j) => j?.conclusion === "failure");
+  if (failed.length < 2) return failed;
+  const definitions = workflowJobs(run?.path);
+  if (!definitions) return failed;
+
+  const patterns = [...definitions].map(([key, { name }]) => {
+    // Only expressions vary in a matrix job's displayed name.
+    const parts = name.split(/\$\{\{.*?\}\}/)
+      .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return [key, new RegExp(`^${parts.join(".+")}$`)];
+  });
+  const keys = failed.map(({ name }) => {
+    const matches = patterns.filter(([, pattern]) => pattern.test(name));
+    return matches.length === 1 ? matches[0][0] : null;
+  });
+  const failedKeys = new Set(keys);
+  return failed.filter((_, i) => {
+    if (!keys[i]) return true;
+    // Resolve every branch before discounting a failure, even after a match.
+    const ancestors = new Set(definitions.get(keys[i]).needs);
+    for (const key of ancestors) {
+      const job = definitions.get(key);
+      if (!job || key === keys[i]) return true;
+      for (const need of job.needs) ancestors.add(need);
+    }
+    return ![...ancestors].some((key) => failedKeys.has(key));
+  });
+}
+
 /**
- * The whole decision, as a pure function.
+ * Apply the reclaim guards to the run and its independent failures.
  *
  * @param {object} input
  * @param {object} input.run          a FRESH read of the triggering run.
@@ -134,14 +196,17 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  * @returns {{rerun: number, reason: string, workflow: string, job: string, step: string}
  *          | {skip: true, reason: string, detail: string}}
  */
-export function decide({
+export function decide(input) {
+  return decideFailures(input, independentFailures(input.run, input.jobs));
+}
+
+function decideFailures({
   run,
-  jobs,
   logByJobId,
   pullHead,
   allowlist = ALLOWLIST,
   repository = REPOSITORY,
-}) {
+}, failed) {
   const skip = (reason, detail) => ({ skip: true, reason, detail });
 
   // 1. This repository, and no other.
@@ -207,16 +272,14 @@ export function decide({
     );
   }
 
-  // 7. Exactly one failed job, and it is allowlisted.
-  const all = Array.isArray(jobs) ? jobs : [];
-  const failed = all.filter((j) => j && j.conclusion === "failure");
+  // 7. Exactly one independent failure, and it is allowlisted.
   if (failed.length === 0) {
     return skip(SKIP_REASONS.NO_FAILED_JOB, "no job in the run concluded failure");
   }
   if (failed.length > 1) {
     return skip(
       SKIP_REASONS.MULTIPLE_FAILED_JOBS,
-      `${failed.length} jobs failed (${failed.map((j) => j.name).join(", ")}) — a reclaim takes one job, not several`,
+      `${failed.length} jobs failed independently (${failed.map((j) => j.name).join(", ")})`,
     );
   }
   const job = failed[0];
@@ -562,7 +625,7 @@ export async function run() {
 
   // Fetch the log for the ONE candidate job only — never for the whole run.
   const logByJobId = {};
-  const failed = jobs.filter((j) => j && j.conclusion === "failure");
+  const failed = independentFailures(runNow, jobs);
   if (failed.length === 1) {
     const candidate = failed[0];
     const allowlisted = ALLOWLIST.some(
@@ -576,7 +639,7 @@ export async function run() {
     }
   }
 
-  const outcome = decide({ run: runNow, jobs, logByJobId, pullHead });
+  const outcome = decideFailures({ run: runNow, logByJobId, pullHead }, failed);
   const runUrl =
     runNow.html_url ||
     `https://github.com/${REPOSITORY}/actions/runs/${runId}`;
