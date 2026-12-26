@@ -36,6 +36,7 @@ import { LifecycleScheduleCardFixtures } from "./lifecycle-schedule-card-fixture
 import { RunStepRailConformanceFixture } from "./run-step-rail-conformance-fixtures";
 import { ToastConformanceFixture } from "./toast-fixture";
 import { ReviewGateStateConformanceFixtures } from "./review-gate-state-fixtures";
+import { InputStepFormFixture } from "./input-step-form-fixture";
 import { LifecycleResolveFixtures } from "./lifecycle-resolve-fixtures";
 import { LifecycleTierFloorFixture } from "./lifecycle-tier-fixture";
 import { LifecycleOneOffFixtures } from "./lifecycle-one-off-fixtures";
@@ -379,6 +380,15 @@ export default async function ConformanceHarnessPage({ searchParams }: {
                 the blocked reason comes from the closed set the surface model
                 owns and the panel writes its own words from it. */}
             <ReviewGateStateConformanceFixtures />
+          </CardContent>
+        </Card>
+
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Input step form (surface: hitl-screen-fields)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <InputStepFormFixture />
           </CardContent>
         </Card>
 

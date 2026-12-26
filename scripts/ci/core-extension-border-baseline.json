@@ -1854,16 +1854,6 @@
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
-      "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
-      "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService.read",
       "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
