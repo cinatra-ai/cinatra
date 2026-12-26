@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { check, readBase, scan } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, readBase, scan } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -40,12 +40,25 @@ test("ignores unrelated issues and distinguishes members by namespace", () => {
   ]);
 });
 
-test("refuses stale entries and offers only the shrinking command", () => {
-  const { errors } = check(list(entry), report(), null);
-  expect(errors.join("\n")).toContain("Strike stale entry");
-  expect(errors).toContain("Run node scripts/audit/unused-code-ratchet.mjs --write");
+test("reports stale entries and refuses them only on baseline edits", () => {
+  const result = check(list(entry), report(), null);
+  expect(result.errors).toEqual([]);
+  expect(result.notice).toContain(`Stale entry ${JSON.stringify(entry)}.\n`);
+  expect(result.notice).toContain("--write");
+  const { errors } = check(list(entry), report(), null, undefined, true);
+  expect(errors).toEqual([
+    `Strike stale entry ${JSON.stringify(entry)}.`,
+    "Run node scripts/audit/unused-code-ratchet.mjs --write",
+  ]);
   expect(errors.join("\n")).not.toContain("--init");
   expect(check(list(entry), report(), null, "--write")).toEqual({ errors: [], findings: [] });
+});
+
+test("a new finding beside a stale entry fails only for the new finding", () => {
+  const old = ["types", file, "old"];
+  const { errors, notice } = check(list(old), current, null);
+  expect(errors).toEqual([`New unused ${JSON.stringify(entry)}. Remove it or use it.`]);
+  expect(notice).toContain(JSON.stringify(old));
 });
 
 test("--write retains matches, drops stale entries and still refuses additions", () => {
@@ -62,6 +75,34 @@ test("the base permits shrinkage and refuses even an equal-size replacement", ()
   expect(check(list(), current, list(), "--init").errors).toHaveLength(1);
 });
 
+const record = "scripts/audit/unused-code-ratchet.baseline.json";
+
+test("skips git for merge groups, pushes and local runs without a ref", () => {
+  // red-first-expect: changesRecord) is not a function
+  const git = () => { throw new Error("unexpected git call"); };
+  expect(changesRecord("base", "merge_group", git)).toBe(false);
+  expect(changesRecord("base", "push", git)).toBe(false);
+  expect(changesRecord(undefined, undefined, git)).toBe(false);
+});
+
+test.each([
+  ["pull_request", "HEAD^1", record + "\n", true],
+  [undefined, "base", "", false],
+])("checks the baseline diff for event %s", (event, ref, output, changed) => {
+  // red-first-expect: changesRecord) is not a function
+  const commands = [];
+  expect(changesRecord("base", event, (args) => {
+    commands.push(args);
+    return output;
+  })).toBe(changed);
+  expect(commands).toEqual([["diff", "--merge-base", "--name-only", ref, "--", record]]);
+});
+
+test("fails closed when the baseline diff fails", () => {
+  const git = () => { throw new Error("diff failed"); };
+  expect(() => changesRecord("base", undefined, git)).toThrow("diff failed");
+});
+
 const inputs = {
   "package.json": '{"devDependencies":{"knip":"6.17.1"}}',
   "pnpm-lock.yaml": "importers:\n  .:\n    devDependencies:\n      knip:\n        version: 6.17.1\n",
@@ -71,7 +112,7 @@ const inputs = {
 function compare(edits = {}, original = inputs, commands = []) {
   const files = {
     ...original,
-    "scripts/audit/unused-code-ratchet.baseline.json": JSON.stringify(list()),
+    [record]: JSON.stringify(list()),
   };
   const local = { ...inputs, ...edits };
   return readBase("base", (args) => {
@@ -104,7 +145,8 @@ test("a knip.json edit allows growth but still requires an up-to-date list", () 
   const { errors } = check(list(), current, base);
   expect(errors.join("\n")).toContain("New unused");
   expect(errors.join("\n")).toContain("--init");
-  expect(check(list(entry), report(), base).errors.join("\n")).toContain("Strike stale entry");
+  expect(check(list(entry), report(), base).notice).toContain(`${result.notice}\nStale entry`);
+  expect(check(list(entry), report(), base, undefined, true).errors.join("\n")).toContain("Strike stale entry");
 });
 
 test("unchanged knip inputs forbid growth and omit the regeneration hint", () => {

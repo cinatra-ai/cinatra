@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// Compare Knip's report with the baseline and, when available, the base revision.
+// Failed reads, new unused findings and baseline growth fail the check. A Knip
+// version or knip.json change can allow additions for unchanged code.
+// Stale entries are printed and fail only when the change edits the baseline.
+// Until struck, they remain accepted even if the same name goes unused again.
+
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -88,7 +94,17 @@ function readLocal(file) {
   }
 }
 
-export function readBase(ref, git = (args) => execFileSync("git", args, options), read = readLocal) {
+const runGit = (args) => execFileSync("git", args, options);
+
+export function changesRecord(ref, event, git = runGit) {
+  if (event === "merge_group" || event === "push") return false;
+  // The merge commit's first parent can be newer than the event's base.
+  const against = event === "pull_request" ? "HEAD^1" : ref;
+  if (!against) return false;
+  return git(["diff", "--merge-base", "--name-only", against, "--", path]) !== "";
+}
+
+export function readBase(ref, git = runGit, read = readLocal) {
   if (!ref.trim()) throw new Error("Missing base ref");
   const commit = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
   const exists = (file) => git(["ls-tree", "--name-only", commit, "--", file]).trim() !== "";
@@ -116,14 +132,14 @@ export function readBase(ref, git = (args) => execFileSync("git", args, options)
   return { ...doc, changes, canAdd };
 }
 
-export function check(doc, current, base, mode) {
+export function check(doc, current, base, mode, recordChanged = false) {
   const listed = baselineKeys(doc);
   let findings = listed;
   if (mode === "--init") findings = current;
   if (mode === "--write") findings = listed.intersection(current);
   const errors = [];
   const changes = base?.changes ?? [];
-  let notice;
+  const notices = [];
   if (base !== null) {
     const added = findings.difference(baselineKeys(base));
     for (const key of added) {
@@ -134,7 +150,7 @@ export function check(doc, current, base, mode) {
       }
     }
     if (added.size && !errors.length) {
-      notice = `Allowed ${added.size} baseline addition${added.size === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`;
+      notices.push(`Allowed ${added.size} baseline addition${added.size === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`);
     }
   }
   const unlisted = current.difference(findings);
@@ -145,8 +161,14 @@ export function check(doc, current, base, mode) {
     errors.push("Run node scripts/audit/unused-code-ratchet.mjs --init to regenerate the list.");
   }
   const stale = findings.difference(current);
-  for (const key of stale) errors.push(`Strike stale entry ${key}.`);
-  if (stale.size) errors.push("Run node scripts/audit/unused-code-ratchet.mjs --write");
+  if (recordChanged) {
+    for (const key of stale) errors.push(`Strike stale entry ${key}.`);
+    if (stale.size) errors.push("Run node scripts/audit/unused-code-ratchet.mjs --write");
+  } else if (stale.size) {
+    for (const key of stale) notices.push(`Stale entry ${key}.`);
+    notices.push("Stale entries can be struck with --write when the baseline is next edited.");
+  }
+  const notice = notices.join("\n") || undefined;
   return { errors, notice, findings: [...findings].sort().map((key) => JSON.parse(key)) };
 }
 
@@ -156,7 +178,8 @@ function main() {
   const doc = JSON.parse(readFileSync(path, "utf8"));
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
   const base = ref === undefined ? null : readBase(ref);
-  const { errors, findings, notice } = check(doc, scan(), base, mode);
+  const recordChanged = !mode && changesRecord(ref, process.env.GITHUB_EVENT_NAME);
+  const { errors, findings, notice } = check(doc, scan(), base, mode, recordChanged);
   if (notice) console.log(`[unused-code-ratchet] ${notice}`);
   if (mode === "--write" || (mode === "--init" && !errors.length)) {
     writeFileSync(path, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");
