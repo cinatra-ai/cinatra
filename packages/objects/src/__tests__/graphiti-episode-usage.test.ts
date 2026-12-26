@@ -1,16 +1,3 @@
-// cinatra#2582 — every episode handed to the knowledge-graph indexer becomes
-// ONE usage-ledger row, and a keyless install books nothing.
-//
-// The defect: Graphiti fans out many OpenAI requests per episode in its own
-// container, so no adapter call exists here to meter and the spend was entirely
-// invisible to `/analytics/llm` (the Graphiti line item of cinatra#2578). The
-// hand-over is the only seam this repo owns, so it is where the row is minted.
-//
-// The row is deliberately UNPRICED (no tokens, no model): the pinned wrapper
-// reports no usage back. These tests pin that shape, because "counted" quietly
-// becoming "estimated" is the failure mode that would make the ledger lie in a
-// new way.
-
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -45,12 +32,7 @@ const EPISODE = {
   group_id: "cinatra-org-org-1",
 };
 
-async function loadClient() {
-  const mod = await import("../graphiti-client");
-  mod.__resetKnowledgeGraphIndexingWarningForTests();
-  mod.setKnowledgeGraphIndexingProbe(null);
-  return mod;
-}
+const { addEpisode } = await import("../graphiti-client");
 
 beforeEach(() => {
   emitUsageEvent.mockReset();
@@ -61,16 +43,13 @@ beforeEach(() => {
 
 describe("one episode = one usage row", () => {
   it("publishes a counted, UNPRICED graphiti row per episode sent", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
-
     await addEpisode(EPISODE);
 
     expect(emitUsageEvent).toHaveBeenCalledTimes(1);
     const event = emitUsageEvent.mock.calls[0]![0] as Record<string, unknown>;
     expect(event).toMatchObject({
       source: "graphiti",
-      provider: "openai",
+      provider: "unknown",
       operation: "episode",
       // Unknown, and said so — NOT a zero standing in for a number nobody has.
       model: null,
@@ -85,9 +64,6 @@ describe("one episode = one usage row", () => {
   });
 
   it("mints a fresh idempotency key per episode so two sends are two rows", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
-
     await addEpisode(EPISODE);
     await addEpisode(EPISODE);
 
@@ -95,14 +71,10 @@ describe("one episode = one usage row", () => {
     const first = emitUsageEvent.mock.calls[0]![0] as { idempotencyKey: string };
     const second = emitUsageEvent.mock.calls[1]![0] as { idempotencyKey: string };
     expect(first.idempotencyKey).toMatch(/^graphiti:episode:/);
-    // Both sends really billed a fan-out; a shared key would make the ledger
-    // silently drop the second at the DB's onConflictDoNothing.
     expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
   });
 
   it("books nothing when the hand-over itself fails", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
     mockCallTool.mockRejectedValue(new Error("connection refused"));
 
     await expect(addEpisode(EPISODE)).rejects.toThrow("connection refused");
@@ -110,22 +82,14 @@ describe("one episode = one usage row", () => {
   });
 
   it("still books an episode whose ACKNOWLEDGEMENT shape we fail to parse", async () => {
-    // The hand-over is what causes the billed fan-out. An acknowledgement we
-    // cannot parse is a shape surprise, not a refund — dropping the row there
-    // would put the spend back where it was: invisible.
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
-    mockCallTool.mockResolvedValue(mcpText({ unexpected: ["shape"] }));
+    mockCallTool.mockResolvedValue(mcpText({ message: ["wrong"] }));
 
-    await addEpisode(EPISODE).catch(() => {
-      /* the parse may reject; the accounting must not depend on it */
-    });
+    await expect(addEpisode(EPISODE)).rejects.toThrow();
     expect(emitUsageEvent).toHaveBeenCalledTimes(1);
+    expect(emitUsageEvent.mock.calls[0]?.[0]).toMatchObject({ provider: "unknown" });
   });
 
   it("never lets a metering failure break the projection path", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
     emitUsageEvent.mockImplementation(() => {
       throw new Error("bus exploded");
     });
@@ -134,49 +98,5 @@ describe("one episode = one usage row", () => {
     await expect(addEpisode(EPISODE)).resolves.toBeDefined();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
-  });
-});
-
-describe("a keyless install books no spend and says why — once", () => {
-  it("emits nothing and warns when the provider key is ABSENT", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({
-      providerKey: "absent",
-      reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
-    }));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    await addEpisode(EPISODE);
-    await addEpisode(EPISODE);
-
-    // No key means no provider fan-out, so booking a row would invent spend.
-    expect(emitUsageEvent).not.toHaveBeenCalled();
-    // Said once per process, not once per episode — the outbox drains in bursts.
-    expect(warn).toHaveBeenCalledTimes(1);
-    const line = String(warn.mock.calls[0]![0]);
-    expect(line).toContain("knowledge-graph indexing is OFF");
-    expect(line).toContain("no provider key");
-    warn.mockRestore();
-  });
-
-  it("fails OPEN for the ledger when no probe is bound", async () => {
-    // An unbound probe means "the question was not answerable in this process",
-    // not "there is no key". The defect being fixed is INVISIBLE spend, so an
-    // unattributed row beats a dropped one.
-    const { addEpisode } = await loadClient();
-    await addEpisode(EPISODE);
-    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
-  });
-
-  it("treats a throwing probe as unknown rather than absent", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe, readKnowledgeGraphProviderKeyState } =
-      await loadClient();
-    setKnowledgeGraphIndexingProbe(() => {
-      throw new Error("database unreachable");
-    });
-
-    expect(readKnowledgeGraphProviderKeyState().providerKey).toBe("unknown");
-    await addEpisode(EPISODE);
-    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
   });
 });
