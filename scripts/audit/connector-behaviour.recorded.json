@@ -19,13 +19,14 @@
       },
       "first save": {
         "outcome": "done",
-        "sentence": "Anthropic connection saved.",
+        "message shown": "Anthropic connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
         "usage reported": [],
         "settings written": [
-          "anthropic: lastSavedAt",
+          "anthropic: defaultModel, lastSavedAt",
           "anthropic_connection: deleted"
         ],
         "settings removed": [],
@@ -40,13 +41,14 @@
       },
       "second save": {
         "outcome": "done",
-        "sentence": "Anthropic connection saved.",
+        "message shown": "Anthropic connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
         "usage reported": [],
         "settings written": [
-          "anthropic: lastSavedAt",
+          "anthropic: defaultModel, lastSavedAt",
           "anthropic_connection: deleted"
         ],
         "settings removed": [],
@@ -61,8 +63,9 @@
       },
       "save that the connection service refuses": {
         "outcome": "failed",
-        "sentence": "Something went wrong.",
-        "reason given": "The connection service refused the key.",
+        "message shown": "Something went wrong.",
+        "kind of message": "error",
+        "reason not shown": "The connection service refused the key.",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -79,8 +82,9 @@
         ]
       },
       "disconnect": {
-        "outcome": "done",
-        "sentence": "Anthropic connection cleared.",
+        "outcome": "done, with a warning",
+        "message shown": "Anthropic connection cleared.",
+        "kind of message": "warning",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -90,7 +94,7 @@
           "anthropic_connection: deleted"
         ],
         "settings removed": [
-          "anthropic: lastSavedAt"
+          "anthropic: defaultModel, lastSavedAt"
         ],
         "connection id": "none",
         "scope": "none",
@@ -116,7 +120,8 @@
       },
       "first save": {
         "outcome": "done",
-        "sentence": "Apify connection saved.",
+        "message shown": "Apify connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [
@@ -138,7 +143,8 @@
       },
       "second save": {
         "outcome": "done",
-        "sentence": "Apify connection saved.",
+        "message shown": "Apify connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [
@@ -160,8 +166,9 @@
       },
       "save that the connection service refuses": {
         "outcome": "failed",
-        "sentence": "Something went wrong.",
-        "reason given": "The connection service refused the key.",
+        "message shown": "Something went wrong.",
+        "kind of message": "error",
+        "reason not shown": "The connection service refused the key.",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -178,8 +185,9 @@
         ]
       },
       "disconnect": {
-        "outcome": "done",
-        "sentence": "Apify connection cleared.",
+        "outcome": "done, with a warning",
+        "message shown": "Apify connection cleared.",
+        "kind of message": "warning",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [
@@ -216,7 +224,8 @@
       },
       "first save": {
         "outcome": "done",
-        "sentence": "Apollo connection saved.",
+        "message shown": "Apollo connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -236,7 +245,8 @@
       },
       "second save": {
         "outcome": "done",
-        "sentence": "Apollo connection saved.",
+        "message shown": "Apollo connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -256,8 +266,9 @@
       },
       "save that the connection service refuses": {
         "outcome": "failed",
-        "sentence": "Something went wrong. The Apollo API key was validated live before saving — a rejected key leaves any prior connection unchanged.",
-        "reason given": "The connection service refused the key.",
+        "message shown": "Something went wrong. The Apollo API key was validated live before saving — a rejected key leaves any prior connection unchanged.",
+        "kind of message": "error",
+        "reason not shown": "The connection service refused the key.",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -274,8 +285,9 @@
         ]
       },
       "disconnect": {
-        "outcome": "done",
-        "sentence": "Apollo connection cleared.",
+        "outcome": "done, with a warning",
+        "message shown": "Apollo connection cleared.",
+        "kind of message": "warning",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -310,7 +322,8 @@
       },
       "first save": {
         "outcome": "done",
-        "sentence": "Gemini connection saved.",
+        "message shown": "Gemini connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -330,7 +343,8 @@
       },
       "second save": {
         "outcome": "done",
-        "sentence": "Gemini connection saved.",
+        "message shown": "Gemini connection saved.",
+        "kind of message": "success",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -350,8 +364,9 @@
       },
       "save that the connection service refuses": {
         "outcome": "failed",
-        "sentence": "Something went wrong.",
-        "reason given": "The connection service refused the key.",
+        "message shown": "Something went wrong.",
+        "kind of message": "error",
+        "reason not shown": "The connection service refused the key.",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -368,8 +383,9 @@
         ]
       },
       "disconnect": {
-        "outcome": "done",
-        "sentence": "Gemini connection cleared.",
+        "outcome": "done, with a warning",
+        "message shown": "Gemini connection cleared.",
+        "kind of message": "warning",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],
@@ -404,7 +420,8 @@
       },
       "first save": {
         "outcome": "done",
-        "sentence": "OpenAI settings saved.",
+        "message shown": "OpenAI settings saved.",
+        "kind of message": "success",
         "messages": [
           {
             "title": "OpenAI connected",
@@ -429,7 +446,8 @@
       },
       "second save": {
         "outcome": "done",
-        "sentence": "OpenAI settings saved.",
+        "message shown": "OpenAI settings saved.",
+        "kind of message": "success",
         "messages": [
           {
             "title": "OpenAI connected",
@@ -453,8 +471,9 @@
         ]
       },
       "save that the connection service refuses": {
-        "outcome": "done",
-        "sentence": "The OpenAI API key was validated and saved, but the connection-service copy did not complete and the remote state could not be confirmed. OpenAI works now; check the connection service and save the key again so the copy is re-made and verified.",
+        "outcome": "done, with a warning",
+        "message shown": "The OpenAI API key was validated and saved, but the connection-service copy did not complete and the remote state could not be confirmed. OpenAI works now; check the connection service and save the key again so the copy is re-made and verified.",
+        "kind of message": "warning",
         "messages": [
           {
             "title": "OpenAI connected — connection-service copy not confirmed",
@@ -474,8 +493,9 @@
         "the service holds": []
       },
       "disconnect": {
-        "outcome": "done",
-        "sentence": "The saved OpenAI API key was removed.",
+        "outcome": "done, with a warning",
+        "message shown": "The saved OpenAI API key was removed.",
+        "kind of message": "warning",
         "messages": [],
         "tool servers added": [],
         "tool servers removed": [],

@@ -22,10 +22,9 @@ export const addedExceptions = (base: string[], head: string[]) =>
 const object = (value: unknown): value is Row =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-export function compare(recorded: Recording, observed: Observations, update = false): Difference[] {
+export function compare(recorded: Recording, observed: Observations, requiredOnly = false): Difference[] {
   const differences: Difference[] = []
   const installed = (name: string) => observed.installed.includes(name)
-  const requiredOnly = !update && observed.devOnly.length > 0 && !observed.devOnly.some(installed)
   const names = new Set([
     ...observed.connectorNames, ...Object.keys(recorded.connectors),
     ...Object.keys(recorded.notCoveredYet),

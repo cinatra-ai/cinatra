@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util"
 import { vi } from "vitest"
 import type { ActorContext } from "@/lib/authz/actor-context"
-import type { ExtensionUiAction } from "@/lib/extension-ui-registry"
-import { dispatchExtensionUiAction } from "@/lib/extension-action-dispatch"
+import {
+  type ExtensionUiAction, registerExtensionUiAction, resolveExtensionUiAction, invalidateExtensionUiForPackage,
+} from "@/lib/extension-ui-registry"
+import { setupForm } from "./form"
 import { enforceConnectorActionPolicy, type ConnectorPolicyMode } from "@/lib/connector-policy"
 import { parseConnectorAccessConfig } from "@cinatra-ai/sdk-extensions/access-config"
 import * as store from "@/lib/openai-connection-store"
@@ -31,8 +33,6 @@ vi.mock("@/lib/database-metadata", () => ({
     writeSealedOpenAIConnectionRowVia(port, next, options),
 }))
 
-type Fields = { fields: { kind: string; key?: string; variants?: {name: string; message: string}[] }[] }
-export type Schema = Fields & { tabs?: Fields[] }
 type Action = Omit<ExtensionUiAction, "packageName">
 type Provider = { impl: object }
 type Context = {
@@ -45,7 +45,7 @@ type Context = {
 export type Connector = {
   name: string
   config: unknown
-  schema: Schema
+  schema: unknown
   module: { register(ctx: Context): void | Promise<void> }
 }
 const secrets = ["sample-private-first", "sample-private-second", "sample-private-third"]
@@ -55,6 +55,7 @@ export function checkSafe(text: string) {
       /\d{4}-\d\d-\d\dT\d\d:\d\d:/.test(text)) {
     throw new Error("A test secret or timestamp reached the recording.")
   }
+  if (text.includes("[vitest]")) throw new Error("A missing test double reached the recording: " + text)
 }
 
 function storage() {
@@ -112,9 +113,8 @@ const noop = () => undefined
 type Message = { title: string; body: string }
 
 async function world({ name, schema, module }: Connector) {
-  const fields = [schema, ...schema.tabs ?? []].flatMap(group => group.fields)
-  const banners = new Map(fields.filter(f => f.kind === "banner")
-    .flatMap(f => f.variants ?? []).map(v => [v.name, v.message]))
+  invalidateExtensionUiForPackage(name)
+  const form = setupForm(name, schema, admin)
   const effects = {
     "tool servers added": new Set<string>(),
     "tool servers removed": new Set<string>(),
@@ -124,7 +124,6 @@ async function world({ name, schema, module }: Connector) {
   const service = connectionService()
   const db = storage()
   const messages: Message[] = []
-  const actions = new Map<string, ExtensionUiAction>()
   const providers = new Map<string, Provider[]>()
   let actor: ActorContext | null = admin
   let fault: Error | undefined
@@ -162,6 +161,7 @@ async function world({ name, schema, module }: Connector) {
     },
     "mcp-self-client": { buildHeaders: () => ({}) },
     "anthropic-connection": { readRowFromDatabase: () => null },
+    "anthropic-skill-config": { read: () => false, write: () => missing("anthropic-skill-config.write") },
     "openai-connection": {
       readRowFromDatabase: () => readUnsealedOpenAIConnectionRowVia(port),
       read: store.readOpenAIConnection, update: store.updateOpenAIConnection,
@@ -181,7 +181,7 @@ async function world({ name, schema, module }: Connector) {
   const ctx = strict("context", {
     capabilities,
     ui: strict("ui", { registerAction(action: Action) {
-      actions.set(action.id, { ...action, packageName: name })
+      registerExtensionUiAction({ ...action, packageName: name })
     } }),
     authSession: strict("authSession", { getActor: async () => actor && ({
       userId: actor.principalId, organizationId: actor.organizationId, orgRole: actor.orgRole,
@@ -198,58 +198,51 @@ async function world({ name, schema, module }: Connector) {
   if (fault) throw fault
 
   const state = () => structuredClone({ rows: db.rows, effects, ...service.snapshot() })
-  async function act(person: ActorContext | null, secret?: string) {
+  async function directly(person: ActorContext | null, role: "connect" | "disconnect", input: unknown) {
     actor = person
-    const actionId = secret ? "saveConnection" : "clearConnection"
-    const action = actions.get(actionId) ?? missing(actionId)
-    const input = secret ? Object.fromEntries(fields.filter(f => f.kind === "secret")
-      .map(f => [f.key!, secret])) : {}
+    const { actionId } = form.buttons[role]
+    const action = resolveExtensionUiAction(name, actionId) ?? missing(actionId)
     const before = state()
-    const reply: { status: number; result?: unknown; error?: string } = person === admin
-      ? await dispatchExtensionUiAction({ installId: name, actionId, input, actor }, {
-        resolveInstall: async () => ({ packageName: name, status: "active" }),
-        authorize: async () => enforceConnectorActionPolicy(name, actor ?? undefined, "use").allowed,
-        resolveAction: (_, id) => actions.get(id),
-      })
-      : await Promise.resolve().then(() => action.handler(input)).then(
-        result => ({ status: 200, result }), () => ({ status: 500 }))
+    try { await action.handler(structuredClone(input)) } catch { /* Denial is measured by effects. */ }
     if (fault) throw fault
-    const answer = reply.result as { banner?: string; message?: string; error?: string; ok?: boolean } | null
-    const failed = reply.status !== 200 || answer?.banner === "error" || answer?.ok === false || !!answer?.error
-    const reason = reply.error ?? answer?.message ?? answer?.error
+    return !isDeepStrictEqual(before, state())
+  }
+  async function act(secret?: string) {
+    actor = admin
+    const before = state()
+    const { input, report } = await form.press(secret ? "connect" : "disconnect", secret)
+    if (fault) throw fault
     const changed = !isDeepStrictEqual(before, state())
     const reported = Object.fromEntries(Object.entries(effects).map(([line, values]) => [line, [...values].sort()]))
     for (const values of Object.values(effects)) values.clear()
     return {
-      changed,
+      changed, input,
       ...service.snapshot(),
       report: {
-        outcome: failed ? "failed" : "done",
-        sentence: banners.get(failed ? "error" : answer?.banner ?? "") ?? "none",
-        ...(typeof reason === "string" && reason ? { "reason given": reason } : {}),
+        ...report,
         messages: messages.splice(0),
         ...reported,
         ...db.report(),
       },
     }
   }
-  return { act, service }
+  return { act, directly, service }
 }
 
 async function journey(connector: Connector) {
   const { act, service } = await world(connector)
-  const first = await act(admin, secrets[0])
-  const second = await act(admin, secrets[1])
+  const first = await act(secrets[0])
+  const second = await act(secrets[1])
   service.refuseNext()
-  return [first, second, await act(admin, secrets[2]), await act(admin)]
+  return [first, second, await act(secrets[2]), await act()]
 }
 
-async function permissions(connector: Connector, person: ActorContext | null) {
-  // Call handlers directly so the dispatcher's denial cannot hide a missing guard.
-  const { act } = await world(connector)
-  const save = await act(person, secrets[0])
-  if (!save.changed) await act(admin, secrets[1])
-  return rights(save.changed, (await act(person)).changed)
+async function permissions(connector: Connector, person: ActorContext | null, run: Awaited<ReturnType<typeof journey>>) {
+  // Replay the form's payload directly so route authorization cannot mask a missing guard.
+  const { act, directly } = await world(connector)
+  const save = await directly(person, "connect", run[0].input)
+  if (!save) await act(secrets[1])
+  return rights(save, await directly(person, "disconnect", run[3].input))
 }
 
 function rights(save: boolean, clear: boolean) {
@@ -267,6 +260,7 @@ export async function observe(connector: Connector, neededBy: string[] = []) {
   const access = parseConnectorAccessConfig(config, { packageName: name })
   const sample = !Object.hasOwn(catalog, name)
   if (sample) catalog[name] = { kind: "connector", accessConfig: config }
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", encryptionKey)
   try {
     const run = await journey(connector)
@@ -305,13 +299,14 @@ export async function observe(connector: Connector, neededBy: string[] = []) {
       access: scopes[access.scope] + (access.mode === "only" ? " only" : " by default"),
       "needed by": neededBy,
       administrator: rights(run[0].changed, run[3].changed),
-      member: await permissions(connector, member),
-      "nobody signed in": await permissions(connector, null),
+      member: await permissions(connector, member, run),
+      "nobody signed in": await permissions(connector, null, run),
       ...Object.fromEntries(reports),
     }
     checkSafe(JSON.stringify(result))
     return result
   } finally {
+    invalidateExtensionUiForPackage(name)
     if (sample) delete catalog[name]
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
