@@ -17,6 +17,7 @@
  * still walks the whole list.
  */
 import { test, expect, type Page } from "@playwright/test";
+import { waitForHydration } from "../../config/hydration";
 import { openInPack } from "../pack-state";
 
 // Graded in the retro pack before the suite switched to the default pack; it
@@ -35,6 +36,7 @@ async function setTheme(page: Page, theme: "light" | "dark") {
 }
 
 async function openPanel(page: Page) {
+  await waitForHydration(page, { selectors: ['[data-testid="fixture-select-trigger"]'] });
   await page.getByTestId("fixture-select-trigger").click();
   const panel = page.locator('[data-slot="select-content"]');
   await expect(panel).toBeVisible();
