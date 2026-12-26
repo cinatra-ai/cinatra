@@ -158,7 +158,7 @@ Pull request bodies should include a short **summary** (what changed and why), a
 
 - Write commit messages that explain the *why*, not just the *what*.
 - Prefer atomic commits over large bundles.
-- The default branch requires linear history; rebase rather than merge when updating a branch.
+- The default branch requires linear history. Merge `main` into a pull request branch only to solve a conflict: the merge queue tests each pull request on the newest `main`, so a branch that is only behind needs no update.
 
 ### Contributor agreement
 
