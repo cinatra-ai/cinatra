@@ -181,11 +181,10 @@ vi.mock("../use-ag-ui-run-stream", () => ({
 const CONTROL_LESS_RENDERER_ID = "@cinatra-test/pack-agent:cta-like";
 /** The same, reached on a gate the panel classifies as MID-RUN (`:output`). */
 const MID_RUN_RENDERER_ID = "@cinatra-test/pack-agent:output";
-/** The same, on a GROUPED-SETUP gate — it draws its own one submit for the
- *  whole form, and the product must add nothing beside it. A `:` variant of the
- *  host's own grouped setup id, registered as a mid-run gate: no binding kind
- *  makes a step a grouped form. */
-const GROUPED_SETUP_RENDERER_ID = `${GROUPED_SETUP_FORM_RENDERER_ID}:intake`;
+/** The same, on a GROUPED-SETUP gate — the application's own grouped form id. It
+ *  draws its own one submit for the whole form, and the product must add nothing
+ *  beside it. */
+const GROUPED_SETUP_RENDERER_ID = GROUPED_SETUP_FORM_RENDERER_ID;
 
 function ControlLessRenderer({ fieldName, value, onChange }: FieldRendererProps) {
   const current = typeof value === "string" ? value : "";
@@ -272,7 +271,7 @@ function baseProps(): PanelProps {
 /** Mount the panel on a live single-field setup gate. */
 async function mountGate(args: {
   xRenderer: string;
-  fieldName: string;
+  fieldName?: string;
   schema?: Record<string, unknown>;
   reviewTaskId?: string;
   /** Draw the panel under React.StrictMode. */
@@ -428,7 +427,6 @@ beforeEach(() => {
   fieldRendererRegistry.register({
     id: GROUPED_SETUP_RENDERER_ID,
     priority: 100,
-    midRunHitl: true,
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_SETUP_RENDERER_ID,
     renderer: GroupedFormRenderer,
@@ -1411,7 +1409,6 @@ function holdRunNameCheck(): () => Promise<void> {
 
 describe("OrchestratorStepperPanel — every send of a held gate sends nothing (cinatra#3562)", () => {
   const OWN_SUBMIT_ID = "@cinatra-test/pack-agent:own-submit";
-  const GROUPED_TICKING_ID = `${GROUPED_SETUP_FORM_RENDERER_ID}:ticking`;
 
   beforeEach(() => {
     fieldRendererRegistry.register({
@@ -1421,14 +1418,6 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
         (schema as { "x-renderer"?: unknown })["x-renderer"] === OWN_SUBMIT_ID,
       renderer: OwnSubmitRenderer,
       drawsOwnSubmit: true,
-    });
-    fieldRendererRegistry.register({
-      id: GROUPED_TICKING_ID,
-      priority: 100,
-      midRunHitl: true,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_TICKING_ID,
-      renderer: OwnSubmitRenderer,
     });
     for (const id of [TICKING_RENDERER_ID, MID_RUN_TICKING_RENDERER_ID]) {
       fieldRendererRegistry.register({
@@ -1464,11 +1453,15 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
   });
 
   it("a grouped form's own submit sends nothing while it reports its value unsendable", async () => {
-    const view = await mountGate({
-      xRenderer: GROUPED_TICKING_ID,
-      fieldName: "accountScope",
-      schema: { type: "object" },
+    fieldRendererRegistry.register({
+      id: GROUPED_SETUP_FORM_RENDERER_ID,
+      priority: 100,
+      condition: (_fieldName, schema) =>
+        (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_SETUP_FORM_RENDERER_ID,
+      renderer: OwnSubmitRenderer,
+      drawsOwnSubmit: true,
     });
+    const view = await mountGate({ xRenderer: GROUPED_SETUP_FORM_RENDERER_ID, schema: { type: "object" } });
 
     const send = await view.findByRole("button", { name: "Send picks" });
     fireEvent.click(send);
@@ -1484,36 +1477,7 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
       Record<string, unknown>,
     ];
     expect(taskId).toBe("setup-run-3532");
-    expect(payload).toMatchObject({ listIds: ["one"], approved: true });
-  });
-
-  it("a grouped form's submit sends nothing when its report turns false while the run-name check is pending", async () => {
-    const view = await mountGate({
-      xRenderer: GROUPED_TICKING_ID,
-      fieldName: "accountScope",
-      schema: { type: "object" },
-      values: { stepNumber: 0 },
-    });
-
-    await view.findByRole("button", { name: "Send picks" });
-    // Held at the press: nothing is sent, and the run-name check (which can
-    // name the run) is not even asked.
-    fireEvent.click(view.getByRole("button", { name: "Send picks" }));
-    await act(async () => {});
-    expect(ensureOrCheckRunNameAction).not.toHaveBeenCalled();
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    await act(async () => {});
-    const answerRunName = holdRunNameCheck();
-    fireEvent.click(view.getByRole("button", { name: "Send picks" }));
-    await waitFor(() => expect(ensureOrCheckRunNameAction).toHaveBeenCalled());
-    // Taken back while the check is pending: the report is now false.
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    await act(async () => {});
-    await answerRunName();
-    await act(async () => {});
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
+    expect(payload).toMatchObject({ listIds: ["one"] });
   });
 
   it("a mid-run gate's Continue sends nothing when its report turns false while the run-name check is pending", async () => {
@@ -1598,26 +1562,29 @@ function registerAs(id: string, renderer: (props: FieldRendererProps) => React.R
 // cinatra#5700 — the setup form step kind left the host.
 // ---------------------------------------------------------------------------
 describe("OrchestratorStepperPanel — an installed agent that still declares the removed setup form kind", () => {
-  const FORM_ID = "@example-org/noted-agent:intake";
-
-  it("has an ordinary step: the plain form draws it and its submit carries no note", async () => {
-    installed.bindings = [{ id: FORM_ID, kind: "wayflow-setup-form", priority: 90 }];
+  it.each([
+    ["a step of a run", "intake", undefined],
+    ["a step whose gate carries a field name", "intake", "region"],
+    ["a step whose id ends like a review step", "scrape-schema-review", undefined],
+  ] as const)("%s is answered with the person's own words and no note", async (_name, ending, fieldName) => {
+    const id = `@example-org/noted-agent:${ending}`;
+    installed.bindings = [{ id, kind: "wayflow-setup-form", priority: 90 }];
     // The road the run pages take for an installed agent's bindings, unstubbed.
     const real = await vi.importActual<typeof import("../use-runtime-field-renderer-bindings")>(
       "../use-runtime-field-renderer-bindings",
     );
     renderHook(() => real.useRuntimeFieldRendererBindings());
-    const entry = () => fieldRendererRegistry.resolve("intake", { "x-renderer": FORM_ID }, {} as never);
-    await waitFor(() => expect(entry()?.id).toBe(FORM_ID));
+    const entry = () => fieldRendererRegistry.resolve("intake", { "x-renderer": id }, {} as never);
+    await waitFor(() => expect(entry()?.id).toBe(id));
     expect(entry()?.renderer).toBe(SchemaOnlyFloorRenderer);
 
     const view = await mountGate({
-      xRenderer: FORM_ID,
-      fieldName: "region",
+      xRenderer: id,
+      fieldName,
       reviewTaskId: "wayflow-task-5700",
       schema: { type: "string", title: "Region" },
     });
-    fireEvent.change(await view.findByRole("textbox", { name: /Region/ }), { target: { value: "eu" } });
+    fireEvent.change(await view.findByRole("textbox"), { target: { value: "eu" } });
     fireEvent.click(view.getByRole("button", { name: /Continue/ }));
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
@@ -1626,7 +1593,8 @@ describe("OrchestratorStepperPanel — an installed agent that still declares th
     ];
     expect(taskId).toBe("wayflow-task-5700");
     expect(payload).not.toHaveProperty("approvalNote");
-    expect(JSON.stringify(payload)).toContain("eu");
+    // The text the run resumes with.
+    expect(payload.userResponse).toBe("eu");
   });
 });
 

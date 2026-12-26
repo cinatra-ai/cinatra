@@ -142,9 +142,6 @@
     "id-count :: packages/agents/src/hitl-gate-submit.ts :: == #1": {
       "owner": "application generic setup form: the comparison with its own renderer id; kept"
     },
-    "id-count :: packages/agents/src/hitl-gate-submit.ts :: startsWith #1": {
-      "owner": "application generic setup form: the comparison with its own renderer id; kept"
-    },
     "id-count :: packages/agents/src/orchestrator-mid-run-hitl.ts :: == #1": {
       "owner": "application generic lookup of a declared binding by its id; kept"
     },

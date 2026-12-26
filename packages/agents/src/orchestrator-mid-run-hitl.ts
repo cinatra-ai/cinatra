@@ -46,6 +46,14 @@ export function hasMidRunOutputBinding(xRenderer: string): boolean {
 }
 
 /**
+ * Whether the id is a binding of a kind core does not know. Its step is the
+ * plain schema form, so no rule read off the ending of the id applies to it.
+ */
+export function isDrawnAsUnknownKind(xRenderer: string): boolean {
+  return registeredBinding(xRenderer)?.unknownKind === true;
+}
+
+/**
  * Classify a renderer ID as a mid-run HITL gate.
  *
  * The current implementation is a hybrid:
@@ -58,6 +66,7 @@ export function hasMidRunOutputBinding(xRenderer: string): boolean {
  */
 export function classifyMidRunHitl(xRenderer: string): boolean {
   if (hasMidRunHitlBinding(xRenderer) || hasMidRunOutputBinding(xRenderer)) return true;
+  if (isDrawnAsUnknownKind(xRenderer)) return false;
   return (
     xRenderer.endsWith(":list-picker") || // list-based recipient selection
     xRenderer.endsWith(":scrape-schema-review") || // Gate 1 - list-curator

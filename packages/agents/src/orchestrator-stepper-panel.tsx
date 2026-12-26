@@ -140,6 +140,7 @@ import {
   isAlreadyResolvedError,
   hitlGateIdentityKey,
   isGroupedSetupRenderer,
+  setupFieldNameOf,
   fallbackGateFieldsSchema,
   isSetupGateTaskId,
   liftRendererApprovalNote,
@@ -858,11 +859,11 @@ function HitlApprovalCard({
     pendingAttachmentsRef.current = [];
   }, [currentReviewTaskId]);
 
-  // This panel has three approveReviewTask submit paths: main handleContinue
-  // plus two renderer-owned inline submits. Without wrapping all three,
+  // This panel has two approveReviewTask submit paths: main handleContinue and
+  // the field submit (`submitSetupFieldPayload`). Without wrapping both,
   // attachments captured by the visible paperclip can be silently dropped if
-  // the user submits via a renderer-inline button. This helper applies the same
-  // envelope rules at each call site: only enter the wrap on non-setup gates
+  // the user submits via a renderer's own button. This helper applies the
+  // envelope rules of the field submit: only enter the wrap on non-setup gates
   // AND attachments.length > 0; PRESERVE renderer-authored userResponse;
   // fallback "[Approved by operator]" mirrors the server default. Returns the
   // possibly modified payload; passes through primitive/array payloads unchanged
@@ -1146,8 +1147,8 @@ function HitlApprovalCard({
     // server default when no userResponse text exists.
     const isSetupGate = isSetupGateTaskId(interruptContext.reviewTaskId);
     if (!isSetupGate && pendingAttachmentsRef.current.length > 0) {
-      // Share the precedence-and-wrap pure helper with the renderer-inline
-      // submits. Server-side precedence userResponse → approvalNote → default
+      // Share the precedence-and-wrap pure helper with the field submit.
+      // Server-side precedence userResponse → approvalNote → default
       // is mirrored inside `pickLegacyResumeText`.
       nextBuffered = applyAttachmentEnvelope(
         nextBuffered,
@@ -1285,7 +1286,7 @@ function HitlApprovalCard({
   // calls approveReviewTask. Renderers that own their own action surface
   // coexist fine; their inner button still works and the outer button is a
   // redundant alternate.
-  const showContinueButton = isGenericObjectSchema || (isMidRunHitl && !isGroupedSetup);
+  const showContinueButton = isGenericObjectSchema || isMidRunHitl;
 
   // ---------------------------------------------------------------------------
   // cinatra#3532 — THE SETUP FIELD THAT DRAWS NO CONTROL OF ITS OWN.
@@ -1626,59 +1627,13 @@ function HitlApprovalCard({
             onChange={
               isMidRunHitl
                 ? async (next: unknown) => {
-                    // Compute nextBuffered synchronously, pass to
-                    // approveReviewTask (if grouped-setup immediate-submit), then setState
-                    // for the visual update. Reading `bufferedHitlValue` after `setBufferedHitlValue`
-                    // would read stale state because React batches updates.
-                    let nextBuffered = bufferedHitlValue;
+                    // Buffered for the outer Continue, this gate's one send.
                     if (next && typeof next === "object" && !Array.isArray(next)) {
-                      const newValues = next as Record<string, unknown>;
-                      nextBuffered = { ...bufferedHitlValue, ...newValues };
                       // A renderer that has been replaced writes for a gate that
                       // is gone (cinatra#3380): the buffer is the gate on
                       // screen's, so that write does not reach it.
                       if (isGateOnScreen(rendererGateKey)) {
-                        setBufferedHitlValue(nextBuffered); // visual update
-                      }
-                    }
-                    if (isGroupedSetup) {
-                      // Held (cinatra#3562): the form's own submit sends
-                      // nothing while its report is `false`, read before and
-                      // again after the run-name check.
-                      if (gateValidity.isHeld(setupGateKey)) return;
-                      if (!(await checkRunName())) return;
-                      if (gateValidity.isHeld(setupGateKey)) return;
-                      onApproved?.();
-                      try {
-                        let approvalPayload: Record<string, unknown> = {
-                          ...nextBuffered,
-                          approved: true,
-                          approvedAt: new Date().toISOString(),
-                        };
-                        approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
-                        // Wrap renderer-inline submit with the attachment
-                        // envelope. The helper is a no-op on setup-* gates
-                        // because the paperclip is hidden there, but guards
-                        // against any non-setup grouped-form path where a
-                        // chat-prompt attachment could otherwise be dropped.
-                        const wrappedApprovalPayload =
-                          withAttachmentEnvelope(approvalPayload) as Record<string, unknown>;
-                        const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined));
-                        if (!outcome.ok) {
-                          // Same rollback as handleContinue: this path called
-                          // `onApproved?.()` above, so the card is unmounted
-                          // behind the parent's spinner until it is released.
-                          onApproveRejected?.();
-                          setGateBlocked(outcome.blocked);
-                          return;
-                        }
-                        pendingAttachmentsRef.current = [];
-                        onApprovalSubmitted?.(wrappedApprovalPayload, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
-                      } catch (err) {
-                        const m = err instanceof Error ? err.message : "unknown";
-                        if (isAlreadyResolvedError(m)) return;
-                        onApproveRejected?.();
-                        throw err;
+                        setBufferedHitlValue({ ...bufferedHitlValue, ...(next as Record<string, unknown>) });
                       }
                     }
                   }
@@ -1703,7 +1658,10 @@ function HitlApprovalCard({
                     // single-field path in the handler runs.
                     // An object-typed setup input emits the whole object; it
                     // still belongs under `fieldName` (cinatra#2484).
-                    const setupFieldName = (interruptContext as { fieldName?: string }).fieldName;
+                    const setupFieldName = setupFieldNameOf(
+                      interruptContext.reviewTaskId,
+                      (interruptContext as { fieldName?: string }).fieldName,
+                    );
                     const { payload, payloadFieldName } = wrapPrimitiveSetupPayload(
                       setupFieldName,
                       next,
@@ -1753,7 +1711,6 @@ function HitlApprovalCard({
               productOwnsSetupSend ||
               midRunBooleanFieldHidesSubmit({
                 isMidRun: isMidRunHitl,
-                isGroupedSetup,
                 fieldSchema: renderSchema,
               })
             }

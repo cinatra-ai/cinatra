@@ -168,6 +168,7 @@ import {
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
+  setupFieldNameOf,
   fallbackGateFieldsSchema,
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
@@ -762,7 +763,6 @@ export function AgentHitlScreenFields({
   buffered,
   onBuffer,
   onSubmitField,
-  onSubmitBuffer,
   withholdRenderer,
   rendererContext,
   hideRendererSubmit,
@@ -778,8 +778,6 @@ export function AgentHitlScreenFields({
   buffered: Record<string, unknown>;
   onBuffer: (next: Record<string, unknown>) => void;
   onSubmitField: (payload: unknown, payloadFieldName: string | undefined) => Promise<void>;
-  /** The grouped-setup form owns its own submit — this is what it lands on. */
-  onSubmitBuffer: (next: Record<string, unknown>) => Promise<void>;
   /** This renderer talks to the server on its OWN cookie and this host has no
    *  session — see the header. The region is drawn; the renderer is not. */
   withholdRenderer?: boolean;
@@ -805,7 +803,7 @@ export function AgentHitlScreenFields({
 }): ReactElement {
   // Drawn again when the registry changes, so the entry below is current.
   useFieldRendererRegistryVersion();
-  const { isMidRun, isGroupedSetup } = classifyHitlGate(gate);
+  const { isMidRun } = classifyHitlGate(gate);
   const hint = presentationHintOf(gate);
   const fieldSchema: Record<string, unknown> = {
     ...gate.inputSchema,
@@ -909,15 +907,10 @@ export function AgentHitlScreenFields({
           onChange={
             isMidRun
               ? async (next: unknown) => {
-                  // MID-RUN: buffer into the outer Continue. A grouped-setup
-                  // form owns its own submit, so it approves immediately and
-                  // the reader only ever sees one Continue.
-                  let nextBuffered = buffered;
+                  // MID-RUN: buffer into the outer Continue.
                   if (next && typeof next === "object" && !Array.isArray(next)) {
-                    nextBuffered = { ...buffered, ...(next as Record<string, unknown>) };
-                    onBuffer(nextBuffered);
+                    onBuffer({ ...buffered, ...(next as Record<string, unknown>) });
                   }
-                  if (isGroupedSetup) await onSubmitBuffer(nextBuffered);
                 }
               : async (next: unknown) => {
                   // SETUP-LOOP: the value belongs UNDER the gate's own field
@@ -926,7 +919,7 @@ export function AgentHitlScreenFields({
                   // fill, and a raw value with no field name silently no-ops
                   // and re-emits the same gate for ever.
                   const { payload, payloadFieldName } = wrapPrimitiveSetupPayload(
-                    gate.fieldName ?? undefined,
+                    setupFieldNameOf(gate.reviewTaskId, gate.fieldName),
                     next,
                     {
                       objectTypedField:
@@ -948,7 +941,7 @@ export function AgentHitlScreenFields({
           // control. `data-send-affordance` above is unchanged by it.
           hideSubmit={
             hideRendererSubmit === true ||
-            midRunBooleanFieldHidesSubmit({ isMidRun, isGroupedSetup, fieldSchema: renderSchema })
+            midRunBooleanFieldHidesSubmit({ isMidRun, fieldSchema: renderSchema })
           }
           registerFlush={registerRendererFlush}
         />
@@ -1526,15 +1519,6 @@ export function AgentHitlScreenCard({
     }
   }, [submit, gateKey, takeSetupAnswer]);
 
-  // The grouped-setup form's own submit lands here: the SAME approved envelope
-  // the Continue builds, from the buffer the form just wrote.
-  const onSubmitBuffer = useCallback(
-    async (next: Record<string, unknown>) => {
-      await submit({ ...next, approved: true, approvedAt: new Date().toISOString() }, undefined);
-    },
-    [submit],
-  );
-
   const body = useMemo<ReactNode>(() => {
     // Every registry read below is redone when the registry changes.
     void registryVersion;
@@ -1554,11 +1538,11 @@ export function AgentHitlScreenCard({
         />
       );
     }
-    // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate that is
-    // not a grouped-setup form. A grouped-setup form carries its own submit, and
-    // a setup-loop field submits on change — a second Continue on either would
-    // be a control the run page does not offer.
-    const { isMidRun, isGroupedSetup } = classifyHitlGate(gate);
+    // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate. A
+    // grouped-setup form carries its own submit, and a setup-loop field submits
+    // on change — a second Continue on either would be a control the run page
+    // does not offer.
+    const { isMidRun } = classifyHitlGate(gate);
     // A renderer that is not declared safe without a session is withheld
     // wherever there is no session — see the header. The condition is the
     // ABSENCE of a session rather than the presence of a credential, so a host
@@ -1588,7 +1572,6 @@ export function AgentHitlScreenCard({
           buffered={activeBuffered}
           onBuffer={onBuffer}
           onSubmitField={cardOwnsSetupSend ? stageSetupAnswer : submit}
-          onSubmitBuffer={onSubmitBuffer}
           withholdRenderer={withholdRenderer}
           rendererContext={rendererContext}
           hideRendererSubmit={cardOwnsSetupSend}
@@ -1598,7 +1581,7 @@ export function AgentHitlScreenCard({
         </RendererFloorReportContext.Provider>
         </GateHeldReportContext.Provider>
         </GateBoxContext.Provider>
-        {isMidRun && !isGroupedSetup ? (
+        {isMidRun ? (
           <AgentHitlScreenContinue
             gate={gate}
             buffered={activeBuffered}
@@ -1633,7 +1616,6 @@ export function AgentHitlScreenCard({
     auth,
     onContinue,
     onContinueSetup,
-    onSubmitBuffer,
     registerRendererFlush,
     stageSetupAnswer,
     rendererFloored,

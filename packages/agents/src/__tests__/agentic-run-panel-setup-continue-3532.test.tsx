@@ -1288,34 +1288,29 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
     );
   });
 
-  for (const [road, xRenderer] of [
-    ["a grouped form", GROUPED_SETUP_FORM_RENDERER_ID],
-    ["a mid-run grouped form", `${GROUPED_SETUP_FORM_RENDERER_ID}:output`],
-  ] as const) {
-    it(`${road}'s own submit sends nothing while it reports its value unsendable`, async () => {
-      fieldRendererRegistry.register({
-        id: xRenderer,
-        priority: 100,
-        condition: (_fieldName, schema) =>
-          (schema as { "x-renderer"?: unknown })["x-renderer"] === xRenderer,
-        renderer: OwnSubmitRenderer,
-      });
-      await setGate(xRenderer, "accountScope", { type: "object" });
-      const view = await renderPanel();
-
-      const send = await view.findByRole("button", { name: "Send picks" });
-      fireEvent.click(send);
-      await act(async () => {});
-      expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-
-      fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-      await act(async () => {});
-      fireEvent.click(view.getByRole("button", { name: "Send picks" }));
-      await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-      const [taskId] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [string];
-      expect(taskId).toBe("setup-run-3532");
+  it("a grouped form's own submit sends nothing while it reports its value unsendable", async () => {
+    fieldRendererRegistry.register({
+      id: GROUPED_SETUP_FORM_RENDERER_ID,
+      priority: 100,
+      condition: (_fieldName, schema) =>
+        (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_SETUP_FORM_RENDERER_ID,
+      renderer: OwnSubmitRenderer,
     });
-  }
+    await setGate(GROUPED_SETUP_FORM_RENDERER_ID, "accountScope", { type: "object" });
+    const view = await renderPanel();
+
+    const send = await view.findByRole("button", { name: "Send picks" });
+    fireEvent.click(send);
+    await act(async () => {});
+    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
+    await act(async () => {});
+    fireEvent.click(view.getByRole("button", { name: "Send picks" }));
+    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    const [taskId] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [string];
+    expect(taskId).toBe("setup-run-3532");
+  });
 
   it("a setup field's Continue sends nothing when the renderer reports false during the flush it awaits", async () => {
     replaceTickingRenderer(TICKING_RENDERER_ID, FlushReportsRenderer);

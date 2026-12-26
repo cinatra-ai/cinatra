@@ -56,6 +56,12 @@ export type FieldRendererEntry = {
    */
   midRunHitl?: boolean;
   /**
+   * `true` for a runtime binding of a kind core does not know (cinatra#5849):
+   * it is drawn by the plain schema form, and no step rule read off the ending
+   * of its id applies to it (cinatra#5700).
+   */
+  unknownKind?: boolean;
+  /**
    * The A2UI mid-run translator kind the binding's `cinatra.fieldRenderers`
    * entry declares (`a2uiTranslator`), when it declares one (cinatra#5444).
    * A binding that declares one is a mid-run OUTPUT step; the HITL surfaces

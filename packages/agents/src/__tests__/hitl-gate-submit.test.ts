@@ -71,15 +71,20 @@ describe("gate classification", () => {
     expect(isSetupGateTaskId("my-setup-run")).toBe(false);
   });
 
-  it("isGroupedSetupRenderer matches the base id and its ':' variants", () => {
+  it("isGroupedSetupRenderer matches the application's own grouped form id and no variant of it", () => {
     expect(isGroupedSetupRenderer(GROUPED_SETUP_FORM_RENDERER_ID)).toBe(true);
-    expect(isGroupedSetupRenderer(`${GROUPED_SETUP_FORM_RENDERER_ID}:output`)).toBe(true);
+    expect(isGroupedSetupRenderer(`${GROUPED_SETUP_FORM_RENDERER_ID}:output`)).toBe(false);
     expect(isGroupedSetupRenderer("@cinatra-ai/other:setup-form")).toBe(false);
   });
 
   it("a binding of the removed setup form kind makes no step a grouped setup form (cinatra#5700)", () => {
     expect(isGroupedSetupRenderer(REMOVED_KIND_STEP)).toBe(false);
     expect(liftRendererApprovalNote(REMOVED_KIND_STEP, { region: "eu" }, NOW)).toBeNull();
+  });
+
+  it("setupFieldNameOf names a setup gate's field, and none for a step of a run (cinatra#5700)", () => {
+    expect(gateSubmit.setupFieldNameOf("setup-run-1", "region")).toBe("region");
+    expect(gateSubmit.setupFieldNameOf("wayflow-task-1", "region")).toBeUndefined();
   });
 
   it("isAlreadyResolvedError is case-insensitive substring match", () => {

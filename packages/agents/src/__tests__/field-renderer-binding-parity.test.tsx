@@ -36,6 +36,12 @@ import { CtaRenderer } from "../cta-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
+import {
+  carryGateAnswer,
+  isMidRunListStepGate,
+  liftRendererApprovalNote,
+  withContextSelectorEnvelope,
+} from "../hitl-gate-submit";
 
 // Gmail context: the gmail-sender condition is context-gated (gmail
 // connected + aliases present) — the gating itself is pinned separately
@@ -488,6 +494,22 @@ describe("the removed setup form kind is an unknown kind (cinatra#5700)", () => 
     registerFieldRendererBindings(entries);
     expect(resolveWith(`${PACKAGE}:intake`)?.renderer).toBe(SchemaOnlyFloorRenderer);
   });
+
+  it.each(["list-picker", "scrape-schema-review", "final-list-review", "context-selector"])(
+    "such a binding whose id ends in :%s takes no step rule from that ending",
+    (ending) => {
+      const id = `${PACKAGE}:${ending}`;
+      registerFieldRendererBindings([{ id, kind: "wayflow-setup-form", priority: 90 }]);
+      expect(classifyMidRunHitl(id)).toBe(false);
+      expect(liftRendererApprovalNote(id, { region: "eu" })).toBeNull();
+      expect(isMidRunListStepGate(id, "wayflow-task-1")).toBe(false);
+      const payload = { approved: true };
+      expect(withContextSelectorEnvelope(id, { slotMeta: { slotId: "slot-1" } }, payload)).toBe(payload);
+      expect(
+        carryGateAnswer({ reviewTaskId: "wayflow-task-1", xRenderer: id, schema: { type: "string" }, payload: "eu" }),
+      ).toMatchObject({ userResponse: "eu" });
+    },
+  );
 });
 
 describe("kind vocabulary cannot drift", () => {

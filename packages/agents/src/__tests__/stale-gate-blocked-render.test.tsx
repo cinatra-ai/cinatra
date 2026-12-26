@@ -6,8 +6,7 @@
  * Two defects the source-text suite could not see, because it counted call
  * sites instead of rendering:
  *
- *   1. `handleContinue` and the grouped-setup submit both call `onApproved?.()`
- *      BEFORE awaiting the action. The parent answers with
+ *   1. `handleContinue` calls `onApproved?.()` BEFORE awaiting the action. The parent answers with
  *      `setAwaitingNextStep(true)`, and the approval card is rendered only
  *      `!awaitingNextStep` — so by the time the blocked outcome comes back the
  *      card is unmounted and `setGateBlocked` paints nothing. The reader is

@@ -26,6 +26,7 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
+import { isDrawnAsUnknownKind } from "./orchestrator-mid-run-hitl";
 import { isSetupInterruptTaskId } from "./run-surface-status";
 import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
@@ -50,6 +51,14 @@ export function isSetupGateTaskId(reviewTaskId: string): boolean {
 }
 
 /**
+ * The field a drawn value is sent under: a setup gate's own field. A step of a
+ * run has none; the drawn value is the answer itself (cinatra#5700).
+ */
+export function setupFieldNameOf(reviewTaskId: string, fieldName: string | null | undefined): string | undefined {
+  return isSetupGateTaskId(reviewTaskId) ? (fieldName ?? undefined) : undefined;
+}
+
+/**
  * The identity of one gate: its review task, its renderer and the field it
  * names. Injective (a JSON list, no chosen separator), because all three parts
  * are unconstrained strings from a run's own row. Each surface keys what belongs
@@ -67,27 +76,26 @@ export function hitlGateIdentityKey(gate: {
 }
 
 /**
- * WHETHER A GATE NAMES ONE OF THE APPLICATION'S OWN RENDERERS: the id itself,
- * and with `variants` also its `<id>:` prefixed variants. The one comparison of
- * a renderer id with an application renderer's own id in this module; the
- * grouped setup form and the schema-field fallback both read it here
- * (cinatra#6168), so a shared reading adds no comparison of its own.
+ * WHETHER A GATE NAMES ONE OF THE APPLICATION'S OWN RENDERERS: the id itself.
+ * The one comparison of a renderer id with an application renderer's own id in
+ * this module; the grouped setup form and the schema-field fallback both read it
+ * here (cinatra#6168), so a shared reading adds no comparison of its own.
  */
-function namesOwnRenderer(xRenderer: string, rendererId: string, variants: boolean): boolean {
-  return xRenderer === rendererId || (variants && xRenderer.startsWith(`${rendererId}:`));
+function namesOwnRenderer(xRenderer: string, rendererId: string): boolean {
+  return xRenderer === rendererId;
 }
 
 /** Whether a gate names the schema-field fallback renderer (its id exactly). */
 function isSchemaFieldFallbackRenderer(xRenderer: string): boolean {
-  return namesOwnRenderer(xRenderer, SCHEMA_FIELD_FALLBACK_RENDERER_ID, false);
+  return namesOwnRenderer(xRenderer, SCHEMA_FIELD_FALLBACK_RENDERER_ID);
 }
 
 /**
- * Grouped-setup form classification. Both panels match the base renderer
- * id and its `<id>:` prefixed variants; no binding kind makes a step one.
+ * Grouped-setup form classification: the application's own grouped form id, on
+ * a setup gate. No binding kind and no variant of the id makes a step one.
  */
 export function isGroupedSetupRenderer(xRenderer: string): boolean {
-  return namesOwnRenderer(xRenderer, GROUPED_SETUP_FORM_RENDERER_ID, true);
+  return namesOwnRenderer(xRenderer, GROUPED_SETUP_FORM_RENDERER_ID);
 }
 
 /**
@@ -337,15 +345,13 @@ export function hitlRendererFieldName(fieldName: string | undefined): string {
  * rule reads the schema, not the renderer, so a custom renderer of a mid-run
  * gate whose schema is such a boolean is told `hideSubmit` too, and the shared
  * props contract asks it to skip a submit of its own beside the surface's
- * Continue. A grouped setup form is never told this, because it draws the one
- * submit of its own form.
+ * Continue.
  */
 export function midRunBooleanFieldHidesSubmit(gate: {
   isMidRun: boolean;
-  isGroupedSetup: boolean;
   fieldSchema: unknown;
 }): boolean {
-  if (!gate.isMidRun || gate.isGroupedSetup) return false;
+  if (!gate.isMidRun) return false;
   const schema = gate.fieldSchema as { type?: unknown; enum?: unknown } | null | undefined;
   if (schema?.type !== "boolean") return false;
   const enumValues = schema?.enum;
@@ -375,7 +381,7 @@ export function withContextSelectorEnvelope(
   interruptValues: Record<string, unknown> | undefined,
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!xRenderer.endsWith(":context-selector")) return payload;
+  if (!xRenderer.endsWith(":context-selector") || isDrawnAsUnknownKind(xRenderer)) return payload;
   if (typeof payload.userResponse === "string") return payload;
   const vals = (interruptValues ?? {}) as Record<string, unknown>;
   const slotMeta = vals["slotMeta"] as
@@ -394,8 +400,7 @@ export function withContextSelectorEnvelope(
 }
 
 // ---------------------------------------------------------------------------
-// Renderer-specific approvalNote lifts (orchestrator handleContinue +
-// grouped-setup inline submit)
+// Renderer-specific approvalNote lifts (the surfaces' outer Continue)
 // ---------------------------------------------------------------------------
 
 /**
@@ -407,7 +412,7 @@ export function withContextSelectorEnvelope(
  * field name.
  */
 export function isMidRunListStepGate(xRenderer: string, reviewTaskId: string): boolean {
-  return xRenderer.endsWith(":list-picker") && !isSetupGateTaskId(reviewTaskId);
+  return xRenderer.endsWith(":list-picker") && !isDrawnAsUnknownKind(xRenderer) && !isSetupGateTaskId(reviewTaskId);
 }
 
 /** A list id that names a pick: a string that is not blank (whitespace only). */
@@ -444,6 +449,7 @@ export function liftRendererApprovalNote(
   buffered: Record<string, unknown>,
   now: string = new Date().toISOString(),
 ): { approvalNote: string } | null {
+  if (isDrawnAsUnknownKind(xRenderer)) return null;
   if (xRenderer.endsWith(":list-picker")) {
     // SEVERAL PICKS (cinatra#3562): a list step declared to take several picks
     // buffers `listIds` (and `listNames`, in the same order). The snapshot then

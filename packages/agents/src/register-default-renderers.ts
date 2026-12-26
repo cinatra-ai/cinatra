@@ -384,6 +384,7 @@ export function registerFieldRendererBindings(
       midRunHitl: b.midRunHitl === true,
       // The binding's declared A2UI output translator (cinatra#5444).
       ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
+      ...(knownEntry ? {} : { unknownKind: true }),
       source,
     });
   }

@@ -108,6 +108,7 @@ import {
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
+  setupFieldNameOf,
   hitlGateIdentityKey,
   isMidRunListStepGate,
   fallbackGateFieldsSchema,
@@ -156,7 +157,7 @@ import {
   type HitlDerivationState,
 } from "./hitl-recovery-state";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
+import { hasMidRunHitlBinding, isDrawnAsUnknownKind } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { getAgentBuilderTask, type TaskSnapshot } from "./a2a-actions";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
@@ -1554,7 +1555,7 @@ export function AgenticRunPanel({
         value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
       const answer = { ...bufferedHitlValueRef.current, ...callerFields };
       const heldByTheRule =
-        (ctx.xRenderer.endsWith(":output") || hasMidRunHitlBinding(ctx.xRenderer)) &&
+        ((ctx.xRenderer.endsWith(":output") && !isDrawnAsUnknownKind(ctx.xRenderer)) || hasMidRunHitlBinding(ctx.xRenderer)) &&
         !isSetupGateTaskId(ctx.reviewTaskId) &&
         !gateCarriesPresentationHint(ctx);
       if (heldByTheRule && gateAwaitsRendererValue(ctx.inputSchema, answer)) {
@@ -3338,7 +3339,8 @@ export function AgenticRunPanel({
                 // orchestrator-stepper-panel's classifyMidRunHitl entry for
                 // `:output`, `:list-picker` and the manifest flag.
                 const isMidRunHitl =
-                  effectiveHitlContext.xRenderer.endsWith(":output") ||
+                  (effectiveHitlContext.xRenderer.endsWith(":output") &&
+                    !isDrawnAsUnknownKind(effectiveHitlContext.xRenderer)) ||
                   // A list step on a mid-run gate (cinatra#3562): its binding
                   // declares no `midRunHitl` flag, and the stepper reads it by
                   // this suffix. It buffers its picks for the outer Continue,
@@ -3357,9 +3359,7 @@ export function AgenticRunPanel({
                   // too — strict ID match via the live registry, covering
                   // runtime-installed agents as well.
                   hasMidRunHitlBinding(effectiveHitlContext.xRenderer);
-                // Grouped-setup forms (x-renderer === GROUPED_SETUP_FORM_RENDERER_ID or
-                // its :output variant) have their own submit button — auto-approve after
-                // the form submits so the user sees exactly ONE Continue button.
+                // The application's grouped setup form has a submit button of its own.
                 const isGroupedSetup = isGroupedSetupRenderer(
                   effectiveHitlContext.xRenderer,
                 );
@@ -3467,34 +3467,14 @@ export function AgenticRunPanel({
                             )
                       }
                       onChange={isMidRunHitl ? async (next: unknown) => {
-                        // Compute nextBuffered synchronously, pass to performGateSubmit
-                        // for grouped-setup immediate-submit, then setState for the visual update.
-                        let nextBuffered = bufferedHitlValue;
+                        // Buffered for the outer Continue, this gate's one send.
                         if (next && typeof next === "object" && !Array.isArray(next)) {
-                          const newValues = next as Record<string, unknown>;
-                          nextBuffered = { ...bufferedHitlValue, ...newValues };
                           // A renderer that has been replaced writes for a gate
                           // that is gone (cinatra#3380): the buffer is the gate on
                           // screen's, so that write does not reach it.
                           if (isHitlGateOnScreen(rendererGateKey)) {
-                            setBufferedHitlValue(nextBuffered); // visual update
+                            setBufferedHitlValue({ ...bufferedHitlValue, ...(next as Record<string, unknown>) });
                           }
-                        }
-                        // Grouped-setup forms: approve immediately on form submit so the
-                        // user only ever sees one Continue button (no separate row below).
-                        if (isGroupedSetup) {
-                          // Held (cinatra#3562): the form's own submit sends
-                          // nothing while its report is `false` (`holdKey`).
-                          await performGateSubmit({
-                            reviewTaskId: effectiveHitlContext.reviewTaskId,
-                            xRenderer: effectiveHitlContext.xRenderer,
-                            payload: { ...nextBuffered, approved: true, approvedAt: new Date().toISOString() },
-                            trackApproving: true,
-                            suppressGate: true,
-                            clearAttachmentsOnSuccess: false,
-                            errorMode: "toast",
-                            holdKey: setupGateKey,
-                          });
                         }
                       } : async (next: unknown) => {
                         // Primitive onChange (setup-loop fallback) must be wrapped
@@ -3506,7 +3486,7 @@ export function AgenticRunPanel({
                         // An object-typed setup input emits the whole object —
                         // it still belongs under `fieldName` (cinatra#2484).
                         const { payload, payloadFieldName } = wrapPrimitiveSetupPayload(
-                          effectiveHitlContext.fieldName,
+                          setupFieldNameOf(effectiveHitlContext.reviewTaskId, effectiveHitlContext.fieldName),
                           next,
                           {
                             objectTypedField:
@@ -3563,7 +3543,6 @@ export function AgenticRunPanel({
                         productOwnsSetupSend ||
                         midRunBooleanFieldHidesSubmit({
                           isMidRun: isMidRunHitl,
-                          isGroupedSetup,
                           fieldSchema: hitlRendererEntry.fieldSchema,
                         })
                       }
@@ -3577,13 +3556,12 @@ export function AgenticRunPanel({
                     </RendererFloorReportContext.Provider>
                     </GateBoxContext.Provider>
                     </GateContinueHoldContext.Provider>
-                    {/* Show the external Continue button only for non-grouped-setup midrun renderers.
+                    {/* Show the external Continue button only for midrun renderers.
                         cinatra#3380 — it stays unavailable while the gate declares a
                         value its renderer must produce and the renderer has written
                         none (`hitl-gate-submit.ts`); a gate that declares none is
                         drawn exactly as before. */}
                     {isMidRunHitl &&
-                      !isGroupedSetup &&
                       renderApprovalActionsRow({
                         awaitingRendererValue: gateAwaitsRendererValue(
                           hitlRendererEntry.fieldSchema,

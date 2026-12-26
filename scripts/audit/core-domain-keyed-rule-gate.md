@@ -169,9 +169,8 @@ stands there. The kind texts are read from the tables, not written into the
 check.
 
 On main: the kind constants of three tool handlers
-(`packages/agents/src/mcp/`), the setup form kinds of the field renderer
-registry, the kind whose renderer id the run execution resolves for the context
-step, and the bare aliases of the kind table.
+(`packages/agents/src/mcp/`), the kind whose renderer id the run execution
+resolves for the context step, and the bare aliases of the kind table.
 
 Caught: a core module that names a kind to decide something (a handler that
 filters bindings by a kind, a set of kinds, a renderer id looked up for one

@@ -442,7 +442,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
           { file: "packages/agents/src/grouped-setup-form-renderer.tsx", text: "hideSubmit={true}" },
           { file: "packages/agents/src/agentic-run-panel.tsx", text: "midRunBooleanFieldHidesSubmit({" },
           { file: "packages/agents/src/orchestrator-stepper-panel.tsx", text: "midRunBooleanFieldHidesSubmit({" },
-          { file: "packages/agents/src/agent-hitl-screen-card.tsx", text: "midRunBooleanFieldHidesSubmit({ isMidRun, isGroupedSetup, fieldSchema: renderSchema })" },
+          { file: "packages/agents/src/agent-hitl-screen-card.tsx", text: "midRunBooleanFieldHidesSubmit({ isMidRun, fieldSchema: renderSchema })" },
           { file: "packages/agents/src/agentic-run-panel.tsx", text: 'if (next && typeof next === "object" && !Array.isArray(next)) {' },
           { file: "packages/agents/src/orchestrator-stepper-panel.tsx", text: 'if (next && typeof next === "object" && !Array.isArray(next)) {' },
           { file: "packages/agents/src/agent-hitl-screen-card.tsx", text: 'if (next && typeof next === "object" && !Array.isArray(next)) {' },

@@ -23,37 +23,13 @@ describe("midRunBooleanFieldHidesSubmit (cinatra#4310)", () => {
     expect(
       midRunBooleanFieldHidesSubmit({
         isMidRun: true,
-        isGroupedSetup: false,
         fieldSchema: { type: "boolean" },
       }),
     ).toBe(true);
   });
 
-  it("a boolean field on a setup gate is not, in a grouped setup form or not: its own Continue or its form's submit sends it there", () => {
-    expect(
-      midRunBooleanFieldHidesSubmit({
-        isMidRun: false,
-        isGroupedSetup: false,
-        fieldSchema: { type: "boolean" },
-      }),
-    ).toBe(false);
-    expect(
-      midRunBooleanFieldHidesSubmit({
-        isMidRun: false,
-        isGroupedSetup: true,
-        fieldSchema: { type: "boolean" },
-      }),
-    ).toBe(false);
-  });
-
-  it("a grouped setup form is not: it draws the one submit of its own form", () => {
-    expect(
-      midRunBooleanFieldHidesSubmit({
-        isMidRun: true,
-        isGroupedSetup: true,
-        fieldSchema: { type: "boolean" },
-      }),
-    ).toBe(false);
+  it("a boolean field on a setup gate is not: its own Continue sends it there", () => {
+    expect(midRunBooleanFieldHidesSubmit({ isMidRun: false, fieldSchema: { type: "boolean" } })).toBe(false);
   });
 
   it("a boolean with a non-empty enum is not: the renderer draws it with the Select branch, which has no Continue", () => {
@@ -62,7 +38,7 @@ describe("midRunBooleanFieldHidesSubmit (cinatra#4310)", () => {
       { type: "boolean", enum: [true] },
     ]) {
       expect(
-        midRunBooleanFieldHidesSubmit({ isMidRun: true, isGroupedSetup: false, fieldSchema }),
+        midRunBooleanFieldHidesSubmit({ isMidRun: true, fieldSchema }),
       ).toBe(false);
     }
   });
@@ -75,7 +51,7 @@ describe("midRunBooleanFieldHidesSubmit (cinatra#4310)", () => {
       { type: "boolean", enum: { a: true } },
     ]) {
       expect(
-        midRunBooleanFieldHidesSubmit({ isMidRun: true, isGroupedSetup: false, fieldSchema }),
+        midRunBooleanFieldHidesSubmit({ isMidRun: true, fieldSchema }),
       ).toBe(true);
     }
   });
@@ -89,7 +65,7 @@ describe("midRunBooleanFieldHidesSubmit (cinatra#4310)", () => {
       5,
     ]) {
       expect(
-        midRunBooleanFieldHidesSubmit({ isMidRun: true, isGroupedSetup: false, fieldSchema }),
+        midRunBooleanFieldHidesSubmit({ isMidRun: true, fieldSchema }),
       ).toBe(false);
     }
   });
@@ -107,7 +83,7 @@ describe("midRunBooleanFieldHidesSubmit (cinatra#4310)", () => {
       null,
     ]) {
       expect(
-        midRunBooleanFieldHidesSubmit({ isMidRun: true, isGroupedSetup: false, fieldSchema }),
+        midRunBooleanFieldHidesSubmit({ isMidRun: true, fieldSchema }),
       ).toBe(false);
     }
   });

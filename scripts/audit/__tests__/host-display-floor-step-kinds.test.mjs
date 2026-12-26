@@ -115,7 +115,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("refuses a new renderer-id equality with a string literal", () => {
     reset();
-    edit(SUBMIT, "  return xRenderer === rendererId ||", `  return xRenderer === ":${MADE_UP_KIND}" ||\n    xRenderer === rendererId ||`);
+    edit(SUBMIT, "  return xRenderer === rendererId;", `  return xRenderer === ":${MADE_UP_KIND}" || xRenderer === rendererId;`);
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: == ":${MADE_UP_KIND}"`]);
   });
 
@@ -143,7 +143,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     );
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([
       `id-count :: ${SUBMIT} :: == #2`,
-      `id-count :: ${SUBMIT} :: startsWith #2`,
+      `id-count :: ${SUBMIT} :: startsWith #1`,
     ]);
   });
 
@@ -155,7 +155,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("does not see a second argument added to an existing renderer-id call (a stated limit)", () => {
     reset();
-    edit(SUBMIT, "xRenderer.startsWith(`${rendererId}:`)", "xRenderer.startsWith(`${rendererId}:`, 1)");
+    edit(SUBMIT, 'xRenderer.endsWith(":scrape-schema-review")', 'xRenderer.endsWith(":scrape-schema-review", 99)');
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
@@ -171,7 +171,6 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     const items = [...gate.stepKindItems((rel) => (FILES.includes(rel) ? original(rel) : null))].filter((x) => x.startsWith("id-"));
     expect(items).toEqual([
       `id-count :: ${SUBMIT} :: == #1`,
-      `id-count :: ${SUBMIT} :: startsWith #1`,
       `id-case :: ${SUBMIT} :: !endsWith ":context-selector"`,
       `id-case :: ${SUBMIT} :: endsWith ":list-picker"`,
       `id-case :: ${SUBMIT} :: endsWith ":list-picker" #2`,
