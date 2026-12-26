@@ -239,13 +239,23 @@ def probe(run, image, package=None):
     finally:
         # A timeout stops the Docker client. The container can still be running.
         try:
-            run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+            removal = run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"Removing the {mode} container timed out.") from exc
+            removal = exc
 
+    problem = ""
+    if isinstance(removal, subprocess.TimeoutExpired):
+        problem = f"Removing the {mode} container {name} timed out."
+    elif removal.returncode:
+        problem = f"Removing the {mode} container {name} failed."
     timed_out = isinstance(result, subprocess.TimeoutExpired)
     if not timed_out and result.returncode:
-        raise ContainerFault(f"The {mode} container exited with status {result.returncode}.", result.stderr)
+        reason = f"The {mode} container exited with status {result.returncode}."
+        if problem:
+            reason += " " + problem
+        raise ContainerFault(reason, result.stderr)
+    if problem:
+        raise ContainerFault(problem, removal.stderr)
     try:
         start, reading = read_result(result.stdout, timed_out)
     except (ValueError, RecursionError, OverflowError) as exc:

@@ -181,10 +181,12 @@ FAULT = "The check could not run. This is a fault on our side, not in your packa
 
 
 class Docker:
-    def __init__(self, *, build=0, control=OK, package=OK):
+    def __init__(self, *, build=0, control=OK, package=OK, remove_control=0, remove_package=0):
         self.build = build
         self.control = control
         self.package = package
+        self.removal = {"control": remove_control, "package": remove_package}
+        self.names = {}
         self.calls = []
 
     def assert_removed(self):
@@ -206,8 +208,13 @@ class Docker:
             Path(args[args.index("--iidfile") + 1]).write_text(self.image + "\n")
             return subprocess.CompletedProcess(args, self.build, output)
         if args[1] == "rm":
-            return subprocess.CompletedProcess(args, 0)
+            assert timeout == 15
+            status = self.removal[self.calls[-2][-1]]
+            if status == "timeout":
+                raise subprocess.TimeoutExpired(args, timeout, stderr=b"removal stalled\n")
+            return subprocess.CompletedProcess(args, status, stderr=b"removal failed\n" if status else b"")
         assert args[1] == "run" and timeout == {"control": 120, "package": 145}[args[-1]]
+        self.names[args[-1]] = args[args.index("--name") + 1]
         assert args[-5:-1] == [self.image, "python", "/app/tests/assert_flow_starts.py", "--inside"]
         output = {"control": self.control, "package": self.package}[args[-1]]
         if isinstance(output, tuple):
@@ -416,6 +423,40 @@ def test_package_container_fault(package, capsys, enforce, status, stdout):
     assert lines[0].startswith("::error::" + FAULT)
     assert lines[1] == "build | ::error::build log�"
     assert lines[2:] == ["runtime | detail"] * 11 + ["runtime | failure # #[error]bad"]
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+@pytest.mark.parametrize("mode,timeout", [("control", 120), ("package", 145)])
+@pytest.mark.parametrize("removal,reason,detail", [
+    (1, "failed", "removal failed"),
+    ("timeout", "timed out", "removal stalled"),
+])
+@pytest.mark.parametrize("output", [OK, "stalled", "timeout", b"unreadable"])
+def test_removal_fault(package, capsys, enforce, mode, timeout, removal, reason, detail, output):
+    if output == "stalled":
+        output = subprocess.TimeoutExpired([], timeout, output=OK)
+    docker = Docker(**{mode: output, f"remove_{mode}": removal})
+    assert check.host(package, enforce, docker) == 2
+    docker.assert_removed()
+    assert capsys.readouterr().out.splitlines() == [
+        f"::error::{FAULT} Removing the {mode} container {docker.names[mode]} {reason}.",
+        "build | ::error::build log�",
+        f"runtime | {detail}",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["control", "package"])
+def test_run_and_removal_failed(package, capsys, mode):
+    run = subprocess.CompletedProcess([], 1, OK, b"run failed\n")
+    docker = Docker(**{mode: run, f"remove_{mode}": 1})
+    assert check.host(package, run=docker) == 2
+    docker.assert_removed()
+    assert capsys.readouterr().out.splitlines() == [
+        f"::error::{FAULT} The {mode} container exited with status 1. "
+        f"Removing the {mode} container {docker.names[mode]} failed.",
+        "build | ::error::build log�",
+        "runtime | run failed",
+    ]
 
 
 @pytest.mark.parametrize("enforce", [True, False])
