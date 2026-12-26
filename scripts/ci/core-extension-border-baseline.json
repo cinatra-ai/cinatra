@@ -1739,16 +1739,6 @@
     },
     {
       "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-draft-writer-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-pipeline-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
       "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/brand-voice-artifact",
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },

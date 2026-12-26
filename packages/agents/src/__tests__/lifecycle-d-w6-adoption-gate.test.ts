@@ -20,7 +20,6 @@
  * binding, so the gate must read it or the pinned fleet reddens on a package
  * that is correct.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
@@ -29,6 +28,7 @@ import {
   ARTIFACT_PRODUCES_ENFORCEMENT,
   evaluateProducesMaterializationContract,
 } from "../verdaccio/package-contract";
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
 const ARTIFACT = "@cinatra-ai/blog-post-artifact";
 
@@ -169,7 +169,7 @@ describe("lifecycle D W6 — ratchet R3, the adoption gate blocks", () => {
 // The fleet AS PINNED — the real surface.
 // ---------------------------------------------------------------------------
 
-const extensionsRoot = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
+const REPO_ROOT = path.resolve(__dirname, "../../../..");
 
 type PinnedAgent = {
   packageName: string;
@@ -180,24 +180,14 @@ type PinnedAgent = {
 
 function readPinnedProducers(): PinnedAgent[] {
   const out: PinnedAgent[] = [];
-  if (!fs.existsSync(extensionsRoot)) return out;
-  for (const slug of fs.readdirSync(extensionsRoot).sort()) {
-    const pkgPath = path.join(extensionsRoot, slug, "package.json");
-    const oasPath = path.join(extensionsRoot, slug, "cinatra", "oas.json");
-    if (!fs.existsSync(pkgPath) || !fs.existsSync(oasPath)) continue;
-    let pkg: Record<string, unknown>;
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oasDoc: Record<string, unknown>, pkg: Record<string, unknown>) => {
     const cinatra = (pkg.cinatra ?? {}) as Record<string, unknown>;
     const produces = Array.isArray(cinatra.produces)
       ? (cinatra.produces as Array<{ extension?: unknown }>)
           .map((e) => e?.extension)
           .filter((e): e is string => typeof e === "string")
       : [];
-    if (produces.length === 0) continue;
+    if (produces.length === 0) return;
     const consumes = Array.isArray(cinatra.consumes)
       ? (cinatra.consumes as Array<{ primitive?: unknown; requirement?: unknown }>)
           .filter(
@@ -206,12 +196,12 @@ function readPinnedProducers(): PinnedAgent[] {
           )
       : [];
     out.push({
-      packageName: String(pkg.name ?? slug),
+      packageName,
       produces,
       consumes,
-      oasDoc: JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>,
+      oasDoc,
     });
-  }
+  });
   return out;
 }
 
@@ -241,7 +231,6 @@ describe("lifecycle D W6 — the fleet as pinned passes the blocking gate", () =
   ];
 
   it("the pinned tree is materialized (run the dev-extension sync before this suite)", () => {
-    expect(fs.existsSync(extensionsRoot)).toBe(true);
     expect(producers.length).toBeGreaterThan(0);
   });
 

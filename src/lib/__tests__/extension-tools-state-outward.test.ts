@@ -28,7 +28,7 @@
 // required extensions) is not read; a pack of the required lock that is not on disk
 // fails. Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/extension-tools-state-outward.test.ts`.
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -103,11 +103,11 @@ const PINS = await (async () => {
   const { loadDevExtensionPins } = (await import(pathToFileURL(path.join(REPO_ROOT, "packages/cli/src/cinatra-dev-extensions.mjs")).href)) as {
     loadDevExtensionPins: (repoRoot: string) => Map<string, unknown>;
   };
-  const { missingPinnedExtensions } = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as {
-    missingPinnedExtensions: (names: string[], hasManifest: (scope: string, name: string) => boolean) => string[];
+  const { pinnedExtensionsNotOnDisk } = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as {
+    pinnedExtensionsNotOnDisk: (repoRoot: string, names: string[]) => string[];
   };
   const pinned = [...loadDevExtensionPins(REPO_ROOT).keys()];
-  const missing = missingPinnedExtensions(pinned, (scope, name) => existsSync(path.join(REPO_ROOT, "extensions", scope, name, "package.json")));
+  const missing = pinnedExtensionsNotOnDisk(REPO_ROOT, pinned);
   const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")) as { packages?: { packageName?: string }[] };
   const required = new Set((lock.packages ?? []).map((p) => p.packageName));
   return { pinned: pinned.length, missing, missingRequired: missing.filter((n) => required.has(n)) };

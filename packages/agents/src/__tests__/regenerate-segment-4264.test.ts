@@ -899,7 +899,7 @@ describe("where the segment is wired in the task handler (read from source)", ()
 describe("noteStartOutputFromOas (the note's original start output)", () => {
   const PIPELINE = JSON.parse(
     readFileSync(
-      path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/regenerate-segment-blog-pipeline.json"),
+      path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/regenerate-segment-made-up-pipeline.json"),
       "utf8",
     ),
   ) as Record<string, unknown>;
@@ -922,7 +922,7 @@ describe("noteStartOutputFromOas (the note's original start output)", () => {
     };
   }
 
-  it("reads the blog pipeline's own names (the runtime fixture)", () => {
+  it("reads the names of a pipeline's flow (the runtime fixture)", () => {
     expect(noteStartOutputFromOas(PIPELINE, "image_flow", "prompt")).toBe("prompt");
     expect(noteStartOutputFromOas(PIPELINE, "draft_flow", "note")).toBe("note");
   });
