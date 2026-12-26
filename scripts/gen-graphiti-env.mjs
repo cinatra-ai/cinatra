@@ -502,32 +502,40 @@ export function composeChildEnv(env, baseEnv = process.env) {
 const parent = process.ppid;
 const parentIsThere = () => process.ppid === parent;
 
-async function resolveKey({ baseEnv, waitForApplication, now, sleep, started }) {
+function indexerRequest(baseEnv, signal, report) {
   const token = baseEnv.CINATRA_BRIDGE_TOKEN;
   const port = baseEnv.PORT || "3000";
   if (!token || !/^[0-9]{1,5}$/.test(port) || +port < 1 || +port > 65535) return null;
 
+  const headers = { "X-Cinatra-Bridge-Token": token };
+  const options = { headers, redirect: "manual", cache: "no-store", signal };
+  if (report) {
+    headers["Content-Type"] = "application/json";
+    options.method = "POST";
+    options.body = JSON.stringify(report);
+  }
+  return fetch(`http://127.0.0.1:${port}/api/knowledge-graph/indexer-key`, options);
+}
+
+async function resolveKey({ baseEnv, waitForApplication, now, sleep, started }) {
   const deadline = now() + 600_000;
   do {
     const signal = AbortSignal.timeout(Math.max(1, Math.min(20_000, deadline - now())));
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/api/knowledge-graph/indexer-key`, {
-        headers: { "X-Cinatra-Bridge-Token": token },
-        redirect: "manual",
-        cache: "no-store",
-        signal,
-      });
+      const response = await indexerRequest(baseEnv, signal);
+      if (!response) return null;
       if (response.status === 200) {
-        const { state, provider, apiKey } = await response.json();
+        const { state, provider, apiKey, mark } = await response.json();
+        if (state !== "unreadable" && typeof mark !== "string") return null;
         if (state === "absent" || state === "unsupported") {
           return apiKey === undefined && (provider === null || typeof provider === "string")
-            ? { key: null }
+            ? { key: null, mark }
             : null;
         }
         if (state !== "configured" || !providers.includes(provider)) return null;
         const { decryptSecret } = await import("../src/lib/instance-secrets.ts");
         const key = decryptSecret(apiKey, `knowledge-graph-indexer-key:${provider}`);
-        return key.trim() ? { key, provider } : null;
+        return key.trim() ? { key, provider, mark } : null;
       }
       await response.body?.cancel();
       if (response.status < 500 || response.status >= 600) return null;
@@ -705,8 +713,19 @@ export async function generateGraphitiEnv({
   if (command?.length) {
     assertRunnableCommand(command);
     const [bin, ...args] = command;
+    if (waitForApplication && !started()) {
+      return { state: "cancelled", ran, status: 1, wrote, swept, sweptKeyBearing };
+    }
     status = run(bin, args, composeChildEnv(env, baseEnv));
     ran = true;
+    if (status !== 0) return { state: "failed", ran, status, wrote, swept, sweptKeyBearing };
+    if (resolved.mark) {
+      const report = { provider: hasKey ? resolved.provider : null, mark: resolved.mark };
+      const answer = await indexerRequest(baseEnv, AbortSignal.timeout(20_000), report)?.catch(() => null);
+      if (!answer?.ok) {
+        warn(`The application could not record this start, so the usage of the indexer is booked without a provider until the next \`npm run ${again}\`.`);
+      }
+    }
   }
 
   if (hasKey) {

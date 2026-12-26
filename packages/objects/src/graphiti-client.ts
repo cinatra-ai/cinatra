@@ -202,25 +202,7 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 }
 
 // ---------------------------------------------------------------------------
-// Knowledge-graph provider-key state (cinatra#2582).
-//
-// The host binds a probe at boot (`src/lib/register-objects-provider.ts`). Three
-// answers, and what each does here:
-//
-//   absent      → say so ONCE per process on the projection path (a keyless
-//                 install should be able to see why its graph is empty) and emit
-//                 NO usage row: there is no provider fan-out to bill.
-//   configured  → emit.
-//   unknown     → emit. "Unknown" means the question could not be answered (no
-//                 probe bound, an unreadable configuration), and the defect this
-//                 metering exists to fix is spend that is INVISIBLE — an
-//                 unattributed row beats a dropped one.
-//
-// NOTE the vocabulary: `configured` is what the APP holds, not proof of what
-// the running container was started with (the pinned wrapper reports no
-// readiness). A key saved after the container started is configured and not yet
-// in use, which is why nothing here claims "indexing is on".
-// ---------------------------------------------------------------------------
+// Only a confirmed keyless handoff suppresses usage.
 
 export type KnowledgeGraphProviderKeyState = {
   provider?: string | null;
@@ -234,25 +216,20 @@ const UNKNOWN_PROVIDER_KEY_STATE: KnowledgeGraphProviderKeyState = {
   reason: "no knowledge-graph indexing probe is bound in this process",
 };
 
-let indexingProbe: (() => Promise<KnowledgeGraphProviderKeyState>) | null = null;
+let indexingProbe: (() => KnowledgeGraphProviderKeyState) | null = null;
 let warnedIndexingOff = false;
 
-/**
- * Bind the host's indexing-state probe. Idempotent; the host calls it at boot.
- * The probe must be cheap (the host caches its own read) and must never return
- * the key itself.
- */
 export function setKnowledgeGraphIndexingProbe(
-  probe: (() => Promise<KnowledgeGraphProviderKeyState>) | null,
+  probe: (() => KnowledgeGraphProviderKeyState) | null,
 ): void {
   indexingProbe = probe;
 }
 
 /** Resolve the current state. A throwing probe degrades to `unknown`. */
-export async function readKnowledgeGraphProviderKeyState(): Promise<KnowledgeGraphProviderKeyState> {
+export function readKnowledgeGraphProviderKeyState(): KnowledgeGraphProviderKeyState {
   if (!indexingProbe) return UNKNOWN_PROVIDER_KEY_STATE;
   try {
-    return await indexingProbe();
+    return indexingProbe();
   } catch {
     return { providerKey: "unknown", reason: "Provider key check failed." };
   }
@@ -274,7 +251,7 @@ export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResu
   // hand-over is what causes the provider fan-out; an acknowledgement whose
   // SHAPE we fail to recognize is still an episode Graphiti accepted and billed,
   // and dropping its row would put the spend back where this change found it.
-  setImmediate(() => void recordEpisodeUsage());
+  recordEpisodeUsage();
   return addEpisodeResultSchema.parse(raw);
 }
 
@@ -289,9 +266,9 @@ export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResu
  * Never throws: metering must not break the projection path (the bus emitter
  * swallows too, this is the second belt).
  */
-async function recordEpisodeUsage(): Promise<void> {
+function recordEpisodeUsage(): void {
   try {
-    const state = await readKnowledgeGraphProviderKeyState();
+    const state = readKnowledgeGraphProviderKeyState();
     if (state.providerKey === "absent") {
       if (!warnedIndexingOff) {
         warnedIndexingOff = true;

@@ -25,7 +25,7 @@ const {
   registerAdapterMock: vi.fn(),
   objectsSaveMock: vi.fn(),
   setIndexingProbeMock: vi.fn(),
-  readIndexingStateMock: vi.fn(() => ({ providerKey: "configured" as const, reason: "stored config" })),
+  readIndexingStateMock: vi.fn(() => ({ providerKey: "configured" as const, provider: "first", reason: "confirmed" })),
 }));
 
 vi.mock("@cinatra-ai/objects/registry", () => ({ objectTypeRegistry: { register: registerTypeMock } }));
@@ -37,8 +37,8 @@ vi.mock("@cinatra-ai/objects/graphiti-client", () => ({
   identityHashToUuid: identityHashToUuidMock,
   setKnowledgeGraphIndexingProbe: setIndexingProbeMock,
 }));
-vi.mock("@/lib/knowledge-graph-indexing", () => ({
-  readKnowledgeGraphProviderKeyState: readIndexingStateMock,
+vi.mock("@/lib/knowledge-graph-indexer-handoff", () => ({
+  readIndexerUsageState: readIndexingStateMock,
 }));
 vi.mock("@cinatra-ai/objects/mcp-handlers", () => ({
   createObjectsPrimitiveHandlers: () => ({ objects_save: objectsSaveMock }),
@@ -79,14 +79,12 @@ describe("knowledge-graph indexing probe binding (cinatra#2582)", () => {
     expect(typeof probe).toBe("function");
   });
 
-  it("delegates to the host resolver and answers with PRESENCE only", () => {
+  it("returns the confirmed provider without a key", () => {
     const probe = setIndexingProbeMock.mock.calls[0]![0] as () => Record<string, unknown>;
     readIndexingStateMock.mockClear();
     const state = probe();
     expect(readIndexingStateMock).toHaveBeenCalledTimes(1);
-    expect(state).toEqual({ providerKey: "configured", reason: "stored config" });
-    // The probe hands the seam a state, never a credential.
-    expect(Object.keys(state)).toEqual(["providerKey", "reason"]);
+    expect(state).toEqual({ providerKey: "configured", provider: "first", reason: "confirmed" });
   });
 });
 

@@ -586,7 +586,11 @@ function applyEmbedFrameAncestors(request: NextRequest): NextResponse {
 export async function guardAppRoute(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
-  if (pathname === "/api/knowledge-graph/indexer-key" && request.method === "GET" && isAuthorizedBridgeRequest(request)) {
+  if (
+    pathname === "/api/knowledge-graph/indexer-key" &&
+    (request.method === "GET" || request.method === "POST") &&
+    isAuthorizedBridgeRequest(request)
+  ) {
     return NextResponse.next();
   }
 

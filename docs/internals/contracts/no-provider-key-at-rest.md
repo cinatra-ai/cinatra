@@ -42,7 +42,10 @@ the image providers in order and stops at one whose connection it cannot read.
 Only the application reads the selection. Only
 the connector reads its credential. The response seals the key with the instance
 key and binds it to the indexer and provider. Neither side saves a copy.
-The application caches only presence for one minute.
+The answer carries a random mark. After Compose succeeds, the script POSTs the
+provider, or null without a key, and that mark to the same route. Usage follows the
+last reported start. A start without a key books nothing; without a matching report
+the provider is "unknown".
 
 `scripts/gen-graphiti-env.mjs` opens the response and sets the provider variables
 in the compose child's environment. Compose takes the value-less variables from

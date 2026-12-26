@@ -13,13 +13,13 @@ const baseEnv = { PORT: "4567", CINATRA_BRIDGE_TOKEN: token, OPENAI_API_KEY: "ig
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function attempt(reply, options = {}) {
+async function attempt(reply, options = {}, confirm = () => new Response(null, { status: 204 })) {
   const output = [];
   let container;
   const requests = [];
   vi.stubGlobal("fetch", async (url, init) => {
     requests.push({ url, ...init });
-    return reply();
+    return init.method === "POST" ? confirm() : reply();
   });
   const result = await generateGraphitiEnv({
     baseEnv, command: ["docker", "compose", "up"], sweepDir: import.meta.filename,
@@ -38,21 +38,24 @@ async function attempt(reply, options = {}) {
 }
 
 process.env.CINATRA_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+const mark = "pretend mark";
 const configured = (value = key, aad = purpose) =>
-  Response.json({ state: "configured", provider, apiKey: encryptSecret(value, aad) });
+  Response.json({ state: "configured", provider, mark, apiKey: encryptSecret(value, aad) });
 
-test("one local request supplies the extraction key", async () => {
+test("confirms the provider after passing the extraction key", async () => {
   const result = await attempt(configured);
-  expect(result.requests.length).toBe(1);
+  expect(result.requests).toHaveLength(2);
+  expect(result.requests[1]).toMatchObject({ method: "POST", body: JSON.stringify({ provider, mark }) });
   expect(result.container.OPENAI_API_KEY).toBe(key);
   expect(result.container.CINATRA_BRIDGE_TOKEN).toBe(undefined);
 });
 
 for (const state of ["absent", "unsupported"]) {
   test(state, async () => {
-    const result = await attempt(() => Response.json({ state, provider: null }));
+    const result = await attempt(() => Response.json({ state, provider: null, mark }));
     expect(result.status).toBe(0);
     expect(result.container.OPENAI_API_KEY).toBe(undefined);
+    expect(result.requests[1].body).toBe(JSON.stringify({ provider: null, mark }));
   });
 }
 
@@ -61,6 +64,7 @@ for (const [label, reply] of Object.entries({
   refused: () => { throw new TypeError(key); },
   denied: () => new Response(null, {status: 404}),
   unreadable: () => Response.json({state: "unreadable"}),
+  unmarked: () => Response.json({state: "absent", provider: null}),
   control: () => configured(key + "\n"),
   purpose: () => configured(key, "other:" + provider),
   provider: () => configured(key, "knowledge-graph-indexer-key:other"),
@@ -86,7 +90,7 @@ test("lets the setup take an argument", () => {
 
 test("names the production command after a production start", async () => {
   const command = ["docker", "compose", "-f", "docker-compose.yml", "up", "-d", "graphiti"];
-  for (const reply of [() => new Response(null, {status: 404}), () => Response.json({state: "absent", provider: null})]) {
+  for (const reply of [() => new Response(null, {status: 404}), () => Response.json({state: "absent", provider: null, mark})]) {
     const { output } = await attempt(reply, { command });
     expect(output.join()).toMatch(/npm run kg:up:prod/);
   }
@@ -168,3 +172,34 @@ test("stopping dev ends a running compose child too", async () => {
   expect((await exited)[0]).toBe(0);
   expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({code: "ESRCH"}));
 });
+
+test("the launcher exits during the request", async () => {
+  let alive = true;
+  const result = await attempt(() => {
+    alive = false;
+    return configured();
+  }, { waitForApplication: true, started: () => alive });
+  expect(result.status).toBe(1);
+  expect(result.container).toBeUndefined();
+  expect(result.output).toEqual([]);
+  expect(result.requests).toHaveLength(1);
+});
+
+test("a failed command sends no confirmation", async () => {
+  const result = await attempt(configured, { run: () => 17 });
+  expect(result.status).toBe(17);
+  expect(result.requests).toHaveLength(1);
+});
+
+for (const [label, confirm] of Object.entries({
+  "no answer": async () => { throw Error(token); },
+  refused: () => new Response(null, { status: 409 }),
+})) {
+  test("a failed report leaves success unchanged and is said once: " + label, async () => {
+    const result = await attempt(configured, {}, confirm);
+    expect(result.status).toBe(0);
+    expect(result.requests).toHaveLength(2);
+    expect(result.output.filter(line => /could not record this start.*npm run kg:refresh/.test(line))).toHaveLength(1);
+    expect(result.output).toHaveLength((await attempt(configured)).output.length + 1);
+  });
+}

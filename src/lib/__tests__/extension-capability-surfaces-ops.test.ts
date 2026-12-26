@@ -33,8 +33,8 @@ vi.mock("@cinatra-ai/objects/graphiti-client", () => ({
   setKnowledgeGraphIndexingProbe: vi.fn(),
 }));
 
-vi.mock("@/lib/knowledge-graph-indexing", () => ({
-  readKnowledgeGraphProviderKeyState: () => ({ configured: false }),
+vi.mock("@/lib/knowledge-graph-indexer-handoff", () => ({
+  readIndexerUsageState: () => ({ providerKey: "absent", provider: null, reason: "no key" }),
 }));
 
 

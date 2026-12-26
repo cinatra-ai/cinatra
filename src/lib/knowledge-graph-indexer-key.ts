@@ -1,7 +1,7 @@
 import "server-only";
 
 import providers from "../../docker/graphiti/extraction-providers.json";
-import { readMetadataValueInternal } from "@/lib/database-metadata";
+import { readRawMetadataStringInternal } from "@/lib/database-metadata";
 import { getLlmProviderSurface, getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 
 type Answer =
@@ -46,10 +46,13 @@ export async function readIndexerKey(): Promise<Answer> {
   let selected: string | null = null;
   try {
     for (const name of ["llm_default_provider", "setup_provider_selection"]) {
-      const value = readMetadataValueInternal<unknown>(`connector_config:${name}`, null);
-      if (value == null || value === "") continue;
-      if (typeof value !== "string" || !providers.includes(value)) {
-        const provider = typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(value) ? value : null;
+      const raw = readRawMetadataStringInternal(`connector_config:${name}`);
+      if (raw === null) continue;
+      const value: unknown = JSON.parse(raw);
+      if (value === null || value === "") continue;
+      if (typeof value !== "string") return { state: "unreadable", provider: null };
+      if (!providers.includes(value)) {
+        const provider = /^[a-z0-9][a-z0-9._-]{0,31}$/.test(value) ? value : null;
         return { state: "unsupported", provider };
       }
       selected = value;

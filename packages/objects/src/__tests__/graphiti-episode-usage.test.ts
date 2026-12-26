@@ -11,7 +11,6 @@
 // becoming "estimated" is the failure mode that would make the ledger lie in a
 // new way.
 
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -46,7 +45,7 @@ const EPISODE = {
   group_id: "cinatra-org-org-1",
 };
 
-async function configured() {
+function configured() {
   return { providerKey: "configured", provider: "first", reason: "key configured" } as const;
 }
 
@@ -70,7 +69,6 @@ describe("one episode = one usage row", () => {
     setKnowledgeGraphIndexingProbe(configured);
 
     await addEpisode(EPISODE);
-    await nextTurn();
 
     expect(emitUsageEvent).toHaveBeenCalledTimes(1);
     const event = emitUsageEvent.mock.calls[0]![0] as Record<string, unknown>;
@@ -95,9 +93,7 @@ describe("one episode = one usage row", () => {
     setKnowledgeGraphIndexingProbe(configured);
 
     await addEpisode(EPISODE);
-    await nextTurn();
     await addEpisode(EPISODE);
-    await nextTurn();
 
     expect(emitUsageEvent).toHaveBeenCalledTimes(2);
     const first = emitUsageEvent.mock.calls[0]![0] as { idempotencyKey: string };
@@ -114,22 +110,16 @@ describe("one episode = one usage row", () => {
     mockCallTool.mockRejectedValue(new Error("connection refused"));
 
     await expect(addEpisode(EPISODE)).rejects.toThrow("connection refused");
-    await nextTurn();
     expect(emitUsageEvent).not.toHaveBeenCalled();
   });
 
   it("still books an episode whose ACKNOWLEDGEMENT shape we fail to parse", async () => {
-    // The hand-over is what causes the billed fan-out. An acknowledgement we
-    // cannot parse is a shape surprise, not a refund — dropping the row there
-    // would put the spend back where it was: invisible.
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
     setKnowledgeGraphIndexingProbe(configured);
-    mockCallTool.mockResolvedValue(mcpText({ unexpected: ["shape"] }));
+    mockCallTool.mockResolvedValue(mcpText({ message: ["wrong"] }));
 
-    await addEpisode(EPISODE).catch(() => {
-      /* the parse may reject; the accounting must not depend on it */
-    });
-    await nextTurn();
+    await expect(addEpisode(EPISODE)).rejects.toThrow();
+    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
     expect(emitUsageEvent.mock.calls[0]?.[0]).toMatchObject({ provider: "first" });
   });
 
@@ -142,7 +132,6 @@ describe("one episode = one usage row", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(addEpisode(EPISODE)).resolves.toBeDefined();
-    await nextTurn();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -151,16 +140,14 @@ describe("one episode = one usage row", () => {
 describe("a keyless install books no spend and says why — once", () => {
   it("emits nothing and warns when the provider key is ABSENT", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(async () => ({
+    setKnowledgeGraphIndexingProbe(() => ({
       providerKey: "absent",
       reason: "no provider key",
     }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await addEpisode(EPISODE);
-    await nextTurn();
     await addEpisode(EPISODE);
-    await nextTurn();
 
     // No key means no provider fan-out, so booking a row would invent spend.
     expect(emitUsageEvent).not.toHaveBeenCalled();
@@ -172,34 +159,24 @@ describe("a keyless install books no spend and says why — once", () => {
     warn.mockRestore();
   });
 
-  it("finishes an episode while the probe is still pending", async () => {
-    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => new Promise<never>(() => {}));
-    await addEpisode(EPISODE);
-    await nextTurn();
-    expect(emitUsageEvent).not.toHaveBeenCalled();
-  });
-
   it("fails OPEN for the ledger when no probe is bound", async () => {
     // An unbound probe means "the question was not answerable in this process",
     // not "there is no key". The defect being fixed is INVISIBLE spend, so an
     // unattributed row beats a dropped one.
     const { addEpisode } = await loadClient();
     await addEpisode(EPISODE);
-    await nextTurn();
     expect(emitUsageEvent.mock.calls[0]?.[0]).toMatchObject({ provider: "unknown" });
   });
 
   it("treats a throwing probe as unknown rather than absent", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe, readKnowledgeGraphProviderKeyState } =
       await loadClient();
-    setKnowledgeGraphIndexingProbe(async () => {
+    setKnowledgeGraphIndexingProbe(() => {
       throw new Error("database unreachable");
     });
 
-    expect((await readKnowledgeGraphProviderKeyState()).providerKey).toBe("unknown");
+    expect(readKnowledgeGraphProviderKeyState().providerKey).toBe("unknown");
     await addEpisode(EPISODE);
-    await nextTurn();
     expect(emitUsageEvent.mock.calls[0]?.[0]).toMatchObject({ provider: "unknown" });
   });
 });

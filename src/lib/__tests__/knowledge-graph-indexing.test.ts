@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-const metadata = new Map<string, unknown>();
+const metadata = new Map<string, string>();
 const keys = new Map<string, () => Promise<string | null>>();
 const saved = new Set<string>();
 vi.mock("../../../docker/graphiti/extraction-providers.json", () => ({ default: ["first", "second"] }));
 vi.mock("@/lib/database-metadata", () => ({
-  readMetadataValueInternal: (name: string) => metadata.get(name) ?? null,
+  readRawMetadataStringInternal: (name: string) => metadata.get(name) ?? null,
 }));
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (id: string) => keys.has(id) ? { getConfiguredAPIKey: keys.get(id) } : null,
@@ -19,8 +19,7 @@ vi.mock("@/lib/nango-system", () => ({
   requireNangoSystem: () => ({ listSavedNangoConnections: (id: string) => saved.has(id) ? [{}] : [] }),
 }));
 
-const { readIndexerKey } = await import("../knowledge-graph-indexer-key").catch(() => ({}) as never);
-const readState = async () => (await import("../knowledge-graph-indexing")).readKnowledgeGraphProviderKeyState();
+const { readIndexerKey } = await import("../knowledge-graph-indexer-key");
 const key = "pretend connector password";
 const selection = "connector_config:setup_provider_selection";
 const committed = "connector_config:llm_default_provider";
@@ -35,11 +34,11 @@ afterEach(() => {
 it("honors setup until a default is committed", async () => {
   keys.set("first", async () => key);
   keys.set("second", async () => null);
-  metadata.set(selection, "second");
+  metadata.set(selection, JSON.stringify("second"));
   expect(await readIndexerKey()).toEqual({ state: "absent", provider: "second" });
-  metadata.set(committed, "other");
+  metadata.set(committed, JSON.stringify("other"));
   expect(await readIndexerKey()).toEqual({ state: "unsupported", provider: "other" });
-  metadata.set(committed, "first");
+  metadata.set(committed, JSON.stringify("first"));
   expect(await readIndexerKey()).toEqual({ state: "configured", provider: "first", key });
 });
 
@@ -64,26 +63,21 @@ it("uses the first available key and distinguishes missing connections from unre
 
 it("reports a silent connector after ten seconds", async () => {
   vi.useFakeTimers();
-  metadata.set(committed, "first");
+  metadata.set(committed, JSON.stringify("first"));
   keys.set("first", () => new Promise(() => {}));
   const result = readIndexerKey();
   await vi.advanceTimersByTimeAsync(10000);
   expect(await result).toEqual({ state: "unreadable", provider: "first" });
 });
 
-it("shares only presence for one minute", async () => {
-  vi.useFakeTimers();
-  metadata.set(committed, "first");
-  keys.set("first", async () => {
-    keys.set("first", async () => null);
-    return key;
-  });
-  const results = await Promise.all([readState(), readState()]);
-  expect(results[0]).toMatchObject({ providerKey: "configured", provider: "first" });
-  expect(results[1]).toEqual(results[0]);
-  expect(JSON.stringify(results)).not.toContain(key);
-  vi.advanceTimersByTime(59999);
-  expect(await readState()).toEqual(results[0]);
-  vi.advanceTimersByTime(1);
-  expect((await readState()).providerKey).toBe("absent");
+it.each([committed, selection])("stops at a damaged %s", async name => {
+  keys.set("first", async () => key);
+  for (const raw of ["{", "false", "42", "[]", "{}"]) {
+    metadata.set(name, raw);
+    expect(await readIndexerKey()).toEqual({ state: "unreadable", provider: null });
+  }
+  for (const raw of ["null", '""']) {
+    metadata.set(name, raw);
+    expect((await readIndexerKey()).provider).toBe("first");
+  }
 });
