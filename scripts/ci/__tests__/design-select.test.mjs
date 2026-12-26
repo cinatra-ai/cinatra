@@ -425,6 +425,30 @@ describe("5. THE INVOCATION and THIS repo", () => {
     expect(playwrightArgs(whole)).toEqual(["test", "-c", "tests/e2e/config/design.config.ts"]);
   });
 
+  it("hands a shard to Playwright ahead of the spec filters", () => {
+    const config = "tests/e2e/config/design.config.ts";
+    const specs = ["a.spec.ts", "b.spec.ts"];
+    expect(playwrightArgs({ mode: "subset", specs }, "2/2")).toEqual(["test", "-c", config, "--shard=2/2", ...specs]);
+    expect(playwrightArgs({ mode: "all", specs }, "1/2")).toEqual(["test", "-c", config, "--shard=1/2"]);
+  });
+
+  it.each([
+    ["--shard", "0/2"],
+    ["--shard", "3/2"],
+    ["--shard", "1"],
+    ["--shard"],
+    ["--shard=1/2"],
+    ["--shard", "1/2", "--shard", "2/2"],
+  ])("refuses the shard arguments %s %s", (...args) => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(main(args.filter(Boolean), {})).toBe(1);
+      expect(said.mock.calls.flat().join("\n")).toContain("--shard needs i/n");
+    } finally {
+      said.mockRestore();
+    }
+  });
+
   it("finds every design spec in THIS repo as its own family", () => {
     const specs = discoverSpecFiles();
     expect(specs.length).toBeGreaterThan(9);

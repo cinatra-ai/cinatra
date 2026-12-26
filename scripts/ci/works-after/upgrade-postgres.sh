@@ -191,9 +191,11 @@ VOL1="${RUN_ID}-a1"; LEDGER1="${WORK}/ledger-a1.json"
 VOL2="${RUN_ID}-a2"; LEDGER2="${WORK}/ledger-a2.json"
 
 # 1. quiesce stop
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "$WA_ALPINE_IMAGE" "postgres:${PG_CASEA_FROM_TAG}" "postgres:${PG_CASEA_TO_TAG}" "postgres:${PG_CASEB_FROM_TAG}" "postgres:${PG_CASEB_TO_TAG}" \
+  || fail "Could not prepare upgrade-postgres images."
 wa_info "Case A quiesce: the path must refuse while a container references the volume"
 docker volume create "$VOL1" >/dev/null
-docker run -d --name "$HOLD" -v "${VOL1}:/hold" alpine sleep 600 >/dev/null
+docker run -d --name "$HOLD" -v "${VOL1}:/hold" "$WA_ALPINE_IMAGE" sleep 600 >/dev/null
 rc=0; run_path "$VOL1" "${WORK}/never.json" "$CASEA_FROM_MAJOR" "$CASEA_TO_MAJOR" "$PG_CASEA_FROM_TAG" "$PG_CASEA_TO_TAG" || rc=$?
 [ "$rc" -eq 3 ] || fail "un-quiesced volume exited ${rc}, expected fail-closed 3."
 [ ! -f "${WORK}/never.json" ] || fail "a quiesce refusal must not touch the ledger."
