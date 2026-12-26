@@ -5,9 +5,9 @@
 //   1. `resolveConnectorBadgeState` is the fail-soft probe pipeline (a throwing
 //      or absent probe degrades to "not connected", never throws) — it now SEEDS
 //      the status cards instead of a header badge.
-//   2. The dispatch route renders NO top-right badge on any branch, and gives
-//      the wp-assistant bundled-react branch the host-owned Connection status
-//      card in a right column (the ask-6 companion to the frozen extension).
+//   2. The dispatch route renders NO top-right badge on any branch, and draws
+//      no status card of its own inside a connector's setup page (cinatra#5637):
+//      a bundled-react connector draws its own page.
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -57,7 +57,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
   });
 });
 
-describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card", () => {
+describe("dispatch route: no top-right badge; no host card on a connector's own page", () => {
   const ROUTE_SRC = readFileSync(
     join(
       __dirname,
@@ -95,21 +95,29 @@ describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card
 
   it("still resolves the readiness state to SEED the connection status cards", () => {
     // badgeState survives only to seed the right-column Connection status card
-    // (Model-A schema-config path + the bundled-react host card below), from the
-    // SAME probe that feeds the /connectors grid badge.
+    // of the schema-config path, from the SAME probe that feeds the /connectors
+    // grid badge.
     expect(ROUTE_SRC).toContain("resolveConnectorBadgeState");
     expect(ROUTE_SRC).toContain('import "@/lib/connector-readiness.server"');
   });
 
-  it("gives the wp-assistant bundled-react branch the host Connection status card", () => {
-    // ask-6 half two: gated to wordpress-assistant-connector, the host wraps the
-    // self-chromed extension page in the shared two-column grid and renders the
-    // host-owned ConnectorStatusProbeCard in the right column (seeded from the
-    // widget-credentials readiness probe). initialConnected comes from badgeState.
-    expect(ROUTE_SRC).toContain('=== "wordpress-assistant-connector"');
-    expect(ROUTE_SRC).toMatch(
-      /ConnectorSetupColumns[\s\S]*?ConnectorStatusProbeCard[\s\S]*?initialConnected=\{badgeState\.connected\}/,
-    );
+  it("holds no host status card: no card in the route and no entry on the border floor", () => {
+    // red-first-expect: the setup route and the border floor hold no host status card
+    const floor = JSON.parse(
+      readFileSync(
+        join(__dirname, "..", "..", "..", "scripts", "audit", "application-border-gate.baseline.json"),
+        "utf8",
+      ),
+    ) as { setup: Record<string, unknown> };
+    expect(
+      {
+        routeCard: /ConnectorStatusProbeCard/.test(ROUTE_SRC),
+        floorEntry: Object.keys(floor.setup).filter((key) =>
+          key.startsWith("src/app/connectors/") && key.endsWith(":: setup :: ConnectorSetupColumns"),
+        ),
+      },
+      "the setup route and the border floor hold no host status card",
+    ).toEqual({ routeCard: false, floorEntry: [] });
   });
 });
 
