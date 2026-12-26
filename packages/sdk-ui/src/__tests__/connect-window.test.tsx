@@ -161,5 +161,5 @@ it("disables only actions that need a window outside the provider", () => {
 it("keeps the prerequisite dialog reachable without a provider", async () => {
   render(<NangoManagedApiCard {...props} title="Sample" usesConnectUI prerequisiteErrorMessage="Missing prerequisite" />);
   fireEvent.click(screen.getByRole("button"));
-  await screen.findByText("Missing prerequisite");
+  expect(await screen.findByText("Missing prerequisite")).toBeTruthy();
 });
