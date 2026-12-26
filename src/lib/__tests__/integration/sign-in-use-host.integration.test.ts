@@ -159,18 +159,27 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
     expect(await countPeopleWhoOnlySignInThrough("@acme/unusable-connector")).toBe(unusable.length);
   });
 
-  it("counts people with multiple credential rows even when both passwords are usable", async () => {
+  it("counts people with several credential rows until every one is usable, as after a reset", async () => {
     const provider = `acme-${randomUUID().slice(0, 8)}`;
     const usable = { provider: "credential", password: await hashPassword("test password") };
+    const other = { provider: "credential", password: await hashPassword("another password") };
     const missing = { provider: "credential" };
     await person({ provider }, usable, missing);
     await person({ provider }, missing, usable);
-    await person({ provider }, usable, usable);
+    await person({ provider }, usable, other);
     await person({ provider }, usable);
 
     await installConnector("@acme/duplicate-connector", provider);
     const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
-    expect(await countPeopleWhoOnlySignInThrough("@acme/duplicate-connector")).toBe(3);
+    expect(await countPeopleWhoOnlySignInThrough("@acme/duplicate-connector")).toBe(2);
+
+    // A password reset writes the new hash to every credential row of the person.
+    await db.query(
+      `UPDATE public."account" SET password = $1 WHERE "providerId" = 'credential'
+         AND "userId" IN (SELECT "userId" FROM public."account" WHERE "providerId" = $2)`,
+      [await hashPassword("new password"), provider],
+    );
+    expect(await countPeopleWhoOnlySignInThrough("@acme/duplicate-connector")).toBe(0);
   });
 
   async function connectorRegistry(archive = async () => {}) {
