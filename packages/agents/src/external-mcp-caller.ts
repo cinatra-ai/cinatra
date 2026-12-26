@@ -17,21 +17,18 @@ import {
 // ---------------------------------------------------------------------------
 // Internal helper — resolve the bearer for a server row. Routed through the
 // registry's `resolveExternalMcpServerBearer` (cinatra#952 W2), which gates
-// EVERY external-MCP credential mint through the per-connection use-gate
-// (identity row, audited InternalWorker bound to the row's organization) —
-// this module no longer touches the raw credential fetch primitives.
+// EVERY external-MCP credential mint through the per-connection use-gate for
+// the person and organization of the call. A refusal skips the server; this
+// module no longer touches the raw credential fetch primitives.
 // ---------------------------------------------------------------------------
 
 async function resolveAuthHeader(
   row: ExternalMcpServerRecord,
 ): Promise<{ Authorization: string } | undefined> {
-  try {
-    const bearer = await resolveExternalMcpServerBearer(row);
-    if (bearer) return { Authorization: `Bearer ${bearer}` };
-  } catch {
-    // Nango/identity store unavailable — proceed without auth header
-  }
-  return undefined;
+  // Throws when the caller may not use this server's connection, and when that
+  // cannot be decided. Either way the walk skips the server.
+  const bearer = await resolveExternalMcpServerBearer(row);
+  return bearer ? { Authorization: `Bearer ${bearer}` } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +146,8 @@ function budgetedFetch(deadline: AbortSignal): FetchLike {
  * that step returned, so a stalled identity store would hold `agent_compile`
  * open indefinitely — the budget would bound the MCP exchange and nothing else.
  * The abandoned work keeps running to completion in the background; that is
- * safe here because `resolveAuthHeader` catches internally and never rejects.
+ * safe here because `work` keeps its own handlers below, so a late refusal is
+ * never an unhandled rejection.
  */
 function withinDeadline<T>(work: Promise<T>, deadline: AbortSignal, what: string): Promise<T> {
   const expired = () =>

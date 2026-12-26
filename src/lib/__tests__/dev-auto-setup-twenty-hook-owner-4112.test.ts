@@ -17,7 +17,9 @@
 //   - the connection identity store + the identity seam: live rows unique per
 //     natural key, soft delete, a conflicting owner refused;
 //   - the use gate: allows a connection whose live identity carries the
-//     workspace grant the sanctioned save seeds;
+//     workspace grant the sanctioned save seeds, for a call of a person in the
+//     connection's organization, supplied explicitly or read by the real
+//     `resolveConnectionCall`;
 //   - Twenty: `docker exec … generate-api-key` mints a fresh key, the REST
 //     probe answers 200 for a key Twenty knows and 401 otherwise.
 //
@@ -32,6 +34,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExtensionDevSetupContext } from "@cinatra-ai/sdk-extensions";
+import { HOST_CONNECTOR_SERVICE_CAPABILITIES } from "@cinatra-ai/sdk-extensions/internal";
+import type { ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
+
+type Registry = {
+  getServerById(id: string): ExternalMcpServerRecord | null;
+  resolveBearer(row: ExternalMcpServerRecord): Promise<string | null>;
+};
 
 const TWENTY_HOOK_SOURCE = path.resolve(
   __dirname,
@@ -94,6 +104,7 @@ const h = vi.hoisted(() => {
     publicBaseUrl: { value: null as string | null },
     surfaces: { registry: null as unknown, nango: null as unknown },
     hookPath: { value: "" },
+    inspect: null as ((context: ExtensionDevSetupContext) => Promise<void>) | null,
   };
 });
 
@@ -269,6 +280,17 @@ vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
         throw Object.create(original.ConnectionUseDeniedError.prototype);
       }
     },
+    enforceConnectionUseForCall: async (input: {
+      identity: { id: string; organizationId: string | null };
+      call?: { userId: string; organizationId: string };
+    }) => {
+      const resolveCall = original.resolveConnectionCall as () => Promise<typeof input.call | null>;
+      const call = input.call ?? (await resolveCall());
+      if (!call) throw new original.ConnectionUseDeniedError({ statusCode: 401, reason: "no_session" });
+      if (call.organizationId !== input.identity.organizationId || !h.grants.has(input.identity.id)) {
+        throw Object.create(original.ConnectionUseDeniedError.prototype);
+      }
+    },
   };
 });
 
@@ -302,7 +324,16 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   GENERATED_DEV_SETUP_MODULES: {
     "@cinatra-ai/twenty-connector": {
       resolution: "guardedOptional",
-      load: () => import(/* @vite-ignore */ h.hookPath.value),
+      load: async () => {
+        const hook = await import(/* @vite-ignore */ h.hookPath.value);
+        if (!h.inspect) return hook;
+        return {
+          async runDevSetup(context: ExtensionDevSetupContext) {
+            await h.inspect?.(context);
+            return hook.runDevSetup(context);
+          },
+        };
+      },
     },
   },
 }));
@@ -310,7 +341,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
 vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   resolveCapabilityProviders: (capability: string) => {
-    if (capability === "@cinatra-ai/host:external-mcp-registry") return [{ impl: h.surfaces.registry }];
+    if (capability === HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry) return [{ impl: h.surfaces.registry }];
     if (capability === "nango-system") return [{ impl: h.surfaces.nango }];
     return [];
   },
@@ -385,6 +416,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  h.inspect = null;
   h.db.users.length = 0;
   h.db.members.length = 0;
   h.db.servers.clear();
@@ -430,10 +462,13 @@ afterEach(() => {
 });
 
 /** One boot: a fresh process over the stored state. */
-async function boot(): Promise<void> {
+async function boot() {
   vi.resetModules();
   delete (globalThis as Record<string, unknown>).__cinatraExternalMcpServerCache;
   const reg = await import("@/lib/external-mcp-registry");
+  const resolveBearer = vi.spyOn(reg, "resolveExternalMcpServerBearer");
+  spies.push(resolveBearer);
+  const published = vi.fn((row: ExternalMcpServerRecord) => reg.resolveExternalMcpServerBearer(row));
   const nango = await import("@/lib/nango-system");
   // The same surface `register-host-connector-services.ts` publishes.
   h.surfaces.registry = {
@@ -441,7 +476,7 @@ async function boot(): Promise<void> {
     deleteServer: reg.deleteExternalMcpServer,
     getServerById: reg.getExternalMcpServerById,
     listServers: reg.listExternalMcpServers,
-    resolveBearer: reg.resolveExternalMcpServerBearer,
+    resolveBearer: published,
     nangoProviderConfigKey: reg.EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
     devAttachTwentyBearer: (input: { instanceUrl: string; apiKey: string }) =>
       reg.devAttachTwentyBearerFromMintedKey(input),
@@ -458,6 +493,7 @@ async function boot(): Promise<void> {
   // own (an import failure or a missing entry point would be an "error").
   expect(result.hooks.map((r) => r.packageName)).toEqual(["@cinatra-ai/twenty-connector"]);
   expect(result.hooks[0]?.status.status).not.toBe("error");
+  return { resolveBearer, published };
 }
 
 function seatUser(user: Partial<UserRow> & { id: string; email: string; createdAt: number }, org = ORG): void {
@@ -517,10 +553,14 @@ function twentyOwner(): { ownerUserId: string; organizationId: string | null } |
 
 /** The gated resolver — the one a run's list picker reaches — mints a working key. */
 async function resolvesWorkingKey(): Promise<boolean> {
+  // Asked for as a signed-in call of the connection's owner.
+  const owner = twentyOwner();
+  if (!owner?.organizationId) return false;
+  const call = { userId: owner.ownerUserId, organizationId: owner.organizationId };
   const reg = await import("@/lib/external-mcp-registry");
   const row = reg.getExternalMcpServerByIdFresh("twenty-workspace");
   if (!row) return false;
-  const key = await reg.resolveExternalMcpServerBearer(row);
+  const key = await reg.resolveExternalMcpServerBearer(row, call);
   return key != null && h.twenty.validKeys.has(key);
 }
 
@@ -585,6 +625,53 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     await boot();
     expect(twentyOwner()).toEqual({ ownerUserId: ADMIN_ID, organizationId: ORG });
     expect(h.twenty.minted).toBe(1);
+  });
+
+  it("the hook asks for its connection as the owner of the connections the boot makes (cinatra#7169)", async () => {
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+
+    await boot();
+    const { resolveBearer, published } = await boot();
+
+    expect(published).not.toHaveBeenCalled();
+    expect(resolveBearer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "twenty-workspace" }),
+      { userId: ADMIN_ID, organizationId: ORG, authSource: "worker" },
+    );
+    expect(h.twenty.minted).toBe(1);
+  });
+
+  it("refuses a bearer resolver kept after the hook ends", async () => {
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+    existingConnection(ADMIN_ID, true);
+    let later!: () => Promise<string | null>;
+    h.inspect = async ({ capabilities }) => {
+      const [provider] = capabilities.resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+      const registry = provider.impl as Registry;
+      const row = registry.getServerById("twenty-workspace")!;
+      const { resolveBearer } = registry;
+      later = () => resolveBearer(row);
+    };
+
+    await boot();
+    await expect(later()).rejects.toThrow("Development setup hook has ended.");
+  });
+
+  it("refuses the published service's call without a person inside the hook", async () => {
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+    existingConnection(ADMIN_ID, true);
+    let refusal: unknown;
+    h.inspect = async () => {
+      const registry = h.surfaces.registry as Registry;
+      const row = registry.getServerById("twenty-workspace")!;
+      await registry.resolveBearer(row).catch((error) => { refusal = error; });
+    };
+
+    await boot();
+    expect(refusal).toMatchObject({ statusCode: 401, reason: "no_session" });
   });
 
   it("a connection another person owns is never handed over — the foreign-owner guard still refuses", async () => {

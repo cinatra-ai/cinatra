@@ -40,6 +40,7 @@ import type { NextRequest } from "next/server";
 import { getActorContext } from "@/lib/auth-session";
 import { CONNECTOR_ACCESS_DENIED, guardConnectorAccess } from "@/lib/connectors-scope-guard";
 import { fetchWithTimeout } from "@/lib/fetch-with-timeout";
+import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 import { validateExecuteToolCall } from "@/lib/external-mcp/twenty-execute-tool-proxy";
 import {
   getExternalMcpServerById,
@@ -203,7 +204,18 @@ export async function POST(
 
   // Resolve the upstream bearer server-side. The LLM provider never sees it,
   // and we only reach here for an authenticated + authorized caller.
-  const bearer = await resolveExternalMcpServerBearer(row);
+  // The connection is judged for the signed-in person and organization.
+  let bearer: string | null;
+  try {
+    bearer = await resolveExternalMcpServerBearer(row, {
+      userId: actor.principalId,
+      organizationId: actor.organizationId ?? "",
+      authSource: actor.authSource,
+    });
+  } catch (err) {
+    if (!isConnectionUseDeniedError(err)) throw err;
+    return Response.json({ error: "forbidden", message: (err as Error).message }, { status: 403 });
+  }
 
   const upstreamHeaders: Record<string, string> = {
     "content-type": "application/json",

@@ -508,7 +508,7 @@ type HostExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
   /** DEV-ONLY (cinatra#1238): attach a freshly dev-minted Twenty workspace API
    * key through the SANCTIONED save so the bearer RESOLVER can mint it. The
    * twenty-connector's raw Nango import alone leaves `resolveBearer` failing
-   * closed (`gateExternalMcpConnectionUse` needs an `externalMcp` connection
+   * closed (the use-gate needs an `externalMcp` connection
    * identity + grant that only the sanctioned path seeds). Runs
    * `saveTwentyConnection` bound to the seeded dev actor, then verifies the gated
    * resolver returns a bearer. Never throws; `resolved:false` on any failure.
@@ -1167,7 +1167,9 @@ export function registerHostConnectorServices(): void {
     // boundary other than the upstream MCP call itself.
     getServerById: getExternalMcpServerById,
     listServers: listExternalMcpServers,
-    resolveBearer: resolveExternalMcpServerBearer,
+    // The row only: whose call it is comes from the host's trusted context,
+    // never from the connector (cinatra#7169).
+    resolveBearer: (row) => resolveExternalMcpServerBearer(row),
     // --- mcp-server-connector setup-page surface (cinatra#612) --------------
     // The carved "MCP Servers" connector binds these into its deps slot and
     // passes them straight into `<form action={…}>`, so they are published as

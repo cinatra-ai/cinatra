@@ -296,4 +296,27 @@ describe("external MCP proxy — bounded upstream, failures map to JSON-RPC erro
     const json = (await res.json()) as { error?: { code: number } };
     expect(json.error?.code).toBe(-32603);
   });
+
+  it("asks for the connection as the signed-in person, and answers a refusal with 403 and no upstream call", async () => {
+    getActorContext.mockResolvedValue({ ...ACTOR, organizationId: "org-1", authSource: "ui" });
+    resolveExternalMcpServerBearer.mockRejectedValue(
+      Object.assign(new Error("An administrator of the organization can give access."), {
+        connectionUseDenied: true,
+      }),
+    );
+    const res = await POST(
+      rpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }) as never,
+      ctx(),
+    ).catch(() => null);
+    expect(res?.status).toBe(403);
+    expect(await res?.json()).toMatchObject({
+      message: "An administrator of the organization can give access.",
+    });
+    expect(resolveExternalMcpServerBearer).toHaveBeenCalledWith(expect.anything(), {
+      userId: "user-1",
+      organizationId: "org-1",
+      authSource: "ui",
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
 });
