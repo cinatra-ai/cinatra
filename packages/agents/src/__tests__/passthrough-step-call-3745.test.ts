@@ -1,4 +1,4 @@
-// red-first-expect: expected 'undefined' to be 'function'
+// red-first-expect: passthrough_step_argument_not_shown
 /**
  * cinatra#3745 — the arguments of a publishing step's own call are built from the step's written flow and the frozen
  * values of the released decision; a sent argument that differs, or a written form the host cannot read, is refused.
