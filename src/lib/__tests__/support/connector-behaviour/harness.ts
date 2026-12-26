@@ -36,6 +36,7 @@ vi.mock("@/lib/database-metadata", () => ({
 type Action = Omit<ExtensionUiAction, "packageName">
 type Provider = { impl: object }
 type Context = {
+  authSession: { getActor(): Promise<{ userId: string } | null> }
   ui: { registerAction(action: Action): void }
   capabilities: {
     registerProvider(name: string, provider: Provider): void
@@ -108,13 +109,14 @@ const admin: ActorContext = {
   principalType: "HumanUser", principalId: "administrator", organizationId: "sample",
   orgRole: "org_admin", authSource: "ui", policyVersion: "1",
 }
+const otherAdmin: ActorContext = { ...admin, principalId: "another administrator" }
 const member: ActorContext = { ...admin, principalId: "member", orgRole: "member" }
 const noop = () => undefined
-type Message = { title: string; body: string }
+type Message = { title: string; body: string; kind?: string; href?: string }
 
 async function world({ name, schema, module }: Connector) {
   invalidateExtensionUiForPackage(name)
-  const form = setupForm(name, schema, admin)
+  const form = setupForm(name, schema)
   const effects = {
     "tool servers added": new Set<string>(),
     "tool servers removed": new Set<string>(),
@@ -123,7 +125,7 @@ async function world({ name, schema, module }: Connector) {
   function record(line: keyof typeof effects, value: string) { effects[line].add(value) }
   const service = connectionService()
   const db = storage()
-  const messages: Message[] = []
+  const notifications: { title: string; body: string; kind: string; link: string }[] = []
   const providers = new Map<string, Provider[]>()
   let actor: ActorContext | null = admin
   let fault: Error | undefined
@@ -154,7 +156,11 @@ async function world({ name, schema, module }: Connector) {
         if (!decision.allowed) throw new Error("Access denied.")
       },
     },
-    notifications: { async create({ title, body }: Message) { messages.push({ title, body }) } },
+    notifications: {
+      async create({ title, body, kind, href }: Message) {
+        notifications.push({ title, body, kind: kind ?? "none", link: href ?? "none" })
+      },
+    },
     "external-mcp-registry": {
       upsertServer: ({ id }: { id: string }) => record("tool servers added", id),
       deleteServer: (id: string) => record("tool servers removed", id),
@@ -197,59 +203,68 @@ async function world({ name, schema, module }: Connector) {
   }
   if (fault) throw fault
 
-  const state = () => structuredClone({ rows: db.rows, effects, ...service.snapshot() })
-  async function directly(person: ActorContext | null, role: "connect" | "disconnect", input: unknown) {
+  async function run(person: ActorContext | null, role: "connect" | "disconnect",
+                     request: { secret?: string } | { input: unknown }) {
     actor = person
-    const { actionId } = form.buttons[role]
-    const action = resolveExtensionUiAction(name, actionId) ?? missing(actionId)
+    const state = () => structuredClone({ rows: db.rows, effects, notifications, ...service.snapshot() })
     const before = state()
-    try { await action.handler(structuredClone(input)) } catch { /* Denial is measured by effects. */ }
-    if (fault) throw fault
-    return !isDeepStrictEqual(before, state())
-  }
-  async function act(secret?: string) {
-    actor = admin
-    const before = state()
-    const { input, report } = await form.press(secret ? "connect" : "disconnect", secret)
+    let input: unknown
+    let report: Record<string, unknown> = {}
+    if ("input" in request) {
+      // Replay the form payload so route authorization cannot mask a missing guard.
+      const { actionId } = form.buttons[role]
+      const action = resolveExtensionUiAction(name, actionId) ?? missing(actionId)
+      try { await action.handler(structuredClone(request.input)) } catch { /* Measure effects below. */ }
+    } else {
+      if (!person) throw new Error(name + " needs a signed-in form user")
+      const pressed = await form.press(person, role, request.secret)
+      input = pressed.input
+      report = pressed.report
+    }
     if (fault) throw fault
     const changed = !isDeepStrictEqual(before, state())
     const reported = Object.fromEntries(Object.entries(effects).map(([line, values]) => [line, [...values].sort()]))
     for (const values of Object.values(effects)) values.clear()
     return {
-      changed, input,
-      ...service.snapshot(),
-      report: {
-        ...report,
-        messages: messages.splice(0),
-        ...reported,
-        ...db.report(),
-      },
+      changed, input, previous: before.saved.at(-1), ...service.snapshot(),
+      report: { ...report, notifications: notifications.splice(0), ...reported, ...db.report() },
     }
   }
-  return { act, directly, service }
+  return { run, service }
 }
 
-async function journey(connector: Connector) {
-  const { act, service } = await world(connector)
-  const first = await act(secrets[0])
-  const second = await act(secrets[1])
-  service.refuseNext()
-  return [first, second, await act(secrets[2]), await act()]
+type Step = Awaited<ReturnType<Awaited<ReturnType<typeof world>>["run"]>>
+
+function describe({ saved, held, previous }: Step, repeat: Step) {
+  function identity(id: string, key: string, other?: string) {
+    if (id === connectionIds[key]) return "the fixed one"
+    return id === other ? "its own fixed one: " + id : "a new one"
+  }
+  function label(key: string, provider: string) {
+    return key + (provider === providerConfigKeys[key] ? "" : " (under the provider entry " + provider + ")") + ": "
+  }
+  const savedNames = saved.map((s, j) => label(s.connectorKey, s.providerConfigKey) +
+    identity(s.connectionId, s.connectorKey, repeat.saved[j]?.connectionId) +
+    (s.scope === "user" ? " for " + (s.userId ?? "an unknown person") : ""))
+  const heldNames = held.map((h, j) => {
+    const key = h.connectorKey ?? h.providerConfigKey.replace(/^provider for /, "")
+    const id = identity(h.connectionId, key, repeat.held[j]?.connectionId)
+    const which = secrets.indexOf((h.credentials as { apiKey: string })?.apiKey)
+    const used = ["first key", "second key", "third key"][which] ?? "unrecognized key"
+    return label(key, h.providerConfigKey) + id + ", " + used
+  })
+  // A second connection is appended beside the original. Describe the new row.
+  const row = saved.at(-1)
+  const id = row && identity(row.connectionId, row.connectorKey, repeat.saved.at(-1)?.connectionId)
+  return {
+    "connection id": !row ? "none" : !previous ? id :
+      previous.connectionId === row.connectionId ? "the same" : "another one: " + id,
+    scope: !row ? "none" : row.scope === "app" ? "the whole installation" : "the person",
+    "saved connections": savedNames,
+    "the service holds": heldNames.sort(),
+  }
 }
 
-async function permissions(connector: Connector, person: ActorContext | null, run: Awaited<ReturnType<typeof journey>>) {
-  // Replay the form's payload directly so route authorization cannot mask a missing guard.
-  const { act, directly } = await world(connector)
-  const save = await directly(person, "connect", run[0].input)
-  if (!save) await act(secrets[1])
-  return rights(save, await directly(person, "disconnect", run[3].input))
-}
-
-function rights(save: boolean, clear: boolean) {
-  return { save: save ? "allowed" : "denied", disconnect: clear ? "allowed" : "denied" }
-}
-
-const steps = ["first save", "second save", "save that the connection service refuses", "disconnect"]
 const scopes = {
   admin: "administrators", workspace: "everyone in the workspace", user: "the person",
   project: "the project", organization: "the organization", team: "the team",
@@ -263,45 +278,62 @@ export async function observe(connector: Connector, neededBy: string[] = []) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", encryptionKey)
   try {
-    const run = await journey(connector)
-    const repeat = await journey(connector)
-    const reports = run.map(({ report, saved, held }, i) => {
-      const row = saved[0]
-      const previous = run[i - 1]?.saved[0]
-      function describe(id: string, key: string, other?: string) {
-        if (id === connectionIds[key]) return "the fixed one"
-        return id === other ? "its own fixed one: " + id : "a new one"
+    // Seed each world with the first form submission, discarding its effects log.
+    // Repeat nonstandard ids to distinguish a stable choice from a generated id.
+    async function attempt(person: ActorContext | null, role: "connect" | "disconnect",
+                           owner?: ActorContext, refuse = false) {
+      const page = person === admin || person === otherAdmin
+      async function once(): Promise<Step> {
+        const { run, service } = await world(connector)
+        if (owner) await run(owner, "connect", { input: first.input })
+        if (refuse) service.refuseNext()
+        if (page) return run(person, role, {
+          secret: role === "disconnect" ? undefined : refuse ? secrets[2] : owner ? secrets[1] : secrets[0],
+        })
+        return run(person, role, { input: role === "disconnect" ? disconnect.input : owner ? second.input : first.input })
       }
-      function label(key: string, provider: string) {
-        return key + (provider === providerConfigKeys[key] ? "" : " (under the provider entry " + provider + ")") + ": "
+      const step = await once()
+      const repeat = [...step.saved, ...step.held].some(row =>
+        row.connectionId !== connectionIds[row.connectorKey ?? row.providerConfigKey.replace(/^provider for /, "")])
+        ? await once() : step
+      const result = step.changed ? "allowed" : "denied"
+      const details = describe(step, repeat)
+      const full = { "anything changed": step.changed ? "yes" : "no", ...step.report, ...details }
+      const short = step.changed && owner && owner !== person && role === "connect"
+        ? { result, ...details } : result
+      return { input: step.input, changed: step.changed, full, short }
+    }
+    const first = await attempt(admin, "connect")
+    const second = await attempt(admin, "connect", admin)
+    const disconnect = await attempt(admin, "disconnect", admin)
+    const otherDisconnect = await attempt(otherAdmin, "disconnect", admin)
+    async function permissions(person: ActorContext | null) {
+      const save = await attempt(person, "connect")
+      const own = async (role: "connect" | "disconnect") => person && save.changed
+        ? (await attempt(person, role, person)).short : "no connection of their own"
+      return {
+        "first save": save.short,
+        ...(person && { "second save over their own connection": await own("connect") }),
+        "save over an administrator's connection": (await attempt(person, "connect", admin)).short,
+        "disconnect of an administrator's connection": (await attempt(person, "disconnect", admin)).short,
+        ...(person && { "disconnect of their own connection": await own("disconnect") }),
       }
-      const savedNames = saved.map((s, j) => label(s.connectorKey, s.providerConfigKey) +
-        describe(s.connectionId, s.connectorKey, repeat[i].saved[j]?.connectionId))
-      const heldNames = held.map((h, j) => {
-        const key = h.connectorKey ?? h.providerConfigKey.replace(/^provider for /, "")
-        const id = describe(h.connectionId, key, repeat[i].held[j]?.connectionId)
-        const which = secrets.indexOf((h.credentials as { apiKey: string })?.apiKey)
-        const used = ["first key", "second key", "third key"][which] ?? "unrecognized key"
-        return label(key, h.providerConfigKey) + id + ", " + used
-      })
-      const id = row && describe(row.connectionId, row.connectorKey, repeat[i].saved[0]?.connectionId)
-      return [steps[i], {
-        ...report,
-        "connection id": !row ? "none" : !i ? id :
-          previous?.connectionId === row.connectionId ? "the same" : "another one: " + id,
-        scope: !row ? "none" : row.scope === "app" ? "the whole installation" : "the person",
-        "saved connections": savedNames,
-        "the service holds": heldNames.sort(),
-      }] as const
-    })
+    }
     const result = {
       installed: "yes",
       access: scopes[access.scope] + (access.mode === "only" ? " only" : " by default"),
       "needed by": neededBy,
-      administrator: rights(run[0].changed, run[3].changed),
-      member: await permissions(connector, member, run),
-      "nobody signed in": await permissions(connector, null, run),
-      ...Object.fromEntries(reports),
+      administrator: {
+        "first save": first.full,
+        "second save": second.full,
+        "second save by another administrator": (await attempt(otherAdmin, "connect", admin)).full,
+        "save that the connection service refuses": (await attempt(admin, "connect", admin, true)).full,
+        disconnect: disconnect.full,
+        "disconnect by another administrator": isDeepStrictEqual(disconnect.full, otherDisconnect.full)
+          ? "the same as by the first administrator" : otherDisconnect.full,
+      },
+      member: await permissions(member),
+      "nobody signed in": await permissions(null),
     }
     checkSafe(JSON.stringify(result))
     return result

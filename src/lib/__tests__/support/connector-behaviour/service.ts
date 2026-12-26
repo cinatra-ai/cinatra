@@ -98,6 +98,7 @@ export function connectionService() {
     impl,
     refuseNext() { refuse = true },
     snapshot: () => ({
+      providers: [...providerEntries].sort(),
       saved: [...saved.values()].flat(),
       held: [...held.values()],
     }),

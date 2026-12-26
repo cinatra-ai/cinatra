@@ -50,13 +50,16 @@ vi.mock("@/lib/cinatra-toast", () => {
   return { toast, cinatraToast: toast }
 })
 
-export function setupForm(name: string, schema: unknown, admin: ActorContext) {
+export function setupForm(name: string, schema: unknown) {
   packageName = name
-  administrator = admin
   const parsed = parseSchemaConfig(schema)
   if (!parsed.ok) throw new Error(name + ": " + parsed.errors.join(", "))
   const { surface } = parsed
-  const actions = surface.fields.filter(f => f.kind === "named-action")
+  const groups = [surface.fields, ...surface.tabs?.map(t => t.fields) ?? []]
+  const fields = groups.flat()
+  const keys = fields.filter(f => f.kind === "secret")
+  if (keys.length !== 1) throw new Error(name + " needs exactly one key field")
+  const actions = fields.filter(f => f.kind === "named-action")
   function choose(role: ConnectorActionRole) {
     const tagged = actions.filter(f => f.role === role)
     const candidates = tagged.length ? tagged : actions.filter(f => !f.role && !!f.confirm === (role === "disconnect"))
@@ -64,30 +67,26 @@ export function setupForm(name: string, schema: unknown, admin: ActorContext) {
     return candidates[0]
   }
   const buttons = { connect: choose("connect"), disconnect: choose("disconnect") }
-  const probe = [surface.fields, ...surface.tabs?.map(t => t.fields) ?? []]
-    .flat().find(f => f.kind === "status-probe")
+  const probe = fields.find(f => f.kind === "status-probe")
 
-  async function press(role: ConnectorActionRole, secret?: string) {
+  async function press(admin: ActorContext, role: ConnectorActionRole, secret?: string) {
+    administrator = admin
     const field = buttons[role]
     const props = { surface, installId, packageName: name }
-    // Without a host registration, use the same success signal as the setup card.
-    const status = probe && resolveExtensionUiAction(name, probe.actionId)
-    const initialConnected = hasConnectorReadinessProbe(name)
-      ? (await resolveConnectorBadgeState(name, { userId: admin.principalId })).connected
-      : status ? await status.handler({}).then(() => true, () => false) : false
-    const initialValues = await resolveSchemaConfigInitialValues(props, { resolveAction: resolveExtensionUiAction })
     const container = document.body.appendChild(document.createElement("div"))
     const root = createRoot(container)
     const external = globalThis.fetch
     const pending: Promise<Response>[] = []
     let input: unknown
     let reason: unknown
+    let answer: string | undefined
     async function route(url: string, init: RequestInit) {
       const actionId = decodeURIComponent(url.split("/").pop()!)
       const { method, headers, body } = init
       const request = new Request(new URL(url, "http://localhost"), { method, headers, body })
       const response = await POST(request, { params: Promise.resolve({ installId, actionId }) })
       if (actionId === field.actionId) {
+        answer = response.ok ? "done" : "refused"
         input = JSON.parse(String(init.body))
         const reply = await response.clone().json()
         reason = reply.error ?? reply.result?.message ?? reply.result?.error
@@ -104,25 +103,74 @@ export function setupForm(name: string, schema: unknown, admin: ActorContext) {
     async function flush() {
       while (pending.length) await act(async () => { await Promise.all(pending.splice(0)) })
     }
-    try {
+    async function open(key: string) {
+      const status = probe && resolveExtensionUiAction(name, probe.actionId)
+      const initialConnected = hasConnectorReadinessProbe(name)
+        ? (await resolveConnectorBadgeState(name, { userId: admin.principalId })).connected
+        : status ? await status.handler({}).then(() => true, () => false) : false
+      const initialValues = await resolveSchemaConfigInitialValues(props, { resolveAction: resolveExtensionUiAction })
       await act(async () => root.render(createElement(SchemaConfigConnectorForm, {
-        ...props, initialConnected, initialValues,
+        key, ...props, initialConnected, initialValues,
         isAdmin: admin.platformRole === "platform_admin", omitFieldKinds: ["status-probe"],
       })))
       await flush()
-      const panel = container.querySelector('[role="tabpanel"][data-state="active"]')
-      if (!panel) throw new Error(name + " has no active setup panel")
-      if (secret) {
-        for (const el of panel.querySelectorAll<HTMLInputElement>('input[type="password"]')) {
-          el.value = secret
-          el.dispatchEvent(new Event("input", { bubbles: true }))
-        }
+    }
+    // Setup and Sharing precede the declared tabs. All panels stay mounted.
+    async function activate(target: typeof fields[number]) {
+      const group = groups.findIndex(g => g.includes(target))
+      const tab = container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[group ? group + 1 : 0]
+      if (!tab) throw new Error(name + " has no tab for " + target.kind)
+      if (tab.dataset.state !== "active") {
+        await act(async () => {
+          tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+          tab.click()
+        })
+        await flush()
       }
-      const matches = [...panel.querySelectorAll("button")].filter(b =>
-        field.role ? b.dataset.testid === "connector-" + role : b.textContent === field.label)
-      if (matches.length !== 1) throw new Error(name + " cannot identify the " + role + " button")
-      const [button] = matches
-      if (button.disabled) return { input, report: { outcome: "the button is off" } }
+      const panel = container.querySelector('[role="tabpanel"][data-state="active"]')
+      if (!panel || tab.getAttribute("aria-controls") !== panel.id) throw new Error(name + " cannot open " + target.kind)
+      return panel
+    }
+    function keyInput(parent: ParentNode) {
+      const matches = [...parent.querySelectorAll<HTMLInputElement>('input[type="password"]')]
+        .filter(el => el.name === keys[0].key)
+      if (matches.length !== 1) throw new Error(name + " cannot identify the key field")
+      return matches[0]
+    }
+    function buttonFor(parent: ParentNode, action: typeof field) {
+      const matches = [...parent.querySelectorAll("button")].filter(b =>
+        action.role ? b.dataset.testid === "connector-" + action.role : b.textContent === action.label)
+      if (matches.length !== 1) throw new Error(name + " cannot identify " + action.label)
+      return matches[0]
+    }
+    function visibleState() {
+      const connection = buttons.disconnect.role
+        ? buttonFor(container, buttons.disconnect).disabled ? "not connected" : "connected"
+        : "the form shows no connection state"
+      const value = keyInput(container).value
+      return [connection, !value ? "the key field is empty" :
+        value === secret ? "the key field still holds the key" : "the key field contains another value"]
+    }
+    async function finish(details: Record<string, unknown>) {
+      const immediate = visibleState()
+      await open("reopened")
+      return { input, report: { ...details, "the form then shows": immediate, "opened again, the form shows": visibleState() } }
+    }
+    try {
+      await open("initial")
+      if (secret) {
+        const el = keyInput(await activate(keys[0]))
+        el.value = secret
+        el.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const button = buttonFor(await activate(field), field)
+      if (button.disabled) {
+        // No POST to replay. Keep the form's current flat input for guard checks.
+        input = Object.fromEntries([...container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+          "input[name], select[name]",
+        )].filter(el => !el.name.includes("[")).map(el => [el.name, el.value]))
+        return await finish({ button: "off" })
+      }
       notices.splice(0)
       await act(async () => button.click())
       if (field.role === "disconnect" || (!field.role && field.confirm)) {
@@ -132,13 +180,14 @@ export function setupForm(name: string, schema: unknown, admin: ActorContext) {
         await act(async () => confirm.click())
       }
       await flush()
+      if (!answer) throw new Error(name + " received no answer for " + role)
       if (notices.length !== 1) throw new Error(name + " expected one toast for " + role)
       const [{ kind, text }] = notices
-      return { input, report: {
-        outcome: kind === "error" ? "failed" : kind === "warning" ? "done, with a warning" : "done",
+      return await finish({
+        "answered as": answer,
         "message shown": text, "kind of message": kind,
         ...(typeof reason === "string" && reason && !text.includes(reason) ? { "reason not shown": reason } : {}),
-      } }
+      })
     } finally {
       act(() => root.unmount())
       container.remove()
