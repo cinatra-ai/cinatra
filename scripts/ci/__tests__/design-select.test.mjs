@@ -792,6 +792,26 @@ describe("9. THE PUBLISHED PLAN — the expensive job consumes what the cheap jo
     }
   });
 
+  it("passes the shard to Playwright for full and filtered plans", () => {
+    for (const mode of ["all", "subset"]) {
+      const plan = { mode, specs: ["a.spec.ts"] };
+      expect(playwrightArgs(plan, "2/3")).toEqual([
+        "test", "-c", "tests/e2e/config/design.config.ts", "--shard=2/3",
+        ...(mode === "all" ? [] : plan.specs),
+      ]);
+    }
+  });
+
+  it("rejects absent, repeated and invalid shard values before selection", () => {
+    for (const args of [
+      [], [""], ["0/2"], ["1/0"], ["3/2"], ["01/2"], ["1.5/2"], ["1/2x"],
+      ["-1/2"], ["1"], ["1/2", "--shard", "2/2"], ["--plan"],
+    ]) {
+      expect(main(["--shard", ...args]), JSON.stringify(args)).toBe(1);
+    }
+    expect(main(["--shard=1/2"])).toBe(1);
+  });
+
   it("refuses --plan with no path instead of quietly selecting again", () => {
     // `--run --plan` with the path lost. Branching on the VALUE let this fall
     // through to an ordinary diff selection, which on a diff with no UI answers

@@ -58,6 +58,12 @@ export function trialJob(workload, text) {
   require(rule, "unknown workload");
   let source = jobSource(text, rule.job);
   const sourceDigest = hash(source);
+  // Each design cohort runs the complete plan on a single runner.
+  if (workload === "design") {
+    source = source.replace(/^    strategy:\n(?:^      .*\n)+/m, "")
+      .replace(/^          PWTEST_SHARD_WEIGHTS:.*\n/m, "")
+      .replace(" --shard " + exp("matrix.shard") + "/2", "");
+  }
   let { header, steps } = stepBlocks(source);
   header = header.replace("  " + rule.job + ":", "  " + workload + ":");
   header = header.replace(/^    name:.*\n/m, "");
@@ -124,6 +130,7 @@ export function trialJob(workload, text) {
     "",
   ].join("\n"));
   const result = header + output.join("");
+  require(!result.includes("matrix."), "unadapted matrix reference in " + workload);
   require(!/\$\{\{[^}]*needs\./.test(result), "unadapted source dependency in " + workload);
   require(!/uses: actions\/(?:upload-artifact|download-artifact|cache)@/.test(result), "trial artifact/cache transfer forbidden");
   require(!/^\s+push:\s*true/m.test(result), "trial publication forbidden");

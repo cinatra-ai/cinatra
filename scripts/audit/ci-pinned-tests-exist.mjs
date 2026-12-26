@@ -57,7 +57,8 @@
 //      MUST be executed by something — the root include, an explicit workflow
 //      pin, or a WHOLESALE package-suite invocation (`cd packages/x && pnpm
 //      test`, `pnpm -C packages/x exec vitest run`, `pnpm --filter <pkg> run
-//      test`) — or carry a machine-readable exception entry in
+//      test`, or a complete set of package script calls forwarding only
+//      `--shard=<i>/<n>` in one workflow file) — or carry an exception in
 //      scripts/audit/package-suite-runner-exceptions.json.
 //   4. ROOT TIER → RUNNER (cinatra#2936). Every root private proof tier —
 //      a `vitest/integration/<slice>.config.ts` tier config, reached
@@ -544,12 +545,17 @@ export function invokesRootSuite(seg, script = ROOT_SUITE_SCRIPT) {
 export function rootSuiteShardOf(seg, script = ROOT_SUITE_SCRIPT) {
   const trimmed = stripShellComment(seg).trim();
   const toks = trimmed.split(/\s+/).filter(Boolean);
-  const m = /^--shard=(\d+)\/(\d+)$/.exec(toks[toks.length - 1] ?? "");
+  const shard = vitestShardOf(toks.at(-1));
+  return shard && invokesRootSuite(toks.slice(0, -1).join(" "), script) ? shard : null;
+}
+
+function vitestShardOf(token) {
+  const m = /^--shard=(\d+)\/(\d+)$/.exec(token ?? "");
   if (!m) return null;
   const index = Number(m[1]);
   const count = Number(m[2]);
   if (index < 1 || count < 1 || index > count) return null;
-  return invokesRootSuite(toks.slice(0, -1).join(" "), script) ? { index, count } : null;
+  return { index, count };
 }
 
 // Do these shards cover the whole suite: for some count n, every index 1..n?
@@ -2139,29 +2145,39 @@ export function packageScriptInvocation(seg) {
 //      every positional narrows the run to a filter;
 //   b) a package SCRIPT — `cd packages/x && pnpm test`, `pnpm --filter <pkg>
 //      run test …` — whose package.json body is itself (a), and whose forwarded
-//      arguments are wholesale-safe.
+//      arguments are wholesale-safe. A script forwarding only `--shard=<i>/<n>`
+//      contributes one shard. Enforcing segments in the same workflow file
+//      must cover every index 1..n for that package and a single count n.
 //
 // A `--config` pointing anywhere but the package's own config disqualifies (b
 // and a alike): that is a different suite wearing this package's name.
 export function findWholesalePackageRuns(repoRoot = REPO_ROOT, workflowDir = WORKFLOW_DIR, knownPkgDirs) {
   const pkgDirs = knownPkgDirs ?? workspacePackageDirs(repoRoot);
   const runs = new Map(); // pkgDir → Set<workflow file>
+  const shardsByFile = new Map(); // workflow file → Map<pkgDir, shards>
   for (const { file, seg, cwd } of enforcingRunnerSegments(workflowDir)) {
     const target = segmentTargetDir(seg, cwd, pkgDirs);
     if (target === null) continue; // ambiguous/unknown target — credit nothing
     if (!target.startsWith(PACKAGE_DIR + "/")) continue;
     const invocation = runnerArgv(seg);
-    let wholesale = false;
     if (invocation?.runner === "vitest") {
-      wholesale = wholesaleVitestArgv(invocation.argv, PACKAGE_VITEST_CONFIG);
+      if (!wholesaleVitestArgv(invocation.argv, PACKAGE_VITEST_CONFIG)) continue;
     } else {
       const scriptCall = packageScriptInvocation(seg);
-      wholesale =
-        scriptCall !== null &&
-        wholesaleVitestArgv(scriptCall.forwarded, PACKAGE_VITEST_CONFIG) &&
-        packageScriptIsWholesaleVitest(repoRoot, target, scriptCall.script, PACKAGE_VITEST_CONFIG);
+      if (!scriptCall) continue;
+      const { script, forwarded } = scriptCall;
+      const shard = forwarded.length === 1 ? vitestShardOf(forwarded[0]) : null;
+      if (!shard && !wholesaleVitestArgv(forwarded, PACKAGE_VITEST_CONFIG)) continue;
+      if (!packageScriptIsWholesaleVitest(repoRoot, target, script, PACKAGE_VITEST_CONFIG)) continue;
+      if (shard) {
+        if (!shardsByFile.has(file)) shardsByFile.set(file, new Map());
+        const byPackage = shardsByFile.get(file);
+        if (!byPackage.has(target)) byPackage.set(target, []);
+        const shards = byPackage.get(target);
+        shards.push(shard);
+        if (!rootSuiteShardSetComplete(shards)) continue;
+      }
     }
-    if (!wholesale) continue;
     if (!runs.has(target)) runs.set(target, new Set());
     runs.get(target).add(file);
   }

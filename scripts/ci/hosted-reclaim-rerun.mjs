@@ -45,7 +45,7 @@
 // count counts reclaims, and this is not one.
 //
 // A step that was SKIPPED before the build step counts as green. This is not
-// laxity: all three jobs carry conditional pre-build steps that skip on the
+// laxity: all four jobs carry conditional pre-build steps that skip on the
 // normal path (dashboard-live-verify's "Skip stub (no dashboard-surface
 // changes)" skips precisely WHEN the real build runs, and the swap steps skip
 // whenever CI_BUILD_RUNNER moves the job to a larger runner). Requiring a
@@ -73,15 +73,17 @@ export const RECLAIM_MARKER = "The runner has received a shutdown signal";
 /** The single reason a re-run is ever issued. */
 export const RERUN_REASON = "hosted-runner-reclaim";
 
-// The three build-carrying jobs, grounded against the live workflow files.
-// Each carries its OWN build-step name — they are three different strings, and
-// matching one guessed string against all three would silently never fire for
-// two of them. `Build and publish image`'s `image` job declares no job-level
-// `name:`, so GitHub displays it as the job id itself.
+// The two design shards share a build step. The image job uses its id
+// as its check name.
 export const ALLOWLIST = Object.freeze([
   Object.freeze({
     workflow: "design-visual-verify",
-    job: "/design-fixtures pixel-diff + axe",
+    job: "/design-fixtures pixel-diff + axe, shard 1 of 2",
+    buildStep: "Build (standalone production server)",
+  }),
+  Object.freeze({
+    workflow: "design-visual-verify",
+    job: "/design-fixtures pixel-diff + axe, shard 2 of 2",
     buildStep: "Build (standalone production server)",
   }),
   Object.freeze({

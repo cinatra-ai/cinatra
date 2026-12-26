@@ -825,6 +825,72 @@ function auditFixture(fx, extra = {}) {
   });
 }
 
+describe("direction 3 — sharded package scripts", () => {
+  const first = "cd packages/p && pnpm test --shard=1/2";
+  const second = "cd packages/p && pnpm test --shard=2/2";
+  const workflow = (...commands) => "jobs:\n" + commands.map((cmd, i) =>
+    `  job${i}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${cmd}\n`
+  ).join("");
+  const fixture = (commands, test = "vitest run") => pkgFixture({
+    workflow: workflow(...commands),
+    packages: {
+      p: {
+        scripts: { test },
+        config: "export default { test: { include: ['src/**/*.test.ts'] } };",
+        files: ["src/a.test.ts"],
+      },
+      q: { scripts: { test: "vitest run" } },
+    },
+  });
+  const runs = (fx) => findWholesalePackageRuns(fx.root, fx.workflowDir, fx.pkgDirs);
+
+  it("credits all indices across jobs in one file and reports a redundant exception", () => {
+    const fx = fixture([second, first], "vitest run --config vitest.config.ts");
+    const entry = { file: fx.tracked[0] };
+    const audit = auditFixture(fx, { exceptions: [entry] });
+    expect(audit.wholesale.get("packages/p")).toEqual(new Set(["build-image.yml"]));
+    expect(audit.redundantExceptions).toEqual([entry]);
+    const gates = [{ kind: "package-suite", artifact: entry.file, clause: "fixture" }];
+    expect(auditSection6Gates(fx.root, fx.workflowDir, {
+      gates, packageAudit: audit, globs: NO_ROOT_GLOBS, scripts: {},
+    }).unwired).toEqual([]);
+  });
+
+  it.each([
+    ["one shard", [first]],
+    ["duplicate indices", [first, first]],
+    ["missing middle index", [first.replace("1/2", "1/3"), second.replace("2/2", "3/3")]],
+    ["mixed counts", [first, second.replace("2/2", "2/3")]],
+    ["zero index", [first, second.replace("2/2", "0/2")]],
+    ["out-of-range index", [first, second.replace("2/2", "3/2")]],
+    ["different packages", [first, second.replace("packages/p", "packages/q")]],
+    ["two-token flag", [first, second.replace("=", " ")]],
+    ["additional safe flag", [first, second + " --no-coverage"]],
+    ["positional filter", [first, second.replace("test --", "test src/a.test.ts --")]],
+    ["non-enforcing segment", [first, second + " || true"]],
+    ["direct runner", [first, second.replace("pnpm test", "pnpm exec vitest run")]],
+  ])("refuses %s", (_, commands) => {
+    expect(runs(fixture(commands)).size).toBe(0);
+  });
+
+  it("keeps shards separate across workflow files", () => {
+    const fx = fixture([first]);
+    writeFileSync(join(fx.workflowDir, "other.yml"), "on: [pull_request, push]\n" + workflow(second));
+    expect(runs(fx).size).toBe(0);
+  });
+
+  it("requires a wholesale script for the package config and keeps sharded pins narrowed", () => {
+    for (const script of ["vitest run src/a.test.ts", "vitest run --config other.ts"]) {
+      expect(runs(fixture([first, second], script)).size).toBe(0);
+    }
+    expect(invocationCannotProveExecution("vitest run src/a.test.ts --shard=1/2")).toBe(true);
+  });
+
+  it("credits packages/agents in the LIVE build workflow", () => {
+    expect(findWholesalePackageRuns().get("packages/agents")).toContain("build-image.yml");
+  });
+});
+
 describe("direction 3 — quote-aware tokenization", () => {
   it("keeps a quoted value with spaces as ONE token", () => {
     expect(shellTokens(`a --outputFile.json="one two/x.json" b`)).toEqual([

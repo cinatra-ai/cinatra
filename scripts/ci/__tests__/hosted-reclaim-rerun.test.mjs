@@ -66,11 +66,16 @@ const failedJob = (jobs) => jobs.find((j) => j.conclusion === "failure");
 const stepOf = (job, name) => job.steps.find((s) => s.name === name);
 
 describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows", () => {
-  it("carries exactly the three build-carrying jobs, each with its own build-step name", () => {
+  it("carries exactly the four build jobs and their build steps", () => {
     expect(ALLOWLIST).toEqual([
       {
         workflow: "design-visual-verify",
-        job: "/design-fixtures pixel-diff + axe",
+        job: "/design-fixtures pixel-diff + axe, shard 1 of 2",
+        buildStep: "Build (standalone production server)",
+      },
+      {
+        workflow: "design-visual-verify",
+        job: "/design-fixtures pixel-diff + axe, shard 2 of 2",
         buildStep: "Build (standalone production server)",
       },
       {
@@ -92,13 +97,18 @@ describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows"
 });
 
 describe("hosted-reclaim-rerun: the positive case", () => {
-  it("re-runs the one reclaimed pixel-diff job and names it", () => {
-    const out = decide(base());
+  it.each([1, 2])("re-runs reclaimed design shard %i and names it", (index) => {
+    const input = base();
+    const name = `/design-fixtures pixel-diff + axe, shard ${index} of 2`;
+    const failed = failedJob(input.jobs);
+    const target = input.jobs.find((job) => job.name === name);
+    [failed.name, target.name] = [target.name, failed.name];
+    const out = decide(input);
     expect(out).toEqual({
       rerun: 8800000002,
       reason: RERUN_REASON,
       workflow: "design-visual-verify",
-      job: "/design-fixtures pixel-diff + axe",
+      job: name,
       step: "Build (standalone production server)",
     });
     expect(out.skip).toBeUndefined();
@@ -186,6 +196,12 @@ describe("hosted-reclaim-rerun: every guard the issue names refuses the re-run",
     const run = clone(RUN);
     run.run_attempt = 2;
     refuses(base({ run }), SKIP_REASONS.SECOND_ATTEMPT);
+  });
+
+  it("does not treat the design gathering check as a build job", () => {
+    const input = base();
+    failedJob(input.jobs).name = "/design-fixtures pixel-diff + axe";
+    refuses(input, SKIP_REASONS.JOB_NOT_ALLOWLISTED);
   });
 
   it("a failed job outside the allowlist", () => {
@@ -311,7 +327,7 @@ describe("hosted-reclaim-rerun: the record a re-run leaves behind", () => {
     const record = ledgerRecord({
       outcome: {
         workflow: "design-visual-verify",
-        job: "/design-fixtures pixel-diff + axe",
+        job: "/design-fixtures pixel-diff + axe, shard 1 of 2",
       },
       run: clone(RUN),
       job: reclaimed(),

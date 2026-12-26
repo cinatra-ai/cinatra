@@ -994,14 +994,14 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // The root integration files list (cinatra#5528): each member runs alone, with its own variables.
     describe("the root integration files, one by one", () => {
       const C = "src/lib/__tests__/integration/c.test.ts";
-      const rfRun = (members, statuses, { env = null, extra = {}, over = null, job = {} } = {}) => {
+      const rfRun = (members, statuses, { env = null, extra = {}, over = null, job = {}, shard } = {}) => {
         const root = setup(doc([], null), statuses, null, over);
         write(root, RF_LIST, rfDoc(members, env, extra));
         const seen = join(root, "seen.ndjson");
         const keep = Object.fromEntries([SEEN, ...Object.keys(job)].map((k) => [k, process.env[k]]));
         Object.assign(process.env, { [SEEN]: seen }, job);
         try {
-          const r = runSuite({ root, env: {}, suite: "root-integration-files" });
+          const r = runSuite({ root, env: {}, suite: "root-integration-files", shard });
           const runs = existsSync(seen) ? readFileSync(seen, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
           return { ...r, text: r.lines.join("\n"), runs };
         } finally {
@@ -1015,6 +1015,13 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         await ready();
         expect(Object.keys(SUITES)).toContain("root-integration-files");
       };
+
+      it.each([1, 2])("runs only whole members of shard %i, including listed files in pass 2", async (index) => {
+        await readyRf();
+        const r = rfRun({ [C]: [], [RF_B]: [RF_B], [RF_A]: [] }, { [RF_A]: "pass", [RF_B]: "fail", [C]: "pass" }, { shard: { index, count: 2 } });
+        expect(r.ok, r.text).toBe(true);
+        expect(r.runs.map((x) => x.files)).toEqual(index === 1 ? [[RF_A], [C]] : [[RF_B]]);
+      });
 
       it("each member runs alone, with its `env` merged over the job's and the signal kept; a member that passes needs no record", async () => {
         await readyRf();
@@ -1314,6 +1321,46 @@ describe("the environment of the full-tree proof", () => {
 });
 
 describe("--shard", () => {
+  it.each(["root-integration", "root-integration-files"])("%s covers the recorded list exactly once in two nonempty parts", async (suite) => {
+    await load();
+    const { shareOf } = await import("../required-only-root-suite.mjs");
+    const count = SUITES[suite].parts;
+    expect(count).toBe(2);
+    const check = runCheck({ root: REPO_ROOT, env: {}, suite });
+    expect(check.ok, check.lines.join("\n")).toBe(true);
+    expect(check.lines.join("\n")).toContain("each member stands in exactly one of the 2 parts");
+    const members = Object.keys(check.members);
+    const shares = [1, 2].map((index) => shareOf(members, { index, count }));
+    expect(shares.every((part) => part.length > 0)).toBe(true);
+    expect(shares.flat().sort()).toEqual(members.sort());
+    expect(() => runSuite({ suite, shard: parseShard("1/3") })).toThrow(/--shard .*\/2/);
+  });
+
+  it("rejects --shard for a group without parts", async () => {
+    await load();
+    expect(() => runSuite({ suite: "packages", shard: parseShard("1/2") })).toThrow(/--shard is not taken/);
+  });
+
+  it("deals a new member in sorted order without changing the rule", async () => {
+    const { shareOf } = await import("../required-only-root-suite.mjs");
+    expect(shareOf).toBeTypeOf("function");
+    const parts = (names) => [1, 2].map((index) => shareOf(names, { index, count: 2 }));
+    expect(parts(["c", "a"])).toEqual([["a"], ["c"]]);
+    expect(parts(["c", "a", "b"])).toEqual([["a", "c"], ["b"]]);
+  });
+
+  it.each([
+    ["missing", [[], []], "a"],
+    ["repeated", [["a"], ["a"]], "a"],
+    ["unknown", [["a"], ["b"]], "b"],
+  ])("rejects and names a %s member", async (_, shares, name) => {
+    const { judgeShares } = await import("../required-only-root-suite.mjs");
+    expect(judgeShares).toBeTypeOf("function");
+    const verdict = judgeShares(["a"], shares);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.errors.join("\n").split(/\s+/)).toContain(name);
+  });
+
   it("takes <i>/<n> with 1 <= i <= n", async () => {
     await load();
     expect(parseShard("2/2")).toEqual({ index: 2, count: 2 });
@@ -1362,6 +1409,7 @@ describe("the workflow jobs", () => {
   const build = job("presence-degraded-build");
 
   const ID = "presence-degraded-agents-suite";
+  const AGENTS = [`${ID}-1`, `${ID}-2`];
   const SHARDS = ["presence-degraded-root-suite-1", "presence-degraded-root-suite-2"];
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
@@ -1371,7 +1419,8 @@ describe("the workflow jobs", () => {
   it.each([
     [SHARDS[0], "", " --shard 1/2"],
     [SHARDS[1], "", " --shard 2/2"],
-    [ID, " --suite agents", ""],
+    [AGENTS[0], " --suite agents", " --shard 1/2"],
+    [AGENTS[1], " --suite agents", " --shard 2/2"],
     [PACKAGES, " --suite packages", ""],
   ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
     const block = job(id);
@@ -1381,21 +1430,21 @@ describe("the workflow jobs", () => {
     for (const line of prune) expect(runs(build), line).toContain(line);
   });
 
-  it("merge-readiness lists the agents and the packages job under the names the workflow produces", () => {
+  it("merge-readiness lists both agents shards, their gate and the packages job", () => {
     const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
-    for (const id of [ID, PACKAGES]) expect(contexts, id).toContain(nameOf(id));
+    for (const id of [ID, ...AGENTS, PACKAGES]) expect(contexts, id).toContain(nameOf(id));
   });
 
-  it("the root suite runs in shards 1..n, each exactly once, with one command, one config and one list", () => {
-    const shards = SHARDS.map((id) => /^(.*) --shard (\d+)\/(\d+)$/.exec(shardOf(id)));
+  const norm = (id, i) => job(id).split(/^ {2}# /m)[0].replaceAll(`-${i}:`, "-N:").replaceAll(`shard ${i} of`, "shard N of").replaceAll(`--shard ${i}/`, "--shard N/").replaceAll(`--shard=${i}/`, "--shard=N/");
+  it.each([["root", SHARDS], ["agents", AGENTS]])("the %s unit suite runs in shards 1..n, each exactly once, with one command, one config and one list", (_suite, ids) => {
+    const shards = ids.map((id) => /^(.*) --shard (\d+)\/(\d+)$/.exec(shardOf(id)));
     expect(shards.every(Boolean)).toBe(true);
     const counts = new Set(shards.map((m) => m[3]));
-    expect([...counts]).toEqual([String(SHARDS.length)]);
-    expect(shards.map((m) => Number(m[2]))).toEqual(SHARDS.map((_, i) => i + 1));
+    expect([...counts]).toEqual([String(ids.length)]);
+    expect(shards.map((m) => Number(m[2]))).toEqual(ids.map((_, i) => i + 1));
     expect(new Set(shards.map((m) => m[1])).size).toBe(1);
     // The two jobs differ only in their id, their name and their shard index.
-    const norm = (id, i) => job(id).split(/^ {2}# /m)[0].replaceAll(`-${i}:`, "-N:").replaceAll(`shard ${i} of`, "shard N of").replaceAll(`--shard ${i}/`, "--shard N/").replaceAll(`--shard=${i}/`, "--shard=N/");
-    expect(norm(SHARDS[0], 1)).toBe(norm(SHARDS[1], 2));
+    expect(norm(ids[0], 1)).toBe(norm(ids[1], 2));
   });
 
   it("merge-readiness lists every shard and the fan-in under the names the workflow produces", () => {
@@ -1492,15 +1541,38 @@ describe("the workflow jobs", () => {
       expect(own.steps[stop].if).toBe("${{ always() }}");
     });
 
-    // The root integration tiers (cinatra#5058): their own job, with the same
-    // services and the same pruned tree.
-    describe("the root integration job", () => {
-      const RI = "presence-degraded-root-integration-suites";
+    const RI = "presence-degraded-root-integration-suites";
+    const shards = [`${RI}-1`, `${RI}-2`];
+    it("the integration shards differ only by index and their gate requires detect and both successes", () => {
+      expect(workflow.match(/^  presence-degraded-root-integration-suites-\d+(?=:)/gm)?.map((s) => s.trim())).toEqual(shards);
+      expect(norm(shards[0], 1)).toBe(norm(shards[1], 2));
+      const gate = job(RI);
+      expect(header(gate, "needs")).toBe(`[detect, ${shards.join(", ")}]`);
+      expect(header(gate, "if")).toContain("always()");
+      expect(gate).toContain("needs.detect.result");
+      for (const id of shards) expect(gate).toContain(`needs['${id}'].result`);
+      expect(gate).toContain('*"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;;');
+      expect(gate).toContain('exit "$fail"');
+    });
 
+    it("merge-readiness lists the integration gate and both shards with their workflow budgets", () => {
+      const prefix = "Presence-degraded root integration suites";
+      const { expected } = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8"));
+      const names = [RI, ...shards].map(nameOf);
+      expect(names).toEqual(["", ", shard 1 of 2", ", shard 2 of 2"].map((suffix) => `${prefix}${suffix} (required-only universe)`));
+      expect(expected.filter((e) => e.context.startsWith(prefix)).map((e) => e.context)).toEqual(names);
+      for (const id of [RI, ...shards]) {
+        const minutes = id === RI ? 5 : 50;
+        expect(header(job(id), "timeout-minutes")).toBe(String(minutes));
+        expect(expected.find((e) => e.context === nameOf(id)).timeoutMinutes).toBe(minutes);
+      }
+    });
+
+    describe.each(shards.map((id, i) => [id, i + 1]))("the root integration job %s", (id, index) => {
       it("prunes like the build job (its record in its own $RUNNER_TEMP), provisions the Better Auth tables, then checks the lists and runs both passes", async () => {
         await load();
         expect(Object.keys(SUITES)).toContain("root-integration");
-        const block = job(RI);
+        const block = job(id);
         for (const key of ["needs", "if"]) expect(header(block, key), key).toBe(header(build, key));
         expect(header(block, "runs-on")).toBe(header(job(INT), "runs-on"));
         expect(block).toMatch(/^          fetch-depth: 0$/m);
@@ -1510,10 +1582,10 @@ describe("the workflow jobs", () => {
           ...prune.slice(1),
           "node scripts/apply-public-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
+          `node scripts/ci/required-only-root-suite.mjs --run --suite root-integration --shard ${index}/${SUITES["root-integration"].parts}`,
           "node --import tsx scripts/ci/apply-store-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files",
+          `node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files --shard ${index}/${SUITES["root-integration-files"].parts}`,
         ]);
         expect(block).not.toContain("/tmp/");
       });
@@ -1522,7 +1594,7 @@ describe("the workflow jobs", () => {
         await load();
         expect(Object.keys(SUITES)).toContain("root-integration-files");
         const stepOf = (b, text) => b.split(/^      - /m).find((s) => s.includes(text));
-        const own = stepOf(job(RI), "apply-store-schema.mjs");
+        const own = stepOf(job(id), "apply-store-schema.mjs");
         const full = stepOf(job("extension-lifecycle-db-tests"), "apply-store-schema.mjs");
         expect(own, "the store schema step").toBeTypeOf("string");
         const envOf = (s) => s.split("\n").filter((l) => /^ {10}[A-Z_]+: /.test(l)).map((l) => l.trim());
@@ -1531,17 +1603,12 @@ describe("the workflow jobs", () => {
       });
 
       it("has the service containers of the agents integration job, exports the database and Redis URLs, and runs one test file at a time", () => {
-        const block = job(RI);
+        const block = job(id);
         expect(services(block)).toMatch(/^    services:\n      postgres:\n/);
         expect(services(block)).toBe(services(job(INT)));
         const exportsOf = (b) => b.split("\n").filter((l) => l.trim().startsWith('echo "') && l.includes("job.services.")).map((l) => l.trim().split("=")[0]);
         expect(exportsOf(block)).toEqual(['echo "SUPABASE_DB_URL', 'echo "REDIS_URL']);
         expect(block).toMatch(/^      VITEST_MAX_WORKERS: "1"$/m);
-      });
-
-      it("merge-readiness lists it under the name the workflow produces", () => {
-        const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
-        expect(contexts).toContain(nameOf(RI));
       });
     });
   });

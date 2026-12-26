@@ -99,9 +99,9 @@ the cap's effect on that hosted job is unmeasured here.
 ## The inventory
 
 18 workflow files carry a test-runner step;
-11 of them are governed. 143 invocations:
-99 governed, 15 hosted-pinned,
-20 node:test, 8 playwright,
+11 of them are governed. 146 invocations:
+100 governed, 15 hosted-pinned,
+20 node:test, 10 playwright,
 1 extension-suite-gate.
 
 The gate holds this table to its FULL derived entry set, so an added or removed
@@ -118,7 +118,8 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 |----------|-----|-------------|-----------|--------------|--------|-------------|---------------|
 | agents-integration-diagnostic.yml | full-tier | name%3AAgents%20integration%20tests%20%E2%80%94%20WHOLE%20tier%20incl.%20known-red%20files%20(informational%3B%20never%20blocking) | 203 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | actions-pin-gate | name%3AParser%20and%20impact-selection%20tests | 172 | CI_RUNNER_GATE | node:test | node:test | 3 |
-| build-image.yml | test | name%3AUnit%20tests%20(packages%2Fagents) | 250 | CI_RUNNER_HEAVY | vitest | governed | 3 |
+| build-image.yml | test-1 | name%3AUnit%20tests%20(packages%2Fagents) | 250 | CI_RUNNER_HEAVY | vitest | governed | 3 |
+| build-image.yml | test-2 | name%3AUnit%20tests%20(packages%2Fagents) | 280 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | skills-unit | name%3ASkills%20unit%20tests%20(full%20packages%2Fskills%20suite) | 289 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | a2a-unit | name%3AA2A%20unit%20tests%20(full%20packages%2Fa2a%20suite) | 332 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | execution-plane-unit | name%3AExecution-plane%20unit%20tests%20(full%20packages%2Fexecution-plane%20suite) | 395 | CI_RUNNER_HEAVY | vitest | governed | 3 |

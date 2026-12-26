@@ -66,7 +66,14 @@ test("missing inventories and non-PR events retain full verification", () => {
 test("workflow gates consume impact and design receives every widening input", () => {
   const read = (name) => readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), "utf8");
   const build = read("build-image.yml");
-  assert.match(build, /test:\n[\s\S]*?if: \$\{\{ needs.detect.outputs.skip_feedback != 'true' \}\}/);
+  for (const index of [1, 2]) {
+    const shard = buildJob(`test-${index}`);
+    assert.equal(condition(shard), "needs.detect.outputs.skip_feedback != 'true'");
+    assert.ok(shard.includes(`if: \${{ needs.detect.outputs.skip_unit != 'true' }}\n        run: cd packages/agents && pnpm test --shard=${index}/2`));
+    for (const command of ["pnpm exec next typegen", "pnpm typecheck"]) {
+      assert.equal(shard.includes(`run: ${command}`), index === 1);
+    }
+  }
   assert.match(build, /GITHUB_TOKEN: \$\{\{ github.token \}\}/);
   assert.match(read("e2e-app-suites.yml"), /needs.detect.outputs.skip_notifications/);
   assert.match(read("design-visual-verify.yml"), /pull_request:\n(?!    paths:)/);
@@ -190,7 +197,7 @@ test("cancellation blocks the actual late archive fan-out after its dependencies
 
 test("the archive guard accepts a unit job only when detect switched it off, as the job's own condition says", () => {
   const block = buildJob("archive-acceptance-gate");
-  assert.equal(condition(buildJob("test")), "needs.detect.outputs.skip_feedback != 'true'");
+  assert.equal(condition(buildJob("test")), "always() && needs.detect.outputs.skip_feedback != 'true'");
   const guard = block.match(/^        if: \$\{\{ (.+) \}\}$/m)[1];
   const needs = (skipFeedback, testResult, other = "success") => ({
     detect: { result: "success", outputs: { skip: "false", skip_feedback: skipFeedback } },
