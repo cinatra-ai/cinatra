@@ -1,5 +1,6 @@
 import { createServer } from "node:http"
 
+export const secretKey = "sample-service-secret"
 type Body = Record<string, unknown>
 type RecordedRequest = { method: string; path: string; query?: Record<string, string | string[]>; body?: Body | string }
 export async function connectionService(missing: (what: string) => never) {
@@ -15,12 +16,14 @@ export async function connectionService(missing: (what: string) => never) {
     if (url.pathname === "/integrations") {
       if (method === "GET") return [200, { data: integrations }]
       if (method === "POST" && body) {
+        if (integrations.some(entry => entry.unique_key === body.unique_key)) return [400, refused]
         integrations.push(body)
         return ok
       }
     }
-    if (url.pathname === "/connections" && method === "POST" && body) {
-      if (refuse) return [400, refused]
+    if (url.pathname === "/connections" && method === "POST") {
+      if (refuse || !body?.connection_id || !body.provider_config_key ||
+          !integrations.some(entry => entry.unique_key === body.provider_config_key)) return [400, refused]
       const { provider_config_key, connection_id } = body
       connections.set(JSON.stringify([provider_config_key, connection_id]), body)
       return [200, { connection_id, provider_config_key }]
@@ -31,8 +34,12 @@ export async function connectionService(missing: (what: string) => never) {
       if (match[1] === "integrations" && (method === "PATCH" || method === "DELETE")) {
         const index = integrations.findIndex(entry => entry.unique_key === id)
         if (index < 0) return absent
-        if (method === "DELETE") integrations.splice(index, 1)
-        else integrations[index] = { ...integrations[index], ...body }
+        if (method === "DELETE") {
+          integrations.splice(index, 1)
+          for (const [key, connection] of connections) {
+            if (connection.provider_config_key === id) connections.delete(key)
+          }
+        } else integrations[index] = { ...integrations[index], ...body }
         return ok
       }
       if (match[1] === "connections" && url.searchParams.has("provider_config_key")) {
@@ -60,10 +67,19 @@ export async function connectionService(missing: (what: string) => never) {
       let raw = ""
       for await (const chunk of req.setEncoding("utf8")) raw += chunk
       let body: Body | undefined
+      const authorized = req.headers.authorization === `Bearer ${secretKey}`
       if (raw) {
         request.body = raw
-        body = JSON.parse(raw)
-        request.body = body
+        try {
+          body = JSON.parse(raw)
+          request.body = body
+        } catch (error) {
+          if (authorized) throw error
+        }
+      }
+      if (!authorized) {
+        res.writeHead(401).end()
+        return
       }
       const [status, response] = answer(request.method, url, body)
       res.writeHead(status, { "content-type": "application/json" })

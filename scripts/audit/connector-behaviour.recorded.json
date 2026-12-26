@@ -140,7 +140,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -176,41 +176,44 @@
             },
             {
               "table": "nango_connection",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "organization_id": "sample",
-                "connector_package_id": "@cinatra-ai/anthropic-connector",
-                "connector_key": "claude",
+                "id": "<id>",
+                "created_at": "<time>",
+                "deleted_at": null,
                 "connection_id": "cinatra-anthropic-connection",
-                "owner_user_id": "administrator"
+                "connector_key": "claude",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/anthropic-connector"
               }
             },
             {
               "table": "extension_access_policy",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "resource_kind": "connection",
-                "resource_id": "[\"claude\",\"cinatra-anthropic-connection\"]",
                 "policy": {
-                  "runListVisibility": [
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
                     "workspace"
                   ],
-                  "runDataVisibility": [
+                  "runListVisibility": [
                     "workspace"
                   ],
                   "runExecuteVisibility": [
                     "workspace"
-                  ],
-                  "allowRunSharing": false,
-                  "seededDefault": true
+                  ]
                 },
-                "installed_by_user_id": "administrator",
-                "updated_at": "now()"
+                "updated_at": "<time>",
+                "resource_id": "<id>",
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
               }
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {
@@ -220,7 +223,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {
@@ -280,7 +283,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -316,7 +319,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {
@@ -326,7 +329,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {
@@ -386,7 +389,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -422,7 +425,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {
@@ -432,7 +435,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {
@@ -500,7 +503,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {}
@@ -508,7 +511,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -556,7 +559,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:anthropic",
                 "value": {}
@@ -564,7 +567,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -727,15 +730,8 @@
           ],
           "database": [
             {
-              "table": "external_mcp_servers",
-              "change": "deleted",
-              "row": {
-                "id": "apify-connector"
-              }
-            },
-            {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:apify",
                 "value": {
@@ -747,7 +743,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -784,36 +780,39 @@
             },
             {
               "table": "nango_connection",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "organization_id": "sample",
-                "connector_package_id": "@cinatra-ai/apify-connector",
-                "connector_key": "apify",
+                "id": "<id>",
+                "created_at": "<time>",
+                "deleted_at": null,
                 "connection_id": "cinatra-apify",
-                "owner_user_id": "administrator"
+                "connector_key": "apify",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/apify-connector"
               }
             },
             {
               "table": "extension_access_policy",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "resource_kind": "connection",
-                "resource_id": "[\"apify\",\"cinatra-apify\"]",
                 "policy": {
-                  "runListVisibility": [
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
                     "workspace"
                   ],
-                  "runDataVisibility": [
+                  "runListVisibility": [
                     "workspace"
                   ],
                   "runExecuteVisibility": [
                     "workspace"
-                  ],
-                  "allowRunSharing": false,
-                  "seededDefault": true
+                  ]
                 },
-                "installed_by_user_id": "administrator",
-                "updated_at": "now()"
+                "updated_at": "<time>",
+                "resource_id": "<id>",
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
               }
             }
           ]
@@ -864,15 +863,8 @@
           ],
           "database": [
             {
-              "table": "external_mcp_servers",
-              "change": "deleted",
-              "row": {
-                "id": "apify-connector"
-              }
-            },
-            {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apify",
                 "value": {
@@ -884,7 +876,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -967,15 +959,8 @@
           ],
           "database": [
             {
-              "table": "external_mcp_servers",
-              "change": "deleted",
-              "row": {
-                "id": "apify-connector"
-              }
-            },
-            {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apify",
                 "value": {
@@ -987,7 +972,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1078,15 +1063,8 @@
           ],
           "database": [
             {
-              "table": "external_mcp_servers",
-              "change": "deleted",
-              "row": {
-                "id": "apify-connector"
-              }
-            },
-            {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1113,7 +1091,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apify",
                 "value": {}
@@ -1141,15 +1119,8 @@
           ],
           "database": [
             {
-              "table": "external_mcp_servers",
-              "change": "deleted",
-              "row": {
-                "id": "apify-connector"
-              }
-            },
-            {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1176,7 +1147,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apify",
                 "value": {}
@@ -1321,7 +1292,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1357,41 +1328,44 @@
             },
             {
               "table": "nango_connection",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "organization_id": "sample",
-                "connector_package_id": "@cinatra-ai/apollo-connector",
-                "connector_key": "apollo",
+                "id": "<id>",
+                "created_at": "<time>",
+                "deleted_at": null,
                 "connection_id": "cinatra-apollo",
-                "owner_user_id": "administrator"
+                "connector_key": "apollo",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/apollo-connector"
               }
             },
             {
               "table": "extension_access_policy",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "resource_kind": "connection",
-                "resource_id": "[\"apollo\",\"cinatra-apollo\"]",
                 "policy": {
-                  "runListVisibility": [
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
                     "workspace"
                   ],
-                  "runDataVisibility": [
+                  "runListVisibility": [
                     "workspace"
                   ],
                   "runExecuteVisibility": [
                     "workspace"
-                  ],
-                  "allowRunSharing": false,
-                  "seededDefault": true
+                  ]
                 },
-                "installed_by_user_id": "administrator",
-                "updated_at": "now()"
+                "updated_at": "<time>",
+                "resource_id": "<id>",
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
               }
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:apollo",
                 "value": {
@@ -1451,7 +1425,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1487,7 +1461,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apollo",
                 "value": {
@@ -1547,7 +1521,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1583,7 +1557,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apollo",
                 "value": {
@@ -1651,7 +1625,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apollo",
                 "value": {}
@@ -1659,7 +1633,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1707,7 +1681,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:apollo",
                 "value": {}
@@ -1715,7 +1689,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1879,7 +1853,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -1915,41 +1889,44 @@
             },
             {
               "table": "nango_connection",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "organization_id": "sample",
-                "connector_package_id": "@cinatra-ai/gemini-connector",
-                "connector_key": "gemini",
+                "id": "<id>",
+                "created_at": "<time>",
+                "deleted_at": null,
                 "connection_id": "cinatra-google-gemini",
-                "owner_user_id": "administrator"
+                "connector_key": "gemini",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/gemini-connector"
               }
             },
             {
               "table": "extension_access_policy",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "resource_kind": "connection",
-                "resource_id": "[\"gemini\",\"cinatra-google-gemini\"]",
                 "policy": {
-                  "runListVisibility": [
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
                     "workspace"
                   ],
-                  "runDataVisibility": [
+                  "runListVisibility": [
                     "workspace"
                   ],
                   "runExecuteVisibility": [
                     "workspace"
-                  ],
-                  "allowRunSharing": false,
-                  "seededDefault": true
+                  ]
                 },
-                "installed_by_user_id": "administrator",
-                "updated_at": "now()"
+                "updated_at": "<time>",
+                "resource_id": "<id>",
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
               }
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:gemini",
                 "value": {
@@ -2006,7 +1983,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2042,7 +2019,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:gemini",
                 "value": {
@@ -2099,7 +2076,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2135,7 +2112,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:gemini",
                 "value": {
@@ -2200,7 +2177,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:gemini",
                 "value": {}
@@ -2208,7 +2185,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2256,7 +2233,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:gemini",
                 "value": {}
@@ -2264,7 +2241,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2442,7 +2419,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2481,41 +2458,44 @@
             },
             {
               "table": "nango_connection",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "organization_id": "sample",
-                "connector_package_id": "@cinatra-ai/openai-connector",
-                "connector_key": "openai",
+                "id": "<id>",
+                "created_at": "<time>",
+                "deleted_at": null,
                 "connection_id": "cinatra-openai",
-                "owner_user_id": "administrator"
+                "connector_key": "openai",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/openai-connector"
               }
             },
             {
               "table": "extension_access_policy",
-              "change": "written",
+              "change": "inserted",
               "row": {
-                "resource_kind": "connection",
-                "resource_id": "[\"openai\",\"cinatra-openai\"]",
                 "policy": {
-                  "runListVisibility": [
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
                     "workspace"
                   ],
-                  "runDataVisibility": [
+                  "runListVisibility": [
                     "workspace"
                   ],
                   "runExecuteVisibility": [
                     "workspace"
-                  ],
-                  "allowRunSharing": false,
-                  "seededDefault": true
+                  ]
                 },
-                "installed_by_user_id": "administrator",
-                "updated_at": "now()"
+                "updated_at": "<time>",
+                "resource_id": "<id>",
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
               }
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "key": "openai_connection",
                 "value": {
@@ -2536,23 +2516,24 @@
             },
             {
               "table": "notifications",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "id": "<id>",
-                "user_id": "administrator",
-                "recipient_kind": "user",
-                "recipient_id": "administrator",
-                "topic": "user:administrator",
-                "kind": "success",
-                "title": "OpenAI connected",
                 "body": "OpenAI API was successfully connected.",
                 "href": "/configuration/llm",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "topic": "user:administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "administrator",
                 "metadata": null,
-                "source_job_id": null,
-                "source_job_name": null,
+                "created_at": "<time>",
                 "dedupe_key": null,
-                "created_at": "now()",
-                "read_at": "NULL"
+                "recipient_id": "administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
               }
             }
           ]
@@ -2618,7 +2599,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2657,7 +2638,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "openai_connection",
                 "value": {
@@ -2678,23 +2659,24 @@
             },
             {
               "table": "notifications",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "id": "<id>",
-                "user_id": "administrator",
-                "recipient_kind": "user",
-                "recipient_id": "administrator",
-                "topic": "user:administrator",
-                "kind": "success",
-                "title": "OpenAI connected",
                 "body": "OpenAI API was successfully connected.",
                 "href": "/configuration/llm",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "topic": "user:administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "administrator",
                 "metadata": null,
-                "source_job_id": null,
-                "source_job_name": null,
+                "created_at": "<time>",
                 "dedupe_key": null,
-                "created_at": "now()",
-                "read_at": "NULL"
+                "recipient_id": "administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
               }
             }
           ]
@@ -2760,7 +2742,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2799,7 +2781,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "openai_connection",
                 "value": {
@@ -2820,23 +2802,24 @@
             },
             {
               "table": "notifications",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "id": "<id>",
-                "user_id": "another administrator",
-                "recipient_kind": "user",
-                "recipient_id": "another administrator",
-                "topic": "user:another administrator",
-                "kind": "success",
-                "title": "OpenAI connected",
                 "body": "OpenAI API was successfully connected.",
                 "href": "/configuration/llm",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "topic": "user:another administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "another administrator",
                 "metadata": null,
-                "source_job_id": null,
-                "source_job_name": null,
+                "created_at": "<time>",
                 "dedupe_key": null,
-                "created_at": "now()",
-                "read_at": "NULL"
+                "recipient_id": "another administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
               }
             }
           ]
@@ -2889,7 +2872,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2916,7 +2899,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -2943,7 +2926,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "openai_connection",
                 "value": {
@@ -2964,23 +2947,24 @@
             },
             {
               "table": "notifications",
-              "change": "written",
+              "change": "inserted",
               "row": {
                 "id": "<id>",
-                "user_id": "administrator",
-                "recipient_kind": "user",
-                "recipient_id": "administrator",
-                "topic": "user:administrator",
-                "kind": "warning",
-                "title": "OpenAI connected — connection-service copy not confirmed",
                 "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: Request failed with status code 400. Check the connection service, then save the key again so the copy is re-made and verified.",
                 "href": "/configuration/llm",
+                "kind": "warning",
+                "title": "OpenAI connected — connection-service copy not confirmed",
+                "topic": "user:administrator",
+                "payload": null,
+                "read_at": null,
+                "user_id": "administrator",
                 "metadata": null,
-                "source_job_id": null,
-                "source_job_name": null,
+                "created_at": "<time>",
                 "dedupe_key": null,
-                "created_at": "now()",
-                "read_at": "NULL"
+                "recipient_id": "administrator",
+                "source_job_id": null,
+                "recipient_kind": "user",
+                "source_job_name": null
               }
             }
           ]
@@ -3006,7 +2990,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -3033,7 +3017,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "openai_connection",
                 "value": {
@@ -3067,7 +3051,7 @@
           "database": [
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
                 "value": {
@@ -3094,7 +3078,7 @@
             },
             {
               "table": "metadata",
-              "change": "written",
+              "change": "updated",
               "row": {
                 "key": "openai_connection",
                 "value": {

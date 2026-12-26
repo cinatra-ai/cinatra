@@ -11,13 +11,11 @@ const object = (value: unknown): value is Row =>
 
 const entry = (row: Row, key: string) => Object.hasOwn(row, key) ? row[key] : absent
 
-export function compare(recorded: Rows, observed: Rows, requiredOnly?: Set<string>): Difference[] {
+export function compare(recorded: Rows, observed: Rows): Difference[] {
   const differences: Difference[] = []
   for (const [connector, row] of Object.entries(recorded)) {
     if (!Object.hasOwn(observed, connector)) {
-      if (!requiredOnly || requiredOnly.has(connector)) {
-        differences.push({ connector, line: "installed", before: "yes", after: "no" })
-      }
+      differences.push({ connector, line: "installed", before: "yes", after: "no" })
       continue
     }
     function visit(line: string, before: unknown, after: unknown) {
@@ -43,6 +41,6 @@ export function explain(differences: Difference[]) {
     ...differences.map(({ connector, line, before, after }) =>
       `${connector} — ${line}\n  before: ${print(before)}\n  after: ${print(after)}`),
     "A change of scripts/audit/connector-behaviour.recorded.json is a change of behaviour and needs a maintainer's approval.",
-    "UPDATE_CONNECTOR_BEHAVIOUR=1 corepack pnpm test:root src/lib/__tests__/connector-behaviour.test.ts",
+    "UPDATE_CONNECTOR_BEHAVIOUR=1 SUPABASE_DB_URL=<a scratch database> pnpm test:connector-behaviour",
   ].join("\n")
 }

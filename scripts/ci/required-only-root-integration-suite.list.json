@@ -3,6 +3,9 @@
   "scripts": {
     "test:agent-ui-durable-resume": {},
     "test:async-notification-seam": {},
+    "test:connector-behaviour": {
+      "src/lib/__tests__/connector-behaviour.integration.test.ts": "cinatra#7378"
+    },
     "test:email-fanout-history": {},
     "test:extension-tables": {},
     "test:lent-action-grant": {},
