@@ -469,4 +469,12 @@ describe("Google configuration-only required-start evidence",()=>{
  it("retains valid local fallback across unknown provider state without trusting sync hints",async()=>{installNangoStub({preflightState:"unknown"});localPreflightRead.mockResolvedValue({clientId:"LOCAL_ID_SENTINEL",clientSecret:"LOCAL_SECRET_SENTINEL"});configRows.set("google_oauth_nango_sync",{status:"failed"});const r=await readGoogleOAuthConfigurationPresenceForPreflight();expect(r).toEqual({state:"present"});expect(JSON.stringify(r)).not.toMatch(/SENTINEL/);});
  it("does not fabricate presence or absence when both sources are unavailable",async()=>{installNangoStub({preflightState:"unknown"});localPreflightRead.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({state:"unknown"});});
  it("confirms absent only when provider absence and local absence are known",async()=>{installNangoStub({preflightState:"absent"});localPreflightRead.mockResolvedValue(null);expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({state:"absent"});});
+  // red-first-pin: treats a blank local client id or secret as absent when the provider is absent
+  it("treats a blank local client id or secret as absent when the provider is absent", async () => {
+    installNangoStub({ preflightState: "absent" });
+    for (const field of ["clientId", "clientSecret"]) {
+      localPreflightRead.mockResolvedValue({ clientId: "id", clientSecret: "secret", [field]: " \t\n" });
+      expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({ state: "absent" });
+    }
+  });
 });

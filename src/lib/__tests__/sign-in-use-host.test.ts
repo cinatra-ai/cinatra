@@ -44,7 +44,10 @@ beforeEach(() => {
   execute.mockResolvedValue({ rows: [{ people: 3 }] });
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("people who can sign in only through a package", () => {
   it("counts a live installation restored in another process without local registration", async () => {
@@ -70,9 +73,21 @@ describe("people who can sign in only through a package", () => {
     expect(await count(CONNECTOR, "first")).toBe(3);
   });
 
+  const malformed = [
+    false, 1, "acme", [], Object.assign(new Date(), { signInMethods: ["acme"] }),
+    ...[null, "acme", [], [""], ["acme", 1], ["acme", " acme"], ["acme", "Acme"], ["acme", "-bad"]]
+      .map((signInMethods) => ({ signInMethods })),
+  ];
+
+  it.each([null, undefined])("skips a declaration that is %s", async (connectorConnectionDeclaration) => {
+    listInstalledExtensions.mockResolvedValue([{ ...installation(), connectorConnectionDeclaration }]);
+    expect(await count()).toBe(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("rejects malformed signInMethods on a live row being removed", async () => {
-    for (const signInMethods of [null, "acme", [], [""], ["acme", 1]]) {
-      listInstalledExtensions.mockResolvedValue([{ ...installation(), connectorConnectionDeclaration: { signInMethods } }]);
+    for (const connectorConnectionDeclaration of malformed) {
+      listInstalledExtensions.mockResolvedValue([{ ...installation(), connectorConnectionDeclaration }]);
       await expect(count()).rejects.toThrow("Invalid signInMethods");
       await expect(count(CONNECTOR, "first")).rejects.toThrow("Invalid signInMethods");
     }
@@ -83,11 +98,13 @@ describe("people who can sign in only through a package", () => {
     "does not credit a remaining row of %s with malformed signInMethods",
     async (packageName) => {
       supply(packageName, "acme", async () => CLIENT);
-      listInstalledExtensions.mockResolvedValue([
-        installation(),
-        { ...installation(packageName, "second"), connectorConnectionDeclaration: { signInMethods: ["acme", 1] } },
-      ]);
-      expect(await count(CONNECTOR, "first")).toBe(3);
+      for (const connectorConnectionDeclaration of malformed) {
+        listInstalledExtensions.mockResolvedValue([
+          installation(),
+          { ...installation(packageName, "second"), connectorConnectionDeclaration },
+        ]);
+        expect(await count(CONNECTOR, "first")).toBe(3);
+      }
     },
   );
 
@@ -121,18 +138,83 @@ describe("people who can sign in only through a package", () => {
     expect(await count()).toBe(0);
   });
 
-  it.each([CONNECTOR, "@acme/second"])("counts when the client of %s cannot be read", async (failed) => {
-    if (failed !== CONNECTOR) {
-      supply(CONNECTOR, "acme", async () => CLIENT);
-      withOther();
-    }
-    const error = new Error("store down");
-    supply(failed, "acme", async () => {
-      throw error;
+  describe.each([CONNECTOR, "@acme/second"])("client supplied by %s", (packageName) => {
+    const replacement = packageName !== CONNECTOR;
+    beforeEach(() => {
+      if (replacement) {
+        supply(CONNECTOR, "acme", async () => CLIENT);
+        withOther();
+      }
     });
-    expect(await count()).toBe(3);
-    expect(console.warn).toHaveBeenCalledTimes(1);
-    expect(console.warn).toHaveBeenCalledWith("[sign-in-use]", "read client", failed, error);
+
+    it.each([
+      { name: "missing id", client: { clientSecret: "secret" } },
+      { name: "missing secret", client: { clientId: "id" } },
+      ...[undefined, "", "   ", "\t", "\n"].flatMap((value) =>
+        ["clientId", "clientSecret"].map((field) => ({
+          name: `${field} = ${JSON.stringify(value)}`,
+          client: { ...CLIENT, [field]: value },
+        })),
+      ),
+    ])("is incomplete with $name", async ({ client }) => {
+      supply(packageName, "acme", async () => client);
+      expect(await count()).toBe(replacement ? 3 : 0);
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: "undefined", client: undefined },
+      { name: "string", client: "client" },
+      { name: "array", client: [] },
+      ...[1, null].flatMap((value) =>
+        ["clientId", "clientSecret"].map((field) => ({
+          name: `${field} = ${value}`,
+          client: { ...CLIENT, [field]: value },
+        })),
+      ),
+    ])("is unreadable for $name", async ({ client }) => {
+      supply(packageName, "acme", async () => client);
+      expect(await count()).toBe(3);
+      expect(console.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["synchronous", "asynchronous"])("counts on a %s throw", async (kind) => {
+      vi.useFakeTimers();
+      const error = new Error("store down");
+      supply(packageName, "acme", () => {
+        if (kind === "synchronous") throw error;
+        return Promise.reject(error);
+      });
+      expect(await count()).toBe(3);
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      expect(console.warn).toHaveBeenCalledWith("[sign-in-use]", "read client", packageName, error);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("counts after ten seconds and ignores a late rejection", async () => {
+      vi.useFakeTimers();
+      const started = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<never>();
+      supply(packageName, "acme", () => {
+        started.resolve();
+        return pending.promise;
+      });
+      const settled = vi.fn();
+      const result = count().then(settled);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(console.warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      await result;
+      expect(settled).toHaveBeenCalledWith(3);
+      expect(vi.getTimerCount()).toBe(0);
+      pending.reject(new Error("late rejection"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(console.warn).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("is 0 when another package supplies a client for the same method", async () => {

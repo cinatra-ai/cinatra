@@ -141,20 +141,30 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
 
   it("counts everyone whose stored password cannot be used", async () => {
     const provider = `acme-${randomUUID().slice(0, 8)}`;
+    const password = "test password";
+    const original = await hashPassword(password);
+    expect(await verifyPassword({ hash: original, password })).toBe(true);
+    const [salt, key] = original.split(":");
+    expect(key.toUpperCase()).not.toBe(key);
     const unusable = [
-      undefined, "", "   ", "hash", "salt:", `:${"a".repeat(128)}`,
-      `salt:${"a".repeat(127)}`, `salt:${"a".repeat(129)}`,
-      `salt:${"A".repeat(128)}`, `salt:${"g".repeat(128)}`,
+      undefined, "", "   ", "hash", `${salt}:`, `:${key}`,
+      `${salt}:${key.slice(0, -1)}`, `${salt}:${key}0`,
+      `${salt}:${key.toUpperCase()}`, `${salt}:${key.replace(/[a-f]/, "g")}`,
     ];
     for (const hash of unusable) {
-      if (hash) {
-        expect(await verifyPassword({ hash, password: "test password" }).catch(() => false)).toBe(false);
+      if (hash !== undefined) {
+        expect(await verifyPassword({ hash, password }).catch(() => false)).toBe(false);
       }
       await person({ provider }, { provider: "credential", password: hash });
     }
-
     await installSupplier("@acme/unusable-connector", provider);
     const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+    expect(await countPeopleWhoOnlySignInThrough("@acme/unusable-connector")).toBe(unusable.length);
+
+    const other = await hashPassword("another password");
+    expect(await verifyPassword({ hash: other, password })).toBe(false);
+    expect(await verifyPassword({ hash: other, password: "another password" })).toBe(true);
+    await person({ provider }, { provider: "credential", password: other });
     expect(await countPeopleWhoOnlySignInThrough("@acme/unusable-connector")).toBe(unusable.length);
   });
 
