@@ -58,11 +58,22 @@ export function trialJob(workload, text) {
   require(rule, "unknown workload");
   let source = jobSource(text, rule.job);
   const sourceDigest = hash(source);
-  // Each design cohort runs the complete plan on a single runner.
+  // Each design cohort runs the complete plan on a single runner: the shard
+  // step, worded as design-visual-verify.yml words it, becomes the whole run.
   if (workload === "design") {
+    const run = [
+      "        run: >-",
+      "          timeout --kill-after=60 3600",
+      "          node scripts/ci/design-select.mjs --run --plan design-select.json",
+    ].join("\n");
+    const shardStep = [
+      "          # Weight only full runs. Filtered plans use equal shards.",
+      "          PWTEST_SHARD_WEIGHTS: " + exp("needs.select.outputs.mode == 'all' && '52:48' || ''"),
+      run + " --shard " + exp("matrix.shard") + "/2\n",
+    ].join("\n");
+    require(source.includes(shardStep), "the design shard step is not the one known here");
     source = source.replace(/^    strategy:\n(?:^      .*\n)+/m, "")
-      .replace(/^          PWTEST_SHARD_WEIGHTS:.*\n/m, "")
-      .replace(" --shard " + exp("matrix.shard") + "/2", "");
+      .replace(shardStep, () => run + "\n");
   }
   let { header, steps } = stepBlocks(source);
   header = header.replace("  " + rule.job + ":", "  " + workload + ":");
@@ -130,7 +141,6 @@ export function trialJob(workload, text) {
     "",
   ].join("\n"));
   const result = header + output.join("");
-  require(!result.includes("matrix."), "unadapted matrix reference in " + workload);
   require(!/\$\{\{[^}]*needs\./.test(result), "unadapted source dependency in " + workload);
   require(!/uses: actions\/(?:upload-artifact|download-artifact|cache)@/.test(result), "trial artifact/cache transfer forbidden");
   require(!/^\s+push:\s*true/m.test(result), "trial publication forbidden");

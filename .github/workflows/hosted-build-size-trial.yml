@@ -532,7 +532,6 @@ jobs:
         # quietly running nothing.
         env:
           E2E_REUSE_SERVER: "1"
-          # Weight only full runs. Filtered plans use equal shards.
         run: >-
           timeout --kill-after=60 3600
           node scripts/ci/design-select.mjs --run --plan design-select.json

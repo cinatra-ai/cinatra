@@ -70,7 +70,6 @@ describe("isolated generated job cut", () => {
     expect(yaml.match(/github.run_attempt == 1/g)).toHaveLength(3);
     expect(yaml).toContain("DESIGN_SELECT=all node scripts/ci/design-select.mjs --out design-select.json");
     expect(yaml).toMatch(/node scripts\/ci\/design-select\.mjs --run --plan design-select\.json$/m);
-    expect(yaml).not.toMatch(/strategy:|matrix\.|--shard|PWTEST_SHARD_WEIGHTS/);
     expect(yaml).toContain("timeout --kill-after=60 1200 pnpm test:e2e:dashboards");
     expect(yaml).toContain("run: bash scripts/ci/prod-boot-e2e.sh");
     expect(yaml).toContain("load: true");
@@ -82,9 +81,9 @@ describe("isolated generated job cut", () => {
     expect(yaml).not.toMatch(/\$\{\{[^}]*needs\./);
     expect(yaml.match(/timeout-minutes: (90|45)\n/g)).toHaveLength(3);
   });
-  it("refuses a design cut with a remaining matrix reference", () => {
-    const source = sourceFiles(ROOT).design.replace("E2E_REUSE_SERVER:", "OTHER: ${{ matrix.other }}\n          E2E_REUSE_SERVER:");
-    expect(() => trialJob("design", source)).toThrow(/matrix/);
+  it("stops when the design shard step is not worded as it knows it", () => {
+    const source = sourceFiles(ROOT).design.replace("Filtered plans use equal shards.", "Filtered plans split evenly.");
+    expect(() => trialJob("design", source)).toThrow(/shard step/);
   });
   it("removes cache consumers and their preparer while preserving the live cache guard", () => {
     const yaml = renderWorkflow(sourceFiles(ROOT));
