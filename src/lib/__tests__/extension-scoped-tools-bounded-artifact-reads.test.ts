@@ -92,7 +92,7 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
   resolveArtifactVersionForServe: (input: { artifactId: string; representationRevisionId: string }) => {
     const row = rows.get(input.artifactId);
     if (!row || row.revision !== input.representationRevisionId) return null;
-    return { mime: row.mime, storageKey: input.artifactId };
+    return { mime: row.mime, storageKey: input.artifactId, sizeBytes: Buffer.byteLength(row.text, "utf8") };
   },
 }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({

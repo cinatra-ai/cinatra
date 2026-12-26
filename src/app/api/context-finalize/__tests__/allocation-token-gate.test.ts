@@ -3,6 +3,13 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/artifacts/artifact-representation-text", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readArtifactRepresentationText: async (input: { artifactId: string }) => {
+    const text = `The text of ${input.artifactId}.`;
+    return { ...input, mime: "text/markdown", text, truncated: false, bytesRead: text.length, totalBytes: text.length };
+  },
+}));
 
 const deriveContextRouteContext = vi.fn();
 const loadTrustedSlot = vi.fn();

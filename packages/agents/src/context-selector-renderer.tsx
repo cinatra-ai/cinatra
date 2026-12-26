@@ -374,7 +374,7 @@ export function ContextSelectorRenderer({
               </span>
             )}
           </span>
-          {!isOverride && v.selectedRefs.length > 0 && (
+          {(!isOverride || minItems === 0) && v.selectedRefs.length > 0 && (
             <Button
               type="button"
               variant="ghost"

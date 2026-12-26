@@ -213,6 +213,46 @@ def test_success_response_passes_through(monkeypatch):
     )
 
 
+def _context_call(monkeypatch, resp: Any, route: str = "/api/context-finalize") -> Any:
+    """The patched call of a context step written against the app's own host."""
+    import agent_loader
+
+    monkeypatch.setenv("CINATRA_BASE_URL", "http://host.docker.internal:3000")
+    FakeApiCallStep = _install_patch_returning(monkeypatch, resp)
+    instance = FakeApiCallStep()
+    instance.url = f"http://host.docker.internal:3000{route}"
+    agent_loader._record_written_url(instance, "{{CINATRA_BASE_URL}}" + route)
+    return asyncio.run(instance._execute_request({"url": instance.url}))
+
+
+def _context_error(monkeypatch, resp: Any):
+    try:
+        _context_call(monkeypatch, resp)
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
+# red-first-expect: the run reports the item id, step and refusal reason
+def test_context_item_not_usable_stops_the_run_with_its_sentence(monkeypatch):
+    msg = 'The run stopped at the context item "artifact-1" of the context step "Voice". Cannot be used here: this is a PDF, not text.'
+    resp = _FakeResp(422, {"error": "context_item_not_usable", "message": msg})
+    assert _context_error(monkeypatch, resp) == msg, "the run reports the item id and refusal reason"
+
+
+# red-first-expect: the run reports the step and selection limit
+def test_context_selection_too_long_stops_the_run_with_its_sentence(monkeypatch):
+    msg = 'The run stopped at the context step "Voice". The items are too long together: one step takes at most 1 MB of text. Fewer or shorter items fit.'
+    resp = _FakeResp(422, {"error": "context_selection_too_long", "message": msg})
+    assert _context_error(monkeypatch, resp) == msg, "the run reports the step and selection limit"
+
+
+# red-first-pin: test_other_context_refusals_pass_through
+def test_other_context_refusals_pass_through(monkeypatch):
+    resp = _FakeResp(422, {"error": "slot_mismatch", "message": "x"})
+    assert _context_call(monkeypatch, resp) is resp
+
+
 def test_capability_503_unparseable_body_passes_through(monkeypatch):
     """A 503 whose body is not JSON must fall through (no crash, no raise)."""
     resp = _FakeResp(503, None, raise_on_json=True)

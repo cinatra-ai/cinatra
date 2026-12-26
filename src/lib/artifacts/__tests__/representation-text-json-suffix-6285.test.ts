@@ -22,7 +22,7 @@ vi.mock("@/lib/artifacts/artifact-service", () => ({
 vi.mock("@/lib/artifacts/artifact-read", () => ({
   resolveArtifactVersionForServe: (input: { artifactId: string }) => {
     const row = rows.get(input.artifactId);
-    return row ? { mime: row.mime, storageKey: input.artifactId } : null;
+    return row ? { mime: row.mime, storageKey: input.artifactId, sizeBytes: Buffer.byteLength(row.text, "utf8") } : null;
   },
 }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
