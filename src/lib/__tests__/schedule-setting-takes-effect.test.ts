@@ -474,7 +474,8 @@ async function runClockTo(until: number): Promise<void> {
     vi.setSystemTime(next.at);
     if (next.scheduler) {
       next.scheduler.from = next.at;
-      jobs.push({ id: `${next.scheduler.id}:${next.at}`, name: next.scheduler.name, data: next.scheduler.data, dueAt: next.at });
+      // The id the real queue gives a time of a schedule: the release job reads the schedule from it.
+      jobs.push({ id: `repeat:${next.scheduler.id}:${next.at}`, name: next.scheduler.name, data: next.scheduler.data, dueAt: next.at });
     }
   }
   vi.setSystemTime(until);

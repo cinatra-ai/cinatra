@@ -16,6 +16,19 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: (...args: unknown[]) => isPlatformAdmin(...args),
 }));
 
+// The installed connector that declares the connection keys used below (cinatra#5317).
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  listInstalledExtensions: async () => [
+    {
+      id: "row-made-up",
+      packageName: "@made-up/keys-connector",
+      kind: "connector",
+      status: "active",
+      connectorConnectionDeclaration: { connectionKeys: ["github", "gmail"] },
+    },
+  ],
+}));
+
 import {
   registerCapabilityProvider,
   __resetCapabilityRegistry,

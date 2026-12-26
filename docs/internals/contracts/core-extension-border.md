@@ -1080,10 +1080,9 @@ with the file, the line and the specifier.
 
 The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
 (the test send, its parse, the drafts update and `email_outreach_recipients_update`; cinatra#4513
-removed the first three with their passthrough admissions and removes the last one the same way) and
-the two blog tools of `src/lib/blog/mcp/registry.ts` (`blog_post_update`,
-`blog_wordpress_content_convert`; both removed since, cinatra#4862). When the rule landed, 12
-registration loops of core
+has removed all four with their passthrough admissions) and the two blog tools of
+`src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; both removed
+since, cinatra#4862). When the rule landed, 12 registration loops of core
 looked up 13 tables in 12 files, with 154 keys; no other key started with a package's words.
 (The other seven files with a `TOOL_META` object register each tool by an explicit call with the name
 written in it, which `pack-named-core-tool` reads.)
