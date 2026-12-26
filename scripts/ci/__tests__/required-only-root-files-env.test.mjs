@@ -28,7 +28,7 @@ const lib = await import("../lib/integration-file-envs.mjs").catch(() => ({}));
 const A = "src/a.integration.test.ts";
 const FULL = { workflow: "build-image.yml", job: "full", step: "the file" };
 const RO = {
-  job: "presence-degraded-root-integration-suites",
+  job: "presence-degraded-root-integration-suites-1",
   step: "Root integration test files with only the required extensions (listed files must still fail)",
 };
 

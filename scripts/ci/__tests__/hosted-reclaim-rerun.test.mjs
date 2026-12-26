@@ -66,11 +66,16 @@ const failedJob = (jobs) => jobs.find((j) => j.conclusion === "failure");
 const stepOf = (job, name) => job.steps.find((s) => s.name === name);
 
 describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows", () => {
-  it("carries exactly the three build-carrying jobs, each with its own build-step name", () => {
+  it("carries exactly the four build jobs and their build steps", () => {
     expect(ALLOWLIST).toEqual([
       {
         workflow: "design-visual-verify",
-        job: "/design-fixtures pixel-diff + axe",
+        job: "/design-fixtures pixel-diff + axe, shard 1 of 2",
+        buildStep: "Build (standalone production server)",
+      },
+      {
+        workflow: "design-visual-verify",
+        job: "/design-fixtures pixel-diff + axe, shard 2 of 2",
         buildStep: "Build (standalone production server)",
       },
       {
@@ -86,6 +91,18 @@ describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows"
     ]);
   });
 
+  it("lists exactly the design job names that the shard matrix produces", () => {
+    const file = new URL("../../../.github/workflows/design-visual-verify.yml", import.meta.url);
+    const job = parseYaml(fs.readFileSync(file, "utf8")).jobs["pixel-diff"];
+    const produced = job.strategy.matrix.shard.map((shard) =>
+      job.name.replace("${{ matrix.shard }}", String(shard)),
+    );
+    expect(produced).toHaveLength(2);
+    expect(produced.join()).not.toContain("${{");
+    const listed = ALLOWLIST.filter((e) => e.workflow === "design-visual-verify").map((e) => e.job);
+    expect(listed).toEqual(produced);
+  });
+
   it("uses the exact reclaim marker the runner writes", () => {
     expect(RECLAIM_MARKER).toBe("The runner has received a shutdown signal");
   });
@@ -98,7 +115,7 @@ describe("hosted-reclaim-rerun: the positive case", () => {
       rerun: 8800000002,
       reason: RERUN_REASON,
       workflow: "design-visual-verify",
-      job: "/design-fixtures pixel-diff + axe",
+      job: "/design-fixtures pixel-diff + axe, shard 1 of 2",
       step: "Build (standalone production server)",
     });
     expect(out.skip).toBeUndefined();
@@ -311,7 +328,7 @@ describe("hosted-reclaim-rerun: the record a re-run leaves behind", () => {
     const record = ledgerRecord({
       outcome: {
         workflow: "design-visual-verify",
-        job: "/design-fixtures pixel-diff + axe",
+        job: "/design-fixtures pixel-diff + axe, shard 1 of 2",
       },
       run: clone(RUN),
       job: reclaimed(),

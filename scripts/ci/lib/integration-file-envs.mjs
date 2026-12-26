@@ -44,7 +44,7 @@ export const HELPER_REL = "scripts/ci/lib/integration-file-envs.mjs";
 /** The required-only step that runs the members (our own step, build-image.yml). */
 export const RO_STEP = {
   workflow: "build-image.yml",
-  job: "presence-degraded-root-integration-suites",
+  job: "presence-degraded-root-integration-suites-1",
   step: "Root integration test files with only the required extensions (listed files must still fail)",
 };
 

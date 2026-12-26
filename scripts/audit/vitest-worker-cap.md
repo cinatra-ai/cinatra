@@ -99,9 +99,9 @@ the cap's effect on that hosted job is unmeasured here.
 ## The inventory
 
 18 workflow files carry a test-runner step;
-11 of them are governed. 143 invocations:
+11 of them are governed. 145 invocations:
 99 governed, 15 hosted-pinned,
-20 node:test, 8 playwright,
+20 node:test, 10 playwright,
 1 extension-suite-gate.
 
 The gate holds this table to its FULL derived entry set, so an added or removed

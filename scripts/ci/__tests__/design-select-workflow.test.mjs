@@ -254,10 +254,24 @@ describe("the expensive job is gated on the decision and consumes the same plan"
     expect(PIXEL_DIFF).toMatch(PIXEL_DIFF_IF);
   });
 
+  it("gathers selected shards and selection failures on the same eligible heads", () => {
+    const gate = jobBlock("pixel-diff-gate");
+    expect(gate).toContain(
+      `    if: \${{ ((always() && (needs.select.result != 'success' || needs.select.outputs.mode != 'none')) && ${OWN_BRANCH_CONDITION}) && ${BUILD_ONLY_HEAD_CONDITION} }}`,
+    );
+  });
+
   it("downloads the published plan and runs Playwright from it", () => {
     expect(PIXEL_DIFF).toContain("uses: actions/download-artifact@");
     expect(PIXEL_DIFF).toContain(`name: ${PLAN_ARTIFACT}`);
-    expect(PIXEL_DIFF).toContain(`node scripts/ci/design-select.mjs --run --plan ${PLAN_FILE}`);
+    expect(PIXEL_DIFF).toContain(`node scripts/ci/design-select.mjs --run --plan ${PLAN_FILE} --shard \${{ matrix.shard }}/2`);
+    expect(PIXEL_DIFF).toContain("name: /design-fixtures pixel-diff + axe, shard ${{ matrix.shard }} of 2");
+    expect(PIXEL_DIFF).toContain("    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2]");
+    expect(PIXEL_DIFF).toContain("PWTEST_SHARD_WEIGHTS: ${{ needs.select.outputs.mode == 'all' && '52:48' || '' }}");
+    for (const artifact of ["playwright-report-design", "design-fixtures-screenshot-diffs"]) {
+      expect(PIXEL_DIFF).toContain(`name: ${artifact}-\${{ matrix.shard }}`);
+    }
+    expect(REFRESH).not.toMatch(/--shard|PWTEST_SHARD_WEIGHTS|matrix\.shard/);
   });
 });
 

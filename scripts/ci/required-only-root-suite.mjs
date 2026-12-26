@@ -23,14 +23,13 @@
 //   root-integration
 //             `pnpm <script>` at the repository root for each root integration
 //             tier its list names (`test:<name>`, each a plain `vitest run
-//             --config vitest/integration/<n>.config.ts`), one after the other,
-//             against the database and Redis of its own job ("Presence-degraded
-//             root integration suites").
+//             --config vitest/integration/<n>.config.ts`). Each of two shards
+//             runs its tiers in sequence with its own database and Redis.
 //   root-integration-files
 //             `vitest run <file>` at the repository root for each root test
 //             file its list names under `tests` (the files "Extension-anchor
 //             lifecycle DB tests" runs one by one, each in a step of its own),
-//             one after the other, in the job of the root integration tiers
+//             in two parts after each shard's root integration tiers
 //             (cinatra#5528). Each file runs with the variables its list's
 //             `env` names for it (`{ file: { NAME: "literal" } }`, the ones its
 //             full-tree step sets), over the job's own environment. --check
@@ -236,7 +235,8 @@
 // fails the run. From the next change on every list's `files` only shrinks
 // again (a member that joins may still bring its files, as before).
 //
-// SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
+// SHARDS. For a suite that is not a group, `--run --shard <i>/<n>` runs
+// pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
 // suite runs in exactly one shard, and every shard leaves out the listed files
 // and those skipped in both trees. Pass 2 (both kinds, each with its verdict) is
@@ -245,6 +245,10 @@
 // so a file of either kind is proven in shard 1, whichever shard pass 1 would
 // have given it. The list check runs at the start of every shard (it is a read
 // of the same files; both shards give the same verdict).
+//
+// The two root integration groups each sort their own list. Member k
+// (0-based) runs both passes in part (k mod n) + 1, with n fixed in SUITES.
+// Every part checks the whole list. Other groups refuse --shard.
 //
 // THE SIGNAL (cinatra#5618). Every pass of a folder (1, 2 and 3) runs vitest
 // with READERS_VAR set to one report file (suiteEnv); that variable is the
@@ -429,12 +433,14 @@
 //
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
-//             no growth against the base.
-//   --run     pass 1: the suite without the listed files and those skipped
-//             in both trees (must pass; one shard of it with --shard); pass 2:
+//             no growth against the base, each member in exactly one part
+//             for groups with parts.
+//   --run     all members unless --shard selects a part (see SHARDS).
+//             Pass 1: the suite without the listed files and those skipped
+//             in both trees (must pass); pass 2:
 //             both kinds alone (each listed file must still fail, each file
-//             skipped in both trees must still be fully skipped; with --shard, in
-//             shard 1 only); pass 1 runs with --expect.requireAssertions
+//             skipped in both trees must still be fully skipped).
+//             Pass 1 runs with --expect.requireAssertions
 //             (every test that asserts nothing is recorded by name in a unit
 //             suite, and fails the run in an integration suite).
 //             Each failure prints the exact file list to add or remove.
@@ -466,11 +472,11 @@ export const SUITES = {
   packages: { list: "scripts/ci/required-only-packages-suite.list.json", group: true, key: "packages", script: "test" },
   // A group of root package scripts: each member is a script of the root
   // package.json, run at the repository root (parseGroupList, key "scripts").
-  "root-integration": { list: "scripts/ci/required-only-root-integration-suite.list.json", group: true, key: "scripts" },
+  "root-integration": { list: "scripts/ci/required-only-root-integration-suite.list.json", group: true, key: "scripts", parts: 2 },
   // A group of single root test files: each member is a test file, run at the
   // repository root as `vitest run <file>` with the variables the list's `env`
   // names for it (parseGroupList, key "tests"; parseEnvs).
-  "root-integration-files": { list: "scripts/ci/required-only-root-integration-files.list.json", group: true, key: "tests" },
+  "root-integration-files": { list: "scripts/ci/required-only-root-integration-files.list.json", group: true, key: "tests", parts: 2 },
   // The arguments of the step "Agents integration tests — gated set
   // (packages/agents)" after its script's own `vitest run --config ...`: the
   // files it excludes are that job's known-red carve-out (not files that need an
@@ -927,6 +933,23 @@ export function packageSuite(group, member, env = {}) {
   return { name: `${group.name} ${member}`, tag: `[required-only-${group.name}-suite ${member}]`, list: group.list, ...where };
 }
 
+/** Take one part of the sorted members, starting at index - 1 and stepping by count. */
+export function shareOf(members, { index, count }) {
+  return [...members].sort().filter((_, k) => k % count + 1 === index);
+}
+
+/** Check that the parts contain each member exactly once and no unknown members. */
+export function judgeShares(members, shares) {
+  const counts = new Map(members.map((name) => [name, 0]));
+  const errors = [];
+  for (const name of shares.flat()) {
+    if (!counts.has(name)) errors.push(`unknown member: ${name}`);
+    else counts.set(name, counts.get(name) + 1);
+  }
+  for (const [name, count] of counts) if (count !== 1) errors.push(`${name} occurs ${count} times`);
+  return { ok: !errors.length, errors };
+}
+
 /** --check of a group: `{ ok, lines, members, files }` (and `packages` for the packages group). */
 function checkGroup({ root, env, suite }) {
   const { tag, list } = suite;
@@ -977,6 +1000,13 @@ function checkGroup({ root, env, suite }) {
   if (gone.length) {
     ok = false;
     lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
+  }
+  if (suite.parts) {
+    const members = Object.keys(packages);
+    const shares = Array.from({ length: suite.parts }, (_, i) => shareOf(members, { index: i + 1, count: suite.parts }));
+    const verdict = judgeShares(members, shares);
+    if (!verdict.ok) ok = false;
+    lines.push(verdict.ok ? `${tag} OK — each member stands in exactly one of the ${suite.parts} parts.` : `${tag} FAIL — ${verdict.errors.join(", ")}`);
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
   if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
@@ -1362,10 +1392,13 @@ export function parseShard(value) {
   return { index: Number(m[1]), count: Number(m[2]) };
 }
 
-/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only); a group runs each member in turn. */
+/** --run: plain suites shard pass 1, groups shard whole members. */
 export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root", shard = null } = {}) {
   const suite = suiteOf(name);
-  if (suite.group && shard) throw new Error(`--shard is not taken by the suite "${name}"`);
+  if (suite.group && shard) {
+    if (!suite.parts) throw new Error(`--shard is not taken by the suite "${name}"`);
+    if (shard.count !== suite.parts) throw new Error(`${name} requires --shard <i>/${suite.parts}, got ${shard.index}/${shard.count}`);
+  }
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
   // Pass 1 enforces assertions in every suite; only the unit suites' lists take records (see A TEST THAT ASSERTS NOTHING HERE).
@@ -1377,7 +1410,10 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   }
   let ok = true;
   const lines = [];
-  for (const member of Object.keys(check.members).sort()) {
+  const members = Object.keys(check.members);
+  const selected = shard ? shareOf(members, shard) : members.sort();
+  if (shard) console.log(`${suite.tag} shard ${shard.index}/${shard.count} takes ${selected.length} of ${members.length}: ${selected.join(", ")}`);
+  for (const member of selected) {
     const one = packageSuite(suite, member, check.envs?.[member]);
     const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one), tests: testsOfMember(tests, one), recordable });
     ok = ok && r.ok;
