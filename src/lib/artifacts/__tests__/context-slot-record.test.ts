@@ -1,4 +1,4 @@
-// red-first-expect: verifyContextRecord is not a function
+// red-first-expect: verifyContextRecord) is not a function
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import fixture from "../../../../docker/wayflow/tests/fixtures/context_slot_records.json";

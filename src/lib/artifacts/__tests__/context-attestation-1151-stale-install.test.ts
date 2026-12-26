@@ -1,15 +1,17 @@
+// red-first-expect: verifyContextRecord) is not a function
 // red-first-pin: refuses drifted marker references
 // red-first-pin: duplicated ctx-node inline (id collision): still fail-closed on the run-token path
 // red-first-pin: refuses a drifted marker even when the slot is declared
 // red-first-pin: declarations alone cannot bind either sibling without a record
 // A v2 proof requires a unique installed marker, even if the child declares slots.
+import { createHmac } from "node:crypto";
 import { describe, it, expect } from "vitest";
 import {
   computeContextAttestationV2,
   evaluateContextAttestation,
   resolveContextNodeProvenance,
 } from "../context-attestation";
-import { findBoundChildPackageForSlot } from "../context-route-support";
+import { findBoundChildPackageForSlot, verifyContextRecord } from "../context-route-support";
 
 const KEY = "attest-key-under-test";
 const CTX = "conv-ctx-id-1151";
@@ -342,6 +344,27 @@ describe("cinatra#1151 — stale installed markers", () => {
       ["draftContext", "@cinatra-ai/blog-draft-writer-agent"],
     ]) {
       expect(findBoundChildPackageForSlot(oas, slot), owner).toBeNull();
+    }
+  });
+
+  // Catches: a release that carries declarations only and is refused although the loader signed them.
+  it("the same release binds every child with the loader's signed record", () => {
+    for (const { agent, slot } of CHILDREN) {
+      const packageName = `@cinatra-ai/${agent}`;
+      const node = `ctx-${slot}-resolve_context`;
+      const recordHeader = Buffer.from(
+        JSON.stringify({ packageName, slotId: slot, slots: [slotDecl(slot)] }),
+      ).toString("base64url");
+      const signature = createHmac("sha256", KEY)
+        .update(["v3", CTX, node, EXP_S, recordHeader].join("\n"))
+        .digest("hex");
+      const call = {
+        key: KEY, contextId: CTX, nodeIdHeader: node, recordHeader, packageName, slotId: slot,
+        attestationHeader: `v3:${EXP_S}:${signature}`, expectedKind: "resolve" as const, nowMs: NOW_MS,
+      };
+      expect(verifyContextRecord(call), slot).toMatchObject({ ok: true, slots: [{ slotId: slot, maxItems: 5 }] });
+      expect(verifyContextRecord({ ...call, packageName: "@example-org/other-agent" }), slot)
+        .toMatchObject({ ok: false, code: "package_mismatch" });
     }
   });
 });
