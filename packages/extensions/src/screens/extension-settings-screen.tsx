@@ -12,7 +12,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import type { ReactNode } from "react";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { requireAdminSession } from "@/lib/auth-session";
 import { readOrgsWithTeamsForUserActiveOnly, readProjectsForUser } from "@/lib/better-auth-db";
 import type { AvailableScopes } from "@/components/access-scope";
@@ -43,7 +43,6 @@ import { deriveInstalledUpdateChipState, registryComparableVersion } from "./ins
 import {
   archiveExtensionPackageFormAction,
   forceDeleteExtensionPackageFormAction,
-  promoteExtensionToPublicAction,
   reinstallLatestFormAction,
   retryExtensionActivationFormAction,
   rollBackExtensionToBundledFormAction,
@@ -54,12 +53,16 @@ import {
 // actions use. Nothing about the addressing rule is re-derived here or shipped
 // to the client.
 import { buildLifecycleActorFromSession } from "../lifecycle-actor";
+import { submitExtensionForReviewAction } from "../marketplace-submit-action";
 import {
   describeLifecycleCapabilities,
   lifecycleRowSelectorFor,
 } from "../lifecycle-target-resolver";
 import { ExtensionAccessControl } from "./extension-access-control";
 import { ExtensionSettingsView } from "./extension-settings-view";
+
+/** My extension submissions, where the pending review is followed. */
+const MARKETPLACE_SUBMISSIONS_PATH = "/configuration/marketplace/submissions";
 
 export async function ExtensionSettingsScreen({
   kind,
@@ -300,9 +303,17 @@ export async function ExtensionSettingsScreen({
       rowSelector: lifecycleRowSelector,
     });
   }
+  // cinatra#6601: Publish on marketplace sends this version to the
+  // marketplace for review. The marketplace records a pending submission; the
+  // extension stays private here until a reviewer approves it there. Nothing
+  // on this instance publishes to the public registry or changes visibility.
   async function publishAction() {
     "use server";
-    await promoteExtensionToPublicAction({ packageName, packageVersion });
+    const result = await submitExtensionForReviewAction({ packageName, packageVersion });
+    if (!result.ok) {
+      throw new Error(`The marketplace submission of ${packageName} failed: ${result.code}`);
+    }
+    redirect(MARKETPLACE_SUBMISSIONS_PATH);
   }
   async function forceDeleteAction(formData: FormData) {
     "use server";
@@ -340,8 +351,8 @@ export async function ExtensionSettingsScreen({
   // its three drawn states for EVERY installed extension, chosen by the vendor
   // status and whether this extension can be published. §V draws no "already
   // published" state, so the row's stored visibility never draws a state of
-  // its own. It enters only `canPublishToMarketplace`, as the promote action's
-  // own refusal of a row its store already records as public.
+  // its own. It enters only `canPublishToMarketplace`, which refuses a row
+  // its store already records as public.
   const vendorStatus = await readMarketplaceVendorStatus().catch(() => null);
   const isRegisteredVendor = isRegisteredMarketplaceVendor(vendorStatus?.state);
   const canPublish = canPublishToMarketplace({

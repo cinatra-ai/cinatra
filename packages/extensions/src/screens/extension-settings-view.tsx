@@ -228,10 +228,10 @@ export function ExtensionSettingsView({
               title="Publish on the marketplace?"
               description={
                 <>
-                  Publishes <strong className="text-foreground">{displayName}</strong> to the
-                  marketplace, where anyone can install it. This is{" "}
-                  <strong className="text-destructive">one-way</strong> — it cannot be demoted
-                  back to private.
+                  Sends <strong className="text-foreground">{displayName}</strong> to the
+                  marketplace for review. After a reviewer approves it, anyone can install it,
+                  and it cannot be demoted back to private. You can follow the review on My
+                  extension submissions.
                 </>
               }
               confirmLabel="Publish on marketplace"
