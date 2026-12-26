@@ -89,6 +89,28 @@ export type ConnectorVendorIdentity = {
   name: string;
 };
 
+/**
+ * The category a connector belongs to (`cinatra.category`, cinatra#7137): it is
+ * the category connector (`is`), a provider for one or more categories
+ * (`provides`), or both for different categories. The host reads the names as
+ * opaque keys; it has no list of them.
+ */
+export type ConnectorCategoryDeclaration =
+  | {
+      /** The category this connector is the category connector of. */
+      is: string;
+      /** The name of the category that people read. */
+      label: string;
+      /** `false`: the category connector works without a provider. Default `true`. */
+      needsProvider?: boolean;
+      /** The other categories this connector is a provider for. */
+      provides?: string[];
+    }
+  | {
+      /** The categories this connector is a provider for. */
+      provides: string[];
+    };
+
 /** The `cinatra` manifest block (additive fields marked). */
 export type CinatraManifest = {
   apiVersion: string;
@@ -259,6 +281,12 @@ export type CinatraManifest = {
    * of this ABI checks the value at install; it does not read it yet.
    */
   connectionKeys?: string[];
+  /**
+   * CONNECTOR ONLY (cinatra#7137). The category this connector belongs to; leaving
+   * the field out means none. The host knows a connector's category from this field
+   * and from nothing else, and refuses a value of the wrong form at install.
+   */
+  category?: ConnectorCategoryDeclaration;
 
   /**
    * Manifest-declared env-override layer (cinatra#982): a map from a
