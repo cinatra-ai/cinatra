@@ -38,6 +38,8 @@ function makeTx() {
     try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
   };
   return {
+    // The artifact locks of the consumption.
+    execute: async () => ({ rows: [] }),
     select: (columns?: Record<string, unknown>) => ({
       from: (table: unknown) => {
         const chain = {

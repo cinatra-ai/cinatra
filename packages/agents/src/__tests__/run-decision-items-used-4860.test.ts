@@ -77,7 +77,7 @@ function revisionRead(where: unknown): Row[] {
 }
 
 const reader = {
-  select: (columns?: Record<string, unknown>) => ({
+  select: () => ({
     from: (table: unknown) => {
       let where: unknown = null; let order: unknown[] | null = null; let limit = Infinity;
       const chain = {
@@ -88,9 +88,6 @@ const reader = {
           try {
             if (table === agentRunPublishDecisions) return resolve(decisionRead(where, order, limit));
             if (table === artifactReviewActionConsumptions) return resolve(consumptionRead(where));
-            if (isRevisionTable(table) && columns?.currentId) {
-              return resolve(t.revisions.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
-            }
             if (isRevisionTable(table)) return resolve(revisionRead(where));
             throw Error("the read asked a table it does not need");
           } catch (e) { return reject(e); }

@@ -3,8 +3,7 @@
   "holdReads": [
     {"file": "packages/agents/src/publish-decision-actions.ts", "read": "cinatra.publishes", "key": "publishes", "issue": "cinatra#6472"},
     {"file": "packages/agents/src/publish-decision-actions.ts", "read": "template.publishRows", "key": "publishRows", "issue": "cinatra#6472"},
-    {"file": "packages/agents/src/publish-decision-actions.ts", "read": "template.publishingSteps", "key": "publishes", "issue": "cinatra#6472"},
-    {"file": "packages/agents/src/publish-decision-card-core.ts", "read": "template.publishRows", "key": "publishRows", "issue": "cinatra#6472"}
+    {"file": "packages/agents/src/publish-decision-actions.ts", "read": "template.publishingSteps", "key": "publishes", "issue": "cinatra#6472"}
   ],
   "agents": [
     {"pack": "@cinatra-ai/blog-linkedin-publish-agent", "file": "cinatra/oas.json", "key": "publishRows", "issue": "cinatra#6472"},

@@ -988,6 +988,7 @@ describe("cinatra#4150 PR 3a, pre-review 3: the newest-only rule in the store", 
 describe("the decision keeps the rows its template declared at the park (review finding 2)", () => {
   const ROWS = [{ label: "Title", input: "title" }, { label: "Where", input: "channel" }];
 
+  // red-first-expect: lockDecisionArtifacts is not a function
   it("locks each recorded artifact once in id order across rows", async () => {
     const execute = vi.fn();
     const target = (artifactId: string) => ({ artifactId, representationRevisionId: "rev-" + artifactId });
