@@ -175,7 +175,7 @@
     {
       "packageName": "@cinatra-ai/drupal-agent",
       "repo": "cinatra-ai/drupal-agent",
-      "resolvedSha": "099e6e64af86a514853b2a429dfa7e9e0828efb5"
+      "resolvedSha": "3d04c9bdf5974338501a01e0c4302ac2d008cb87"
     },
     {
       "packageName": "@cinatra-ai/drupal-artifacts",
@@ -215,7 +215,7 @@
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "199d2677e1b3627181864e0c53f811f0847c739b"
+      "resolvedSha": "e129b4c78340ae55c3451aee139956feff8682f6"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
@@ -225,7 +225,7 @@
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "e939d2a0a97c512b04e433e19c6921154f099c5e"
+      "resolvedSha": "a9096a19ed1ea5cd7fa81dfecf7ab6afb5dddc39"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
@@ -275,7 +275,7 @@
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "b570a95afdbf41aad9db167d5921c1c88616cdd1"
+      "resolvedSha": "e3f8bc2d26b034252ad1ba107b3107e0576f9bf3"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",
@@ -435,7 +435,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-agent",
       "repo": "cinatra-ai/wordpress-agent",
-      "resolvedSha": "60886db7b82646399ec5914a2f2ca18e01be2bfc"
+      "resolvedSha": "3dbed2010ddc2e693429563fda8c095ec5270f0e"
     },
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",
@@ -445,7 +445,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "37016864dcee6b01fc5e2d283287cdf1b9c93304"
+      "resolvedSha": "0392de5c7f421272e14cd95b5579f28bee593079"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",
