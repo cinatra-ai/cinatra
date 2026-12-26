@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import net from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,7 +12,7 @@ import {
 
 const step = ["context", "attempt", "author"] as const;
 const open = () => openModelStepAnswer(...step);
-const fill = (id = "invocation") => rememberModelStepAnswer(...step, id, { draft: "a".repeat(64) });
+const fill = (id: string = randomUUID()) => rememberModelStepAnswer(...step, id, { draft: "a".repeat(64) });
 const read = () => readModelStepAnswer(...step);
 
 let server: net.Server;
@@ -27,26 +28,39 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Only the RESP array header and first bulk string matter. Keep partial
-// headers across packets and answer both CLIENT SETINFO commands before INFO.
-async function listen(mode: "silent" | "ready" | "open" | "recover") {
+// These commands have no embedded CRLF. Wait for all the bulk strings,
+// including when a packet ends partway through a command.
+async function listen(mode: "silent" | "ready" | "open" | "recover" | "store") {
+  let record = '{"answers":{}}';
   server = net.createServer((socket) => {
     const connection = sockets.push(socket);
     let pending = "";
     socket.on("error", () => {});
     socket.on("data", (chunk) => {
       pending += chunk.toString();
-      const header = /\*\d+\r\n\$\d+\r\n(\w+)\r\n/i;
-      let match;
-      while ((match = header.exec(pending))) {
-        pending = pending.slice(match.index + match[0].length);
-        const command = match[1]!.toUpperCase();
+      while (pending) {
+        const lines = pending.split("\r\n");
+        const end = 1 + 2 * Number(lines[0]!.slice(1));
+        if (lines.length <= end) break;
+        const args = lines.slice(2, end).filter((_, i) => i % 2 === 0);
+        pending = lines.slice(end).join("\r\n");
+        const command = args[0]!.toUpperCase();
         commands.push(command);
         if (mode === "silent") continue;
         if (command === "CLIENT") socket.write("+OK\r\n");
         if (command === "INFO") socket.write("$11\r\nloading:0\r\n\r\n");
-        if (command === "SET" && mode === "open") socket.write("+OK\r\n");
-        if (command === "GET" && mode === "recover" && connection > 1) socket.write("$2\r\n{}\r\n");
+        if (command === "SET" && (mode === "open" || mode === "store")) {
+          record = args[2]!;
+          socket.write("+OK\r\n");
+        }
+        if (command === "EVAL" && mode === "store") {
+          const matches = record === args[4];
+          if (matches) record = args[5]!;
+          socket.write(matches ? ":1\r\n" : ":0\r\n");
+        }
+        if (command === "GET" && (mode === "store" || (mode === "recover" && connection > 1))) {
+          socket.write(`$${Buffer.byteLength(record)}\r\n${record}\r\n`);
+        }
       }
     });
   });
@@ -113,4 +127,36 @@ it("reads on a new connection after a silent one", async () => {
   await rejectsInTime(read);
   await expect(read()).resolves.toEqual(new Map());
   expect(sockets.length).toBeGreaterThan(1);
+});
+
+// red-first-expect: Cannot find module
+it("rejects a bad digest before EVAL and leaves the opening usable", async () => {
+  await listen("store");
+  const id = await open();
+  for (const draft of ["text", "A".repeat(64), "a".repeat(63)]) {
+    await expect(rememberModelStepAnswer(...step, id, { other: "b".repeat(64), draft }))
+      .rejects.toThrow(/^Invalid model step answer digest$/);
+  }
+  expect(commands).not.toContain("EVAL");
+  expect(await fill(id)).toBe(true);
+  expect(commands).toContain("EVAL");
+});
+
+// red-first-expect: Cannot find module
+it("cannot fill again with the digest of an output named open", async () => {
+  await listen("store");
+  const digest = "b".repeat(64);
+  expect(await rememberModelStepAnswer(...step, await open(), { open: digest })).toBe(true);
+  commands.length = 0;
+  expect(await fill(digest)).toBe(false);
+  expect(commands).not.toContain("EVAL");
+  expect(await read()).toEqual(new Map([["open", digest]]));
+});
+
+// red-first-expect: Cannot find module
+it("reads open, answers and __proto__ as output names", async () => {
+  await listen("store");
+  const outputs = { open: "a".repeat(64), answers: "b".repeat(64), ["__proto__"]: "c".repeat(64) };
+  expect(await rememberModelStepAnswer(...step, await open(), outputs)).toBe(true);
+  expect(await read()).toEqual(new Map(Object.entries(outputs)));
 });

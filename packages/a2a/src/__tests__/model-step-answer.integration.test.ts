@@ -92,6 +92,7 @@ describe("model step answer record (real Redis)", () => {
     const invocation = await open(contextId);
     await fill(contextId, invocation, A);
     expect(await fill(contextId, invocation, B)).toBe(false);
+    expect(await read(contextId)).toBe(A);
     await redis.del(keyOf(contextId));
     expect(await fill(contextId, invocation, B)).toBe(false);
     expect(await read(contextId)).toBeNull();
@@ -107,12 +108,32 @@ describe("model step answer record (real Redis)", () => {
     expect(await read(contextId, "attempt-2")).toBe(B);
   });
 
+  it("cannot fill again with the digest of an output named open", async () => {
+    const step = [randomUUID(), "attempt-1", "author"] as const;
+    expect(await rememberModelStepAnswer(...step, await openModelStepAnswer(...step), { open: B })).toBe(true);
+    expect(await rememberModelStepAnswer(...step, B, { draft: A })).toBe(false);
+    expect(await readModelStepAnswer(...step)).toEqual(new Map([["open", B]]));
+  });
+
+  it("reads open, answers and __proto__ as output names", async () => {
+    const step = [randomUUID(), "attempt-1", "author"] as const;
+    const outputs = { open: A, answers: B, ["__proto__"]: "c".repeat(64) };
+    expect(await rememberModelStepAnswer(...step, await openModelStepAnswer(...step), outputs)).toBe(true);
+    expect(await readModelStepAnswer(...step)).toEqual(new Map(Object.entries(outputs)));
+  });
+
+  it("reads a filled record without outputs as an empty map", async () => {
+    const contextId = randomUUID();
+    await rememberModelStepAnswer(contextId, "attempt-1", "author", await open(contextId), {});
+    expect(await readModelStepAnswer(contextId, "attempt-1", "author")).toEqual(new Map());
+  });
+
   it("reads a malformed record as none", async () => {
     const contextId = randomUUID();
-    await redis.set(keyOf(contextId), "{}", "EX", 60);
-    expect(await readModelStepAnswer(contextId, "attempt-1", "author")).toEqual(new Map());
     for (const raw of ["not json", "null", "false", "42", JSON.stringify("text"), JSON.stringify([A]),
-      JSON.stringify({ draft: "text" }), JSON.stringify({ draft: 1 })]) {
+      "{}", JSON.stringify({ draft: A }), JSON.stringify({ answers: {}, extra: A }),
+      JSON.stringify({ answers: null }), JSON.stringify({ answers: [A] }),
+      JSON.stringify({ answers: { draft: "text" } }), JSON.stringify({ answers: { draft: 1 } })]) {
       await redis.set(keyOf(contextId), raw, "EX", 60);
       expect(await readModelStepAnswer(contextId, "attempt-1", "author"), raw).toBeNull();
     }
