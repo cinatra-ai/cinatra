@@ -11,12 +11,78 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 CONTROL = TESTS / "fixtures/flow_start_control.json"
 OAS = "cinatra/oas.json"
 PACKAGE = Path("/package")
 FAULT = "The check could not run. This is a fault on our side, not in your package."
+
+
+def refusals(node, loop=None):
+    from jinja2 import nodes
+    from jinja2.runtime import LoopContext
+
+    if isinstance(node, (nodes.Call, nodes.CallBlock)):
+        yield "a call"
+    if loop is not None and isinstance(node, (nodes.Getattr, nodes.Getitem)):
+        if isinstance(node.node, nodes.Name) and node.node.name == "loop":
+            if isinstance(node, nodes.Getattr):
+                name = node.attr
+            elif isinstance(node.arg, nodes.Const):
+                name = node.arg.value
+            else:
+                name = None
+            if isinstance(name, str) and not node.environment.is_safe_attribute(loop, name, None):
+                yield f"loop.{name}"
+
+    if not isinstance(node, (nodes.For, nodes.Macro, nodes.CallBlock, nodes.With)):
+        for child in node.iter_child_nodes():
+            yield from refusals(child, loop)
+        return
+
+    for child in node.iter_child_nodes(exclude=("body",)):
+        yield from refusals(child, loop)
+    if isinstance(node, nodes.For):
+        loop = LoopContext((), node.environment.undefined)
+    else:
+        targets = node.targets if isinstance(node, nodes.With) else node.args
+        if any(isinstance(target, nodes.Name) and target.name == "loop" for target in targets):
+            loop = None
+    for child in node.body:
+        yield from refusals(child, loop)
+
+
+def check_templates(tree):
+    from wayflowcore._utils._templating_helpers import RestrictedSandboxedEnvironment as Sandbox
+
+    texts = {}
+
+    def record(method):
+        def wrapper(self, source, *args, **kwargs):
+            if isinstance(source, str):
+                texts[source] = self
+            return method(self, source, *args, **kwargs)
+        return wrapper
+
+    with (
+        patch.object(Sandbox, "parse", record(Sandbox.parse)),
+        patch.object(Sandbox, "from_string", record(Sandbox.from_string)),
+    ):
+        started, answer = asyncio.run(start(tree))
+
+    findings = []
+    for text, env in sorted(texts.items()):
+        reasons = set()
+        try:
+            parsed = env.parse(text)
+            reasons.update(refusals(parsed))
+            env.from_string(text)
+        except Exception as exc:
+            reasons.add(f"{type(exc).__name__}: {exc}")
+        findings.extend(f"{reason} in the template: {text[:160]}" for reason in sorted(reasons))
+    return {"started": started, "answer": answer, "templates": findings}
 
 
 async def start(tree):
@@ -68,15 +134,15 @@ def inside(mode, source):
             shutil.copyfile(CONTROL if control else source / OAS, target / OAS)
             if not control and (source / "package.json").is_file():
                 shutil.copyfile(source / "package.json", target / "package.json")
-            started, answer = asyncio.run(start(tree))
+            result = check_templates(tree)
     finally:
         sys.stderr.write(log.getvalue())
-    if not started and not answer:
-        answer = next(
+    if not result["started"] and not result["answer"]:
+        result["answer"] = next(
             (line for line in log.getvalue().splitlines() if "[agent_loader] skipping " in line),
             log.getvalue().strip(),
         )
-    print(json.dumps({"started": started, "answer": answer}))
+    print(json.dumps(result))
 
 
 def one_line(text):
@@ -104,8 +170,8 @@ def fault(reason, build_output=b"", runtime_output=b""):
 
 
 def result_fields(pairs):
-    if len(pairs) != 2:
-        raise ValueError("Expected two fields")
+    if len(pairs) != 3:
+        raise ValueError("Expected three fields")
     return dict(pairs)
 
 
@@ -136,8 +202,10 @@ def probe(run, image, package=None):
         data = json.loads(result.stdout.decode("utf-8", errors="replace"), object_pairs_hook=result_fields)
     except (ValueError, RecursionError):
         data = None
-    if not (isinstance(data, dict) and data.keys() == {"started", "answer"}
-            and isinstance(data["started"], bool) and isinstance(data["answer"], str)):
+    if not (isinstance(data, dict) and data.keys() == {"started", "answer", "templates"}
+            and isinstance(data["started"], bool) and isinstance(data["answer"], str)
+            and isinstance(data["templates"], list)
+            and all(isinstance(entry, str) for entry in data["templates"])):
         raise ContainerFault(f"The {mode} container returned no readable result.", result.stderr)
     return data
 
@@ -180,6 +248,8 @@ def host(package, enforce=True, run=subprocess.run):
             return fault("The control exceeded 120 seconds.", output)
         if not control["started"]:
             return fault("The control failed to start. " + control["answer"], output)
+        if control["templates"]:
+            return fault("The runtime refused a control template. " + control["templates"][0], output)
         try:
             result = probe(run, image, package)
         except subprocess.TimeoutExpired:
@@ -191,6 +261,13 @@ def host(package, enforce=True, run=subprocess.run):
 
     if not result["started"]:
         return finding(enforce, "the flow does not start. The runtime answered: " + escape(result["answer"]))
+    templates = result["templates"]
+    if templates:
+        for entry in templates[:10]:
+            finding(enforce, "the runtime refuses a template when it is rendered: " + escape(entry))
+        if len(templates) > 10:
+            finding(enforce, f"{len(templates) - 10} more template findings.")
+        return 1 if enforce else 0
     print(f"{OAS}: the flow starts.")
     return 0
 

@@ -36,13 +36,62 @@ def inside(tmp_path, mode, flow=None, *, expected_log=None):
 
 def test_control_starts(tmp_path):
     result = inside(tmp_path, "control", expected_log="backfill marker example-org/greeting ")
-    assert result == {"started": True, "answer": ""}
+    assert result == {"started": True, "answer": "", "templates": []}
+
+
+def load_template(tmp_path, text):
+    flow = json.loads(check.CONTROL.read_text())
+    flow["$referenced_components"]["greet"]["template"] = text
+    return inside(tmp_path, "package", flow)
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("{{ visitor.upper() }}" + "x" * 170, "a call"),
+    ("{% macro greet(name) %}{{ name }}{% endmacro %}{{ greet(visitor) }}", "a call"),
+    ("{% macro wrap(x) %}{{ caller() }}{% endmacro %}{% call wrap(visitor) %}hi{% endcall %}", "a call"),
+    ("{% for c in visitor %}{{ loop.revindex }}{% endfor %}", "loop.revindex"),
+    ('{% for c in visitor %}{{ loop["cycle"] }}{% endfor %}', "loop.cycle"),
+])
+def test_refused_at_render(tmp_path, text, reason):
+    from wayflowcore._utils._templating_helpers import SecurityException, render_str_template
+
+    result = load_template(tmp_path, text)
+    assert result["started"] is True, result["answer"]
+    assert result["templates"] == [f"{reason} in the template: {text[:160]}"]
+    with pytest.raises(SecurityException):
+        render_str_template(text, {"visitor": "ab"})
+
+
+@pytest.mark.parametrize("text", ["{{ visitor | missing_filter }}", "{{ visitor is missing_test }}"])
+def test_unknown_filter_or_test(tmp_path, text):
+    from jinja2 import TemplateAssertionError
+    from wayflowcore._utils._templating_helpers import render_str_template
+
+    result = load_template(tmp_path, text)
+    assert result["started"] is False
+    assert "missing_" in result["answer"]
+    entry, = result["templates"]
+    assert entry.endswith(" in the template: " + text)
+    with pytest.raises(TemplateAssertionError, match="missing_"):
+        render_str_template(text, {"visitor": "ab"})
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("{% for c in visitor %}{{ loop.index }}{{ loop.last }}{% endfor %}", "1False2True"),
+    ("{{ visitor | upper }}", "AB"),
+    ("{{ visitor is string }}", "True"),
+    ("{{ visitor[:1] }}", "a"),
+    ('{% set loop = {"letters": visitor} %}{% for c in loop.letters %}{{ c }}{% endfor %}', "ab"),
+])
+def test_allowed_at_render(tmp_path, text, expected):
+    from wayflowcore._utils._templating_helpers import render_str_template
+
+    assert load_template(tmp_path, text) == {"started": True, "answer": "", "templates": []}
+    assert render_str_template(text, {"visitor": "ab"}) == expected
 
 
 def test_template_refusal(tmp_path):
-    flow = json.loads(check.CONTROL.read_text())
-    flow["$referenced_components"]["greet"]["template"] = "{% set ns = namespace() %}Hello, {{ visitor }}!"
-    result = inside(tmp_path, "package", flow)
+    result = load_template(tmp_path, "{% set ns = namespace() %}Hello, {{ visitor }}!")
     assert result["started"] is False
     assert "namespace" in result["answer"]
 
@@ -65,8 +114,9 @@ def test_invalid_flow_file(tmp_path, contents):
     assert "cannot parse metadata.cinatra.packageName" in result["answer"]
 
 
-OK = b'{"started":true,"answer":""}'
-REFUSED = b'{"started":false,"answer":"bad template"}'
+OK = b'{"started":true,"answer":"","templates":[]}'
+REFUSED = b'{"started":false,"answer":"bad template","templates":["a call"]}'
+UNSAFE = b'{"started":true,"answer":"","templates":["a call in the template: {{ f() }}"]}'
 FAULT = "The check could not run. This is a fault on our side, not in your package."
 
 
@@ -122,13 +172,13 @@ def test_edited_flow_starts_with_stale_marker(package):
     path.write_text(json.dumps(flow))
     edited = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
     result = inside(package, "package", expected_log=f"backfill marker package/under-test (oasSha256={edited}")
-    assert result == {"started": True, "answer": ""}
+    assert result == {"started": True, "answer": "", "templates": []}
 
 
 def test_loader_reads_package_version(package):
     (package / "package.json").write_text('{"version":"2.3.4"}')
     result = inside(package, "package", expected_log="version=2.3.4)")
-    assert result == {"started": True, "answer": ""}
+    assert result == {"started": True, "answer": "", "templates": []}
 
 
 def test_no_flow(tmp_path, capsys):
@@ -153,10 +203,14 @@ def test_invalid_mount_path(package, separator, capsys):
 @pytest.mark.parametrize("options", [
     {"build": 1}, {"build": "timeout"}, {"control": REFUSED}, {"control": "timeout"},
     {"package": b""}, {"package": OK + OK}, {"package": b"noise\n" + OK},
-    {"package": b'{"started":1,"answer":""}'},
-    {"package": b'{"started":true,"answer":null}'},
-    {"package": b'{"started":true,"answer":"","extra":0}'},
-    {"package": b'{"started":false,"started":true,"answer":""}'},
+    {"control": UNSAFE},
+    {"package": b'{"started":true,"answer":""}'},
+    {"package": b'{"started":1,"answer":"","templates":[]}'},
+    {"package": b'{"started":true,"answer":null,"templates":[]}'},
+    {"package": b'{"started":true,"answer":"","templates":"bad"}'},
+    {"package": b'{"started":true,"answer":"","templates":["ok",1]}'},
+    {"package": b'{"started":true,"answer":"","templates":[],"extra":0}'},
+    {"package": b'{"started":false,"started":true,"answer":"","templates":[]}'},
 ])
 def test_check_fault(package, capsys, enforce, options):
     assert check.host(package, enforce, Docker(**options)) == 2
@@ -187,6 +241,7 @@ def test_missing_docker(package, capsys):
 @pytest.mark.parametrize("enforce,level,status", [(True, "error", 1), (False, "warning", 0)])
 @pytest.mark.parametrize("output,message", [
     (REFUSED, "the flow does not start. The runtime answered: bad template"),
+    (UNSAFE, "the runtime refuses a template when it is rendered: a call in the template: {{ f() }}"),
     ("timeout", "the flow did not start within 120 seconds."),
 ])
 def test_finding(package, capsys, enforce, level, status, output, message):
@@ -197,9 +252,20 @@ def test_finding(package, capsys, enforce, level, status, output, message):
     assert docker.calls[-1] == ["docker", "rm", "-f", command[command.index("--name") + 1]]
 
 
+def test_template_limit(package, capsys):
+    entries = [f"entry {i}\n%0A" for i in range(12)]
+    output = json.dumps({"started": True, "answer": "", "templates": entries}).encode()
+    assert check.host(package, run=Docker(package=output)) == 1
+    prefix = "::error file=cinatra/oas.json::cinatra/oas.json: "
+    assert capsys.readouterr().out.splitlines() == [
+        f"{prefix}the runtime refuses a template when it is rendered: entry {i} %250A"
+        for i in range(10)
+    ] + [prefix + "2 more template findings."]
+
+
 def test_one_escaped_line(package, capsys):
     answer = "bad%0A\r\n\x00\u2028::error:: more ##[error] " + "x" * 1000
-    output = json.dumps({"started": False, "answer": answer}).encode()
+    output = json.dumps({"started": False, "answer": answer, "templates": []}).encode()
     assert check.host(package, run=Docker(package=output)) == 1
     line, = capsys.readouterr().out.splitlines()
     assert "bad%250A ::error:: more # #[error] " in line
