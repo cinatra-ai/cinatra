@@ -495,8 +495,8 @@ async function enforceExternalMcpServerUse(
         stamp !== null && normalizeExternalMcpRowStamp(stored.createdAt) === stamp &&
         stored.scope === scope && stored.orgId === orgId && stored.userId === userId
       ) {
-        const { hasRetiredNangoConnection } = await import("@cinatra-ai/extensions/connection-identity-store");
-        if (!(await hasRetiredNangoConnection("externalMcp", identityId))) return null;
+        const { hasRetiredConnection } = await import("@cinatra-ai/extensions/connection-identity-store");
+        if (!(await hasRetiredConnection("externalMcp", identityId))) return null;
       }
     }
     const { requireConnectionCall, refuseConnectionForCall } = await import("@/lib/connection-use-gate");

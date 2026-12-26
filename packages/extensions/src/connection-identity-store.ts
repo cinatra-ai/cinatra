@@ -202,7 +202,7 @@ export async function readNangoConnectionByNaturalKey(
 }
 
 /** Whether a soft-deleted identity row exists for this connection: it had an owner once. */
-export async function hasRetiredNangoConnection(
+export async function hasRetiredConnection(
   connectorKey: string,
   connectionId: string,
 ): Promise<boolean> {

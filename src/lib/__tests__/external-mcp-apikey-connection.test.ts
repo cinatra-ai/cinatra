@@ -49,7 +49,7 @@ vi.mock("@/lib/connection-identity-seam", () => ({
 const readNangoConnectionByNaturalKey = vi.fn();
 const softDeleteNangoConnection = vi.fn();
 vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
-  hasRetiredNangoConnection: async () => false,
+  hasRetiredConnection: async () => false,
   readNangoConnectionByNaturalKey: (...a: unknown[]) => readNangoConnectionByNaturalKey(...a),
   softDeleteNangoConnection: (...a: unknown[]) => softDeleteNangoConnection(...a),
 }));
