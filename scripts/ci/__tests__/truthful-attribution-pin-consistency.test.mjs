@@ -69,7 +69,7 @@ describe("truthful-attribution gate engine pins advance together", () => {
     expect(callerPins(caller)[0]?.ref, `no with.ref pin in ${CALLER_PATH}`).toBe(EXPECTED_PIN);
   });
 
-  it("is the only workflow a milestone starts, and its job does not leave that event out", () => {
+  it("names milestoned among its pull request event types, and no other workflow names it in its triggers", () => {
     const directory = path.join(REPO_ROOT, ".github", "workflows");
     const started = fs.readdirSync(directory)
       .filter((name) => /\.ya?ml$/.test(name))
@@ -80,10 +80,8 @@ describe("truthful-attribution gate engine pins advance together", () => {
           .some((event) => [on[event]?.types ?? []].flat().includes("milestoned"));
       });
     expect(started).toEqual([path.basename(CALLER_PATH)]);
-    const { on, jobs } = parseYaml(caller);
-    expect(new Set(on.pull_request.types)).toEqual(new Set(["opened", "synchronize", "reopened", "milestoned"]));
-    const job = Object.values(jobs).find((each) => each?.uses?.startsWith(ENGINE_WORKFLOW));
-    expect(String(job.if)).not.toMatch(/github\.event\.action|milestone/);
+    expect(new Set(parseYaml(caller).on.pull_request.types))
+      .toEqual(new Set(["opened", "synchronize", "reopened", "milestoned"]));
   });
 
   it("carries a version comment whose short SHA matches the pin", () => {

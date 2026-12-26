@@ -22,6 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import { GATE_CALLER, parseGateSkillsRepos } from "../skills-drift-watched-packages.mjs";
 
@@ -33,23 +34,29 @@ const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const caller = fs.readFileSync(path.join(REPO_ROOT, GATE_CALLER), "utf8");
 
+// The pins are read as YAML values, so quotes and flow style do not matter. The
+// version comment is no YAML value and is read as text.
+const ENGINE_WORKFLOW = `cinatra-ai/ci/${GATE_CALLER}@`;
+const callerPins = (text) => Object.values(parseYaml(text)?.jobs ?? {})
+  .filter((job) => typeof job?.uses === "string" && job.uses.startsWith(ENGINE_WORKFLOW))
+  .map((job) => ({ uses: job.uses.slice(ENGINE_WORKFLOW.length), ref: job.with?.ref }));
+
 describe("skills-drift caller engine pins advance together", () => {
-  it("pins the caller `uses:` to the expected cinatra-ai/ci commit", () => {
-    const m = caller.match(
-      new RegExp(`uses:\\s*cinatra-ai/ci/${escape(GATE_CALLER)}@([0-9a-f]{40})`),
-    );
-    expect(m, `no pinned uses: line in ${GATE_CALLER}`).not.toBeNull();
-    expect(m[1]).toBe(EXPECTED_PIN);
+  it("pins the one engine caller's `uses:` and `ref:` to the expected cinatra-ai/ci commit", () => {
+    expect(callerPins(caller), `no single engine caller job in ${GATE_CALLER}`)
+      .toEqual([{ uses: EXPECTED_PIN, ref: EXPECTED_PIN }]);
   });
 
-  it("pins the caller's `ref:` engine-checkout input to the same commit", () => {
-    const m = caller.match(/\n\s*ref:\s*([0-9a-f]{40})/);
-    expect(m, `no with.ref pin in ${GATE_CALLER}`).not.toBeNull();
-    expect(m[1]).toBe(EXPECTED_PIN);
+  it("reads quoted, unquoted and flow-style values as the same pin", () => {
+    const expected = [{ uses: EXPECTED_PIN, ref: EXPECTED_PIN }];
+    for (const q of ["", '"', "'"]) {
+      expect(callerPins(`jobs:\n  g:\n    uses: ${q}${ENGINE_WORKFLOW}${EXPECTED_PIN}${q} # v\n    with:\n      ref: ${q}${EXPECTED_PIN}${q}\n`)).toEqual(expected);
+    }
+    expect(callerPins(`jobs: {g: {uses: "${ENGINE_WORKFLOW}${EXPECTED_PIN}", with: {ref: "${EXPECTED_PIN}"}}}\n`)).toEqual(expected);
   });
 
   it("carries a version comment whose short SHA matches the pin", () => {
-    const m = caller.match(new RegExp(`${escape(path.basename(GATE_CALLER))}@[0-9a-f]{40}\\s*#\\s*(\\S+)`));
+    const m = caller.match(new RegExp(`${escape(path.basename(GATE_CALLER))}@[0-9a-f]{40}["']?\\s*#\\s*(\\S+)`));
     expect(m, `no version comment on the uses: line in ${GATE_CALLER}`).not.toBeNull();
     expect(m[1].endsWith(`.${EXPECTED_PIN.slice(0, 7)}`)).toBe(true);
   });
