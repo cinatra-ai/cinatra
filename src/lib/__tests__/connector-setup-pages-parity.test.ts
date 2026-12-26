@@ -1,7 +1,8 @@
-// Host-side parity test between the CLI-safe catalog descriptors and the
-// server-only loader map at src/lib/connector-setup-pages.ts. If a new
-// descriptor lands without a loader entry (or vice versa), this test fires
-// fast at typecheck/test time instead of waiting for a runtime 404.
+// Host-side parity test between the generated extension records and the
+// server-only loader map at src/lib/connector-setup-pages.ts. If a connector
+// ships a setup page without a loader entry (or vice versa), this test fires
+// fast at typecheck/test time instead of waiting for a runtime 404. The hand
+// catalog is not a side of it: a new connector has no entry there (cinatra#5317).
 
 import { describe, expect, it } from "vitest";
 import {
@@ -9,19 +10,36 @@ import {
   packageIdForSlug,
 } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
-  assertSetupPagesParityWithCatalog,
+  assertSetupPagesParityWithRecords,
   hasConnectorSetupPage,
   listConnectorSetupPageSlugs,
 } from "@/lib/connector-setup-pages";
 import { slugRequiresSetupPageLoader } from "@/lib/connectors-registry.server";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 
 describe("connector setup-page loader map parity", () => {
-  it("assertSetupPagesParityWithCatalog() does not throw (schema-config exempt)", () => {
+  it("assertSetupPagesParityWithRecords() does not throw (schema-config exempt)", () => {
     // The parity check is schema-config-aware: a connector whose static manifest
     // declares `uiSurface: "schema-config"` ships NO React page and is exempt.
     expect(() =>
-      assertSetupPagesParityWithCatalog(slugRequiresSetupPageLoader),
+      assertSetupPagesParityWithRecords(slugRequiresSetupPageLoader),
     ).not.toThrow();
+  });
+
+  it("names both packages when setup pages share a loader slug", () => {
+    const first = "@one/twin-connector";
+    const second = "@two/twin-connector";
+    const page = Object.values(STATIC_EXTENSION_MANIFEST).find((r) => r.kind === "connector" && r.hasSetupPage)!;
+    STATIC_EXTENSION_MANIFEST[first] = { ...page, packageName: first };
+    STATIC_EXTENSION_MANIFEST[second] = { ...page, packageName: second };
+    try {
+      expect(() => assertSetupPagesParityWithRecords()).toThrow(
+        `Connector setup-page drift: "${first}" and "${second}"`,
+      );
+    } finally {
+      delete STATIC_EXTENSION_MANIFEST[first];
+      delete STATIC_EXTENSION_MANIFEST[second];
+    }
   });
 
   it("every catalog descriptor that needs a React page has a loader entry", () => {
@@ -31,13 +49,11 @@ describe("connector setup-page loader map parity", () => {
     }
   });
 
-  it("the loader map has no entries that are not in the catalog", () => {
-    const catalogSlugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
-    for (const loaderSlug of listConnectorSetupPageSlugs()) {
-      expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(
-        true,
-      );
-    }
+  it("the loader map holds exactly the connectors whose generated record ships a setup page", () => {
+    const recordSlugs = Object.values(STATIC_EXTENSION_MANIFEST)
+      .filter((r) => r.kind === "connector" && r.hasSetupPage)
+      .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1));
+    expect([...listConnectorSetupPageSlugs()].sort()).toEqual(recordSlugs.sort());
   });
 
   it("every catalog packageId is slug-derived (no hand-pinned package-name literal)", () => {

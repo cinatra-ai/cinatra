@@ -22,6 +22,7 @@ import {
   SDK_PACKAGES,
   HOST_SERVED_PACKAGES,
 } from "../inventory.mjs";
+import * as inventory from "../inventory.mjs";
 // The host-SERVED design-primitives module id comes from its ONE definition (the
 // bundle builder's `HOST_DESIGN_PRIMITIVES_MODULE`) — the test never re-types it.
 import {
@@ -593,6 +594,36 @@ describe("buildInventory — hostServedDeps per extension (live, real repo)", ()
   });
 });
 
+describe("declaredConnectorPrefixes — a connector without a hand entry declares its own (cinatra#5317)", () => {
+  it("takes the prefixes of connectors with a setup surface that the hand catalog does not list", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "inv-prefixes-"));
+    const entry = (slug, cinatra, setupPage = false) => {
+      const dir = join(tmp, slug);
+      mkdirSync(join(dir, "src"), { recursive: true });
+      const pkgPath = join(dir, "package.json");
+      writeFileSync(pkgPath, JSON.stringify({ name: `@made-up/${slug}`, cinatra }));
+      if (setupPage) writeFileSync(join(dir, "src/setup-page.tsx"), "");
+      return { pkgPath };
+    };
+    const entries = [
+      entry("lamp-connector", { kind: "connector", mcpPrimitivePrefixes: ["lamp_", "", 7] }, true),
+      entry("form-connector", { kind: "connector", uiSurface: "schema-config", mcpPrimitivePrefixes: ["form_"] }),
+      entry("pipe-connector", { kind: "connector", mcpPrimitivePrefixes: ["pipe_"] }),
+      entry("listed-connector", { kind: "connector", mcpPrimitivePrefixes: ["listed_"] }, true),
+      entry("reader-agent", { kind: "agent", mcpPrimitivePrefixes: ["reader_"] }, true),
+      { pkgPath: join(tmp, "missing/package.json") },
+    ];
+    const read = inventory.declaredConnectorPrefixes;
+    // red-first-expect: expected 'undefined' to be 'function'
+    expect(typeof read).toBe("function");
+    expect(read(entries, new Set(["@made-up/listed-connector"]))).toEqual([
+      { prefix: "lamp_", packageName: "@made-up/lamp-connector" },
+      { prefix: "form_", packageName: "@made-up/form-connector" },
+    ]);
+    rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
 // Facade-primitive overrides are DERIVED from extension manifests
 // (cinatra.facadePrimitives — cinatra#151 Stage 4). The hand-written
 // connectors-catalog overrides.mjs map is retired; this derivation is the
@@ -650,7 +681,6 @@ describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", ()
 // The module keeps only packages the ROOT package.json declares, so the synthetic
 // packages borrow three declared NAMES (names only; their content is made up here).
 describe("buildInventory — an agent naming one connector by tool prefix and one by facade primitive", () => {
-  // red-first-expect: Cannot read properties of undefined (reading 'localeCompare')
   it("lists both connector candidates, ordered by package id, without throwing", () => {
     const rootPkg = JSON.parse(readFileSync(join(TEST_REPO_ROOT, "package.json"), "utf8"));
     const declared = [...readDeclaredExtensionUniverse(rootPkg)].sort();

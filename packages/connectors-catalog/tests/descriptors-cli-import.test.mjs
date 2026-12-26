@@ -86,11 +86,11 @@ describe("connector descriptors (CLI-safe surface)", () => {
       (d) => d.consumesConnectionFrom !== undefined,
     );
     expect(consuming.length, "the catalog declares at least one such connector").toBeGreaterThan(0);
-    const slugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
+    const packageIds = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.packageId));
     for (const d of consuming) {
       expect(typeof d.consumesConnectionFrom, `consumesConnectionFrom for ${d.slug}`).toBe("string");
-      expect(slugs.has(d.consumesConnectionFrom), `${d.slug} names a catalog connector`).toBe(true);
-      expect(d.consumesConnectionFrom, `${d.slug} may not name itself`).not.toBe(d.slug);
+      expect(packageIds.has(d.consumesConnectionFrom), `${d.slug} names a catalog connector`).toBe(true);
+      expect(d.consumesConnectionFrom, `${d.slug} may not name itself`).not.toBe(d.packageId);
     }
   });
 
