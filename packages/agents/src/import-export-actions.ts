@@ -371,7 +371,11 @@ export async function importAgentTemplate(
           policy,
         );
         if (!policyResult.ok) {
-          warnings.push(`Could not save access policy — re-save from the agent template detail page.`);
+          warnings.push(
+            policyResult.error === "start_access_not_saved"
+              ? `Could not save access policy — starting the agent still follows the previous access. Re-save from the agent template detail page.`
+              : `Could not save access policy — re-save from the agent template detail page.`,
+          );
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

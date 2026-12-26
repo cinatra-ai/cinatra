@@ -196,15 +196,22 @@ export type ExtensionKindHooks = {
    * payload column so matching/visibility readers continue to work until
    * those callers migrate to the canonical accessPolicy.
    *
-   * Must not throw — the polymorphic write has already succeeded; failures
-   * here are logged via console.warn. Edit-flow actions
-   * (saveExtensionAccessPolicy / addExtensionCoOwner / removeExtensionCoOwner)
-   * do NOT surface hook failures in their return value — the polymorphic
-   * write is canonical and the legacy mirror is best-effort. Install-time
+   * The polymorphic write has already succeeded when this runs. A failure is
+   * logged via console.warn; `saveExtensionAccessPolicy` reports it as a failed
+   * save only for a kind that sets `afterPolicyWriteDecidesStarts`, else the
+   * legacy mirror is best-effort. addExtensionCoOwner / removeExtensionCoOwner
+   * do NOT surface hook failures in their return value. Install-time
    * callers (importAgentTemplate / installGitHubSkillExtension) wrap their
    * own warnings[] separately for the operator-facing toast pipeline.
    */
   afterPolicyWrite?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
+
+  /**
+   * True when what `afterPolicyWrite` writes is what a start of the resource
+   * reads (cinatra#7093). Its failure then fails the save: until a save writes
+   * it, the access set before is the one in force.
+   */
+  afterPolicyWriteDecidesStarts?: boolean;
 
   /**
    * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
@@ -320,13 +327,12 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
       return template?.creatorId ? [template.creatorId] : [];
     },
     // Dual-write so the run enforcement path sees a generic-surface policy edit
-    // (admin-parity P4, cinatra#1129). The polymorphic write lands the canonical
-    // policy in extension_access_policy, but enforceRunAccess resolves a run's
-    // effective policy from run.authPolicy ?? agent_templates.agent_auth_policy
-    // ?? DEFAULT — the legacy template column. Without this mirror an
-    // agent_template access-policy edit made through the generic Permissions
-    // surface never reached enforceRunAccess. Must not throw (best-effort
-    // mirror; the polymorphic write is canonical).
+    // (admin-parity P4, cinatra#1129). The polymorphic write lands the policy in
+    // extension_access_policy, which the permissions page shows; a run and a
+    // start read run.authPolicy ?? agent_templates.agent_auth_policy ?? DEFAULT.
+    // The template column is therefore the access in force, and a failed write
+    // of it fails the save (cinatra#7093). Saving again writes both.
+    afterPolicyWriteDecidesStarts: true,
     afterPolicyWrite: async (id, policy) => {
       await updateAgentTemplateAuthPolicy(id, policy);
     },

@@ -273,6 +273,10 @@ export function PermissionsPanel({
         toast.error(
           "The selected scope is not one of your organizations, teams, or projects.",
         );
+      } else if (result.error === "start_access_not_saved") {
+        toast.error(
+          "Could not save access policy. Starting the agent still follows the previous access. Try again.",
+        );
       } else {
         toast.error("Could not save access policy. Try again.");
       }
