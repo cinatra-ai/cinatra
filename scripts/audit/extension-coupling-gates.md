@@ -359,24 +359,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      readable day fails, and so does a pinned commit whose rules cannot be read.
      Not caught here: a correction inside a rule the pinned commit already has,
      and a changed list in the SDK. Core's own run over the pinned extensions
-     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
-     for a pull request or a push to the default branch does not enforce. The
-     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
-     the expression; never runs), and a comparison of `github.event_name`
-     with a single-quoted string (`==` or `!=`, either way round), alone or
-     joined by `&&` and `||` when every part is such a comparison, evaluated
-     for `pull_request` and for `push`. The lexical rules are GitHub's: the
-     keywords `true` and `false`, the context name and the compared strings
-     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
-     white space is free around the operators and inside `${{ }}`; an
+     catches both, because it applies core's current rules.
+
+     A caller job whose `if:` skips a pull request or a push to the default
+     branch does not enforce. With no `if:` or with `true` the job runs.
+     With `false` it never runs. The gate compares `github.event_name` with
+     a single-quoted string, `github.ref` with `'refs/heads/main'` and
+     `github.ref_name` with `'main'`. Both refs match on a default branch
+     push. Neither matches on a pull request, where the values are
+     `refs/pull/<n>/merge` and `<n>/merge`. Comparisons use `==` or `!=`
+     in either order, alone or joined by `&&` and `||`. The gate reads
+     the keywords `true` and `false`, context names and compared strings
+     in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`).
+     White space is free around the operators and inside `${{ }}`. An
      operator inside a quoted string is no operator. The YAML reader is the
      `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
      `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
-     quoted spelling are strings. Any other form (another context, an indexed
-     context such as `github['event_name']`, `!`, parentheses, a function,
-     `needs.*`, a literal mixed with a comparison, a string with an escaped
-     quote) is not read and counts as it did before: the job runs (next
-     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     quoted spelling are strings. Any other form makes the whole condition
+     unread. Examples include other ref strings, other or indexed contexts,
+     `!`, parentheses, functions, a literal mixed with a comparison and
+     strings with escaped quotes. The gate prints “not read”
+     with the pack, file, job ID and value for each such caller, even when
+     another caller passes. The job counts as running. The report adds no
+     finding and changes no count or exit code.
+
+     A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
      schedule) is read already: it has no caller (`no-caller`). `needs` and a
      matrix are not read. One pack that gains a gap while another loses one

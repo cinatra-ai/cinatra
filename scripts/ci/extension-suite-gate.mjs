@@ -107,21 +107,21 @@
 //   - have no job-level `if:` that can keep the job from running for a pull request or for a push to
 //     the default branch: such a job is "not-enforcing", and the run's report says so. Read
 //     (`callerJobIfRuns`), in the YAML value or inside `${{ }}`: no `if` and `true` (the job runs);
-//     `false`, as the YAML boolean or the expression (the job never runs); a comparison of
-//     `github.event_name` with a single-quoted string (`==` or `!=`, either way round, compared
-//     without regard to case), and such comparisons joined by `&&` and `||` when EVERY part is one
+//     `false` (the job never runs). Compare `github.event_name` with a single-quoted string,
+//     `github.ref` with 'refs/heads/main' or `github.ref_name` with 'main' (the default branch).
+//     Only pushes match these refs. Use `==` or `!=` either way round, alone or joined by `&&` and `||`
 //     (evaluated for `pull_request` and for `push`; no parentheses, no negation). The lexical rules
 //     are GitHub's: the keywords `true` and `false`, the context name and the compared strings are
 //     read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`); white space is free around the
 //     operators and inside `${{ }}`; an operator inside a quoted string is no operator
 //     (`github.event_name == 'a||b'` compares with the string `a||b`). The YAML reader is the `yaml`
 //     package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`, `False` and `FALSE` come out as
-//     booleans, `no`, `off`, `n` and every quoted spelling as strings. Not read, so the
-//     job counts as it did before this was read (it runs, the rule never fails work on a form it does
-//     not understand): any other context (`github.ref`, `github.actor`, `vars.*`, `needs.*`), an
+//     booleans, `no`, `off`, `n` and every quoted spelling as strings. Any other part makes the
+//     whole condition unread. The gate reports it as "not read" and counts the job as running.
+//     Examples include other refs, other contexts (`github.actor`, `vars.*`, `needs.*`), an
 //     indexed context (`github['event_name']`), `!`, parentheses, a function (`always()`,
 //     `contains()`, `success()`), a literal mixed with a comparison, a string with an escaped quote
-//     (`'it''s'`), text around `${{ }}`, a number, an empty `if:`. These are the next stage;
+//     (`'it''s'`), text around `${{ }}`, a number, an empty `if:`.
 //   - the workflow's own `on:` is read already (below): a caller workflow that runs only on
 //     `workflow_dispatch`, a schedule or any other event without `pull_request` and `push` to the
 //     default branch has no caller job in the sense of this rule (`no-caller`);
@@ -1399,13 +1399,9 @@ export const CALLER_GAPS = Object.freeze(["no-caller", "not-enforcing", "pin-too
 /** The events a caller job must run for: every pull request, and every push to the default branch. */
 export const CALLER_JOB_EVENTS = Object.freeze(["pull_request", "push"]);
 
-// One comparison of the event name with a string, either way round: `github.event_name == 'push'`,
-// `'push' != github.event_name`. GitHub's expressions take single-quoted strings only, compare
-// strings without regard to case, and name contexts without regard to case (`GITHUB.EVENT_NAME`);
-// white space around the operator is free.
-const EVENT_COMPARE_RES = [
-  { re: /^github\.event_name\s*(==|!=)\s*'([^']*)'$/i, op: 1, lit: 2 },
-  { re: /^'([^']*)'\s*(==|!=)\s*github\.event_name$/i, op: 2, lit: 1 },
+const CALLER_COMPARISONS = [
+  { re: /^github\.(event_name|ref|ref_name)\s*(==|!=)\s*'([^']*)'$/i, field: 1, lit: 3 },
+  { re: /^'([^']*)'\s*(==|!=)\s*github\.(event_name|ref|ref_name)$/i, field: 3, lit: 1 },
 ];
 
 // `text` split at each `op` that stands outside a single-quoted string (GitHub writes a quote inside
@@ -1426,33 +1422,41 @@ function splitOutsideQuotes(text, op) {
   return parts;
 }
 
-function eventComparison(part) {
-  for (const { re, op, lit } of EVENT_COMPARE_RES) {
+function callerComparison(part) {
+  for (const { re, field, lit } of CALLER_COMPARISONS) {
     const m = re.exec(part.trim());
-    if (m) return { equal: m[op] === "==", literal: m[lit].toLowerCase() };
+    if (!m) continue;
+    const context = m[field].toLowerCase();
+    const literal = m[lit].toLowerCase();
+    const equal = m[2] === "==";
+    if (context === "event_name") return (event) => (event === literal) === equal;
+    const branch = CALLER_DEFAULT_BRANCH.toLowerCase();
+    if (literal !== (context === "ref" ? `refs/heads/${branch}` : branch)) return null;
+    // Pull requests use refs/pull/<n>/merge and <n>/merge.
+    return (event) => (event === "push") === equal;
   }
   return null;
 }
 
 /**
  * Whether a caller job's `if:` holds for each of CALLER_JOB_EVENTS: `{ pull_request: boolean, push:
- * boolean }`, or null for a form this rule does not read (the job then counts as it did before the
- * `if` was read: it runs). The forms read, in the YAML value or inside `${{ ... }}`:
+ * boolean }`, or null if any part is unread. The gate reports that job as "not read" and counts
+ * it as running. The forms read, in the YAML value or inside `${{ ... }}`:
  *   - no `if`, and the boolean `true`: holds for both;
  *   - the boolean `false`, and the expression `false`: holds for neither (`true` as an expression: both);
- *   - a comparison of `github.event_name` with a single-quoted string (`==` or `!=`, either way
- *     round), and such comparisons joined by `&&` and `||` (`&&` binds tighter, no parentheses, no
- *     negation), when EVERY part is such a comparison: evaluated once per event.
+ *   - compare `github.event_name` with a single-quoted string, `github.ref` with 'refs/heads/main'
+ *     or `github.ref_name` with 'main' (only pushes match the default branch). Use `==` or `!=` either way
+ *     round. Join only comparisons with `&&` and `||` (`&&` binds tighter).
  * Lexical rules, as GitHub's expressions read them: the keywords `true` and `false`, the context
- * name `github.event_name` and the compared strings are read in any case; white space is free around
+ * names and the compared strings are read in any case; white space is free around
  * the operators and inside `${{ }}`; an operator inside a quoted string is no operator.
  * The YAML reader of this gate (the `yaml` package, YAML 1.2 core schema) gives the boolean for
  * `true`, `True`, `TRUE`, `false`, `False` and `FALSE`, as written or not; `no`, `off`, `n`, `yes`,
  * `on` and quoted spellings are strings. A string other than the forms above is not read.
- * Not read: anything else (another context such as `github.ref` or `github.actor`, `!`, parentheses,
+ * Other forms include other ref strings, other contexts such as `github.actor`, `!`, parentheses,
  * a function such as `always()`, `contains()` or `success()`, `needs.*`, `vars.*`, a literal mixed
  * with a comparison, text around `${{ }}`, a number, a null, an indexed context such as
- * `github['event_name']`).
+ * `github['event_name']`.
  */
 export function callerJobIfRuns(value) {
   const both = () => ({ pull_request: true, push: true });
@@ -1466,15 +1470,14 @@ export function callerJobIfRuns(value) {
   const keyword = expr.toLowerCase();
   if (keyword === "true") return both();
   if (keyword === "false") return { pull_request: false, push: false };
-  const groups = splitOutsideQuotes(expr, "||").map((g) => splitOutsideQuotes(g, "&&").map(eventComparison));
+  const groups = splitOutsideQuotes(expr, "||").map((g) => splitOutsideQuotes(g, "&&").map(callerComparison));
   if (groups.some((g) => g.some((c) => c === null))) return null;
-  const holds = (event) => groups.some((g) => g.every((c) => (c.literal === event) === c.equal));
+  const holds = (event) => groups.some((g) => g.every((compare) => compare(event)));
   return Object.fromEntries(CALLER_JOB_EVENTS.map((e) => [e, holds(e)]));
 }
 
 /** Why a caller job's `if:` can keep it from running for a pull request or a push to the default branch; null when it cannot, or is not read (callerJobIfRuns). */
-export function callerJobIfSkips(job) {
-  const runs = callerJobIfRuns(isMap(job) ? job.if : undefined);
+export function callerJobIfSkips(job, runs = callerJobIfRuns(isMap(job) ? job.if : undefined)) {
   if (runs === null) return null;
   const left = CALLER_JOB_EVENTS.filter((e) => !runs[e]);
   return left.length === 0 ? null : `its job has an \`if:\` that does not hold for ${left.join(" and ")}, so the job is skipped`;
@@ -1501,11 +1504,11 @@ export function conformanceCallerJobs(doc) {
  * names }`, or `{ ok: false, reason }`; a commit or rules that cannot be read are `{ error: reason }`,
  * never a pass.
  */
-export function callerGaps(job, { headTime, commitTime, rulesAt, due }) {
+export function callerGaps(job, { headTime, commitTime, rulesAt, due, runs }) {
   const pin = callerPin(job);
   if (pin === null) return { gaps: ["no-caller"] };
   const gaps = [];
-  const skipped = callerJobIfSkips(job);
+  const skipped = callerJobIfSkips(job, runs);
   if (!(isMap(job.with) && job.with[CONFORMANCE_ENFORCE_INPUT] === true) || skipped !== null) gaps.push("not-enforcing");
   const at = commitTime(pin);
   if (!at || at.ok !== true || !Number.isFinite(at.time)) {
@@ -1528,11 +1531,13 @@ export function callerGaps(job, { headTime, commitTime, rulesAt, due }) {
  * empty when it passes) and `unreadable: [{ id, kind, sha, reason }]`: a pack whose workflows were
  * not read, a file that does not parse as YAML or whose top level is not a mapping (even when
  * another file holds a caller), or — when no caller of the pack passes — a caller whose pinned
- * commit has no known date. Both sorted by id. Every pack is read, whatever its kind.
+ * commit has no known date. Both sorted by id. `unreadIfs` lists every unread caller condition,
+ * including those of jobs that did not decide the pack's verdict.
  */
 export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due }) {
   const packs = [];
   const unreadable = [];
+  const unreadIfs = [];
   for (const p of packages) {
     const base = { id: p.id, kind: p.kind ?? null, sha: p.sha ?? null };
     const read = p.workflowsAtPin;
@@ -1548,15 +1553,20 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
       try {
         doc = parseYaml(f.text, { logLevel: "error" });
       } catch (e) {
-        broken = `${f.path} does not parse as YAML (${firstLine(e)})`;
-        break;
+        broken ??= `${f.path} does not parse as YAML (${firstLine(e)})`;
+        continue;
       }
       if (!isMap(doc)) {
-        broken = `${f.path} is not a workflow: its top level is not a mapping`;
-        break;
+        broken ??= `${f.path} is not a workflow: its top level is not a mapping`;
+        continue;
       }
       const callers = conformanceCallerJobs(doc);
-      for (const id of callers) jobs.push(doc.jobs[id]);
+      for (const id of callers) {
+        const job = doc.jobs[id];
+        const runs = callerJobIfRuns(job.if);
+        if (runs === null) unreadIfs.push({ pack: p.id, file: f.path, job: id, value: job.if });
+        jobs.push({ job, runs });
+      }
       // a job of the form that sits in a workflow a trigger filter keeps from running for every run
       if (callers.length === 0 && filtered === null && isMap(doc.jobs) && Object.values(doc.jobs).some(callsConformanceGate)) {
         const why = triggerFilters(doc.on);
@@ -1571,7 +1581,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
       packs.push({ ...base, gaps: ["no-caller"], pin: null, ageDays: null, ...(filtered === null ? {} : { reason: filtered }) });
       continue;
     }
-    const judged = jobs.map((j) => callerGaps(j, { headTime, commitTime, rulesAt, due }));
+    const judged = jobs.map(({ job, runs }) => callerGaps(job, { headTime, commitTime, rulesAt, due, runs }));
     const ok = judged.filter((j) => !j.error);
     const best = ok.sort((a, b) => a.gaps.length - b.gaps.length || a.gaps.join().localeCompare(b.gaps.join()))[0];
     const error = judged.find((j) => j.error);
@@ -1582,7 +1592,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
     packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays, overdue: best.overdue, ...reasonOf(best) });
   }
   const byId = (a, b) => (a.id < b.id ? -1 : 1);
-  return { packs: packs.sort(byId), unreadable: unreadable.sort(byId) };
+  return { packs: packs.sort(byId), unreadable: unreadable.sort(byId), unreadIfs };
 }
 
 const MAX_NAMED = 8;
@@ -1636,7 +1646,7 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
         `If this change does not bring the rule, main lacks the line: the same line fixes it there.`,
     });
   }
-  const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due });
+  const { packs, unreadable, unreadIfs } = scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due });
   for (const u of unreadable) {
     findings.push({
       kind: "caller-unreadable",
@@ -1671,7 +1681,7 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
       });
     }
   }
-  return { findings, packs, unreadable, totals };
+  return { findings, packs, unreadable, unreadIfs, totals };
 }
 
 /**
@@ -1923,7 +1933,7 @@ export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_RO
   findings.push(...verdict.findings);
   return {
     findings,
-    lines: list.lines,
+    lines: [...list.lines, ...verdict.unreadIfs.map(unreadIfLine)],
     total: packages.length,
     recorded: list.recorded,
     packs: verdict.packs,
@@ -2580,24 +2590,37 @@ export function fenceWorkflowCommands(text) {
   return String(text).replace(/^(\s*)::/gm, "$1\u2063::");
 }
 
-function printConformanceCallers(c) {
+function unreadIfLine({ pack, file, job, value }) {
+  const location = [pack, file, job].map((s) => JSON.stringify(s)).join(" ");
+  let text;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    // YAML aliases can form cycles.
+    text = "[cannot serialize value]";
+  }
+  const shown = text.length > 200 ? text.slice(0, 200) + "…" : text;
+  return fenceWorkflowCommands(`  - ${location} if: not read ${shown}`.replace(/[\u2028\u2029]/g, " "));
+}
+
+export function printConformanceCallers(c, log = console.log) {
   if (c.total === 0) return;
   const judged = c.packs.length;
   const fulfilled = c.packs.filter((p) => p.gaps.length === 0).length;
-  console.log(
+  log(
     `\n[extension-suite-gate] CONFORMANCE CALLERS (cinatra#3828): ${c.total} pinned pack(s), ${fulfilled} fulfilled, ` +
       `${judged - fulfilled} missing a property, ${c.unreadable.length} unreadable.`,
   );
-  for (const l of c.lines) console.log(l);
-  console.log(`  per missing property, pinned packs / recorded: ${CALLER_GAPS.map((g) => `${g} ${c.totals[g]} / ${c.recorded?.[g] ?? "unreadable"}`).join(", ")}`);
+  for (const l of c.lines) log(l);
+  log(`  per missing property, pinned packs / recorded: ${CALLER_GAPS.map((g) => `${g} ${c.totals[g]} / ${c.recorded?.[g] ?? "unreadable"}`).join(", ")}`);
   const cols = ["packs", "fulfilled", ...CALLER_GAPS, "unreadable"];
-  console.log(`  ${"kind".padEnd(14)}${cols.map((h) => h.padStart(14)).join("")}`);
-  for (const [kind, row] of Object.entries(c.counts)) console.log(`  ${kind.padEnd(14)}${cols.map((h) => String(row[h]).padStart(14)).join("")}`);
+  log(`  ${"kind".padEnd(14)}${cols.map((h) => h.padStart(14)).join("")}`);
+  for (const [kind, row] of Object.entries(c.counts)) log(`  ${kind.padEnd(14)}${cols.map((h) => String(row[h]).padStart(14)).join("")}`);
   for (const p of c.packs) {
     if (p.gaps.length === 0) continue;
-    console.log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}${p.reason ? ` (${p.reason})` : ""}`);
+    log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}${p.reason ? ` (${p.reason})` : ""}`);
   }
-  for (const u of c.unreadable) console.log(`  - ${u.id} — UNREADABLE: ${u.reason}`);
+  for (const u of c.unreadable) log(`  - ${u.id} — UNREADABLE: ${u.reason}`);
 }
 
 async function main() {
