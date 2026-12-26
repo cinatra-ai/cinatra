@@ -374,19 +374,17 @@ regular expression or JSON is not read.
 Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
 under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
 package is a finding, one per file at its first read, with the package of the specifier resolved as
-the declaration reader rule resolves it. A read is an import or export declaration, an `import x =
-require("…")` or a dynamic `import()` of a string literal or a template without a substitution that
-holds at least one value read, decided by the same function as the declaration reader's
-(`moduleValueReads`): a specifier without its own `type`, a default import, a namespace import or
-`export *`, a side-effect import `import "…"` (the catalog module is loaded and runs), an
-`import x = require("…")` and a dynamic `import()`. Not reads: `import type`, `export type`,
+the declaration reader rule resolves it. The shared `moduleValueReads` function counts a specifier
+without its own `type`, a default or namespace import, `export *`, a side-effect import `import "…"`,
+`import x = require("…")` and dynamic `import()`. This rule also counts direct calls to the identifier
+`require`. Both `import()` and `require()` take a string literal or a template without substitutions.
+The rule skips `import type`, `export type`,
 `import type x = require("…")`, and braces whose every specifier is `type` (`import { type X }`).
-Its key is `<file>::reads the hand catalog`, which depends on the file alone: adding, removing or
-reordering imports of the catalog in a file that still reads it does not change the entry; the
-specifiers are named, sorted, in the message. Stated limits: a file that reads the catalog only
-through another core module's re-export is found at the re-exporting file, not at the consumer; a
-call of `require()` and a computed `import()` are not read; a namespace import used only in type
-positions counts as a read.
+The key `<file>::reads the hand catalog` depends on the file alone. Adding, removing or reordering
+reads in a file that still reads the catalog leaves the key unchanged. The message lists the
+specifiers in sorted order. The rule flags a re-export at the re-exporting file only. It skips
+computed arguments to either call and calls through aliases of `require`. A namespace import
+used only in type positions counts as a read.
 
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML outside the files of
 `pack-slug-in-core-yaml` (above),

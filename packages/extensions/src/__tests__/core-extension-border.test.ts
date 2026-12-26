@@ -7744,6 +7744,17 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     expect(readers("src/lib/f7.ts", `export * as catalog from ${C};\n`)).toEqual(one("src/lib/f7.ts"));
   });
 
+  it("flags catalog reads by import, import() and require() and allows other packages", () => {
+    const file = "src/lib/reader.ts";
+    const one = [`${READER} ${file}:1 ${CATALOG_DETAIL}`];
+    expect(readers(file, 'import "@cinatra-ai/connectors-catalog";\n')).toEqual(one);
+    expect(readers(file, 'import "@cinatra-ai/extensions";\n')).toEqual([]);
+    expect(readers(file, 'import("@cinatra-ai/connectors-catalog");\n')).toEqual(one);
+    expect(readers(file, 'import("@cinatra-ai/extensions");\n')).toEqual([]);
+    expect(readers(file, 'require("@cinatra-ai/connectors-catalog");\n')).toEqual(one);
+    expect(readers(file, 'require("@cinatra-ai/extensions");\n')).toEqual([]);
+  });
+
   it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
     const keysOf = (text: string) =>
       !more.scanHandCatalogReaders
