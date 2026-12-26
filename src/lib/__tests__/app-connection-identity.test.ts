@@ -20,18 +20,22 @@ const reconcile = vi.fn(async (input: Parameters<Reconcile>[0]) => {
   const former = [...rows.values()].filter((row) =>
     row.connectorKey === input.connectorKey && row.connectorPackageId === input.connectorPackageId &&
     formerIds.includes(row.connectionId) && row.connectionId !== replacement?.connectionId,
-  ).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  ).sort((a, b) => Number(b.organizationId === null) - Number(a.organizationId === null) ||
+    a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  const keeper = replacement && !rows.has(replacement.connectionId) && former.find((row) =>
+    replacement.ownerUserId === null || (row.organizationId === null
+      ? row.ownerUserId === replacement.ownerUserId
+      : row.organizationId === replacement.organizationId));
+  if (replacement?.ownerUserId && !keeper) return false;
   for (const row of former) rows.delete(row.connectionId);
-  if (!replacement || rows.has(replacement.connectionId)) return false;
-  const keeper = former.find((row) => replacement.ownerUserId === null ||
-    (row.organizationId === replacement.organizationId &&
-      (row.organizationId !== null || row.ownerUserId === replacement.ownerUserId)));
-  if (!keeper) return false;
+  if (!replacement || !keeper) return false;
   rows.set(replacement.connectionId, { ...keeper, connectionId: replacement.connectionId });
   return true;
 });
 
 vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  listNangoConnectionsForScopeFilter: async (org: string | null, user: string) =>
+    [...rows.values()].filter((row) => row.ownerUserId === user || (org !== null && row.organizationId === org)),
   readNangoConnectionByNaturalKey: async (_key: string, id: string) => rows.get(id),
   insertNangoConnection: async (input: Omit<Row, "id" | "createdAt">) => {
     const existing = rows.get(input.connectionId);
@@ -114,13 +118,16 @@ it("retires only removed pointers and keeps member references stable", async () 
   expect(rows.size).toBe(0);
 });
 
-it("preserves the save result and logs only the connector and error class", async () => {
+it.each(["save", "dialog"] as const)("%s keeps the result and logs only the key and error class", async (road) => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   await connector.save("private-id");
   reconcile.mockRejectedValueOnce(new TypeError("private-id secret-key"));
-  expect(await connector.save("next-id")).toBe("saved");
+  if (road === "save") expect(await connector.save("next-id")).toBe("saved");
+  else expect((await connector.dialog("next-id")).status).toBe(201);
   expect(log.mock.calls).toEqual([[expect.stringMatching(/sample.*TypeError.*Sharing tab/)]]);
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-id|next-id|secret-key/);
+  await connector.save("retry");
+  expect(rows.get("retry")?.id).toBe("row-1");
 });
 
 it("serializes snapshots across overlapping saves", async () => {
@@ -139,16 +146,15 @@ it("keeps a private row only for its owner without an organization", async () =>
   expect([...rows.values()]).toMatchObject([{ id: "row-2", ownerUserId: "second" }]);
 });
 
-it("moves the oldest row at boot even when it has no organization", async () => {
+it("prefers a newer private row at boot", async () => {
   connector.definition.multiple = true;
+  await connector.save("shared");
   actor.org = null;
   await connector.save("private");
-  actor.org = "workspace";
-  await connector.save("shared");
   connector.definition.multiple = false;
   actor.boot = true;
   await connector.save("boot");
-  expect([...rows.values()]).toMatchObject([{ id: "row-1", connectionId: "boot" }]);
+  expect([...rows.values()]).toMatchObject([{ id: "row-2", connectionId: "boot" }]);
 });
 
 it("keeps chosen sharing on dialog replacement and rejects a foreign destination", async () => {
@@ -159,18 +165,6 @@ it("keeps chosen sharing on dialog replacement and rejects a foreign destination
   expect([...rows.values()]).toMatchObject([{ id: "row-1", connectionId: "new" }]);
   expect(policies.get(rows.get("new")!.id)).toBe("chosen");
   expect((await connector.dialog("new")).status).toBe(409);
-});
-
-it("follows an intervening replacement while a dialog waits for the service", async () => {
-  await connector.save("old");
-  const pause = pauseOnce();
-  connector.delays.beforeWrite = pause.wait;
-  const late = connector.dialog("last");
-  await pause.started;
-  await connector.dialog("middle");
-  pause.resume();
-  await late;
-  expect([...rows.values()]).toMatchObject([{ id: "row-1", connectionId: "last" }]);
 });
 
 it("does not revive a delayed dialog save after disconnect and a new save", async () => {

@@ -90,7 +90,11 @@ export async function POST(request: Request) {
     }
   }
 
-  const save = () => nango.handleNangoConnectionSaveRequest(request, { userId: session.user.id });
+  let saved: Awaited<ReturnType<typeof nango.handleNangoConnectionSaveRequest>> | undefined;
+  const save = async () => {
+    saved = await nango.handleNangoConnectionSaveRequest(request, { userId: session.user.id });
+    return saved;
+  };
   let result: Awaited<ReturnType<typeof save>>;
   try {
     result = body?.connectorKey && session.user.id
@@ -99,8 +103,8 @@ export async function POST(request: Request) {
           ({ body: response }) => {
             if (response.success !== true) return null;
             // The gateway need not echo the saved id.
-            const saved = (response as { connection?: { connectionId?: unknown } }).connection;
-            return typeof saved?.connectionId === "string" ? saved.connectionId : body.connectionId;
+            const { connection } = response as { connection?: { connectionId?: unknown } };
+            return typeof connection?.connectionId === "string" ? connection.connectionId : body.connectionId;
           },
           { ownerUserId: session.user.id, organizationId: activeOrganizationId },
         )
@@ -109,7 +113,14 @@ export async function POST(request: Request) {
     if (err instanceof ConnectionIdentityConflictError) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
-    throw err;
+    if (!saved) throw err;
+    // The connection is saved. Only its record for owner and sharing is not.
+    console.error(
+      `[connection-identity] The "${body?.connectorKey}" connection identity could not be updated ` +
+        `(${err instanceof Error ? err.constructor?.name ?? "Error" : "Unknown"}). The connection may be missing ` +
+        `from the connector's Sharing tab.`,
+    );
+    result = saved;
   }
 
   // Registration-driven post-save hooks: a connector that needs to react to a

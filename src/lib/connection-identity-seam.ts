@@ -25,6 +25,7 @@ import "server-only";
 
 import {
   insertNangoConnection,
+  listNangoConnectionsForScopeFilter,
   reconcileAppConnectionIdentities,
   softDeleteNangoConnection,
   readNangoConnectionByNaturalKey,
@@ -208,7 +209,7 @@ async function connectorActor(): Promise<SaveActor> {
   };
 }
 
-type AppWrites = { tail: Promise<unknown>; active: number; ids: Set<string> };
+type AppWrites = { tail: Promise<unknown>; active: number; failed: boolean; ids: Set<string> };
 const appWrites = new Map<string, AppWrites>();
 
 /** A missing savedId callback means disconnect. A missing id means the save failed. */
@@ -220,7 +221,8 @@ export async function withConnectionIdentityChange<T>(
   savedId?: (result: T) => unknown,
   dialogActor?: SaveActor,
 ): Promise<T> {
-  const single = scope === "app" && gateway.connectorDefinitions?.[connectorKey]?.multiple !== true
+  const single = scope === "app" && connectorKey !== EXTERNAL_MCP_CONNECTOR_KEY
+    && gateway.connectorDefinitions?.[connectorKey]?.multiple !== true
     && typeof gateway.listSavedNangoConnections === "function";
   const pointers = () => gateway.listSavedNangoConnections(connectorKey, { scope: "app" })
     .filter((row) => (row.scope ?? "app") === "app")
@@ -231,33 +233,53 @@ export async function withConnectionIdentityChange<T>(
     if (savedId && (typeof id !== "string" || !id)) return result;
     const connectionId = typeof id === "string" ? id : null;
     const actor = connectionId ? dialogActor ?? await connectorActor() : null;
-    if (writes) {
-      const current = new Set(pointers());
-      if (connectionId && !current.has(connectionId)) return result;
-      // A no-op remove must not retire the predecessor of an in-flight save.
-      if (!connectionId && before?.every((id) => current.has(id))) return result;
-      const formerIds = [...writes.ids].filter((former) => !current.has(former));
-      writes.ids = current;
-      if (formerIds.length) {
-        const connectorPackageId = await connectorPackageForKey(connectorKey);
-        if (connectorPackageId && await reconcileAppConnectionIdentities({
-          connectorKey, connectorPackageId, formerIds,
-          replacement: connectionId && actor ? { connectionId, ...actor } : undefined,
-        })) return result;
+    const register = async (seed: "workspace" | "owner") => {
+      if (connectionId && actor?.ownerUserId) {
+        await registerSavedConnectionIdentity({
+          connectorKey, connectionId, ownerUserId: actor.ownerUserId,
+          organizationId: actor.organizationId, seed,
+        });
       }
+    };
+    if (!writes) {
+      await register(scope === "app" ? "workspace" : "owner");
+      return result;
     }
-    if (connectionId && actor?.ownerUserId) {
-      await registerSavedConnectionIdentity({
-        connectorKey, connectionId, ownerUserId: actor.ownerUserId,
-        organizationId: actor.organizationId, seed: scope === "app" ? "workspace" : "owner",
-      });
+
+    const current = new Set(pointers());
+    if (connectionId && !current.has(connectionId)) return result;
+    if (!connectionId && before?.every((id) => current.has(id))) return result;
+    const formerIds = [...writes.ids].filter((id) => !current.has(id));
+    const connectorPackageId = await connectorPackageForKey(connectorKey);
+    if (!connectorPackageId) throw new ConnectionIdentityConflictError("No unique connector owns this key.");
+
+    // A previous save may have changed the pointer but left its record behind.
+    // Count personal pointers too. Never share an existing row missing its seed.
+    let ownerOnly = false;
+    if (actor?.ownerUserId) {
+      const named = new Set(gateway.listSavedNangoConnections(connectorKey).map((row) => row.connectionId));
+      const rows = await listNangoConnectionsForScopeFilter(actor.organizationId, actor.ownerUserId);
+      ownerOnly = rows.some((row) =>
+        row.connectorKey === connectorKey && row.connectorPackageId === connectorPackageId &&
+        (row.connectionId === connectionId || !named.has(row.connectionId)),
+      );
     }
+
+    const former = { connectorKey, connectorPackageId, formerIds };
+    const replacement = connectionId && actor ? { connectionId, ...actor } : undefined;
+    const moved = formerIds.length > 0 && await reconcileAppConnectionIdentities({ ...former, replacement });
+    if (!moved && actor?.ownerUserId) {
+      await register(ownerOnly ? "owner" : "workspace");
+      if (formerIds.length) await reconcileAppConnectionIdentities(former);
+    }
+    writes.ids = current;
+    writes.failed = false;
     return result;
   }
 
   if (!single) return finish(await invoke());
   const writes: AppWrites = appWrites.get(connectorKey) ??
-    { tail: Promise.resolve(), active: 0, ids: new Set<string>() };
+    { tail: Promise.resolve(), active: 0, failed: false, ids: new Set<string>() };
   appWrites.set(connectorKey, writes);
   writes.active++;
   const snapshot = () => {
@@ -265,6 +287,15 @@ export async function withConnectionIdentityChange<T>(
     for (const id of before) writes.ids.add(id);
     return before;
   };
+  async function record(result: T, before?: string[]) {
+    try {
+      return await finish(result, writes, before);
+    } catch (error) {
+      // Keep the former ids for the next change, even if the queue goes idle.
+      writes.failed = true;
+      throw error;
+    }
+  }
   function enqueue(work: () => Promise<T>) {
     const pending = writes.tail.then(work, work);
     writes.tail = pending;
@@ -272,19 +303,22 @@ export async function withConnectionIdentityChange<T>(
   }
   try {
     // The dialog awaits a remote lookup. Never block disconnect on it. Overlapping
-    // calls share former ids and recheck the actual pointer inside the local queue
-    // so a late response cannot resurrect a disconnected or superseded id.
+    // calls share former ids and recheck the actual pointer inside the local queue,
+    // so a late response cannot revive the record of an id the pointer no longer names.
     if (dialogActor) {
       snapshot();
       const result = await invoke();
-      return await enqueue(() => finish(result, writes));
+      return await enqueue(() => record(result));
     }
     return await enqueue(async () => {
       const before = snapshot();
-      return finish(await invoke(), writes, before);
+      return record(await invoke(), before);
     });
   } finally {
-    if (--writes.active === 0) appWrites.delete(connectorKey);
+    if (--writes.active === 0) {
+      if (writes.failed) writes.tail = Promise.resolve();
+      else appWrites.delete(connectorKey);
+    }
   }
 }
 

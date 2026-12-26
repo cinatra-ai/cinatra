@@ -1,6 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
-import type { ActorContext } from "@/lib/authz";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const url = process.env.SUPABASE_DB_URL ?? "";
@@ -15,10 +14,13 @@ describe.skipIf(!hasDb)("app connection identity", () => {
   const schema = (dedicated && process.env.SUPABASE_SCHEMA) || "cinatra_x3031";
   const quotedSchema = '"' + schema.replaceAll('"', '""') + '"';
   let client: Client;
+  let fixture: typeof import("./app-connection-fixture");
+  let connector: ReturnType<typeof fixture.setupConnector>;
+  const workspace = ["first", "second", "teammate"];
 
   beforeAll(async () => {
     vi.stubEnv("SUPABASE_SCHEMA", schema);
-    await import("./app-connection-fixture");
+    fixture = await import("./app-connection-fixture");
     client = new Client({ connectionString: url });
     await client.connect();
     await client.query(`DROP SCHEMA IF EXISTS ${quotedSchema} CASCADE`);
@@ -38,31 +40,18 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     }
   });
 
-  it("keeps one shared connection for a teammate until disconnect", async () => {
-    const { setupConnector, actor, packageId } = await import("./app-connection-fixture");
-    const { save, clear, dialog } = setupConnector();
-    const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
+  beforeEach(async () => {
+    await client.query(`DELETE FROM ${quotedSchema}.nango_connection`);
+    connector = fixture.setupConnector();
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("keeps a team grant until disconnect", async () => {
+    const { actor, expectUse } = fixture;
+    const { save, clear, dialog } = connector;
     const { readExtensionAccessPolicy, writeExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
-    const { decideConnectionUse } = await import("@/lib/connection-use-gate");
-    const member = {
-      principalType: "HumanUser", principalId: "third", organizationId: actor.org,
-      orgRole: "member", teamIds: ["sample"], projectIds: [], projectGrants: [],
-      authSource: "ui", policyVersion: "v2",
-    } as ActorContext;
-
-    // Use the gate's discovery and grant checks without a remote presence probe.
-    async function shared() {
-      const rows = await listNangoConnectionsForScopeFilter(actor.org, "third");
-      const allowed: typeof rows = [];
-      for (const identity of rows) {
-        if (identity.connectorPackageId !== packageId || identity.ownerUserId === "third") continue;
-        if ((await decideConnectionUse({ identity, actor: member, subjectUserId: "third" })).allowed) {
-          allowed.push(identity);
-        }
-      }
-      return allowed;
-    }
-
+    const shared = () => fixture.shared("teammate", "workspace");
     await save("old");
     const [first] = await shared();
     expect(first).toMatchObject({ ownerUserId: "first" });
@@ -72,16 +61,18 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     });
     actor.user = "second";
     await save("intermediate");
-    expect(await shared()).toMatchObject([{ id: first.id, connectionId: "intermediate" }]);
+    await expectUse("intermediate", "first", "teammate");
     expect((await dialog("new")).status).toBe(201);
+    await expectUse("new", "first", "teammate");
     expect(await shared()).toMatchObject([{ id: first.id, connectionId: "new", ownerUserId: "first" }]);
     expect(await readExtensionAccessPolicy("connection", first.id)).toMatchObject({
       runDataVisibility: ["team:sample"],
     });
 
     await clear();
-    expect(await shared()).toEqual([]);
+    await expectUse("new");
     await save("new");
+    await expectUse("new", ...workspace);
     const fresh = await shared();
     expect(fresh).toMatchObject([{ connectionId: "new", ownerUserId: "second" }]);
     expect(fresh[0].id).not.toBe(first.id);
@@ -91,13 +82,14 @@ describe.skipIf(!hasDb)("app connection identity", () => {
   });
 
   it("keeps the oldest eligible row unless the destination already exists", async () => {
-    const { setupConnector, actor } = await import("./app-connection-fixture");
-    const { save, definition } = setupConnector();
+    const { actor } = fixture;
+    const { save, definition } = connector;
     const { listNangoConnectionsByOwner } = await import("@cinatra-ai/extensions/connection-identity-store");
-    actor.user = "another-admin";
     definition.multiple = true;
+    actor.user = "private-admin";
     actor.org = null;
     await save("unassigned");
+    actor.user = "another-admin";
     actor.org = "other";
     await save("foreign");
     actor.org = "local";
@@ -117,59 +109,180 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     expect(await rows()).toEqual([existing]);
   });
 
-  it("moves an owner-only row for its owner, never for a different person", async () => {
-    const { setupConnector, actor } = await import("./app-connection-fixture");
-    const { save } = setupConnector();
-    const { listNangoConnectionsForScopeFilter: visible } = await import("@cinatra-ai/extensions/connection-identity-store");
+  for (const road of ["save", "dialog"] as const) {
+    it.each([
+      ["same id", "first", "workspace", "old", ["first"]],
+      ["owner", "first", "workspace", "new", ["first"]],
+      ["another admin", "second", "workspace", "new", ["first"]],
+      ["another organization", "outsider", "other", "new", ["outsider", "colleague"]],
+      ["owner switching organizations", "first", "other", "new", ["first"]],
+      ["owner leaving", "first", null, "new", ["first"]],
+    ] as const)(road + " by %s after narrowing", async (_, user, org, id, allowed) => {
+      const { actor, expectUse, narrow } = fixture;
+      await connector.save("old");
+      await expectUse("old", ...workspace);
+      await narrow("old");
+      await expectUse("old", "first");
+      Object.assign(actor, { user, org });
+      await connector[road](id);
+      await expectUse(id, ...allowed);
+      if (id !== "old") await expectUse("old");
+    });
+  }
+
+  it.each(["other", null])("does not share a workspace grant when the owner switches to %s", async (org) => {
+    const { actor, expectUse } = fixture;
+    await connector.save("old");
+    await expectUse("old", ...workspace);
+    actor.org = org;
+    await connector.save("new");
+    await expectUse("old");
+    await expectUse("new", "first");
+  });
+
+  it.each(["owner", "boot", "joined", "stranger"])("replaces a private record at %s", async (mode) => {
+    const { actor, shared, expectUse } = fixture;
+    const { definition, save } = connector;
+    if (mode === "owner" || mode === "boot") {
+      definition.multiple = true;
+      await save("older");
+      await expectUse("older", ...workspace);
+    }
     actor.org = null;
-    actor.user = "private-owner";
     await save("private");
-    const [original] = await visible(null, actor.user);
-    await save("mine");
-    expect(await visible(null, actor.user)).toMatchObject([{ id: original.id, connectionId: "mine" }]);
-    actor.user = "other-person";
-    expect(await visible(null, actor.user)).toEqual([]);
-    await save("theirs");
-    expect(await visible(null, "private-owner")).toEqual([]);
-    const [fresh] = await visible(null, actor.user);
-    expect(fresh.id).not.toBe(original.id);
-    expect(fresh.connectionId).toBe("theirs");
-  });
-
-  it("keeps the oldest former identity at boot including an owner-only one", async () => {
-    const { setupConnector, actor } = await import("./app-connection-fixture");
-    const { save, definition } = setupConnector();
-    const { listNangoConnectionsByOwner } = await import("@cinatra-ai/extensions/connection-identity-store");
-    actor.user = "boot-owner";
-    actor.org = null;
-    definition.multiple = true;
-    await save("boot-private");
-    const [original] = await listNangoConnectionsByOwner(actor.user);
-    actor.org = "workspace";
-    await save("boot-shared");
+    await expectUse("private", "first");
+    const original = (await shared("first", null)).find((row) => row.connectionId === "private")!;
     definition.multiple = false;
-    actor.boot = true;
-    await save("boot-new");
-    expect(await listNangoConnectionsByOwner(actor.user)).toMatchObject([
-      { id: original.id, connectionId: "boot-new", organizationId: null },
-    ]);
+    actor.org = "workspace";
+    actor.boot = mode === "boot";
+    if (mode === "stranger") actor.user = "second";
+    await save("new");
+    await expectUse("older");
+    await expectUse("private");
+    if (mode === "stranger") {
+      await expectUse("new", ...workspace);
+    } else {
+      await expectUse("new", "first");
+      expect(await shared("first", null)).toMatchObject([
+        { id: original.id, connectionId: "new", organizationId: null },
+      ]);
+    }
   });
 
-  it("does not resurrect a delayed dialog response across disconnect", async () => {
-    const { setupConnector, actor, pauseOnce } = await import("./app-connection-fixture");
-    const { save, dialog, clear, delays } = setupConnector();
-    const { listNangoConnectionsByOwner } = await import("@cinatra-ai/extensions/connection-identity-store");
-    actor.user = "overlap-owner";
+  it("counts personal pointers and leaves their records alone", async () => {
+    const { expectUse } = fixture;
+    await connector.save("mine", "user");
+    await expectUse("mine", "first");
+    await connector.save("app");
+    await expectUse("mine", "first");
+    await expectUse("app", ...workspace);
+  });
+
+  it("keeps the narrowed grant through two concurrent connector saves", async () => {
+    const { expectUse, narrow, shared } = fixture;
+    await connector.save("before");
+    const id = await narrow("before");
+    await Promise.all([connector.save("one"), connector.save("two")]);
+    const [{ connectionId }] = connector.surface.listSavedNangoConnections();
+    expect(await shared("first", "workspace")).toMatchObject([{ id, connectionId }]);
+    await expectUse(connectionId, "first");
+  });
+
+  it.each(["save", "clear"] as const)("does not revive a late dialog record after %s", async (action) => {
+    const { expectUse, narrow, pauseOnce } = fixture;
+    const { save, dialog, clear, delays } = connector;
     await save("before");
+    await narrow("before");
     const pause = pauseOnce();
     delays.afterWrite = pause.wait;
     const pending = dialog("delayed");
     await pause.started;
-    await clear();
-    expect(await listNangoConnectionsByOwner(actor.user)).toEqual([]);
+    await expectUse("before", "first");
+    await expectUse("delayed");
+    if (action === "clear") {
+      await clear();
+      await expectUse("before");
+      await expectUse("delayed");
+    }
     await save("after");
+    const allowed = action === "clear" ? workspace : ["first"];
+    await expectUse("after", ...allowed);
     pause.resume();
     expect((await pending).status).toBe(201);
-    expect(await listNangoConnectionsByOwner(actor.user)).toMatchObject([{ connectionId: "after" }]);
+    await expectUse("before");
+    await expectUse("delayed");
+    await expectUse("after", ...allowed);
   });
+
+  it("does not share an unseeded record on a same-id retry", async () => {
+    const { expectUse } = fixture;
+    const permissions = await import("@cinatra-ai/extensions/permissions-store");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(permissions, "seedExtensionAccessPolicyIfAbsent").mockRejectedValueOnce(new Error("seed"));
+    await connector.save("same");
+    await expectUse("same", "first");
+    await connector.save("same");
+    await expectUse("same", "first");
+  });
+
+  it.each([
+    ["second", "workspace", ["first"]],
+    ["outsider", "other", workspace],
+    ["second", null, workspace],
+  ] as const)("checks an unpointed record of %s in %s without changing it", async (owner, org, allowed) => {
+    const { expectUse, packageId } = fixture;
+    const store = await import("@cinatra-ai/extensions/connection-identity-store");
+    const { id } = await store.insertNangoConnection({
+      connectorKey: "sample", connectorPackageId: packageId,
+      connectionId: "unpointed", ownerUserId: owner, organizationId: org,
+    });
+    await connector.save("new");
+    await expectUse("new", ...allowed);
+    expect(await store.readNangoConnectionByNaturalKey("sample", "unpointed")).toMatchObject({ id });
+  });
+
+  for (const restart of [false, true]) {
+    it.each(["move", "register", "seed", "disconnect", "read"])(
+      "%s fails, then save " + (restart ? "after restart" : "in process"),
+      async (step) => {
+        const { actor, expectUse, narrow, shared } = fixture;
+        const { save, clear } = connector;
+        const store = await import("@cinatra-ai/extensions/connection-identity-store");
+        const permissions = await import("@cinatra-ai/extensions/permissions-store");
+        await save("old");
+        const original = await narrow("old");
+        await expectUse("old", "first");
+        if (step === "register" || step === "seed") actor.org = "other";
+        const failure = new Error(step);
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        switch (step) {
+          case "read":
+            vi.spyOn(store, "listNangoConnectionsForScopeFilter").mockRejectedValueOnce(failure);
+            break;
+          case "register":
+            vi.spyOn(store, "insertNangoConnection").mockRejectedValueOnce(failure);
+            break;
+          case "seed":
+            vi.spyOn(permissions, "seedExtensionAccessPolicyIfAbsent").mockRejectedValueOnce(failure);
+            break;
+          default:
+            vi.spyOn(store, "reconcileAppConnectionIdentities").mockRejectedValueOnce(failure);
+        }
+        if (step === "disconnect") await clear();
+        else await save("failed");
+        expect(log).toHaveBeenCalledTimes(1);
+        await expectUse("old", "first");
+        await expectUse("failed", ...(step === "seed" ? ["first"] : []));
+        if (restart) vi.resetModules();
+        await save("next");
+        await expectUse("next", "first");
+        await expectUse("failed");
+        await expectUse("old", ...(restart ? ["first"] : []));
+        const rows = await shared("first", actor.org);
+        expect(rows.find((row) => row.id === original)?.connectionId).toBe(
+          restart ? "old" : step === "register" || step === "seed" ? undefined : "next",
+        );
+      },
+    );
+  }
 });
