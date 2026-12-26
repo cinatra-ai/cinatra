@@ -2894,7 +2894,7 @@ function heldFlows(node: Obj): unknown[] {
 }
 
 /** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. */
-function placeNodes(root: Obj): Map<Obj, Placement[]> {
+function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => void): Map<Obj, Placement[]> {
   const placed = new Map<Obj, Placement[]>();
   const seenFlows = new Set<Obj>();
   const visitFlow = (flow: Obj, outer: readonly Obj[], isRoot: boolean): void => {
@@ -2902,6 +2902,7 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
     seenFlows.add(flow);
     const own = flow.$referenced_components;
     const scopes = isObj(own) ? [own, ...outer] : outer;
+    onFlow?.(flow, scopes);
     for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
       const ref = componentRefId(entry);
       const node = resolveHeldComponent(entry, scopes);
@@ -2916,6 +2917,30 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
   };
   visitFlow(root, [], true);
   return placed;
+}
+
+type StepDataEdge = { source: Obj; output: string; destination: Obj; input: string };
+
+/** The written data edges between steps of the same flow, at any depth, both ends resolved in that flow's scopes. A
+ *  flow without a list of data edges, which the runtime connects by equal names, gives none. */
+export function readStepDataEdges(document: unknown): StepDataEdge[] {
+  if (!isObj(document) || document.component_type !== "Flow") return [];
+  const edges: StepDataEdge[] = [];
+  try {
+    placeNodes(document, (flow, scopes) => {
+      if (!Array.isArray(flow.nodes) || !Array.isArray(flow.data_flow_connections)) return;
+      for (const entry of flow.data_flow_connections) {
+        const edge = resolveHeldComponent(entry, scopes);
+        if (!edge) continue;
+        const { source_output: output, destination_input: input } = edge;
+        if (typeof output !== "string" || !output || typeof input !== "string" || !input) continue;
+        const source = resolveHeldComponent(edge.source_node, scopes);
+        const destination = resolveHeldComponent(edge.destination_node, scopes);
+        if (source && destination) edges.push({ source, output, destination, input });
+      }
+    });
+  } catch { return []; }
+  return edges;
 }
 
 /**

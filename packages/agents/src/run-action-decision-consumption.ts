@@ -77,7 +77,7 @@ import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
+import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
@@ -779,20 +779,22 @@ function answerDigest(value: unknown): string {
   return createHash("sha256").update(`${typeof read}\n${JSON.stringify(sorted(read))}`, "utf8").digest("hex");
 }
 
-/** The outputs of the top-level step `stepId` that the flow hands to a step filing a model step's answer. */
+/**
+ * The outputs of the step with the id `stepId` that the flow hands to a filing step. Read is a written data edge
+ * between two steps of the same flow, at any depth. An answer that gets there through another step, through a nested
+ * flow's inputs or outputs, or in a flow without written data edges leaves no record. The filing then finds none and
+ * is refused.
+ */
 export function filedAnswerOutputs(source: string, stepId: string): string[] {
   let flow: unknown;
   try { flow = JSON.parse(source); } catch { return []; }
-  if (!isRecord(flow) || !Array.isArray(flow.data_flow_connections)) return [];
-  const refs = isRecord(flow.$referenced_components) ? flow.$referenced_components : {};
-  const names = flow.data_flow_connections.flatMap((e): string[] => {
-    if (!isRecord(e) || refOf(e.source_node) !== stepId || typeof e.source_output !== "string") return [];
-    const to = refOf(e.destination_node);
-    const node = to === null ? undefined : ownValue(refs, to);
-    return isRecord(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url) &&
-      isRecord(node.data) && node.data.tool === FILED_ANSWER_TOOL ? [e.source_output] : [];
-  });
-  return [...new Set(names)];
+  if (!stepId) return [];
+  const names = new Set<string>();
+  for (const { source: from, output, destination: to } of readStepDataEdges(flow)) {
+    if (from.id === stepId && to.component_type === "ApiNode" && isHostPassthroughUrl(to.url) &&
+      isRecord(to.data) && to.data.tool === FILED_ANSWER_TOOL) names.add(output);
+  }
+  return [...names];
 }
 
 /** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is the bridge's
