@@ -118,7 +118,6 @@ vi.mock("../run-actions", () => ({
     ok: true,
     outputs: [],
     hasTranscript: true,
-    finalResponse: FINAL_ANSWER,
     hasStepResults: false,
     outputsUnavailable: false,
     unlinkableOutputs: 0,
