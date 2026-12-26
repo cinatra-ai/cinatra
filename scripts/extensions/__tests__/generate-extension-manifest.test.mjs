@@ -24,6 +24,7 @@ import {
   emitArtifactKindLabels,
   MAX_LOGO_BYTES,
 } from "../generate-extension-manifest.mjs";
+import * as generator from "../generate-extension-manifest.mjs";
 import { GENERATED_MANIFEST_FILES } from "../generated-manifest-files.mjs";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -617,7 +618,7 @@ describe("external-MCP toolbox capability marker + loader map", () => {
 });
 
 describe("widget-stream agent map (cinatra.widgetStream)", () => {
-  it("emits one slug-keyed entry per declaring connector with a resolved create*WidgetChatTool factory", async () => {
+  it("emits one slug-keyed entry per declaring connector, declared data only", async () => {
     const { records, widgetStreamAgents } = await buildManifest();
     expect(widgetStreamAgents.length).toBeGreaterThanOrEqual(2);
     const connectorByPackage = new Set(
@@ -626,7 +627,8 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     for (const w of widgetStreamAgents) {
       expect(connectorByPackage.has(w.packageName)).toBe(true);
       expect(w.agentSlug).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-      expect(w.factory).toMatch(/^create[A-Za-z0-9]*WidgetChatTool$/);
+      // red-first-expect: to not include 'factory'
+      expect(Object.keys(w)).not.toContain("factory");
       expect(w.label.length).toBeGreaterThan(0);
       expect(w.subjectNoun.length).toBeGreaterThan(0);
       expect(w.skillCapability.length).toBeGreaterThan(0);
@@ -643,6 +645,86 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     const slugs = widgetStreamAgents.map((w) => w.agentSlug);
     expect(slugs).toEqual([...slugs].sort());
     expect(new Set(slugs).size).toBe(slugs.length);
+  });
+
+  describe("generation from fixture connectors", () => {
+    const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    const declaration = {
+      agentSlug: "fixture-editor",
+      label: "Fixture CMS",
+      subjectNoun: "page",
+      skillCapability: "widget-chat.fixture-editor",
+      contextFields: [{ key: "pageId", maxLength: 32 }],
+      auth: {
+        tokenConfigKey: "fixture_widget_auth",
+        instancesConfigKey: "fixture",
+        requiredInstanceFields: ["id"],
+      },
+    };
+    let root;
+    beforeAll(() => {
+      root = mkdtempSync(path.join(tmpdir(), "widget-stream-fixture-"));
+    });
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+    function fixture(name, widgetStream, { chatToolSource } = {}) {
+      const dir = path.join(root, name);
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: `@example/${name}`, cinatra: { kind: "connector", widgetStream } }),
+      );
+      if (chatToolSource !== undefined) {
+        writeFileSync(path.join(dir, "src", "widget-chat-tool.ts"), chatToolSource);
+      }
+      return {
+        kind: "connector",
+        packageName: `@example/${name}`,
+        sourceDir: path.relative(REPO_ROOT, dir),
+        resolution: "guardedOptional",
+      };
+    }
+
+    it("a connector that declares widgetStream without a chat tool module generates", () => {
+      // red-first-expect: to include 'deriveWidgetStreamAgents'
+      expect(Object.keys(generator)).toContain("deriveWidgetStreamAgents");
+      const agents = generator.deriveWidgetStreamAgents([fixture("no-module", declaration)]);
+      expect(agents).toEqual([
+        {
+          ...declaration,
+          relayAgentPackage: undefined,
+          packageName: "@example/no-module",
+          resolution: "guardedOptional",
+        },
+      ]);
+      const body = generator.emitWidgetStreamAgentEntries(agents);
+      expect(body).toContain('"fixture-editor": { resolution: "guardedOptional", "packageName":"@example/no-module"');
+      expect(body).not.toMatch(/import\(|load:|factory|widget-chat-tool/);
+    });
+
+    it("a chat tool module that a connector still ships is ignored, whatever it exports", () => {
+      const plain = generator.deriveWidgetStreamAgents([fixture("same", declaration)]);
+      const shipped = generator.deriveWidgetStreamAgents([
+        fixture("same", declaration, { chatToolSource: "export const notAFactory = 1;" }),
+      ]);
+      expect(shipped).toEqual(plain);
+    });
+
+    it("a malformed declaration still fails generation", () => {
+      for (const [name, bad, message] of [
+        ["bad-slug", { ...declaration, agentSlug: "Not A Slug" }, /agentSlug: must be a kebab-case slug/],
+        ["bad-auth", { ...declaration, auth: undefined }, /auth: must be an object/],
+        ["bad-null", null, /must be an object/],
+      ]) {
+        expect(() => generator.deriveWidgetStreamAgents([fixture(name, bad)]), name).toThrow(message);
+      }
+    });
+
+    it("two connectors that claim one slug still fail generation", () => {
+      expect(() =>
+        generator.deriveWidgetStreamAgents([fixture("first", declaration), fixture("second", declaration)]),
+      ).toThrow(/duplicate widgetStream agentSlug "fixture-editor"/);
+    });
   });
 
   it("validateWidgetStreamDeclaration: valid declaration → no errors", () => {
@@ -707,15 +789,15 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     ).toEqual(expect.arrayContaining([expect.stringContaining("requiredInstanceFields")]));
   });
 
-  it("extractFactoryExport with the widget RE: none → null, one → name, two → ambiguous", () => {
-    const re = /export\s+function\s+(create[A-Za-z0-9]*WidgetChatTool)\s*\(/g;
+  it("extractFactoryExport with a factory RE: none → null, one → name, two → ambiguous", () => {
+    const re = /export\s+function\s+(create[A-Za-z0-9]*ExampleTool)\s*\(/g;
     expect(extractFactoryExport("export const x = 1;", re, "ctx")).toBeNull();
     expect(
-      extractFactoryExport("export function createXWidgetChatTool() {}", re, "ctx"),
-    ).toBe("createXWidgetChatTool");
+      extractFactoryExport("export function createXExampleTool() {}", re, "ctx"),
+    ).toBe("createXExampleTool");
     expect(() =>
       extractFactoryExport(
-        "export function createXWidgetChatTool() {}\nexport function createYWidgetChatTool() {}",
+        "export function createXExampleTool() {}\nexport function createYExampleTool() {}",
         re,
         "ctx",
       ),

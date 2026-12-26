@@ -13,9 +13,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
     "wordpress-content-editor": {
       resolution: "guardedOptional",
-      load: async () => ({}),
       packageName: "@cinatra-ai/wordpress-mcp-connector",
-      factory: "createWordPressWidgetChatTool",
       label: "WordPress",
       subjectNoun: "post",
       skillCapability: "widget-chat.wordpress-content-editor",
@@ -270,7 +268,6 @@ describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verificat
       moduleExportKey: "./widget-chat-tool",
     });
     expect(entry.packageName).toBe(PKG);
-    expect(entry.factory).toBe("createWordPressWidgetChatTool");
     expect(entry.relayAgentPackage).toBe(RELAY);
     expect(entry.skillCapability).toBe(`widget-chat.${SLUG}`);
     expect(entry.contextFields).toEqual([
@@ -280,11 +277,12 @@ describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verificat
     ]);
     // The flat pilot rule: a runtime entry ALWAYS enforces the per-user token.
     expect(entry.auth.requireUserToken).toBe(true);
-    // The runtime entry's own load() is a FAIL-CLOSED backstop: the host loads
-    // no runtime widget-chat-tool module, so a bare entry.load() is refused (the
-    // W3 hot-install prohibition, structural).
-    // red-first-expect: to throw error matching /loads no runtime widget-chat-tool
-    await expect(entry.load()).rejects.toThrow(/loads no runtime widget-chat-tool module/);
+    // The runtime entry is declared data only: it carries no loader and no
+    // factory name, so no runtime module can be read through it (the W3
+    // hot-install prohibition, structural).
+    // red-first-expect: to not include 'load'
+    expect(Object.keys(entry)).not.toContain("load");
+    expect(Object.keys(entry)).not.toContain("factory");
   });
 
   it("no approved grant → null (fail closed)", async () => {
