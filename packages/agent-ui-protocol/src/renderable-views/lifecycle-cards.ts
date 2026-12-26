@@ -2072,6 +2072,8 @@ export type LifecycleCardAsideByKind = {
    */
   trigger_schedule_proposal: {
     firedOnce: boolean;
+    /** Milliseconds until time alone can change this card: ask once more then (cinatra#6981). */
+    nextReadInMs?: number;
     /**
      * THE ESTIMATED-DURATION LINE, ALREADY RENDERED (cinatra#3174 fix leg 1).
      *
@@ -2124,6 +2126,9 @@ const LIFECYCLE_RESOLVE_ASIDE_READERS: {
   verification_summary: null,
   trigger_schedule_proposal: (record) => ({
     firedOnce: record.firedOnce === true,
+    ...(typeof record.nextReadInMs === "number" && Number.isFinite(record.nextReadInMs) && record.nextReadInMs > 0
+      ? { nextReadInMs: record.nextReadInMs }
+      : {}),
     durationCopy: typeof record.durationCopy === "string" ? record.durationCopy : null,
   }),
 };
