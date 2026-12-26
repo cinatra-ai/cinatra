@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
+import { checkConnectorArtifactBorder, runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 import * as conformanceRules from "../lib/conformance-rules.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
@@ -304,6 +304,30 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(true);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { files: undefined, checked: "src/build/runtime.js", skipped: "build/runtime.js" },
+    { files: ["src", "cinatra", "build"], checked: "build/runtime.js", skipped: "dist/runtime.js" },
+  ])("checks $checked and skips $skipped", ({ files, checked, skipped }) => {
+    const source = 'import "node:fs";\nexport const road = "widget:make-card";\n';
+    const pkgDir = writeFixture({
+      ...cleanConnectorFiles({ pkg: { files } }),
+      [checked]: source,
+      [skipped]: source,
+    });
+    try {
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      const bans = result.blocking.filter((finding) => finding.rule === "fs-ban.direct-filesystem-access");
+      expect(bans.map((finding) => finding.file)).toEqual([checked]);
+
+      const border = checkConnectorArtifactBorder(pkgDir, { ...CLEAN_CONNECTOR_PKG, files }, {
+        artifactCreatingRoads: ["widget:make-card"],
+      });
+      expect(border.findings.map((finding) => finding.file)).toEqual([checked]);
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 
   it("flags a direct node:fs import (cinatra#981) — and comment-only mentions do NOT false-positive", () => {

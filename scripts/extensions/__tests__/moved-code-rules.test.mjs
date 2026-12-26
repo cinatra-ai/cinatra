@@ -20,6 +20,7 @@ it("leaves no rule in the gate and reads all moved names from the checkout", () 
     "imports.undeclared-sdk-subpath",
     "imports.non-sdk-first-party",
     "ctx-ports.undocumented-access",
+    "ctx-ports.import-with-query",
     "packlist.pack-dry-run-failed",
     "packlist.forbidden-file",
     "packlist.no-files-allowlist",

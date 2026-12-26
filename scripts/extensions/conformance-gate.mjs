@@ -119,17 +119,12 @@ const DEFAULT_SDK_ROOT = resolve(__dirname, "..", "..");
 const BASELINE_PATH = resolve(__dirname, "..", "audit", "extension-conformance-known-findings.json");
 
 const DOC_EXTENSIONS = [".md", ".json"];
-// `dist`/`build` are skipped even on a package that (unusually) publishes
-// pre-built output as its `files` — scanning bundled/minified output for
-// import-boundary source patterns is not generally meaningful (no extension
-// observed in this checker's fleet spot-check ships source-only-via-dist).
-// The packlist check (npm pack, independent of this walk) still covers a
-// published dist/ directory's CONTENTS for the packaging rule.
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
+// Skip dependencies and Git data at every depth. Skip build folders only
+// at the package root when neither the folder nor its contents are in scope.
+const SKIP_DIRS = new Set(["node_modules", ".git"]);
+const BUILD_DIRS = new Set(["dist", "build", ".next", "coverage"]);
 
-/** Walk every file under `root` (source + doc/manifest extensions), skipping
- * build/VCS noise dirs. Callers filter by extension/scope as needed. */
-function walkAllFiles(root) {
+function walkAllFiles(root, files) {
   const out = [];
   const allExts = [...SOURCE_EXTENSIONS, ...DOC_EXTENSIONS];
   (function recurse(dir) {
@@ -143,6 +138,9 @@ function walkAllFiles(root) {
       if (SKIP_DIRS.has(e.name)) continue;
       const full = join(dir, e.name);
       if (e.isDirectory()) {
+        if (dir === root && BUILD_DIRS.has(e.name) && !isInScope(e.name, files)) {
+          if (!Array.isArray(files) || !files.some((path) => path.startsWith(`${e.name}/`) && isInScope(path, files))) continue;
+        }
         recurse(full);
       } else if (allExts.some((ext) => e.name.endsWith(ext))) {
         out.push(full);
@@ -256,7 +254,7 @@ function readPackageJson(pkgDir) {
 }
 
 function inScopeSourceFiles(pkgDir, pkg) {
-  const allFiles = walkAllFiles(pkgDir).map((f) => relative(pkgDir, f));
+  const allFiles = walkAllFiles(pkgDir, pkg.files).map((f) => relative(pkgDir, f));
   return scopedFiles(allFiles, pkg).filter(isSourceFile);
 }
 
@@ -735,7 +733,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   pkg.__dir = packageDir;
   const tree = folderTree(packageDir);
   const { readText } = tree;
-  const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
+  const allFiles = walkAllFiles(packageDir, pkg.files).map((f) => relative(packageDir, f));
   // Every check below runs over the PUBLISHED-PACKAGE scope (package.json
   // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
   // (eslint.config.mjs, tools/, root-level test configs) is real content but

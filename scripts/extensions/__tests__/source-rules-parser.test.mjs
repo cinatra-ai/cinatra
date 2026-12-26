@@ -97,6 +97,29 @@ it.each([
   expect(ports(entry, { [target]: "ctx.unknown()" })).toEqual(unknownPort(target));
 });
 
+it.each(["./register.js?v=1", "./register.js#a", ".?v=1", "..#a"])("refuses %s before following it", (specifier) => {
+  const entry = `export { register } from "${specifier}"`;
+  const files = {
+    "src/register.js": "ctx.unknown()",
+    "src/register.ts": "ctx.unknown()",
+    "src/index.ts": "ctx.unknown()",
+    "index.ts": "ctx.unknown()",
+  };
+  const expected = [{ rule: "ctx-ports.import-with-query", file, detail: expect.stringContaining(specifier) }];
+  const findings = ports(entry, files);
+  expect(findings).toEqual(expected);
+  expect(findings[0].detail.endsWith("write the import without a query.")).toBe(true);
+  expect(ports(`const sample = '${entry}'`, files)).toEqual(expected);
+  expect(ports(`export{register}from "${specifier}"`, files)).toEqual(expected);
+
+  const clean = specifier.split(/[?#]/)[0];
+  expect(ports(`export { register } from "${clean}"`, {
+    "src/register.js": "ctx.logger.info()",
+    "src/index.ts": "ctx.logger.info()",
+    "index.ts": "ctx.logger.info()",
+  })).toEqual([]);
+});
+
 it("does not parse a JSON file a re-export names, and still reads a JSON entry", () => {
   const files = { "src/metadata.json": '{"value":"ctx.unknown()"}' };
   expect(ports('export { default as x } from "./metadata.json" with { type: "json" }', files)).toEqual([]);

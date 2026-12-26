@@ -228,7 +228,7 @@ function resolveServerEntryFile(tree, pkg) {
  */
 export function* localReexports(text) {
   const starts = /\bexport\s+([*{])/g;
-  const suffix = /\s+from\s+["'](\.\.?\/[^"']+)["']/y;
+  const suffix = /\s+from\s+["'](\.\.?(?:\/[^"']+|[?#][^"']*))["']/y;
   let failedThrough = -1;
   let start;
   while ((start = starts.exec(text))) {
@@ -261,7 +261,7 @@ function valueReexports(ts, file) {
       return !(clause && ts.isNamedExports(clause) && clause.elements.length && clause.elements.every((item) => item.isTypeOnly));
     })
     .map((statement) => statement.moduleSpecifier.text)
-    .filter((specifier) => /^\.\.?(\/|$)/.test(specifier));
+    .filter((specifier) => /^\.\.?(?:[/?#]|$)/.test(specifier));
 }
 
 // Two readings of the entry, added together: the one the text shows and the one
@@ -283,6 +283,14 @@ export function checkCtxPorts(tree, rules, pkg) {
       for (const specifier of valueReexports(ts, parseCodeFile(ts, entryFile, source))) specifiers.add(specifier);
     }
     for (const specifier of specifiers) {
+      if (/[?#]/.test(specifier)) {
+        findings.push({
+          rule: "ctx-ports.import-with-query",
+          file: entryFile,
+          detail: `Cannot follow "${specifier}" because it contains a query or hash, so write the import without a query.`,
+        });
+        continue;
+      }
       const bundled = bundledImport(tree, entryFile, specifier);
       let resolved = codeFile(bundled);
       // Where the bundler finds nothing, a re-export the text shows is read as before.

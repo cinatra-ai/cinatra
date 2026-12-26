@@ -313,6 +313,9 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
   ],
+  "2026-12-26": [
+    "ctx-ports.import-with-query",
+  ],
 });
 
 // ---------------------------------------------------------------------------
