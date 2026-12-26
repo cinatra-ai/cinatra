@@ -787,6 +787,9 @@ describe("assertCanInstallAtTarget — workspace/admin scopes (cinatra#1527)", (
 
 vi.mock("../removal-gate", () => ({ assertAgentTemplateRemovable: vi.fn() }));
 
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 describe("registry uninstall", () => {
   const input = { packageName: "@fixture/one", templateId: "12345678-1234-4123-8123-123456789abc" };
 
@@ -816,6 +819,7 @@ describe("registry uninstall", () => {
     const pending = uninstallRegistryPackage(input);
     try {
       await Promise.race([authorized.promise, pending]);
+      await oneTurn();
       expect(readAgentTemplateByPackageName).toHaveBeenCalledOnce();
       expect(assertAgentTemplateRemovable).not.toHaveBeenCalled();
       expect(deleteAgentTemplate).not.toHaveBeenCalled();

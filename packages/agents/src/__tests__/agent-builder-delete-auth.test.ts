@@ -80,6 +80,9 @@ vi.mock("../agent-runtime-mount", () => ({ resolveAgentRuntimeMountDir: vi.fn(),
 // Tests
 // ---------------------------------------------------------------------------
 
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 describe("handleAgentBuilderDelete registry.uninstall gate", () => {
   let handlers: ReturnType<typeof import("../mcp/handlers").createAgentBuilderPrimitiveHandlers>;
 
@@ -171,6 +174,7 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     });
     try {
       await Promise.race([authorized.promise, pending]);
+      await oneTurn();
       expect(readAgentTemplateById).toHaveBeenCalledOnce();
       vi.mocked(readAgentTemplateById).mockResolvedValue({ ...template, orgId: "org-2" } as never);
     } finally {

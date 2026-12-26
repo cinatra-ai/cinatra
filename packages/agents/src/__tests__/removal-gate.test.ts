@@ -149,6 +149,9 @@ describe("listActiveAgentTemplateDependents — non-throwing preview", () => {
   });
 });
 
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 it.each([
   { change: "organization", packageName: "@fixture/one", patch: { orgId: "other" } },
   { change: "version", packageName: "@fixture/one", patch: { packageVersion: "2.0.0" } },
@@ -181,8 +184,7 @@ it.each([
   };
   const pending = deleteAgentTemplateGuarded(packageName, "template", ctx);
   try {
-    // Long enough for a delete that does not wait to reach its first call.
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    await oneTurn();
     expect(readAgentTemplateById).not.toHaveBeenCalled();
     expect(listInstalledExtensions).not.toHaveBeenCalled();
     expect(deleteAgentTemplate).not.toHaveBeenCalled();

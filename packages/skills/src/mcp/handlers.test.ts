@@ -411,6 +411,9 @@ vi.mock("@/lib/anthropic-skill-config-service", () => ({
   revokeSkillPackageUploadConsent: vi.fn(),
 }));
 
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 describe("skill package lifecycle", () => {
   it.each(["skills_packages_install_from_github", "skills_packages_uninstall"] as const)(
     "%s waits before reading the catalog",
@@ -445,6 +448,7 @@ describe("skill package lifecycle", () => {
         const input = install ? { repoRef: "fixture/one" } : { packageId };
         const pending = createSkillsPrimitiveHandlers()[name]({ input, actor: {} } as never);
         await Promise.race([attempted.promise, pending]);
+        await oneTurn();
         expect(requireAdminActor).toHaveBeenCalledOnce();
         expect(lock).toHaveBeenCalledOnce();
         expect(consent.snapshotSkillPackageIds).not.toHaveBeenCalled();

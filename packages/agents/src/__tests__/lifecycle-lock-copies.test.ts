@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 async function copies() {
   const first = await import("../materialize-agent-package");
   vi.resetModules();
@@ -28,8 +31,7 @@ describe("lifecycle lock across module copies", () => {
     const b = mode === "global"
       ? second.withGlobalExtensionLifecycleLock(next)
       : second.withInstallLock(mode === "same package" ? "@fixture/one" : "@fixture/two", next);
-    // Let an independent queue run its continuation before releasing the holder.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await oneTurn();
     release.resolve();
     await Promise.all([a, b]);
     expect(events).toEqual(["end first", "start second"]);
