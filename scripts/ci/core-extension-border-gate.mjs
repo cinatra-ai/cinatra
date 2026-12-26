@@ -47,6 +47,11 @@
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
 // *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
 //
+// HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
+// for a free name paired with an untyped value. unbounded-host-service-member
+// (cinatra#7329, stage 1) checks that pair directly in SDK service declarations
+// with the TypeScript parser.
+//
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
 // from the pinned manifests (singleFamilyStepKinds: the bindings of `cinatra.fieldRenderers` and the
@@ -256,11 +261,6 @@
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
 // connection keys in the provider positions, including tags. Omit keys starting with a whole core
 // package name or carrying a host or provider name. Keep existing findings for shared places.
-//
-// HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
-// for a free name paired with an untyped value. unbounded-host-service-member
-// (cinatra#7329, stage 1) checks that pair directly in SDK service declarations
-// with the TypeScript parser.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -4100,6 +4100,12 @@ export function keepRecordedKindDetails(findings, baselineEntries) {
   return findings;
 }
 
+/** The tokens of a node, joined by one space: comments and line breaks do not count. */
+function writtenTokens(node, sf) {
+  const parts = node.getChildren(sf).filter((c) => !ts.isJSDoc(c));
+  return parts.length ? parts.map((c) => writtenTokens(c, sf)).filter(Boolean).join(" ") : node.getText(sf);
+}
+
 export function unboundedHostServiceMemberFindings({ repoRoot }) {
   const src = "packages/sdk-extensions/src";
   const contract = `${src}/host-connector-services-contract.ts`;
@@ -4126,11 +4132,9 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
       if (file === contract) selected = true;
 
       for (const member of ts.isFunctionTypeNode(body) ? [body] : body.members) {
-        let detail = name;
         let signature = member;
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
           if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
-          detail += `.${member.name.text}`;
           if (ts.isPropertySignature(member)) {
             signature = unwrap(member.type);
             if (!signature || !ts.isFunctionTypeNode(signature)) continue;
@@ -4149,6 +4153,8 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
           }
         }
         if (!free || !untyped) continue;
+        // The key holds the whole written member, so a recorded entry covers that text only.
+        const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
         const f = finding(
           "unbounded-host-service-member", file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
           "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",

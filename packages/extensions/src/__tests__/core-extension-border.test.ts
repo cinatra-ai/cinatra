@@ -2400,6 +2400,7 @@ describe("host service members with a free name", () => {
   const other = "quill.ts";
   const method = "run(name: string, input: unknown): void";
   const fn = "(name: string, input: unknown) => void";
+  const run = "run ( name : string , input : unknown ) : void";
   const service = `export interface HostQuillService { ${method} }`;
   const body = (member: string) => `export interface Quill { ${member} }`;
 
@@ -2420,23 +2421,23 @@ describe("host service members with a free name", () => {
   const typed = "run(name: string, input: number): void";
   const safeFn = "(name: string, input: number) => void";
   it.each([
-    ["contract interface", contract, body(method), body(typed), "Quill.run"],
-    ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, "Ink.run"],
-    ["service name", other, service, body(method), "HostQuillService.run"],
-    ["shortest service name", other, `export interface HostService { ${method} }`, `export interface HostServices { ${method} }`, "HostService.run"],
-    ["callable alias", contract, `export type Ink = ${fn}`, `export type Ink = ${safeFn}`, "Ink"],
-    ["call signature", contract, body("(n: string, v: unknown): void"), body("(n: string, v: number): void"), "Quill"],
-    ["method", contract, body(method), body("emit(event: unknown): void"), "Quill.run"],
-    ["optional method", contract, body("run?(n: string, v: unknown): void"), body("run?(n: string): void"), "Quill.run"],
-    ["overload", contract, body(`${typed}; ${method}`), body("run(n: string): void; run(v: unknown): void"), "Quill.run"],
-    ["function property", contract, body(`run: ${fn}`), body(`run: ${safeFn}`), "Quill.run"],
-    ["string name", contract, body('"ink-it"(n: string, v: unknown): void'), body('"ink-it"(n: string): void'), "Quill.ink-it"],
+    ["contract interface", contract, body(method), body(typed), `Quill: ${run}`],
+    ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, `Ink: ${run}`],
+    ["service name", other, service, body(method), `HostQuillService: ${run}`],
+    ["shortest service name", other, `export interface HostService { ${method} }`, `export interface HostServices { ${method} }`, `HostService: ${run}`],
+    ["callable alias", contract, `export type Ink = ${fn}`, `export type Ink = ${safeFn}`, "Ink: ( name : string , input : unknown ) => void"],
+    ["call signature", contract, body("(n: string, v: unknown): void"), body("(n: string, v: number): void"), "Quill: ( n : string , v : unknown ) : void"],
+    ["method", contract, body(method), body("emit(event: unknown): void"), `Quill: ${run}`],
+    ["optional method", contract, body("run?(n: string, v: unknown): void"), body("run?(n: string): void"), "Quill: run ? ( n : string , v : unknown ) : void"],
+    ["overload", contract, body(`${typed}; ${method}`), body("run(n: string): void; run(v: unknown): void"), `Quill: ${run}`],
+    ["function property", contract, body(`run: ${fn}`), body(`run: ${safeFn}`), "Quill: run : ( name : string , input : unknown ) => void"],
+    ["string name", contract, body('"ink-it"(n: string, v: unknown): void'), body('"ink-it"(n: string): void'), 'Quill: "ink-it" ( n : string , v : unknown ) : void'],
     ["parentheses", contract, "export type Ink = ({ run: ((n: (string), v: (unknown)) => void) })",
-      "export type Ink = ({ run: ((n: (string), v: (number)) => void) })", "Ink.run"],
-    ["any", contract, body("run(v: any, n: string): void"), body("run(v: object, n: string): void"), "Quill.run"],
-    ["unknown", contract, body("run(n: string, v?: unknown): void"), body("run(n: string, v?: {}): void"), "Quill.run"],
-    ["own parameter", contract, body("run<T>(n: string, v: T): void"), body("run<T extends unknown>(n: string, v: T): void"), "Quill.run"],
-    ["string", contract, body(method), body('run(n: "ink" | "wash", v: unknown): void'), "Quill.run"],
+      "export type Ink = ({ run: ((n: (string), v: (number)) => void) })", "Ink: run : ( ( n : ( string ) , v : ( unknown ) ) => void )"],
+    ["any", contract, body("run(v: any, n: string): void"), body("run(v: object, n: string): void"), "Quill: run ( v : any , n : string ) : void"],
+    ["unknown", contract, body("run(n: string, v?: unknown): void"), body("run(n: string, v?: {}): void"), "Quill: run ( n : string , v ? : unknown ) : void"],
+    ["own parameter", contract, body("run<T>(n: string, v: T): void"), body("run<T extends unknown>(n: string, v: T): void"), "Quill: run < T > ( n : string , v : T ) : void"],
+    ["string", contract, body(method), body('run(n: "ink" | "wash", v: unknown): void'), `Quill: ${run}`],
   ])("%s refuses only the free name and untyped value together", (_, file, refused, accepted, detail) => {
     expect(scan(file, refused)).toEqual([`${rule}::${src}/${file}::${detail}`]);
     expect(scan(file, accepted)).toEqual([]);
@@ -2458,6 +2459,10 @@ describe("host service members with a free name", () => {
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
     ["computed name", contract, body('["run"](n: string, v: unknown): void')],
+    ["numeric name", contract, body("0(n: string, v: unknown): void")],
+    ["index signature", contract, body(`[key: string]: ${fn}`)],
+    ["constructor", contract, body("new (n: string, v: unknown): Quill")],
+    ["accessor", contract, body(`get run(): ${fn}`)],
     ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
     ["union", other, `export type HostQuillService = { ${method} } | {}`],
     ["intersection", other, `export type HostQuillService = { ${method} } & {}`],
@@ -2473,8 +2478,45 @@ describe("host service members with a free name", () => {
 
   it("reports repeated signatures once per file and key", () => {
     expect(read({ [contract]: service, [other]: `${service}\n${service}` }).sort()).toEqual(
-      [contract, other].map((file) => `${rule}::${src}/${file}::HostQuillService.run`),
+      [contract, other].map((file) => `${rule}::${src}/${file}::HostQuillService: ${run}`),
     );
+  });
+
+  it("gives every written signature its own key, whatever its layout and comments", () => {
+    const own = `${rule}::${src}/${contract}::HostNibService: read < T > ( key : string , fallback : T ) : T`;
+    const scanBody = (text: string) => read({ [contract]: `export interface HostNibService { ${text} }` });
+    const recorded = "read<T>(key: string, fallback: T): T";
+    expect(scanBody(recorded)).toEqual([own]);
+    expect(scanBody("/** Reads. */ read<T>(\n  key: string, // the key\n  fallback: T\n): T,")).toEqual([own]);
+    for (const next of [
+      "read<T>(id: string, key: string, fallback: T): T", "read<T>(key: string, fallback: T): T | null",
+      "read(key: string, fallback: any): void", "read?<T>(key: string, fallback: T): T",
+      "read: <T>(key: string, fallback: T) => T", "<T>(key: string, fallback: T): T", '"read"<T>(key: string, fallback: T): T',
+    ]) {
+      const both = scanBody(`${recorded}; ${next}`);
+      expect(both, next).toHaveLength(2);
+      expect(both, next).toContain(own);
+      expect(scanBody(next), next).not.toContain(own);
+    }
+    expect(new Set(scanBody('"a b"(n: string, v: any): void; "a  b"(n: string, v: any): void')).size).toBe(2);
+  });
+
+  it("refuses a recorded member whose signature changed and reports the old row as stale", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "border-service-change-"));
+    try {
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const [found] = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
+      if (!found) return;
+      const entry = doc.entries.find((e: { rule: string; key: string }) => `${e.rule}::${e.key}` === gate.keyOf(found));
+      entry.key += " | null";
+      const baselinePath = path.join(dir, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify(doc));
+      const { violations, stale } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath });
+      expect(violations.map(gate.keyOf)).toEqual([gate.keyOf(found)]);
+      expect(stale).toEqual([`${rule}::${entry.key}`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("requires the contract and a selected type in it", () => {
@@ -2489,7 +2531,7 @@ describe("host service members with a free name", () => {
     for (const e of entries) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
   });
 
-  const row = { rule, key: `${src}/${contract}::Quill.run`, reason: "A fixture service accepts any input." };
+  const row = { rule, key: `${src}/${contract}::Quill: ${run}`, reason: "A fixture service accepts any input." };
   it("allows the seed once and refuses a new row after that", () => {
     const rules = [...gate.KNOWN_RULES];
     const growth = (baseRules: string[]) => {

@@ -775,9 +775,10 @@ and its input. The rule reads the following syntax with the TypeScript parser.
 - Two different ordinary parameters in one signature must pair a plain `string`
   with `any`, `unknown`, or the plain name of a type parameter declared by that
   signature without `extends`. Parentheses around types are ignored throughout.
-- The rule reports each detail once per source file that declares it. The detail is
-  `TypeName.member` for a named member and `TypeName` for a call signature or
-  callable alias.
+- The key holds the type's name and the whole written member, token by token, without
+  comments and line breaks: `HostQuillService: run ( name : string , input : unknown ) : void`.
+  A recorded entry covers that text only. Another overload, or a recorded signature that
+  changes, is a new finding, and the old entry is then stale.
 
 #### Next stage
 
@@ -787,7 +788,8 @@ A service with the same shape written in any of these forms passes today.
 - An unexported type, an export list such as `export { X }`, a re-export,
   an `export default interface`, a class, a type inside a namespace, or an ambient module.
 - An inherited member, a member of an object member, or a service returned by a method.
-- A member with a computed name, such as `["run"]`.
+- A member with a computed name, such as `["run"]`, or a numeric name.
+- An index signature, a construct signature or an accessor.
 - A rest parameter, a `this` parameter, or one object parameter holding both values.
 - A union or intersection alias, an optional function property written as a union
   with `undefined`, a generic service whose default type argument is a function
