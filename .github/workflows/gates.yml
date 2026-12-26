@@ -89,7 +89,7 @@ jobs:
               # the gate's committed-pack-file rule lists the tracked extensions/ files
               - 'extensions/**'
               - 'scripts/audit/**'
-              - '{scripts,tests,vitest}/**'
+              - '{scripts,tests,vitest}/**/*.{ts,tsx,mjs,mts,js}'
               # the helper files the border steps import or run outside
               # scripts/audit (cinatra#5431): scripts/ci (the core/extension
               # border gate's lib, the clone action's script), scripts/extensions
