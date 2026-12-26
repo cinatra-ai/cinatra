@@ -11,7 +11,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
-  session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string } },
+  session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string | null } },
   sessionThrows: false,
   admins: new Set<string>(),
   storeThrows: false,
@@ -46,6 +46,7 @@ vi.mock("../store", async (importOriginal) => ({
     return { items: [], total: 0 };
   }),
   readAgentTemplateByPackageName: vi.fn(async () => null),
+  resolveDefaultOrgId: vi.fn(async () => "org-oldest"),
 }));
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -54,7 +55,7 @@ import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 
 const ADMIN = "user-admin";
 const MEMBER = "user-member";
-const signIn = (id: string, org = `org-of-${id}`) => {
+const signIn = (id: string, org: string | null = `org-of-${id}`) => {
   state.session = { user: { id, role: state.admins.has(id) ? "admin" : "user" }, session: { activeOrganizationId: org } };
 };
 const model = (over: Partial<PrimitiveActorContext> = {}): PrimitiveActorContext => ({
@@ -231,5 +232,40 @@ describe("the organization of a caller", () => {
   it("a caller without a user id does not read in the organization of a session", async () => {
     signIn(MEMBER, "org-session");
     expect(await listedOrg(model())).toEqual({ error: expect.any(String) });
+  });
+
+  // Catches: the bypass giving the oldest organization to a caller beside the session of another
+  // person, and the bypass or the check of the caller changing any other answer.
+  it.each([
+    ["off", ""],
+    ["on", "true"],
+  ])("every session beside a caller, with the development bypass %s", async (_label, bypass) => {
+    vi.stubEnv("A2A_DEV_BYPASS", bypass);
+    const caller = { userId: MEMBER };
+    const cells: Array<[string, () => void, Partial<PrimitiveActorContext>, string]> = [
+      ["no session", () => {}, caller, bypass ? "org-oldest" : "refused"],
+      ["no session, no user id", () => {}, {}, bypass ? "org-oldest" : "refused"],
+      ["own session", () => signIn(MEMBER, "org-session"), caller, "org-session"],
+      ["own session without an organization", () => signIn(MEMBER, null), caller, "refused"],
+      ["session of another person", () => signIn(ADMIN, "org-session"), caller, "refused"],
+      ["session of another person without an organization", () => signIn(ADMIN, null), caller, "refused"],
+      ["a session, no user id", () => signIn(ADMIN, "org-session"), {}, "refused"],
+      ["a session without an organization, no user id", () => signIn(ADMIN, null), {}, "refused"],
+      ["failed session read", () => { state.sessionThrows = true; }, caller, "refused"],
+    ];
+    const answers: Record<string, unknown> = {};
+    const expected: Record<string, unknown> = {};
+    for (const [name, arrange, who, org] of cells) {
+      for (const stated of [undefined, "org-stated"]) {
+        state.session = null;
+        state.sessionThrows = false;
+        arrange();
+        const key = `${name}, ${stated ? "organization stated" : "no organization stated"}`;
+        const answer = await listedOrg(model({ ...who, platformRole: "member", ...(stated ? { orgId: stated } : {}) }));
+        answers[key] = typeof answer === "string" ? answer : "refused";
+        expected[key] = stated ?? org;
+      }
+    }
+    expect(answers).toEqual(expected);
   });
 });

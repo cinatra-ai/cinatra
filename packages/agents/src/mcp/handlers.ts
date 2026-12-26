@@ -409,12 +409,15 @@ async function resolveOrgIdFromSession(
       return actorOrgId;
     }
     const session = await getAuthSession();
-    // Only the caller's OWN session names its organization.
-    const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
-    if (callerId && session?.user?.id === callerId) {
-      return session.session?.activeOrganizationId ?? undefined;
+    if (session) {
+      // Only the caller's OWN session names its organization. Beside the session of
+      // another person the caller has none, also with the dev-bypass below.
+      const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
+      return callerId && session.user?.id === callerId
+        ? session.session?.activeOrganizationId ?? undefined
+        : undefined;
     }
-    // Dev-bypass: no session of the caller (e.g. Claude Code MCP calls from localhost).
+    // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
     // — resolve to the first org in DB so handler-level org guards don't fire on
     // sessionless localhost requests. Admin status is intentionally NOT elevated here;
