@@ -171,6 +171,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
+     model ids, skill names and tool prefixes from pinned extensions. It
+     checks whole strings in core and tool names in the registration
+     inventory. It runs as a unit test in the job "Perpetual core
+     invariants (loops, ratchets, unit tiers)". List:
+     `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
+     item, a changed count or a gone entry fails. Against the base, a
+     raised count or a new entry fails, except a newly declared model id
+     or skill name already present as often in the same file. Limits are
+     in `scripts/audit/core-declared-value-gate.md`.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
