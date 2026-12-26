@@ -137,6 +137,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         inputSchema: meta.inputSchema,
         // The tool's own statement that it acts outward (cinatra#6473).
         ...(meta.outward === undefined ? {} : { outward: meta.outward }),
+        ...(meta.annotations ? { annotations: meta.annotations } : {}),
       },
       (async (input: unknown) => {
         // Bridge A2A actor context for authenticated actor threading.

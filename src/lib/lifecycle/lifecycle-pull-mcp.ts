@@ -78,7 +78,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 // The NARROW candidate listing: one indexed, LIMITed select for (runId,
@@ -320,16 +320,19 @@ const TOOL_META = {
     description:
       "List the artifact review gates currently waiting that the caller may read, as OPAQUE refs (oldest first, at most a handful). Returns refs only — no ids, titles or artifact content — because the card behind each ref resolves its own state server-side. Pass each ref to `artifact_review_gate_render` to show it in the conversation. Read-only: this cannot approve, reject, comment on or otherwise change a review.",
     inputSchema: listSchema,
+    annotations: { title: "List waiting reviews", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
   artifact_review_gate_render: {
     description:
       "Show ONE artifact review gate in the conversation as its lifecycle card, given an opaque ref from `artifact_review_gates_list`. The card fetches the authoritative state itself and re-checks access on every render, so the result carries nothing about the gate. Read-only: rendering a review never decides it. Answers a fixed 'not available to you' when the caller may not read it.",
     inputSchema: refSchema,
+    annotations: { title: "Show a review", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
   verification_record_render: {
     description:
       "Show the verification reading for ONE reviewed artifact in the conversation as its lifecycle card, given an opaque ref from `artifact_review_gates_list`. Advisory only — the card asks nothing and offers no decision. Answers a fixed 'not available to you' when the caller may not read it or there is no reading yet.",
     inputSchema: refSchema,
+    annotations: { title: "Show a verification", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
 } as const;
 

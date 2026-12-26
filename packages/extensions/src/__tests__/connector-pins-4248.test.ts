@@ -32,13 +32,13 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "418e2057de6819e38e8ed7949f97af29e94ce928",
+      "b570a95afdbf41aad9db167d5921c1c88616cdd1",
     );
   });
 
   it("pins linkedin-oauth-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
-      "d4dfad4c4a7c996c1c0376ffe5c81cc9278c32b7",
+      "1e424234f4aa303a8f3b602751674d3d79edfa1f",
     );
   });
 });

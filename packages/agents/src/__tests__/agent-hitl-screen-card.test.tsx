@@ -679,10 +679,9 @@ describe("the broker submit", () => {
   it("a COOKIE host hands the renderer the reader's CONNECTED ACCOUNTS", async () => {
     // The regression this closes: inside a conversation the run panel stands
     // DOWN in favour of this card, and the panel is what used to load the
-    // reader's connected sending accounts. A shipped condition — the Gmail
-    // sender picker — matches only when those are present, so without the card
-    // loading them a signed-in reader with Gmail connected would be handed the
-    // plain schema fallback instead of their alias picker.
+    // reader's connected sending accounts. A condition or a component may read
+    // that connectivity, so without the card loading it the two surfaces would
+    // hand one renderer a different context for the same reader.
     let seen: Record<string, unknown> | null = null;
     fieldRendererRegistry.clear();
     declareAskingOutputStep();
@@ -706,9 +705,9 @@ describe("the broker submit", () => {
     });
     expect(rendererContextMock).toHaveBeenCalled();
     expect((seen as unknown as { connectedApps: string[] }).connectedApps).toEqual(["gmail"]);
-    expect(
-      (seen as unknown as { gmailAliases?: unknown[] }).gmailAliases,
-    ).toHaveLength(1);
+    // cinatra#4852: the card hands on the connected apps and no account list of
+    // one connector, whatever else the loader answers with.
+    expect(Object.keys(seen as unknown as object).filter((key) => /alias/i.test(key))).toEqual([]);
   });
 
   it("the WIDGET never calls that cookie-bound loader, and sees no connectivity", async () => {

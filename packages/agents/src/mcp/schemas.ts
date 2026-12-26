@@ -2,6 +2,7 @@
  * Pure Zod input schemas for all agents MCP tools.
  * No server imports — safe to import in unit tests.
  */
+import type { McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
@@ -13,8 +14,9 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
  * on a person's behalf (it publishes, or answers a person's pending gate): on an
  * agent run's frame it is served only with the person's recorded decision
  * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
+ * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
  */
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never> };
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -50,6 +52,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       idempotencyKey: z.string().regex(AGENT_RUN_START_KEY_RE).optional().describe(`Optional key that makes this start happen at most once: a later agent_run with the same key from the same caller in the same organization starts nothing and returns the first run (with alreadyStarted: true). A first run still queued is put in the queue again; when that is not possible now, the answer says so with requeued: false and the reason. That holds when the first run failed or had other inputs too; pass a new key to start again. Use a stable key per piece of work, for example a task id. ${AGENT_RUN_START_KEY_GRAMMAR}. Omit to start a new run every time.`),
       startAt: z.string().optional().describe("Optional later start: one exact instant, ISO with offset, for example 2027-03-01T09:00:00Z. At most three digits for the fraction of a second. The run waits and starts at that time; a time that is over or less than a second away is refused. With an idempotencyKey that already names a run, nothing is started or changed: the answer states what is stored for that run, and is an error unless that run waits for the same time with the same inputs and timeout. A run of another project or scope is not described. Omit to start now."),
     }),
+    annotations: { title: "Run an agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_list": {
     description: "List saved agent templates. Supports search, status/mode filtering, and pagination. Returns items[], total, and hasMore.",
@@ -73,6 +76,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       runId: z.string().describe("ID of the agent run to retrieve."),
     }),
+    annotations: { title: "Read an agent run", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_list": {
     description: "List agent builder runs. When templateId is omitted, returns runs across all templates for the org. Supports status filter and cursor-based pagination. Returns metadata only (id, templateId, status, inputParams, startedAt, completedAt). If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. NOTE: `total` reflects the post-policy-filter visible count for this page, not the global DB count — paginate via nextCursor (or until items.length < limit) rather than relying on `total` for an overall row count.",
@@ -89,6 +93,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       // CINATRA_SEALED_ROOM_AGENT_RUNS feature flag.
       projectId: z.string().nullish().describe("Sealed-room filter: restrict results to a single project (the actor must have a read+ grant)."),
     }),
+    annotations: { title: "List agent runs", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // `agent_run_update` is limited to the project-move surface. The other run fields
   // (status, errors, etc.) are not user-mutable — they are owned by the
@@ -114,6 +119,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Optional annotation recorded on the resource_project_moves audit row."),
     }),
+    annotations: { title: "Move an agent run to a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   // `agent_run_move_with_outputs` moves
   // the run AND every provenance-linked output object (`objects.run_id =
@@ -137,6 +143,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Optional annotation recorded on every resource_project_moves audit row."),
     }),
+    annotations: { title: "Move an agent run and its outputs to a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_resume": {
     outward: {},
@@ -146,6 +153,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       userResponse: z.string().optional().describe("Optional structured-form response to send to WayFlow as the resume message — typically JSON.stringify of the renderer's payload. Wins over approvalNote when both are present. Passed through unchanged to preserve formatting. REQUIRED for a setup-input gate (a run paused before execution because required inputs were missing): pass JSON.stringify of an object of the missing input fields, e.g. JSON.stringify({ seedUrls: [\"https://...\"] }) — it is merged into the run's inputParams."),
       approvalNote: z.string().optional().describe("Optional free-text note used as the resume message when userResponse is absent. Trimmed before sending. Falls back to '[Approved by operator]' when both userResponse and approvalNote are missing or empty."),
     }),
+    annotations: { title: "Resume an agent run", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_run_messages_list": {
     description: "List the message thread for an agent run. Returns all messages with role, messageType, body, and sequence. Use messageType='final' to fetch only the final assistant response (useful for verifying sentinel stripping).",
@@ -153,11 +161,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       runId: z.string().describe("ID of the agent run whose messages to retrieve."),
       messageType: z.enum(["setup", "user", "assistant", "tool", "final"]).optional().describe("Filter to a specific message type. Omit to return all messages."),
     }),
+    annotations: { title: "List an agent run's messages", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_hitl_prompts_list": {
     description:
       "Run-scoped snapshot of THIS run's captured HITL amendment prompts (id, stepKey, message, submittedValues, schemaSnapshot, excluded, capturedAt), for pre-interrupt payload assembly by the run's OWN workflow. The run and its declaring agent package are derived from the run-bound invocation context — there is NO runId input and a caller-supplied one is ignored. Only callable from inside a run (deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. Returns { runId, agentPackageName, prompts[] }.",
     inputSchema: z.object({}).describe("No input — run + declaring agent package come from the invocation context."),
+    annotations: { title: "List a run's captured prompts", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_hitl_prompts_exclude": {
     description:
@@ -166,41 +176,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       ids: z.array(z.string().min(1)).min(1).max(500).describe("Prompt ids to (un)exclude. Every id MUST belong to the current run + declaring agent; unknown ids reject the batch. Bounded at 500."),
       excluded: z.boolean().optional().describe("Target exclusion state. Defaults true (exclude). Pass false to re-include. Idempotent."),
     }),
-  },
-  "email_outreach_recipients_update": {
-    description:
-      "Run-scoped persist of the operator's reviewed recipient set onto THIS run's own recipients bundle object (@cinatra-ai/campaigns:recipients) — the write the re-entrant campaign-recipients review gate's post-resume apply node dispatches. UPDATE-ONLY: the generate node pre-persists the recipient bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. EXPLICIT-REMOVAL, NON-DESTRUCTIVE (codex #1960 findings 1+2): the payload carries the operator's EXPLICIT removals in `removedRecipients`, each matched one-to-one onto a stored row by its UNIQUE contactId (accountId and email can collide across rows and are NOT match keys); ONLY the matched rows are removed and every other stored row is KEPT. So an empty/absent `removedRecipients` is a benign no-op, a stray self-MCP call cannot erase the bundle before approval, and a stored row the operator never saw is never silently deleted. The run, its declaring agent package (restricted to packages that serve a mid-run recipients review gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, removed, reviewedRecipients, reviewedCount } (the authoritative KEPT set the EndNode confirmedRecipients/recipientCount outputs are sourced from); a genuine persist gap (missing bundle with removals, or a partial/unmatched removal) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
-    inputSchema: z.object({
-      removedRecipients: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            contactId: z.string().nullable().optional(),
-            accountId: z.string().nullable().optional(),
-            recipientId: z.string().optional(),
-            startupId: z.string().optional(),
-            recipientEmail: z.string().nullable().optional(),
-            email: z.string().nullable().optional(),
-          }),
-        )
-        .max(5000)
-        .optional()
-        .describe(
-          "The operator's EXPLICITLY REMOVED recipient rows, each matched to a stored recipients-bundle row by its UNIQUE contactId (accountId/email can collide across rows and are NOT match keys). ONLY these rows are removed; every other stored row is kept. Empty/absent = a benign no-op (the operator approved with no removals).",
-        ),
-      approvedRecipientIds: z
-        .array(z.string())
-        .optional()
-        .describe(
-          "The kept recipient ids the renderer forwarded (the surfaced snapshot minus the removals). Informational to the persist itself, but used to disambiguate a legitimate zero-recipient run (empty surfaced snapshot) from a missing-bundle persistence gap whose surfaced snapshot was non-empty.",
-        ),
-    }),
+    annotations: { title: "Exclude a run's captured prompts", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_stop": {
     description: "Stop a running agent run by ID. Marks the run as stopped in the database; the background job halts after its current step completes.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the agent run to stop."),
     }),
+    annotations: { title: "Stop an agent run", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_runs_stop": {
     description: "Bulk-stop agent runs. Accepts either a templateId (stops all active runs for that template) or an explicit list of runIds. Returns a summary of stopped vs. already-terminal counts.",
@@ -210,6 +193,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }).refine((v) => v.templateId !== undefined || (v.runIds !== undefined && v.runIds.length > 0), {
       message: "Provide either templateId or a non-empty runIds array.",
     }),
+    annotations: { title: "Stop several agent runs", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_delete": {
     description: "Permanently delete a saved agent template by ID.",
@@ -268,6 +252,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       semver: z.string().describe("Semantic version string used as the Verdaccio package version (for example '1.0.0')."),
       changelog: z.string().optional().describe("What changed in this release. Defaults to 'Initial release'."),
     }),
+    annotations: { title: "Publish an agent to the registry", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_registry_list": {
     description: "List non-deprecated Cinatra agent packages published to Verdaccio. Returns items[], total, hasMore. Each item includes packageName, packageVersion, title, description, changelog, riskLevel, hasApprovalGates, toolAccess, publishedAt, and registry URLs.",
@@ -459,6 +444,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Set to true after user acknowledges a copyleft license in the LicenseWarningDialog. Required when package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0).",
         ),
     }),
+    annotations: { title: "Publish an agent from its source", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   // ----------------------------------------------------------------------
   // ARTIFACT declarative package-authoring (SDK-P5).
@@ -523,6 +509,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
     }),
+    annotations: { title: "Publish an artifact package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   // ----------------------------------------------------------------------
   // SKILL declarative package-authoring (SDK-P5).
@@ -589,6 +576,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
     }),
+    annotations: { title: "Publish a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   // Single review surface for chat-driven agent authoring.
   // Deterministic lint runs server-side; advisory mode is DEFERRED because
@@ -716,12 +704,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "If false, the trigger row exists but does NOT fire. Use to pause a recurring trigger without losing config.",
         ),
     }),
+    annotations: { title: "Set an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_run_trigger_get": {
     description: "Get the trigger configuration for a run.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the run."),
     }),
+    annotations: { title: "Read an agent run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_trigger_delete": {
     description:
@@ -729,6 +719,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       runId: z.string().describe("ID of the run."),
     }),
+    annotations: { title: "Delete an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_creation_request_propose": {
     outward: {},
@@ -783,6 +774,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           ),
       })
       .strict(),
+    annotations: { title: "Propose a new agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_edit": {
     description:
@@ -837,6 +829,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         expectedSnapshotHash: z.string().describe("CAS: must match the row's current snapshot_hash."),
       })
       .strict(),
+    annotations: { title: "Decide an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_retry_publish": {
     outward: {},
@@ -845,6 +838,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "publish step errored). Re-attempts materialize + publish under the admin actor without a " +
       "second decide (same snapshot). NOT on the delegated-chat allowlist by design.",
     inputSchema: z.object({ id: z.string() }).strict(),
+    annotations: { title: "Retry an agent publish", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
 };
 

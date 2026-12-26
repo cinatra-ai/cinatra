@@ -1073,7 +1073,19 @@ module that faces connectors to a module that creates an artifact.
 - A creating module calls a builder of `src/lib/artifacts/artifact-writer-witness.ts`
   (the witness every host writer that mints an artifact emits), also through a
   module that re-exports it, or passes a claimed type id as the value of a
-  `typeHint` property.
+  `typeHint` property. The gate reads a string literal, a same-file `const`
+  bound to a string literal (also shorthand), or a member (property access)
+  of a same-file `const` bound to an object literal whose member value is a
+  string literal. An object literal is read when nothing after the member can
+  replace it, that is no spread and no computed key after it; with one of them
+  the member is not read. The gate looks through parentheses, `as`, `satisfies`,
+  type assertions and non-null assertions on the value, the object before
+  the property access, the `const` initializer and the member value.
+  Optional property access reads like plain access. The gate reads only an
+  object that supplies values, not a destructuring assignment target (left
+  of `=`, `for ... of` or `for ... in` target, nested patterns included).
+  A member assigned to after the object literal is still
+  read as the literal writes it.
 - The reach follows value-import edges only (static imports and re-exports,
   side-effect imports, literal dynamic `import()`, `require()`; `import type`
   and `export type` are skipped), resolved through `@/`, relative paths and
@@ -1207,11 +1219,20 @@ as `@cinatra-ai/host:objects-integration`.
   the type, external id and name of an outside system's record, not authored
   content.
 - *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; the provider's
-  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.
+
+The same rule refuses a text the connector writes into the organization's
+knowledge graph through that provider, in the same packages and files.
+
+- *Which positions.* A call written as `<value>.addGraphitiEpisodeForObject(...)`
+  or `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the
+  value is not `this` or `super`. Such a call is never recorded.
+- *Next stage.* The name in quotes, and the method cast, assigned or
+  destructured.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
@@ -2647,7 +2668,7 @@ defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
 Each finding names the pinned package(s) whose words it carries
-(`gmail-sender (@cinatra-ai/gmail-connector)`), so the ledger keeps such a
+(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
 pack in the universe after it leaves the locks and the row stays until the
 kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
 gate's ledger, each naming the issue that removes it; the ledger's `rules`
@@ -2662,7 +2683,7 @@ retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`, `send-confirmation`) is not seen.
+words match no pack (`final-list-review`) is not seen.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity

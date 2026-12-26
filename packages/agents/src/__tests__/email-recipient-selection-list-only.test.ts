@@ -30,7 +30,7 @@ const pkgPath = path.resolve(
 );
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
-const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string };
+const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name: string; version: string };
 
 // The recipient fetch is the ApiNode `generate`. It is read by its id, not by a
 // word in its prompt: the flow also holds the list-fetch step, whose prompt names
@@ -340,5 +340,23 @@ describe("email-outreach-agent - embedded recipients-generate subflow", () => {
     expect(system).toContain("sourceListName");
     expect(system).toContain("sourceListMemberType");
     expect(system).toContain("sourceListSnapshotAt");
+  });
+});
+
+// A skill a person assigns to an agent is looked up by the `agent_id` each model
+// step sends (cinatra#6799). The lookup knows an installed agent by its package
+// name and the slug of that name only, so any other id gets no assigned skill.
+// red-first-expect: names an id that is not the package slug
+describe("email-recipient-selection-agent - its steps name the agent by its package slug", () => {
+  it("every model step sends the package slug as agent_id, so an assigned skill reaches it", () => {
+    const slug = pkg.name.slice(pkg.name.indexOf("/") + 1);
+    const steps = Object.entries(refsOf()).filter(
+      ([, node]) => node.component_type === "ApiNode" && String(node.url).endsWith("/api/llm-bridge"),
+    );
+    expect(steps.map(([id]) => id).sort()).toEqual(["fetch_lists", "generate"]);
+    for (const [id, node] of steps) {
+      const agentId = (node.data as Record<string, unknown>).agent_id;
+      expect(agentId, `${id} names an id that is not the package slug`).toBe(slug);
+    }
   });
 });

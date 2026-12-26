@@ -408,7 +408,7 @@ export function replaceSkillCatalogInDatabase(input: {
   lifecycleWrites?: SkillLifecycleRevisionWrite[];
   /** cinatra#1364 (locked rebuild only): FIRST statement locks the lease row and
    * aborts unless it still carries `guardToken` — see buildCatalogWriteLeaseGuardQuery. */
-  writeGuard?: { guardKey: string; guardToken: string };
+  writeGuard?: { guardKey: string; guardToken: string }; rowGuard?: Array<{ text: string; values?: unknown[] }>; // rowGuard runs under the catalog lock and may abort (cinatra#6807)
   /** cinatra#2092 (S5): label the outbox row this write ALWAYS appends, and —
    * uninstall only — additionally schedule the delayed GC row due at
    * grace-window expiry. Post-commit enqueues are explicitly rejected as a
@@ -425,7 +425,7 @@ export function replaceSkillCatalogInDatabase(input: {
     // guard so that guard keeps its "first statement" contract. Without it a
     // catalog write and a concurrent revoke can each project from their own
     // pre-other snapshot and the later commit wins with a stale answer.
-    buildSkillUploadConsentLockQuery(postgresSchema),
+    buildSkillUploadConsentLockQuery(postgresSchema), ...(input.rowGuard ?? []),
     // Bump the cross-process generation token IN THIS transaction (#1364).
     buildBumpSkillCatalogGenerationQuery(postgresSchema),
     // UPSERT skill_packages with full identity columns set. The legacy

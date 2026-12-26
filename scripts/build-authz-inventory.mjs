@@ -200,7 +200,7 @@ function scan() {
           const name = kMatch[1] ?? kMatch[2];
           if (!name) continue;
           // Skip pseudo-identifiers used inside zod schemas / handler maps.
-          if (name === "description" || name === "inputSchema" || name === "title" || name === "outward") continue;
+          if (name === "description" || name === "inputSchema" || name === "title" || name === "outward" || name === "annotations") continue;
           const innerOffset = blockStart + (block[0].indexOf(blockBody) ?? 0) + kMatch.index;
           const lineNum = body.slice(0, innerOffset).split("\n").length;
           records.push({

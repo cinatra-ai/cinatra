@@ -663,28 +663,8 @@
     },
     {
       "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
-      "reason": "Core registers this recipient-set primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_recipients_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update",
-      "reason": "The passthrough allowlist admits this standing recipient-set primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update (occurrence 2)",
-      "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -692,14 +672,6 @@
       "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
       "files": {
         "packages/agents/src/campaign-recipients-review-renderer.tsx": 669
-      }
-    },
-    {
-      "rule": "pack-shaped-core-domain",
-      "key": "packages/agents/src/email-drafts-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
-      "files": {
-        "packages/agents/src/email-drafts-review-renderer.tsx": 500
       }
     },
     {
@@ -1823,26 +1795,6 @@
       "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::email-drafts-review (@cinatra-ai/email-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::follow-up-cadence (@cinatra-ai/email-follow-up-agent)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::gmail-sender (@cinatra-ai/gmail-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::test-delivery-input (@cinatra-ai/email-test-delivery-agent)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
     },
     {
       "rule": "pack-type-id-in-core",
