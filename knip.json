@@ -61,7 +61,6 @@
     "tw-animate-css",
     "@queuedash/ui",
     "node-pg-migrate",
-    "bpmn-moddle",
     "moddle-xml",
     "katex",
     "@axe-core/playwright",

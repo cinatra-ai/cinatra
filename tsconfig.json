@@ -50,7 +50,6 @@
       "@cinatra-ai/workflows/schema": ["./packages/workflows/src/schema.ts"],
       "@cinatra-ai/workflows/store": ["./packages/workflows/src/store.ts"],
       "@cinatra-ai/workflows/spec": ["./packages/workflows/src/spec/index.ts"],
-      "@cinatra-ai/workflows/bpmn": ["./packages/workflows/src/bpmn/index.ts"],
       "@cinatra-ai/workflows/schedule": ["./packages/workflows/src/schedule/resolver.ts"],
       "@cinatra-ai/workflows/state": ["./packages/workflows/src/state/index.ts"],
       "@cinatra-ai/workflows/scope": ["./packages/workflows/src/scope/index.ts"],
