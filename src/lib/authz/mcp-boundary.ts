@@ -15,6 +15,8 @@
  * short-circuits to `allowed: true` (audit notes the bypass).
  */
 import "server-only";
+import { EARLIER_RELEASE, SETTLED_ITEM } from "../run-action-refusal";
+import { observeOutwardCall, type ObserveCall } from "../outward-call-outcome";
 
 import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
@@ -209,9 +211,10 @@ export function needsRecordedDecision(
   return ctx?.runId !== undefined && ctx?.runId !== null;
 }
 
-export type McpBoundaryDecision =
+export type McpBoundaryDecision = { observeCall?: ObserveCall } & (
   | { allowed: true; reason?: never; shouldBlock?: never }
-  | { allowed: false; reason: string; shouldBlock: boolean };
+  | { allowed: false; reason: string; message?: string; shouldBlock: boolean }
+);
 
 export type McpBoundaryRequest = {
   primitiveName: string;
@@ -361,7 +364,7 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     try { code = refusalCodeOf(err); } catch { code = null; }
     const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
     await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
-    return { allowed: false, reason, shouldBlock: true };
+    return { allowed: false, reason, shouldBlock: true, ...(code === EARLIER_RELEASE ? { message: SETTLED_ITEM } : {}) };
   };
   try {
     const host = await import("@/lib/extension-host-context");
@@ -379,7 +382,9 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
       mode: "enforced", boundary: perimeter, via: "recorded_decision",
       consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
     });
-    return decision;
+    const owner = req.outwardOwner?.kind;
+    if (owner !== "extension-default" && owner !== "extension-versioned") return decision;
+    return { ...decision, observeCall: observeOutwardCall(consumption.recordOutcome) };
   } catch (err) {
     return refused(err);
   }

@@ -1,0 +1,7 @@
+{
+  "seq": "0156",
+  "file": "core/core__0156_publish-call-outcome.mjs",
+  "summary": "Add a nullable outcome to each consumed publish call. Only refused_before_run permits a retry under a later release. Existing rows and all other calls stay used.",
+  "destructive": false,
+  "tables": ["artifact_review_action_consumptions"]
+}

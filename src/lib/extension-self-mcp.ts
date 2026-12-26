@@ -316,7 +316,7 @@ export async function callHostPrimitive(
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
-    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string };
+    let decision: import("@/lib/authz/mcp-boundary").McpBoundaryDecision;
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
       // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -385,7 +385,7 @@ export async function callHostPrimitive(
     }
     if (!decision.allowed && decision.shouldBlock) {
       throw new Error(
-        `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
+        decision.message ?? `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
       );
     }
     // (c) RE-ENTER the ALS frame around the handler — the awaits above (boundary
@@ -393,7 +393,8 @@ export async function callHostPrimitive(
     // runtimes, so re-run under `ctx` exactly as policedRegisterTool does, or the
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
-    const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
+    const dispatch = () => ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler();
+    const result = (await (decision.observeCall ? decision.observeCall(dispatch) : dispatch())) as
       | { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     return unwrapCallToolResult(result);
@@ -471,12 +472,19 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
     ...(step === "publishing" ? { outwardOwner: owner, outwardSubject: outward?.subject ?? null, toolArguments: prepared } : {}) });
   if (!decision.allowed) {
     const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
+    if (decision.message && decision.reason.startsWith(guarded)) {
+      const error = new OutwardActionRefusal(decision.reason.slice(guarded.length));
+      error.message = decision.message;
+      throw error;
+    }
     return refuse(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "passthrough_step_not_authorized");
   }
-  const result = (await mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
+  const dispatch = () => mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
     ? captured.handler(accepted.value, makeMinimalExtra())
     : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, accepted.value),
-  )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  );
+  const result = (await (decision.observeCall ? decision.observeCall(dispatch) : dispatch())) as
+    Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
   // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
   if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");
   return unwrapCallToolResult(result);

@@ -1,4 +1,3 @@
-// red-first-expect: expected 403 to be 200
 /**
  * cinatra#3745 — the passthrough route serves a tool by its registration's own `passthroughStep` declaration.
  * Real: the route, the signed proofs, the declaration reader, the MCP boundary and the outward checks. Doubles: the run
@@ -9,6 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
+const recordOutcome = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => ({ claim: null as string | null, used: new Set<string>(), calls: [] as Array<{ tool: string; input: unknown }>, source: "" }));
 
 vi.mock("server-only", () => ({}));
@@ -40,9 +40,10 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     },
     consumeRunActionDecision: async (i: { publishDecisionId: string; passthroughStep?: boolean }) => {
       if (i.passthroughStep !== true) throw new RunStepToolPolicyRefusal("action_decision_step_undeclared");
+      if (i.publishDecisionId === "decision-2") throw new RunStepToolPolicyRefusal("action_already_used_in_run");
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
       h.used.add(i.publishDecisionId);
-      return {};
+      return { recordOutcome };
     },
   };
 });
@@ -109,6 +110,21 @@ beforeEach(() => {
 });
 
 describe("a connector's tool declared for a flow step", () => {
+  it("keeps the earlier-release sentence and code through declared dispatch", async () => {
+    h.claim = "decision-2";
+    expect(await call("write", "example_write", h.claim)).toEqual({ status: 403, body: {
+      code: "action_already_used_in_run", error: "This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.",
+    } });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("leaves the outcome empty after the handler returns", async () => {
+    recordOutcome.mockClear();
+    h.claim = "decision-1";
+    expect((await call("write", "example_write", "decision-1")).status).toBe(200);
+    expect(recordOutcome).not.toHaveBeenCalled();
+  });
+
   it("serves a \"read\" tool to the step that calls it, and refuses another step and a call without a source proof", async () => {
     expect((await call("read", "example_read")).status).toBe(200);
     expect(h.calls).toEqual([{ tool: "example_read", input: INPUT }]);
@@ -138,7 +154,6 @@ describe("a connector's tool declared for a flow step", () => {
     expect(JSON.stringify(failed.body)).not.toContain("secret detail");
   });
 
-  // red-first-pin: a tool that declares nothing, or a malformed value, keeps the allowlist answer
   it("a tool that declares nothing, or a malformed value, keeps the allowlist answer", async () => {
     for (const name of ["silent", "malformed"]) {
       const answer = await call(name, `example_${name}`);

@@ -1,6 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { verifyRunExecutedSource } from "@cinatra-ai/agents/store";
 import "server-only";
+import { recordPreDispatchRefusal, type OutcomeWriter } from "@/lib/outward-call-outcome";
 import { NextResponse } from "next/server";
 
 import { publishCallAllowed, readAgentRunById } from "@cinatra-ai/agents";
@@ -45,7 +46,7 @@ import {
   passthroughFailureText,
   passthroughFixedFailureText,
 } from "@/lib/passthrough-refusal";
-import { passthroughStepRefusalText, RUN_ACTION_REFUSED, runActionRefusalCode } from "@/lib/run-action-refusal";
+import { EARLIER_RELEASE, passthroughStepRefusalText, runActionRefusalText, runActionRefusalCode } from "@/lib/run-action-refusal";
 
 /**
  * Deterministic MCP-call passthrough for WayFlow.
@@ -526,6 +527,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // answered as the route's own, whatever the handler made of it; the one exception is a use refused as already
     // made when the handler holds the record of this same submission (`answeredFromRecord`): an identical retry that
     // lost the race to its twin is answered from that record, as a retry is, and sends nothing.
+    let recordOutcome: OutcomeWriter | undefined;
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
     let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
@@ -536,9 +538,10 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           spendPublishRelease = async (options) => {
             const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
             try {
-              await consumePassthroughOutwardCall(tool, input);
+              recordOutcome = (await consumePassthroughOutwardCall(tool, input)).recordOutcome;
             } catch (error) {
-              const alreadyUsed = (error as { code?: unknown } | null)?.code === "action_person_decision_already_consumed";
+              const code = (error as { code?: unknown } | null)?.code;
+              const alreadyUsed = code === "action_person_decision_already_consumed" || code === EARLIER_RELEASE;
               const answered = alreadyUsed && options?.answeredFromRecord !== undefined &&
                 await options.answeredFromRecord().catch(() => false);
               if (!answered) releaseRefusal ??= { error };
@@ -594,7 +597,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // runs; a tool that fails afterwards leaves it used, as on the model road.
     if (releaseUsedByRoute) {
       const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
-      await consumePassthroughOutwardCall(tool, input);
+      recordOutcome = (await consumePassthroughOutwardCall(tool, input)).recordOutcome;
     }
     let result: unknown;
     if (declaredStep !== null) {
@@ -904,6 +907,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       const handlers = await collectAllPrimitiveHandlers();
       const handler = handlers[tool];
       if (typeof handler !== "function") {
+        await recordPreDispatchRefusal(recordOutcome);
         return NextResponse.json(
           { error: `Tool "${tool}" has no registered handler.` },
           { status: 404 },
@@ -1059,7 +1063,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // sentence and the refusal's code, never with exception text.
     const refusal = await runActionRefusalCode(err).catch(() => null);
     if (refusal && declaredStep !== null) return stepRefused(refusal);
-    if (refusal) return NextResponse.json({ error: RUN_ACTION_REFUSED, code: refusal }, { status: 403 });
+    if (refusal) return NextResponse.json({ error: runActionRefusalText(refusal), code: refusal }, { status: 403 });
     // cinatra#4762: a writer refused because a publishing call of the run is in
     // flight (lifecycle-emit PublishCallInFlightError, read by its code so the
     // artifact stack stays out of this route's static graph): temporary, a

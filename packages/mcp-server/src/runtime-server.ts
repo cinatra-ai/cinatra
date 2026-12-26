@@ -372,6 +372,7 @@ export async function createMcpRuntimeServer(input: {
       // closure. Any failure of the boundary check (failed import, runtime
       // exception, etc.) MUST fail closed — never fall through to the user
       // handler.
+      let observeCall: import("@/lib/authz/mcp-boundary").McpBoundaryDecision["observeCall"];
       try {
         const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
         // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -404,10 +405,11 @@ export async function createMcpRuntimeServer(input: {
           outwardSubject: planned.declaredOutward?.subject ?? null,
           toolArguments: cbArgs[0],
         });
+        observeCall = decision.observeCall;
         if (!decision.allowed && decision.shouldBlock) {
           return {
             content: [
-              { type: "text", text: `Authorization denied for ${name}: ${decision.reason}` },
+              { type: "text", text: decision.message ?? `Authorization denied for ${name}: ${decision.reason}` },
             ],
             isError: true,
           };
@@ -446,7 +448,8 @@ export async function createMcpRuntimeServer(input: {
         policyMode === "delegated-chat" && ctx
           ? { ...ctx, delegatedChatAdmissionSnapshot: admissionSnapshot }
           : ctx;
-      return frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      const invoke = () => frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      return observeCall ? observeCall(invoke) : invoke();
       });
     } catch (error) {
       // The SDK refused it (a duplicate name, an unusable schema). The entry is

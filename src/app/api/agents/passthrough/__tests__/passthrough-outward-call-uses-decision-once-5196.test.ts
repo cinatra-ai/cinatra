@@ -21,6 +21,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
+const recordOutcome = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => {
   class RunStepToolPolicyRefusal extends Error {
     constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
@@ -53,6 +54,7 @@ const h = vi.hoisted(() => {
     failNextSend: false,
     /** Whether the registry's send handler carries the mark. */
     markSend: true,
+    missingHandler: false,
     observed: [] as string[],
     /** cinatra#6322: the author run's proposal filer, as the route hands it the call. */
     filed: [] as Array<Record<string, unknown>>,
@@ -93,7 +95,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
     const key = `publish_decision:${String(input.publishDecisionId)}`;
     if (h.used.has(key)) throw new h.RunStepToolPolicyRefusal("action_person_decision_already_consumed");
     h.used.add(key);
-    return { consumptionKey: key, decisionId: input.publishDecisionId, decidedBy: "user-1", stepId: "flow-step-node-1",
+    return { recordOutcome, consumptionKey: key, decisionId: input.publishDecisionId, decidedBy: "user-1", stepId: "flow-step-node-1",
       decisionNodeId: "flow-step-node-1", action: input.action };
   },
 }));
@@ -152,7 +154,7 @@ vi.mock("@/lib/primitive-handlers", async () => {
   const marked = typeof mark === "function" ? mark((request: { input: unknown }) => send(request)) : send;
   const unmarked = (request: { input: unknown }) => send(request);
   return {
-    collectAllPrimitiveHandlers: async () => ({
+    collectAllPrimitiveHandlers: async () => h.missingHandler ? {} : ({
       agent_run_hitl_prompts_exclude: h.markSend ? marked : unmarked,
       // cinatra#6322: the registered propose handler, unmarked. The route never calls it for this tool.
       agent_creation_request_propose: async () => {
@@ -249,6 +251,7 @@ beforeEach(() => {
   h.refuseNext = null;
   h.failNextSend = false;
   h.markSend = true;
+  h.missingHandler = false;
   h.observed.length = 0;
   h.filed.length = 0;
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
@@ -265,6 +268,35 @@ afterEach(() => {
 });
 
 describe("a sending call on the passthrough uses up its released decision once", () => {
+  it.each([
+    { markSend: false, fail: false, status: 200 },
+    { markSend: true, fail: true, status: 500 },
+  ])("leaves the outcome empty after handler dispatch (status $status)", async ({ markSend, fail, status }) => {
+    recordOutcome.mockClear();
+    h.markSend = markSend;
+    h.failNextSend = fail;
+    expect((await call(SEND, "gate-task-1")).status).toBe(status);
+    expect(recordOutcome).not.toHaveBeenCalled();
+  });
+
+  it("records the route's missing handler refusal after consumption", async () => {
+    recordOutcome.mockClear();
+    h.missingHandler = true;
+    expect((await call(SEND, "gate-task-1")).status).toBe(404);
+    expect(h.consumed).toHaveLength(1);
+    expect(recordOutcome.mock.calls).toEqual([[]]);
+    expect(h.sends).toHaveLength(0);
+  });
+
+  it("reports an earlier release even when the handler catches the refusal", async () => {
+    h.consumeMode = { refuse: "action_already_used_in_run" };
+    const response = await call(SEND, "gate-task-1");
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ code: "action_already_used_in_run",
+      error: "This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item." });
+    expect(h.sends).toHaveLength(0);
+  });
+
   it("refuses a second sending call under one released decision that comes with a new gate submission", async () => {
     const first = await call(SEND, "gate-task-1");
     expect(first.status).toBe(200);
@@ -275,7 +307,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.released).toBe(2);
   });
 
-  // red-first-pin: answers a repeat of a finished submission from its record, sending nothing
   it("answers a repeat of a finished submission from its record, sending nothing", async () => {
     const first = await call(SEND, "gate-task-1");
     expect(first.status).toBe(200);
@@ -388,7 +419,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.observed).toEqual(["send"]);
   });
 
-  // red-first-pin: a call that does not send under the claimed decision uses nothing
   it("a call that does not send under the claimed decision uses nothing", async () => {
     expect((await call(NOT_SENDING, "gate-task-1", {})).status).toBe(200);
     expect((await call(NOT_SENDING, "gate-task-1", {})).status).toBe(200);
@@ -396,7 +426,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.observed).toEqual([NOT_SENDING, NOT_SENDING]);
   });
 
-  // red-first-pin: a sending call that no publishing step governs is served as before
   it("a sending call that no publishing step governs is served as before", async () => {
     h.claimedDecision = null;
     const res = await call(SEND, "gate-task-1", {});

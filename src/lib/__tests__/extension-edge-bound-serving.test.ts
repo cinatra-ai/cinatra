@@ -807,6 +807,36 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sib } });
   }
 
+  // red-first-expect: Cannot find package '@/lib/outward-call-outcome'
+  it.each(["default", "retained", "versioned only", "planned default", "planned versioned"])(
+    "keeps the outer item used when the %s handler passes on a nested registration refusal",
+    async (path) => {
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const write = vi.fn();
+      const handler = vi.fn(() =>
+        dispatchPlannedExtensionMcpTool({ expected: "default", tool: defaultTool }, {}, depsWith({})));
+      const tool = { ...defaultTool, handler };
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool(tool);
+      sink.commit();
+      const unpinned = depsWith({ edges: false });
+      const pinned = depsWith({});
+      const dispatch = () => {
+        switch (path) {
+          case "default": return dispatchExtensionMcpToolEdgeBound(tool, {}, unpinned);
+          case "retained": return dispatchExtensionMcpToolEdgeBound(tool, {}, pinned);
+          case "versioned only": return dispatchVersionedOnlyExtensionMcpTool(tool, {}, pinned);
+          case "planned default": return dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, unpinned);
+          default: return dispatchPlannedExtensionMcpTool(
+            { expected: "versioned", packageName: TARGET, name: tool.name, version: V }, {}, pinned);
+        }
+      };
+      await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code: "EDGE_BOUND_PLAN_DRIFT" });
+      expect(handler).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
   it("planned DEFAULT + decision none/default → the global handler", async () => {
     const out = await dispatchPlannedExtensionMcpTool(
       { expected: "default", tool: defaultTool },
@@ -847,7 +877,6 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     const second = beginVersionKeyedRegistration(TARGET, V);
     second.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET, outward: {} });
     second.commit();
-    // red-first-expect: promise resolved "{ served: 'versioned' }" instead of rejecting
     await expect(
       dispatchPlannedExtensionMcpTool(
         { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, registration: planned.value },

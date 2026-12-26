@@ -1952,6 +1952,7 @@ export const agentRunOutwardActionPolicies = cinatraSchema.table("agent_run_outw
 // A durable burned gate is never removed by gate/run deletion. No CASCADE and
 // no stored argument/parallel approval. Remote effect failure does not refund it.
 export const artifactReviewActionConsumptions = cinatraSchema.table("artifact_review_action_consumptions", {
+  outcome: text("outcome").$type<"refused_before_run">(),
   gateId: text("gate_id").primaryKey(), runId: text("run_id").notNull(), orgId: text("org_id").notNull(),
   stepId: text("step_id").notNull(), toolIdentity: jsonb("tool_identity").notNull(),
   executedSourceSha256: text("executed_source_sha256").notNull(),

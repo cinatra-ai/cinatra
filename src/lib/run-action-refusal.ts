@@ -21,6 +21,13 @@ import { carriesZodMarker } from "@/lib/passthrough-refusal";
 /** The one sentence a refused run tool call is answered with. */
 export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
 
+export const EARLIER_RELEASE = "action_already_used_in_run";
+export const SETTLED_ITEM = "This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.";
+
+export function runActionRefusalText(code: string): string {
+  return code === EARLIER_RELEASE ? SETTLED_ITEM : RUN_ACTION_REFUSED;
+}
+
 /** The sentences of a refused call that a flow step makes without a model of a tool declared `passthroughStep`
  * (cinatra#3745), by the refusal's code. Fixed texts: no tool, step or stored value is named. */
 const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
@@ -41,7 +48,7 @@ const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
 
 /** The sentence that answers a refused call of that road; the general one for a code without its own. */
 export function passthroughStepRefusalText(code: string): string {
-  return Object.prototype.hasOwnProperty.call(PASSTHROUGH_STEP_REFUSALS, code) ? PASSTHROUGH_STEP_REFUSALS[code]! : RUN_ACTION_REFUSED;
+  return Object.prototype.hasOwnProperty.call(PASSTHROUGH_STEP_REFUSALS, code) ? PASSTHROUGH_STEP_REFUSALS[code]! : runActionRefusalText(code);
 }
 
 const REFUSAL_CLASS_NAMES: ReadonlySet<string> = new Set([

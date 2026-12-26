@@ -1,4 +1,5 @@
 import "server-only";
+import { refuseRegistration, runRegisteredHandler } from "./outward-call-outcome";
 
 // EDGE-BOUND EXTENSION SERVING — the NON-AGENT consume-side binding
 // (cinatra#1392 Gap 1 WIRING; follow-up slice of #1040 acceptance scenario 1,
@@ -535,9 +536,9 @@ export async function dispatchExtensionMcpToolEdgeBound(
     }
     // Same detached-invocation semantics for the retained handler.
     const versionedHandler = served.value.handler;
-    return versionedHandler(input);
+    return runRegisteredHandler(() => versionedHandler(input));
   }
-  return globalHandler(input);
+  return runRegisteredHandler(() => globalHandler(input));
 }
 
 /**
@@ -582,7 +583,7 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
     );
   }
   const versionedHandler = served.value.handler;
-  return versionedHandler(input);
+  return runRegisteredHandler(() => versionedHandler(input));
 }
 
 /**
@@ -656,46 +657,46 @@ export async function dispatchPlannedExtensionMcpTool(
 
   const decision = await resolveEdgeBoundExtensionVersion({ targetPackageName: packageName }, deps);
   if (decision.kind === "refuse") {
-    throw new EdgeBoundMcpServeRefusal(decision.code, decision.message);
+    refuseRegistration(new EdgeBoundMcpServeRefusal(decision.code, decision.message));
   }
   if (planned.expected === "default") {
     if (decision.kind === "versioned") {
-      throw new EdgeBoundMcpServeRefusal(
+      refuseRegistration(new EdgeBoundMcpServeRefusal(
         "EDGE_BOUND_PLAN_DRIFT",
         `edge-bound serving refused — MCP tool "${name}" was advertised (and its input validated) ` +
           `against the DEFAULT registration of ${packageName}, but the caller's resolved edge now ` +
           `pins ${packageName}@${decision.version}; refusing rather than crossing schema/handler ` +
           `versions (retry re-plans against the current edges)`,
-      );
+      ));
     }
-    return globalHandler!(input);
+    return runRegisteredHandler(() => globalHandler!(input));
   }
   if (decision.kind !== "versioned" || decision.version !== planned.version) {
-    throw new EdgeBoundMcpServeRefusal(
+    refuseRegistration(new EdgeBoundMcpServeRefusal(
       "EDGE_BOUND_PLAN_DRIFT",
       `edge-bound serving refused — MCP tool "${name}" was advertised (and its input validated) ` +
         `against ${packageName}@${planned.version}, but the caller's edge now resolves to ` +
         `${decision.kind === "versioned" ? `${packageName}@${decision.version}` : "the default/no pin"}; ` +
         `refusing rather than crossing schema/handler versions (retry re-plans against the current edges)`,
-    );
+    ));
   }
   const served = resolveVersionKeyedMcpTool(packageName, planned.version, name);
   if (served.kind === "refuse") {
-    throw new EdgeBoundMcpServeRefusal(
+    refuseRegistration(new EdgeBoundMcpServeRefusal(
       served.code,
       `edge-bound serving refused for MCP tool "${name}" — ${served.message}`,
-    );
+    ));
   }
   if ("registration" in planned && served.value !== planned.registration) {
-    throw new EdgeBoundMcpServeRefusal(
+    refuseRegistration(new EdgeBoundMcpServeRefusal(
       "EDGE_BOUND_PLAN_DRIFT",
       `edge-bound serving refused — MCP tool "${name}" of ${packageName}@${planned.version} was ` +
         `re-registered by another load since it was planned; refusing rather than running other bytes ` +
         `than the ones admitted (retry re-plans against the current registration)`,
-    );
+    ));
   }
   const versionedHandler = served.value.handler;
-  return versionedHandler(input);
+  return runRegisteredHandler(() => versionedHandler(input));
 }
 
 // ---------------------------------------------------------------------------
