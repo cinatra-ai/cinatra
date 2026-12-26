@@ -163,7 +163,6 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     ]);
   });
 
-  // red-first-pin: the owner stops a run by templateId with read and cancel scopes
   it("the owner stops a run by templateId with read and cancel scopes", async () => {
     seed(own);
     expect(await stop(readCancel, { templateId })).toEqual(one);
