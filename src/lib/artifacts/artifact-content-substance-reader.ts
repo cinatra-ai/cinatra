@@ -56,7 +56,7 @@ export interface PinnedSubstanceReaderDeps {
     artifactId: string;
     representationRevisionId: string;
     liveOnly?: boolean;
-  }): ServeResolution | null;
+  }): Pick<ServeResolution, "storageKey" | "sizeBytes"> | null;
   resolveNonFileRevision(input: {
     orgId: string;
     artifactId: string;

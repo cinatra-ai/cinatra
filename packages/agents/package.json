@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./humanize-field-name": "./src/humanize-field-name.ts",
     "./materialize-agent-package": "./src/materialize-agent-package.ts",
     "./agent-runtime-mount": "./src/agent-runtime-mount.ts",
     "./wayflow-reload-client": "./src/wayflow-reload-client.ts",

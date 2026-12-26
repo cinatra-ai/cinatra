@@ -232,8 +232,8 @@ export function ContextSelectorRenderer({
     const key = refKey(ref);
     let nextSelected: ContextSelectorCandidate[];
     if (isOverride) {
-      // Single-pick: replace selection with the clicked ref.
-      nextSelected = [ref];
+      // Only an optional single pick can be cleared by clicking it again.
+      nextSelected = minItems === 0 && selectedKeys.has(key) ? [] : [ref];
     } else {
       const already = selectedKeys.has(key);
       if (already) {

@@ -16,6 +16,7 @@
  *
  *   pnpm exec vitest run src/lib/__tests__/extension-scoped-tools-bounded-artifact-reads.test.ts
  */
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const TYPE = "@fixture-scope/fixture-note-artifact:note";
@@ -92,7 +93,12 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
   resolveArtifactVersionForServe: (input: { artifactId: string; representationRevisionId: string }) => {
     const row = rows.get(input.artifactId);
     if (!row || row.revision !== input.representationRevisionId) return null;
-    return { mime: row.mime, storageKey: input.artifactId };
+    return {
+      mime: row.mime,
+      storageKey: input.artifactId,
+      sizeBytes: Buffer.byteLength(row.text, "utf8"),
+      sha256: createHash("sha256").update(row.text).digest("hex"),
+    };
   },
 }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({

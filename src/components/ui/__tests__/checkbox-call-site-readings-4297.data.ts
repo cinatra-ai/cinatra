@@ -414,9 +414,9 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         drawn: "checkbox",
         effect: "confirmed",
         reading:
-          "one candidate of a context-selector gate: a tick hands the new selection to the gate as its buffered value, and the gate's Continue sends it. In override mode a tick replaces the selection, which is a single-select drawn with boxes: that is the drawing's radio rule, not the switch rule this list reads",
+          "one candidate of a context-selector gate: a tick hands the new selection to the gate as its buffered value, and the gate's Continue sends it. In override mode a tick replaces the selection and, where the minimum is zero, an untick empties it. That is a single-select drawn with boxes: that is the drawing's radio rule, not the switch rule this list reads",
         tagIncludes: ["onCheckedChange={() => handleToggle(ref)}"],
-        fileIncludes: ["onChange?.({", "nextSelected = [ref];"],
+        fileIncludes: ["onChange?.({", "nextSelected = minItems === 0 && selectedKeys.has(key) ? [] : [ref];"],
         evidence: [
           { file: "packages/agents/src/agentic-run-panel.tsx", text: "buffered: bufferedHitlValueRef.current," },
           { file: "packages/agents/src/agentic-run-panel.tsx", text: "const [bufferedHitlValue, setBufferedHitlValue]" },

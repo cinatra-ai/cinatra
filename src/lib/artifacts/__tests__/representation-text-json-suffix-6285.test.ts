@@ -9,6 +9,7 @@
  * not a real pack's type.
  */
 // red-first-expect: isExtensionArtifactTextMime is not a function
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ORG = "org-1";
@@ -22,7 +23,13 @@ vi.mock("@/lib/artifacts/artifact-service", () => ({
 vi.mock("@/lib/artifacts/artifact-read", () => ({
   resolveArtifactVersionForServe: (input: { artifactId: string }) => {
     const row = rows.get(input.artifactId);
-    return row ? { mime: row.mime, storageKey: input.artifactId } : null;
+    if (!row) return null;
+    return {
+      mime: row.mime,
+      storageKey: input.artifactId,
+      sizeBytes: Buffer.byteLength(row.text, "utf8"),
+      sha256: createHash("sha256").update(row.text).digest("hex"),
+    };
   },
 }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({

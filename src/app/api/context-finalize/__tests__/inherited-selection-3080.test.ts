@@ -14,6 +14,13 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/artifacts/artifact-representation-text", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readArtifactRepresentationText: async (input: { artifactId: string }) => {
+    const text = `The text of ${input.artifactId}.`;
+    return { ...input, mime: "text/markdown", text, truncated: false, bytesRead: text.length, totalBytes: text.length };
+  },
+}));
 
 const deriveContextRouteContext = vi.fn();
 const loadTrustedSlot = vi.fn();
@@ -263,6 +270,13 @@ describe("/api/context-finalize — a repair's inherited selection", () => {
       request({ selectionMode: "autonomous", refs: [otherRef, answeredRef] }),
     );
     expect(asRecorded.status).toBe(200);
+    // Each ref of the answer carries its own item's text, in that order (cinatra#7126).
+    const answered = (await asRecorded.json()) as {
+      contextSlotBindings: Array<{ refs: Array<{ artifactId: string; text?: string }> }>;
+    };
+    expect(answered.contextSlotBindings[0]!.refs.map((r) => [r.artifactId, r.text])).toEqual(
+      [otherRef, answeredRef].map((r) => [r.artifactId, `The text of ${r.artifactId}.`]),
+    );
     const written = finalizeContextSelectionPinsAtomic.mock.calls[0]![0] as Array<{
       selection: { artifactId: string };
     }>;

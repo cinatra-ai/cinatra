@@ -61,8 +61,9 @@
  *     slot (the loader's subflow injection, `parentSatisfiedContextSlots`) is
  *     not read here.
  *   - The leaf reads are doubles: the provider adapter (it records the call),
- *     the skill catalogue, the assignment stores and the context resolver (it
- *     applies the production resolver's project rule and override cut).
+ *     the skill catalogue, the assignment stores, the artifact text reader and
+ *     the context resolver (it applies the production resolver's project rule
+ *     and override cut).
  *     Reading the assignment rows from the database is held by the bridge's
  *     own tests (src/app/api/llm-bridge/__tests__/).
  *   - The run's MCP server is a double: it carries the names of a kept list that
@@ -86,7 +87,7 @@
  *       shows the person the planned refs; the choices a person can make there
  *       go through the real finalize route (src/app/api/context-finalize), and
  *       the answer the route hands the run's flow must carry exactly that
- *       choice, in that order. The choices are every count the slot allows,
+ *       choice, in order, with each item's text. The choices are every count the slot allows,
  *       from its minimum (an empty choice, clearing, when the minimum is zero)
  *       up to its maximum: at count one, each planned ref alone; at each larger
  *       count, one representative subset (the first refs in the screen's order)
@@ -159,10 +160,9 @@
  *       or the bare `contextSlotBindings` when that definition declares one slot.
  *       An input of that form that the definition's own data edge feeds (the
  *       author's wiring, which the loader leaves alone) is read too; one with
- *       neither behind it is fed by nothing and is not read. That answer carries refs
- *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
- *       no part of the model bridge reads them into the call; the step reads the
- *       content through core's MCP tool `artifact_representation_get`
+ *       neither behind it is fed by nothing and is not read. That answer carries
+ *       each item's ids and text (cinatra#7126). This check does not read the text
+ *       in a prompt; it reads the other road, core's MCP tool `artifact_representation_get`
  *       (src/lib/artifacts/mcp.ts). So the context reaches the step when the
  *       provider call is offered the run's MCP server with that tool, after the
  *       tool policy the model bridge applies to the step is applied by the real
@@ -346,6 +346,10 @@ vi.mock("@/lib/artifacts/context-selection-finalize", () => ({
   SelectionCoherenceError: class SelectionCoherenceError extends Error {},
   MissingRepresentationError: class MissingRepresentationError extends Error {},
   finalizeContextSelectionPinsAtomic: (rows: unknown[]) => rows.map(() => ({ selectionWritten: true })),
+}));
+vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
+  EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES: 1024 * 1024,
+  readArtifactRepresentationText: async ({ artifactId }: { artifactId: string }) => ({ text: `Notes for ${artifactId}.`, truncated: false }),
 }));
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({ ensureArtifactTypesRegistered: () => undefined }));
 // An ordinary run is no repair, so the repair reads are never reached.
@@ -856,9 +860,10 @@ async function selectionFindings(
             allocationToken: shown.allocationToken,
           }),
         );
-        const answer = (await finalized.json()) as { contextSlotBindings?: Array<{ slotId: string; refs: Ref[] }>; error?: string };
+        const answer = (await finalized.json()) as { contextSlotBindings?: Array<{ slotId: string; refs: Array<Ref & { text?: string }> }>; error?: string };
         const bound = answer.contextSlotBindings?.find((b) => b.slotId === slot.slotId)?.refs ?? [];
-        if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",")) {
+        // The run gets the choice with each item's own text, in the order of the pick (cinatra#7126).
+        if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",") || bound.some((r) => r.text !== `Notes for ${r.artifactId}.`)) {
           findings.push(
             `${name}: slot ${slot.slotId} (${kind}): a person's choice of ${choice.length === 0 ? "nothing" : choice.map((r) => r.artifactId).join(", ")} does not reach the run (${finalized.status} ${answer.error ?? bound.map((r) => r.artifactId).join(", ")})`,
           );

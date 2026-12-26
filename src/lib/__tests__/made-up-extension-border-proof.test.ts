@@ -929,7 +929,7 @@ const { artifactStore } = vi.hoisted(() => ({
     // objects rows, by artifact id.
     artifacts: new Map<string, { orgId: string; objectType: string; latestRevisionId: string | null }>(),
     // representation rows, by revision id.
-    revisions: new Map<string, { orgId: string; artifactId: string; mime: string; storageKey: string; sizeBytes: number }>(),
+    revisions: new Map<string, { orgId: string; artifactId: string; mime: string; storageKey: string; sizeBytes: number; sha256: string }>(),
     // The claim registry rows of the made-up artifact type (empty: the real read).
     claims: [] as Array<Record<string, unknown>>,
     // The run's template row and the registry's manifest of the made-up reader agent (null: the real read).
@@ -966,7 +966,7 @@ vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => {
       if (!artifactStore.artifacts.has(input.artifactId)) return actual.resolveArtifactVersionForServe(input);
       const rep = artifactStore.revisions.get(input.representationRevisionId);
       if (!rep || rep.artifactId !== input.artifactId || rep.orgId !== input.orgId) return null;
-      return { storageKey: rep.storageKey, mime: rep.mime, sizeBytes: rep.sizeBytes, originKind: "upload" };
+      return { storageKey: rep.storageKey, mime: rep.mime, sizeBytes: rep.sizeBytes, sha256: rep.sha256, originKind: "upload" };
     },
   };
 });
@@ -2242,6 +2242,7 @@ async function seedArtifactStore(): Promise<void> {
       mime: r.mime,
       storageKey,
       sizeBytes: r.bytes.length,
+      sha256: createHash("sha256").update(r.bytes).digest("hex"),
     });
   }
   artifactStore.artifacts.set(NOTE_A, { orgId: MEMBER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_A2 });

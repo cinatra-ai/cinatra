@@ -52,6 +52,7 @@ import { withAttribution, type ExtensionToolAttribution } from "@/lib/extension-
 // module). Re-exported here unchanged.
 import {
   ArtifactContentRefusal,
+  EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
   isExtensionArtifactTextMime,
   readArtifactRepresentationText,
@@ -59,6 +60,7 @@ import {
 } from "./artifact-representation-text";
 export {
   ArtifactContentRefusal,
+  EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
   EXTENSION_ARTIFACT_TEXT_MIME_RE,
   readArtifactRepresentationText,
@@ -346,6 +348,7 @@ export async function extensionArtifactContentRead(
         ? { representationRevisionId: request.representationRevisionId }
         : {}),
       ...(request.maxBytes !== undefined ? { maxBytes: request.maxBytes } : {}),
+      allowReplacementCharacters: true,
       knownLatestRevisionId: artifact.latestRepresentationRevisionId,
     });
     await audit({
@@ -377,12 +380,6 @@ export async function extensionArtifactContentRead(
 
 /** The most references one batch content read takes (cinatra#5107). */
 export const EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES = 100;
-/**
- * The most text bytes one batch answers in all: four single reads at their own
- * cap. A batch answers its texts as one step result the run carries; a hundred
- * reads at the single cap would be 25 MiB.
- */
-export const EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES = 4 * EXTENSION_ARTIFACT_CONTENT_MAX_BYTES;
 
 /** One entry of a batch content read, in the order the references were given. */
 export type ExtensionArtifactBatchEntry = {
