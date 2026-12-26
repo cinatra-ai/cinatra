@@ -66,10 +66,13 @@ export type ContextSelectorCandidate = {
   extension: string;
   sourceScope: ContextSelectorSourceScope;
   ownerId: string;
-  /** Optional display fields the parent agent may supply (the resolver
-   *  does NOT compute these; an UI-side enrichment step does). */
+  /** Display fields: `/api/context-resolve` fills the name with the
+   *  artifact's title, and the description of an item the run cannot use with
+   *  the reason (cinatra#7126). */
   displayName?: string;
   description?: string;
+  /** UTF-8 bytes of a usable item's text when the step asks a person. */
+  textBytes?: number;
 };
 
 export type ContextSelectorValue = {
@@ -87,6 +90,14 @@ export type ContextSelectorValue = {
     maxItems?: number;
     readableOnly?: boolean;
     acceptedArtifactExtensions: string[];
+    /** Items the run cannot use, each with the reason in `description`: shown
+     *  in the list as rows that cannot be picked (cinatra#7126). */
+    unusableItems?: ContextSelectorCandidate[];
+    /** Items that are offered and not picked to begin with: shown in the list
+     *  as any other row (cinatra#7126). */
+    moreItems?: ContextSelectorCandidate[];
+    /** Maximum combined text bytes for an interactive selection. */
+    textRoomBytes?: number;
   };
 };
 
@@ -172,10 +183,22 @@ export function ContextSelectorRenderer({
   fieldName,
 }: FieldRendererProps) {
   const v = toContextSelectorValue(value);
-  const grouped = useMemo(
-    () => groupCandidatesByScope(v.candidates),
-    [v.candidates],
-  );
+  // Use the replay-safe composite identity (artifactId +
+  // representationRevisionId + semanticAssertionId) for selection equality.
+  // Keying on artifactId alone would collapse multiple eligible assertions
+  // on the same artifact (different extensions) into one row.
+  const refKey = (r: ContextSelectorCandidate): string =>
+    `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
+
+  const unusableItems = v.slotMeta?.unusableItems;
+  const moreItems = v.slotMeta?.moreItems;
+  // One row an item: a flow may hand over an item as a candidate and again
+  // among `moreItems`.
+  const listed = useMemo(() => {
+    const rows = [...v.candidates, ...(moreItems ?? []), ...(unusableItems ?? [])];
+    return [...new Map(rows.map((r) => [refKey(r), r])).values()];
+  }, [v.candidates, moreItems, unusableItems]);
+  const grouped = useMemo(() => groupCandidatesByScope(listed), [listed]);
 
   // Human-facing card title: humanize the slotId/fieldName the same way
   // #815 humanizes setup/HITL field labels (schema-field-renderer.tsx,
@@ -198,15 +221,29 @@ export function ContextSelectorRenderer({
   // `selectedKeys` is derived from the same composite-key helper used by
   // toggles, avoiding two sources of truth for selection identity.
 
-  // Use the replay-safe composite identity (artifactId +
-  // representationRevisionId + semanticAssertionId) for selection equality.
-  // Keying on artifactId alone would collapse multiple eligible assertions
-  // on the same artifact (different extensions) into one row.
-  const refKey = (r: ContextSelectorCandidate): string =>
-    `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
   const selectedKeys = new Set(v.selectedRefs.map(refKey));
+  const unusableKeys = new Set((unusableItems ?? []).map(refKey));
   const isAtCap =
     typeof maxItems === "number" && v.selectedRefs.length >= maxItems;
+
+  const room = v.slotMeta?.textRoomBytes;
+  const remaining = !isOverride && room !== undefined
+    ? room - v.selectedRefs.reduce((sum, ref) => sum + (ref.textBytes ?? 0), 0)
+    : undefined;
+  const exceedsRoom = (ref: ContextSelectorCandidate) =>
+    remaining !== undefined && ref.textBytes !== undefined && ref.textBytes > remaining;
+
+  const missing = minItems - v.selectedRefs.length;
+  let roomPreventsMinimum = false;
+  if (missing > 0 && remaining !== undefined) {
+    const freeSizes = listed
+      .filter((ref) => !selectedKeys.has(refKey(ref)) && !unusableKeys.has(refKey(ref)))
+      .map((ref) => ref.textBytes ?? 0);
+    if (freeSizes.length >= missing) {
+      const smallest = freeSizes.sort((a, b) => a - b).slice(0, missing);
+      roomPreventsMinimum = smallest.reduce((sum, size) => sum + size, 0) > remaining;
+    }
+  }
 
   // Centralize the userResponse envelope emit so toggle AND clear (and any
   // future caller) both produce a fresh JSON envelope. Without this, the
@@ -228,8 +265,8 @@ export function ContextSelectorRenderer({
   };
 
   const handleToggle = (ref: ContextSelectorCandidate) => {
-    if (disabled) return;
     const key = refKey(ref);
+    if (disabled || unusableKeys.has(key)) return;
     let nextSelected: ContextSelectorCandidate[];
     if (isOverride) {
       // Single-pick: replace selection with the clicked ref.
@@ -242,14 +279,14 @@ export function ContextSelectorRenderer({
         // Cap at maxItems when defined. The UI also disables unchecked
         // checkboxes at-cap (see render below) — this is a defense-in
         // -depth guard for keyboard / programmatic toggles.
-        if (isAtCap) return;
+        if (isAtCap || exceedsRoom(ref)) return;
         nextSelected = [...v.selectedRefs, ref];
       }
     }
     emit(nextSelected);
   };
 
-  if (v.candidates.length === 0) {
+  if (listed.length === 0) {
     // When minItems > 0 the slot is REQUIRED; the parent agent must block
     // advancing in that case (the renderer cannot enforce, but the UI copy
     // reflects the reality). minItems === 0 (optional) is the case where the
@@ -329,6 +366,10 @@ export function ContextSelectorRenderer({
                 // unchecked checkboxes so the cap is visible at the UI
                 // surface instead of a silent no-op on click.
                 const capBlocked = !isOverride && isAtCap && !isSelected;
+                const roomBlocked = !capBlocked && !isSelected && exceedsRoom(ref);
+                const description = roomBlocked
+                  ? "Cannot be used here: no room left beside the selected items."
+                  : ref.description;
                 return (
                   <Label
                     key={key}
@@ -336,7 +377,7 @@ export function ContextSelectorRenderer({
                   >
                     <Checkbox
                       checked={isSelected}
-                      disabled={disabled === true || capBlocked}
+                      disabled={disabled === true || capBlocked || roomBlocked || unusableKeys.has(key)}
                       onCheckedChange={() => handleToggle(ref)}
                       aria-label={`Select ${ref.displayName ?? ref.artifactId}`}
                     />
@@ -344,9 +385,9 @@ export function ContextSelectorRenderer({
                       <span className="text-sm font-medium text-foreground">
                         {ref.displayName ?? ref.artifactId}
                       </span>
-                      {ref.description && (
+                      {description && (
                         <span className="text-xs text-muted-foreground">
-                          {ref.description}
+                          {description}
                         </span>
                       )}
                       <span className="text-xs text-muted-foreground">
@@ -368,9 +409,10 @@ export function ContextSelectorRenderer({
                 — maximum selected
               </span>
             )}
-            {minItems > 0 && v.selectedRefs.length < minItems && (
+            {missing > 0 && (
               <span className="ml-2 text-destructive">
                 — need at least {minItems}
+                {roomPreventsMinimum && ". The items are too long together: one step takes at most 1 MB of text. Choose shorter items."}
               </span>
             )}
           </span>

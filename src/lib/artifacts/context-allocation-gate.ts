@@ -13,6 +13,8 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { readAssignedContextForAgentScope } from "@/lib/agent-assigned-context-store";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readInstalledOasForPackage, resolveCandidates } from "./context-route-io";
+import { CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES, readContextItemText } from "./context-item-text";
+import { refTripleKey } from "./context-route-support";
 import {
   computeContextAllocationToken,
   computeContextManifestDigest,
@@ -71,7 +73,16 @@ export type GateAllocation = {
   allocation: ContextAllocation;
   /** The `ContextAllocationTokenV1` for that allocation. */
   token: string;
+  /** Interactive candidates excluded before allocation, with their reasons. */
+  unusable: Map<string, UnusableContextItem[]>;
+  /** Sized candidates and initial selection in allocation order for each interactive slot. */
+  offers: Map<string, {
+    candidates: (PlannerCandidate & { textBytes: number })[];
+    refs: PlannerCandidate[];
+  }>;
 };
+
+export type UnusableContextItem = { ref: PlannerCandidate; reason: string };
 
 type CacheEntry = { expiresAt: number; inFlight: Promise<GateAllocation> };
 
@@ -154,6 +165,66 @@ async function readAssignedArtifactsBySlot(
     }
   }
   return bySlot;
+}
+
+/** Filter interactive candidates before allocation, then offer the prefix that fits. */
+async function planWithItemReadings(
+  orgId: string | undefined,
+  inputs: PlannerSlotInput[],
+): Promise<Omit<GateAllocation, "token">> {
+  // Share only the byte count or refusal reason across slots. Finalize reads the text.
+  const readings = new Map<string, number | string>();
+  const unusable = new Map<string, UnusableContextItem[]>();
+  const filtered: PlannerSlotInput[] = [];
+  for (const input of inputs) {
+    if (input.slot.selectionMode !== "interactive") {
+      filtered.push(input);
+      continue;
+    }
+    const seen = new Set<string>();
+    const candidates: PlannerCandidate[] = [];
+    const excluded: UnusableContextItem[] = [];
+    for (const ref of input.candidates) {
+      const key = refTripleKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let reading = readings.get(key);
+      if (reading === undefined) {
+        const item = await readContextItemText({ orgId: orgId ?? "", ref });
+        reading = item.ok ? item.bytes : item.reason;
+        readings.set(key, reading);
+      }
+      if (typeof reading === "number") candidates.push(ref);
+      else excluded.push({ ref, reason: reading });
+    }
+    if (excluded.length) unusable.set(input.slot.slotId, excluded);
+    filtered.push({ ...input, candidates });
+  }
+
+  const allocation = planContextAllocation(filtered);
+  const offers: GateAllocation["offers"] = new Map();
+  // The planner returns one allocation per input in manifest order.
+  for (const [index, allocated] of allocation.slots.entries()) {
+    const { slot } = inputs[index]!;
+    if (slot.selectionMode !== "interactive") continue;
+    const candidates = allocated.refs.map((ref) => ({
+      ...ref,
+      textBytes: readings.get(refTripleKey(ref)) as number,
+    }));
+    const refs: PlannerCandidate[] = [];
+    let total = 0;
+    for (const ref of candidates) {
+      if (total + ref.textBytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) break;
+      total += ref.textBytes;
+      refs.push(ref);
+    }
+    const belowMinimum = refs.length < (slot.minItems ?? 0);
+    offers.set(slot.slotId, {
+      candidates,
+      refs: belowMinimum ? [] : refs,
+    });
+  }
+  return { allocation, unusable, offers };
 }
 
 /**
@@ -255,8 +326,8 @@ export async function planAllocationForGate(
         ...(assignedOrder ? { assignedOrder } : {}),
       });
     }
-    const allocation = planContextAllocation(planned);
-    return { allocation, token: computeContextAllocationToken(allocation) };
+    const result = await planWithItemReadings(input.actor.organizationId, planned);
+    return { ...result, token: computeContextAllocationToken(result.allocation) };
   })();
 
   // Published BEFORE the first await on it, so a concurrent caller shares this

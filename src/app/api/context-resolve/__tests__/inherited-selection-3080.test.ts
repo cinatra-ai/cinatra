@@ -17,6 +17,12 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/artifacts/artifact-read", () => ({
+  readArtifactRowForActor: (input: { artifactId: string }) => ({
+    id: input.artifactId,
+    data: { title: `Title of ${input.artifactId}` },
+  }),
+}));
 
 const deriveContextRouteContext = vi.fn();
 const loadTrustedSlot = vi.fn();
@@ -156,6 +162,8 @@ function context(run: Record<string, unknown>) {
 function allocate(refs: ContextCandidate[]) {
   planAllocationForGate.mockResolvedValue({
     token: TOKEN,
+    unusable: new Map(),
+    offers: new Map([[SLOT, { candidates: refs, refs }]]),
     allocation: {
       plannerVersion: "context-allocation-planner-v1",
       manifestDigest: "digest",

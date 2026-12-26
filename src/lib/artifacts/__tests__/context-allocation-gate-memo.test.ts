@@ -21,6 +21,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 
 vi.mock("server-only", () => ({}));
+// What an item holds, and its title (cinatra#7126): each one is a short text.
+vi.mock("@/lib/artifacts/artifact-representation-text", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readArtifactRepresentationText: async (input: { artifactId: string }) => {
+    const text = `The text of ${input.artifactId}.`;
+    return { ...input, mime: "text/markdown", text, truncated: false, bytesRead: text.length, totalBytes: text.length };
+  },
+}));
 
 const readInstalledOasForPackage = vi.fn();
 const resolveCandidates = vi.fn();
