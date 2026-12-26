@@ -1721,8 +1721,7 @@ test("unverifiedSchemaScopes refuses a schema the gate cannot TRACE to the escap
       assert.deepEqual([...unverifiedSchemaScopes(withForm)], ["gadgetSchemaQueries"], stmt);
     }
 
-    // Binding the qualified name in a way the gate CAN read keeps it traceable —
-    // the shipped buildEmailCorrelationIndexQueries shape.
+    // Binding the qualified name in a way the gate CAN read keeps it traceable.
     const bound = [
       "export function gadgetSchemaQueries(schemaName: string): { text: string }[] {",
       "  const t = `\"${schemaName.replaceAll('\"', '\"\"')}\".\"gadgets\"`;",
@@ -2024,14 +2023,19 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
   assert.ok(stripComments("const t = `line1\n// still text`;\nreal();").includes("// still text"));
 });
 
-test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in (the real file has one)", () => {
-  const content = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
-  const helpers = findLocalDdlHelpers(content);
-  assert.ok(
-    helpers.some((h) => h.name === "buildEmailCorrelationIndexQueries"),
-    `expected the live local helper; got ${helpers.map((h) => h.name).join(", ") || "none"}`,
-  );
-  for (const h of helpers) assert.ok(h.end > h.start, `${h.name}: region must span lines`);
+test("findLocalDdlHelpers scopes only local helpers spread into the DDL region", () => {
+  const content = [
+    "function extraQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "function unusedQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
+    "  return [...extraQueries(schemaName)];",
+    "}",
+  ].join("\n");
+  assert.deepEqual(findLocalDdlHelpers(content), [{ name: "extraQueries", start: 1, end: 3 }]);
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {

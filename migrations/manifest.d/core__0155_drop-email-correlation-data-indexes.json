@@ -1,0 +1,9 @@
+{
+  "seq": "0155",
+  "file": "core/core__0155_drop-email-correlation-data-indexes.mjs",
+  "summary": "Drop the three indexes that served the unused email correlation filter removed from objects_list (cinatra#4859). No rows change. Sequence 0155 is provisional because main ends at 0151 and open changes hold 0152 through 0154.",
+  "destructive": false,
+  "tables": [
+    "objects"
+  ]
+}
