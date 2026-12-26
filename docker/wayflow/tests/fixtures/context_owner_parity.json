@@ -1255,5 +1255,158 @@
     },
     "runPackageName": "@example-org/root",
     "expected": {"loader":{"asks":[{"slotId":"brief","packageName":"@example-org/child"}]},"server":[{"slotId":"brief","packageName":"@example-org/child"}]}
+  },
+  {
+    "name": "flow without slots names a slot it supplies",
+    "flow": {
+      "id": "root",
+      "component_type": "Flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {"packageName":"@example-org/root","parentSatisfiedContextSlots":[{"childPackage":"@example-org/child","childSlotId":"brief","parentSlotId":"topic"}]}
+      },
+      "start_node": {"$component_ref":"rootStart"},
+      "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
+      "$referenced_components": {
+        "rootStart": {"component_type":"StartNode"},
+        "rootEnd": {"component_type":"EndNode"},
+        "ask": {"component_type":"FlowNode","id":"ask","subflow":{"$component_ref":"child"},"metadata":{"cinatra":{"packageName":"@example-org/child"}}},
+        "child": {
+          "id": "child",
+          "component_type": "Flow",
+          "metadata": {"cinatra":{"packageName":"@example-org/child","contextSlots":[{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}},
+          "start_node": {"$component_ref":"childStart"},
+          "nodes": [{"$component_ref":"childStart"},{"$component_ref":"childEnd"}],
+          "control_flow_connections": [{"from_node":{"$component_ref":"childStart"},"to_node":{"$component_ref":"childEnd"}}],
+          "$referenced_components": {"childStart":{"component_type":"StartNode"},"childEnd":{"component_type":"EndNode","inputs":[{"title":"contextSlotBindings","type":"string"}]}}
+        }
+      }
+    },
+    "runPackageName": "@example-org/root",
+    "expected": {"loader":{"asks":[{"slotId":"brief","packageName":"@example-org/child"}]},"server":[{"slotId":"brief","packageName":"@example-org/child"}]}
+  },
+  {
+    "name": "metadata holds a nodes list with the child's id and another package name",
+    "flow": {
+      "id": "root",
+      "component_type": "Flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {"packageName":"@example-org/root"},
+        "layout": {"id":"child","nodes":[],"metadata":{"cinatra":{"packageName":"@example-org/other"}}}
+      },
+      "start_node": {"$component_ref":"rootStart"},
+      "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
+      "$referenced_components": {
+        "rootStart": {"component_type":"StartNode"},
+        "rootEnd": {"component_type":"EndNode"},
+        "ask": {"component_type":"FlowNode","id":"ask","subflow":{"$component_ref":"child"},"metadata":{"cinatra":{"packageName":"@example-org/child"}}},
+        "child": {
+          "id": "child",
+          "component_type": "Flow",
+          "metadata": {"cinatra":{"packageName":"@example-org/child","contextSlots":[{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}},
+          "start_node": {"$component_ref":"childStart"},
+          "nodes": [{"$component_ref":"childStart"},{"$component_ref":"childEnd"}],
+          "control_flow_connections": [{"from_node":{"$component_ref":"childStart"},"to_node":{"$component_ref":"childEnd"}}],
+          "$referenced_components": {"childStart":{"component_type":"StartNode"},"childEnd":{"component_type":"EndNode","inputs":[{"title":"contextSlotBindings","type":"string"}]}}
+        }
+      }
+    },
+    "runPackageName": "@example-org/root",
+    "expected": {"loader":{"asks":[{"slotId":"brief","packageName":"@example-org/child"}]},"server":[{"slotId":"brief","packageName":"@example-org/child"}]}
+  },
+  {
+    "name": "metadata holds a node with another flow of the child's id",
+    "flow": {
+      "id": "root",
+      "component_type": "Flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {"packageName":"@example-org/root"},
+        "node": {"metadata":{"cinatra":{"packageName":"@example-org/other"}},"subflow":{"id":"child","nodes":[]}}
+      },
+      "start_node": {"$component_ref":"rootStart"},
+      "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
+      "$referenced_components": {
+        "rootStart": {"component_type":"StartNode"},
+        "rootEnd": {"component_type":"EndNode"},
+        "ask": {"component_type":"FlowNode","id":"ask","subflow":{"$component_ref":"child"},"metadata":{"cinatra":{"packageName":"@example-org/child"}}},
+        "child": {
+          "id": "child",
+          "component_type": "Flow",
+          "metadata": {"cinatra":{"packageName":"@example-org/child","contextSlots":[{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}},
+          "start_node": {"$component_ref":"childStart"},
+          "nodes": [{"$component_ref":"childStart"},{"$component_ref":"childEnd"}],
+          "control_flow_connections": [{"from_node":{"$component_ref":"childStart"},"to_node":{"$component_ref":"childEnd"}}],
+          "$referenced_components": {"childStart":{"component_type":"StartNode"},"childEnd":{"component_type":"EndNode","inputs":[{"title":"contextSlotBindings","type":"string"}]}}
+        }
+      }
+    },
+    "runPackageName": "@example-org/root",
+    "expected": {"loader":{"asks":[{"slotId":"brief","packageName":"@example-org/child"}]},"server":[{"slotId":"brief","packageName":"@example-org/child"}]}
+  },
+  {
+    "name": "author's step inside an object that is no flow",
+    "flow": {
+      "id": "root",
+      "component_type": "Flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {"packageName":"@example-org/root"}
+      },
+      "start_node": {"$component_ref":"rootStart"},
+      "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
+      "$referenced_components": {
+        "rootStart": {"component_type":"StartNode"},
+        "rootEnd": {"component_type":"EndNode"},
+        "ask": {"component_type":"FlowNode","id":"ask","subflow":{"$component_ref":"child"},"metadata":{"cinatra":{"packageName":"@example-org/child"}}},
+        "child": {
+          "id": "child",
+          "component_type": "Flow",
+          "metadata": {"cinatra":{"packageName":"@example-org/child","contextSlots":[{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}},
+          "layout": {"id":"layout","$referenced_components":[],"step":{"component_type":"FlowNode","metadata":{"cinatra":{"purpose":"author-placed-context-resolution-for-brief"}}}},
+          "start_node": {"$component_ref":"childStart"},
+          "nodes": [{"$component_ref":"childStart"},{"$component_ref":"childEnd"}],
+          "control_flow_connections": [{"from_node":{"$component_ref":"childStart"},"to_node":{"$component_ref":"childEnd"}}],
+          "$referenced_components": {"childStart":{"component_type":"StartNode"},"childEnd":{"component_type":"EndNode","inputs":[{"title":"contextSlotBindings","type":"string"}]}}
+        }
+      }
+    },
+    "runPackageName": "@example-org/root",
+    "expected": {"loader":{"asks":[]},"server":[],"carries":[{"slotId":"brief","packageName":"@example-org/child"}]}
+  },
+  {
+    "name": "author's step named on the flow itself",
+    "flow": {
+      "id": "root",
+      "component_type": "Flow",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {"packageName":"@example-org/root"}
+      },
+      "start_node": {"$component_ref":"rootStart"},
+      "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
+      "$referenced_components": {
+        "rootStart": {"component_type":"StartNode"},
+        "rootEnd": {"component_type":"EndNode"},
+        "ask": {"component_type":"FlowNode","id":"ask","subflow":{"$component_ref":"child"},"metadata":{"cinatra":{"packageName":"@example-org/child"}}},
+        "child": {
+          "id": "child",
+          "component_type": "Flow",
+          "metadata": {"cinatra":{"packageName":"@example-org/child","purpose":"author-placed-context-resolution-for-brief","contextSlots":[{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}},
+          "start_node": {"$component_ref":"childStart"},
+          "nodes": [{"$component_ref":"childStart"},{"$component_ref":"childEnd"}],
+          "control_flow_connections": [{"from_node":{"$component_ref":"childStart"},"to_node":{"$component_ref":"childEnd"}}],
+          "$referenced_components": {"childStart":{"component_type":"StartNode"},"childEnd":{"component_type":"EndNode","inputs":[{"title":"contextSlotBindings","type":"string"}]}}
+        }
+      }
+    },
+    "runPackageName": "@example-org/root",
+    "expected": {"loader":{"asks":[]},"server":[],"carries":[{"slotId":"brief","packageName":"@example-org/child"}]}
   }
 ]

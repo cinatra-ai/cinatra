@@ -271,9 +271,8 @@ describe("resolveContextNodeProvenance declaration anchor", () => {
   });
 
   it("carrier-predicate parity: a declarer the loader would not recognize never anchors", () => {
-    // `$referenced_components: null` / array shapes satisfy the LOOSE legacy
-    // isFlowDefinition (`typeof === "object"`) but NOT the loader's
-    // `_is_flow_definition` — the declaration scan must mirror the loader.
+    // `$referenced_components` as null or a list makes no flow for the loader,
+    // so the declaration scan must not count it either.
     for (const badRefs of [null, [] as unknown[]]) {
       const oas = slimParentOas({
         childSlots: [],

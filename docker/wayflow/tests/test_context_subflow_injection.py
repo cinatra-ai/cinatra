@@ -24,6 +24,9 @@ import pytest
 from context_subflow_injection import (
     CONTEXT_SUBFLOW_TEMPLATE_VERSION,
     ContextInjectionError,
+    _definition_local_marker_slots,
+    _find_declaration_carriers,
+    _resolve_owner_package,
     build_context_flow_node,
     build_context_subflow,
     inject_context_subflows,
@@ -50,6 +53,14 @@ def test_context_owner_parity(case) -> None:
         {"slotId": entry["slot"], "packageName": entry["packageName"]}
         for entry in report if "satisfies" not in entry
     ] == expected["asks"]
+
+    for carried in case["expected"].get("carries", []):
+        owner, = (
+            flow for flow, slots in _find_declaration_carriers(case["flow"])
+            if any(slot["slotId"] == carried["slotId"] for slot in slots)
+            and _resolve_owner_package(case["flow"], flow, case["name"]) == carried["packageName"]
+        )
+        assert carried["slotId"] in _definition_local_marker_slots(owner)
 
     if case["name"] == "parent supplies one of two child slots":
         assert [(r["slot"], r["satisfies"]) for r in report if "satisfies" in r] == [

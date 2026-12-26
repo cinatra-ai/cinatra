@@ -107,6 +107,22 @@ describe("readContextSlotsOfRunFlow", () => {
     expect(readContextSlotsOfRunFlow(supplied([ownStep]), names)).toEqual([slot({ slotId: "one" })]);
   });
 
+  it("keeps a supplied slot when the child flow itself carries the step", () => {
+    const child = definition("one");
+    const cinatra = {
+      ...child.metadata.cinatra,
+      packageName: slotPackageName,
+      purpose: "author-placed-context-resolution-for-one",
+    };
+    const line = { parentSlotId: "root", childPackage: slotPackageName, childSlotId: "one" };
+    const supplied = {
+      ...flow,
+      metadata: { cinatra: { ...flow.metadata.cinatra, parentSatisfiedContextSlots: [line] } },
+      nodes: [caller("one"), { ...child, metadata: { cinatra } }],
+    };
+    expect(readContextSlotsOfRunFlow(supplied, names)).toEqual([slot({ slotId: "one" })]);
+  });
+
   it("excludes a definition referenced by two packages", () => {
     const nodes = [...flow.nodes, caller("one", "@example-org/other-agent")];
     expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names)).toEqual([]);
@@ -126,6 +142,7 @@ type OwnerCase = {
   expected: {
     loader: { asks: SlotOwner[] } | { refused: string };
     server: SlotOwner[];
+    carries?: SlotOwner[];
   };
 };
 
@@ -164,6 +181,11 @@ describe("context owner parity", () => {
       }
     }
     expect(served).toEqual(expected.server);
+    for (const { packageName, slotId } of expected.carries ?? []) {
+      expect(findBoundChildPackageForSlot(flow, slotId, { allowDeclarationBinding: true }))
+        .toBe(packageName);
+      expect(slots(packageName, slotId)).toContainEqual(expect.objectContaining({ slotId }));
+    }
     for (const { packageName, slotId } of served) {
       for (const slot of slots(packageName, slotId)) {
         expect(expected.server).toContainEqual({ packageName, slotId: slot.slotId });
