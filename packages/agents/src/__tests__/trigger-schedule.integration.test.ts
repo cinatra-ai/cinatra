@@ -1,5 +1,5 @@
 /**
- * Unit tests for trigger-schedule.ts and trigger-release-job.ts.
+ * Integration tests for trigger-schedule.ts and trigger-release-job.ts.
  *
  * Tests the core trigger scheduling and release behaviors:
  *
@@ -23,18 +23,15 @@
  *        templateId+inputParams+runBy, arms it as immediate, transitions
  *        pending_input→queued, enqueues execution for the NEW runId.
  *     9. enabled === false → unschedule (recurring) + skip release.
- *    10. Idempotency for scheduled — second call swallows
- *        stale_from_status RunTransitionError; only one execution
- *        enqueue total.
+ *    10. Two scheduled fires reuse one job id, so BullMQ keeps one job.
+ *    11. Deleting a released trigger removes its row.
  *
- * Mocking strategy: spy on the in-memory stub BullMQ queue from
- * tests/__stubs__/background-jobs.ts (vi.spyOn calls expose the call
- * args). Actual DB rows are exercised against the live worktree
- * Postgres schema (per the trigger-store / trigger-gate test pattern).
+ * These tests use Postgres and a real BullMQ queue backed by Redis.
+ * Spies record queue calls without replacing their behavior.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import {
   scheduleTrigger,
   cancelTriggerSchedule,
@@ -47,35 +44,44 @@ import {
 } from "../trigger-store";
 import {
   createAgentRun,
+  createAgentTemplate,
   readAgentRunById,
   transitionRunStatus,
 } from "../store";
 import { db, agentBuilderPool } from "../db";
-import { agentRuns } from "../schema";
+import { agentRuns, agentTemplates } from "../schema";
 import {
   ensureBackgroundJobRuntime,
   getRedisConnection,
-  // @ts-expect-error — __stubInternals is exposed on the test stub only
-  __stubInternals,
 } from "@/lib/background-jobs";
 
 const REDIS_KEY = (runId: string) => `trigger:released:${runId}`;
 
-// Fixture orgId required by the run schema.
 const TEST_ORG_ID = "org-test";
-// cinatra#1939 wave 2: transitionRunStatus now runs under guardOrgMutation and
-// REQUIRES a host-minted authority. A member-shaped authority for the fixture org
-// grounds the guarded writes. NOTE (integration-harness): the guard reads the
-// org lifecycle from `public."organization"` — this DB-gated suite needs an
-// ACTIVE org row for TEST_ORG_ID for the guarded writes to pass at runtime.
+const TEST_USER_ID = "trigger-schedule-member";
+const createdTemplateIds: string[] = [];
 const AUTH = { orgId: TEST_ORG_ID, can: () => true };
 
 async function ensureParentRun(): Promise<string> {
+  const templateId = `tmpl-${randomUUID()}`;
+  await createAgentTemplate({
+    id: templateId,
+    name: "trigger-schedule test fixture",
+    sourceNl: "test",
+    compiledPlan: [],
+    inputSchema: {},
+    approvalPolicy: { steps: [] },
+    packageName: `@test/${templateId}`,
+    orgId: TEST_ORG_ID,
+  });
+  createdTemplateIds.push(templateId);
+
   const id = `test-trigger-schedule-${randomUUID()}`;
   await createAgentRun(
     {
       id,
-      templateId: `tmpl-${randomUUID()}`,
+      templateId,
+      runBy: TEST_USER_ID,
       inputParams: { hello: "world" },
       orgId: TEST_ORG_ID,
     },
@@ -85,32 +91,67 @@ async function ensureParentRun(): Promise<string> {
 }
 
 describe("trigger-schedule + trigger-release-job", () => {
+  let runtime: Awaited<ReturnType<typeof ensureBackgroundJobRuntime>>;
+  let redis: Awaited<ReturnType<typeof getRedisConnection>>;
   const createdRunIds: string[] = [];
 
   beforeAll(async () => {
     if (!process.env.SUPABASE_DB_URL) {
       throw new Error(
-        "trigger-schedule.test.ts requires SUPABASE_DB_URL — run `cinatra setup branch` first.",
+        "trigger-schedule.integration.test.ts requires SUPABASE_DB_URL — run `cinatra setup branch` first.",
       );
     }
-    // Idempotent — the guard needs an ACTIVE public."organization" row for
-    // TEST_ORG_ID (never deleted: shared with sibling suites running in
-    // parallel forks against the same DB).
+    // Keep the shared organization and the run owner's live membership.
     await db.execute(sql`
       INSERT INTO public."organization" (id, name, slug, "createdAt")
       VALUES (${TEST_ORG_ID}, ${"Test Org"}, ${TEST_ORG_ID}, now())
       ON CONFLICT (id) DO NOTHING
     `);
+    await db.execute(sql`
+      INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+      VALUES (${TEST_USER_ID}, ${TEST_USER_ID}, ${`${TEST_USER_ID}@example.test`}, false, now(), now())
+      ON CONFLICT (id) DO NOTHING
+    `);
+    await db.execute(sql`
+      INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+      VALUES (${`m-${TEST_USER_ID}`}, ${TEST_ORG_ID}, ${TEST_USER_ID}, 'member', now())
+      ON CONFLICT (id) DO NOTHING
+    `);
+
+    // Keep the worker from executing queued runs before we inspect them.
+    runtime = await ensureBackgroundJobRuntime();
+    if (!runtime.worker) throw new Error("Expected a BullMQ worker");
+    await runtime.worker.pause(true);
+    redis = await getRedisConnection();
   });
 
   afterAll(async () => {
-    for (const id of createdRunIds) {
-      try {
-        await db.delete(agentRuns).where(eq(agentRuns.id, id));
-      } catch {
-        // ignore
-      }
+    // A recurring release can create a clone before its enqueue fails.
+    const runIds = new Set(createdRunIds);
+    if (createdTemplateIds.length) {
+      const runs = await db
+        .select({ id: agentRuns.id })
+        .from(agentRuns)
+        .where(inArray(agentRuns.templateId, createdTemplateIds))
+        .catch(() => []);
+      for (const run of runs) runIds.add(run.id);
     }
+    for (const id of runIds) {
+      const releaseId = `trigger-release-${id}`;
+      await Promise.allSettled([
+        runtime.queue.removeJobScheduler(releaseId),
+        runtime.queue.remove(releaseId),
+        runtime.queue.remove(`agent-builder-${id}`),
+        redis.del(REDIS_KEY(id)),
+        // Run deletion also removes the trigger.
+        db.delete(agentRuns).where(eq(agentRuns.id, id)),
+      ]);
+    }
+    await Promise.allSettled(
+      createdTemplateIds.map((id) =>
+        db.delete(agentTemplates).where(eq(agentTemplates.id, id)),
+      ),
+    );
     await agentBuilderPool.end().catch(() => {
       // ignore
     });
@@ -136,7 +177,6 @@ describe("trigger-schedule + trigger-release-job", () => {
     });
     expect(result.jobSchedulerId).toBeNull();
 
-    const redis = await getRedisConnection();
     expect(await redis.exists(REDIS_KEY(runId))).toBe(1);
 
     const row = await readRunTriggerByRunId(runId);
@@ -150,7 +190,6 @@ describe("trigger-schedule + trigger-release-job", () => {
     const runId = await ensureParentRun();
     createdRunIds.push(runId);
 
-    const runtime = await ensureBackgroundJobRuntime();
     const addSpy = vi.spyOn(runtime.queue, "add");
 
     const future = new Date(Date.now() + 60_000); // +1 min
@@ -200,7 +239,6 @@ describe("trigger-schedule + trigger-release-job", () => {
     const runId = await ensureParentRun();
     createdRunIds.push(runId);
 
-    const runtime = await ensureBackgroundJobRuntime();
     const upsertSpy = vi.spyOn(runtime.queue, "upsertJobScheduler");
 
     const result = await scheduleTrigger({
@@ -238,7 +276,6 @@ describe("trigger-schedule + trigger-release-job", () => {
   // Behavior 5: cancelTriggerSchedule(recurring) → removeJobScheduler
   // --------------------------------------------------------------------------
   it("cancelTriggerSchedule(recurring) calls removeJobScheduler with the same id", async () => {
-    const runtime = await ensureBackgroundJobRuntime();
     const removeSpy = vi.spyOn(runtime.queue, "removeJobScheduler");
 
     await cancelTriggerSchedule({
@@ -263,20 +300,17 @@ describe("trigger-schedule + trigger-release-job", () => {
       timezone: "UTC",
     });
 
-    const runtime = await ensureBackgroundJobRuntime();
+    const id = `trigger-release-${runId}`;
+    expect(await runtime.queue.getJob(id)).toBeDefined();
     const getJobSpy = vi.spyOn(runtime.queue, "getJob");
 
     await cancelTriggerSchedule({
-      jobSchedulerId: `trigger-release-${runId}`,
+      jobSchedulerId: id,
       triggerType: "scheduled",
     });
-    expect(getJobSpy).toHaveBeenCalledWith(`trigger-release-${runId}`);
-    // Verify job.remove() was actually invoked — the in-memory stub deletes
-    // the entry on remove(), so the job must no longer appear in the map
-    expect(
-      __stubInternals._scheduledJobs.has(`trigger-release-${runId}`),
-    ).toBe(false);
+    expect(getJobSpy).toHaveBeenCalledWith(id);
     getJobSpy.mockRestore();
+    expect(await runtime.queue.getJob(id)).toBeUndefined();
   });
 
   // --------------------------------------------------------------------------
@@ -298,13 +332,11 @@ describe("trigger-schedule + trigger-release-job", () => {
     await transitionRunStatus(runId, "queued", "pending_input", undefined, AUTH);
     await transitionRunStatus(runId, "pending_input", "armed", undefined, AUTH);
 
-    const runtime = await ensureBackgroundJobRuntime();
     const addSpy = vi.spyOn(runtime.queue, "add");
 
     await runAgentRunTriggerReleaseJob({ runId }, "stub-job-id");
 
     // Redis flag set
-    const redis = await getRedisConnection();
     expect(await redis.exists(REDIS_KEY(runId))).toBe(1);
     // DB releasedAt set
     const row = await readRunTriggerByRunId(runId);
@@ -338,7 +370,6 @@ describe("trigger-schedule + trigger-release-job", () => {
       jobSchedulerId: `trigger-release-${runId}`,
     });
 
-    const runtime = await ensureBackgroundJobRuntime();
     const addSpy = vi.spyOn(runtime.queue, "add");
 
     await runAgentRunTriggerReleaseJob({ runId }, "stub-job-id");
@@ -358,6 +389,8 @@ describe("trigger-schedule + trigger-release-job", () => {
     const newRun = await readAgentRunById(newRunId);
     expect(newRun).not.toBeNull();
     expect(newRun!.status).toBe("queued"); // pending_input → queued
+    expect(original!.runBy).toBe(TEST_USER_ID);
+    expect(newRun!.runBy).toBe(original!.runBy);
     expect(newRun!.templateId).toBe(original!.templateId);
     expect(newRun!.inputParams).toEqual({ hello: "world" });
 
@@ -384,7 +417,6 @@ describe("trigger-schedule + trigger-release-job", () => {
       jobSchedulerId: `trigger-release-${runId}`,
     });
 
-    const runtime = await ensureBackgroundJobRuntime();
     const removeSpy = vi.spyOn(runtime.queue, "removeJobScheduler");
     const addSpy = vi.spyOn(runtime.queue, "add");
 
@@ -393,7 +425,6 @@ describe("trigger-schedule + trigger-release-job", () => {
     expect(removeSpy).toHaveBeenCalledWith(`trigger-release-${runId}`);
 
     // No release: Redis flag NOT set; DB releasedAt still null
-    const redis = await getRedisConnection();
     expect(await redis.exists(REDIS_KEY(runId))).toBe(0);
     const row = await readRunTriggerByRunId(runId);
     expect(row?.releasedAt).toBeNull();
@@ -408,9 +439,9 @@ describe("trigger-schedule + trigger-release-job", () => {
   });
 
   // --------------------------------------------------------------------------
-  // Behavior 10: Idempotency — twin scheduled fire only enqueues execution once
+  // Behavior 10: BullMQ deduplicates two releases by job id
   // --------------------------------------------------------------------------
-  it("runAgentRunTriggerReleaseJob (scheduled) is idempotent — twin fire enqueues execution only once", async () => {
+  it("runAgentRunTriggerReleaseJob (scheduled) enqueues twice with the same id and leaves one execution job", async () => {
     const runId = await ensureParentRun();
     createdRunIds.push(runId);
     await createOrUpdateRunTrigger({
@@ -423,7 +454,6 @@ describe("trigger-schedule + trigger-release-job", () => {
     await transitionRunStatus(runId, "queued", "pending_input", undefined, AUTH);
     await transitionRunStatus(runId, "pending_input", "armed", undefined, AUTH);
 
-    const runtime = await ensureBackgroundJobRuntime();
     const addSpy = vi.spyOn(runtime.queue, "add");
 
     // Fire twice
@@ -433,9 +463,18 @@ describe("trigger-schedule + trigger-release-job", () => {
     const executionCalls = addSpy.mock.calls.filter(
       ([name]) => name === "agent-builder-execution",
     );
-    // Only one enqueue — second armed→queued is stale_from_status (run is
-    // already queued) and gets swallowed.
-    expect(executionCalls).toHaveLength(1);
+    expect(executionCalls).toHaveLength(2);
+    const jobId = `agent-builder-${runId}`;
+    for (const [, data, opts] of executionCalls) {
+      expect(data).toMatchObject({ runId });
+      expect(opts?.jobId).toBe(jobId);
+    }
+
+    const jobs = await runtime.queue.getJobs();
+    const executions = jobs.filter(
+      (job) => job.name === "agent-builder-execution" && job.data.runId === runId,
+    );
+    expect(executions.map((job) => job.id)).toEqual([jobId]);
 
     addSpy.mockRestore();
   });
