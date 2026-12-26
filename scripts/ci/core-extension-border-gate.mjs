@@ -258,7 +258,8 @@
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): every vendor short-name
 // reading also reads the names pinned manifests declare in `cinatra.connectionKeys`, including at tag
 // operands. A self-hosted connector need not name a fixed host. We leave out names already read as
-// vendors or providers and keys whose first words form a whole core workspace package name.
+// vendors or providers by exact spelling for literals and by whole words for core names. Keys
+// beginning with a whole core workspace package name are outside this rule.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -2400,7 +2401,8 @@ export function scanVendorIdentityDecisions({ file, text, vendors }) {
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_DECISION_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2468,7 +2470,8 @@ export function scanVendorScreenDecisions({ file, text, vendors }) {
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_SCREEN_DECISION_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2528,8 +2531,8 @@ function isTagOperand(node) {
  *  scanVendorLookups.
  *
  *  NOT READ: other call arguments; object keys; names outside the derived vendor set. A value of
- *  extension identity named as a tag is outside the host-derived reading. The provider and
- *  connection key runs pass `readTags` to include tag operands in every reading. */
+ *  extension identity named as a tag is outside the host-derived reading. The combined
+ *  scan passes `readTags` for declared names. */
 export function scanVendorCodeDecisions({ file, text, vendors, readTags = false }) {
   const isTag = readTags ? () => false : isTagOperand;
   if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
@@ -2540,7 +2543,8 @@ export function scanVendorCodeDecisions({ file, text, vendors, readTags = false 
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_CODE_DECISION_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2608,7 +2612,8 @@ export function scanVendorLookups({ file, text, vendors, shortNames = new Map(),
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_LOOKUP_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2676,7 +2681,8 @@ export function scanVendorIncludesArguments({ file, text, vendors, readTags = fa
     if (name === null || !vendors.has(name) || isTag(callee.expression)) return;
     const receiver = unwrap(callee.expression).getText(sf);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_INCLUDES_RULE,
         file,
         sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
@@ -2774,7 +2780,8 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
   const counts = new Map();
   const report = (name, operand, node, position) => {
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_CALL_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -3103,7 +3110,8 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
       const key = keys[i];
       if (key === null || !vendors.has(key) || (lookup && portNames.has(key))) return;
       out.push(
-        finding(
+        vendorFinding(
+          key,
           VENDOR_KEY_RULE,
           file,
           sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
@@ -3191,7 +3199,8 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
     if (shortNameSetMembers(values, shortNames)) return;
     for (const name of new Set(values.filter((v) => v !== null && vendors.has(v) && !portNames.has(v)))) {
       out.push(
-        finding(
+        vendorFinding(
+          name,
           VENDOR_TYPE_RULE,
           file,
           sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -4711,9 +4720,7 @@ export function deriveVendorShortNames(repoRoot, pinnedPacks) {
   return vendors;
 }
 
-/** `vendor-provider-name-in-core` (cinatra#4517): the rule id of every vendor short-name finding
- *  that only the run with the declared provider names reports: a name only a manifest's provider
- *  declaration gives, or a declared name at a tag operand. */
+/** Declared provider findings beyond the host-derived scan, including tag operands (cinatra#4517). */
 export const VENDOR_PROVIDER_RULE = "vendor-provider-name-in-core";
 
 /** The declared provider names: the `cinatra.llmProvider.provider` of each pinned package's manifest
@@ -4745,6 +4752,11 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
     names.set(name, { packages, host: "the connection key it declares" });
   }
   return names;
+}
+
+// Keep the matched literal available for routing without changing the serialized finding.
+function vendorFinding(name, ...args) {
+  return Object.defineProperty(finding(...args), "shortName", { value: name });
 }
 
 /** Keep the original reading in brackets so two readings never share a ledger key. */
@@ -5778,23 +5790,32 @@ export function scanRepository({
   const toolRegistrationFiles = new Map();
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
   const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
-  // Declared names also read tag operands. Providers retain vendor overlaps for that reading
-  // alone. Connection keys add only names neither earlier pass knows, including in fixtures.
+  // Literal readings need every exact spelling together to recognize mixed identity unions.
+  const allNames = new Map(vendors);
+  const declaredRules = new Map();
   const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
-  const declaredSets = [];
   if (vendors) {
-    const providers = providerShortNames ?? (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map()));
-    const known = new Map([...vendors, ...providers]);
-    const keys = connectionKeyShortNames
-      ? new Map([...connectionKeyShortNames].filter(([name]) => !known.has(name)))
-      : vendorShortNames ? new Map() : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, workspacePackages);
-    for (const [rule, names] of [[VENDOR_PROVIDER_RULE, providers], [VENDOR_CONNECTION_KEY_RULE, keys]]) {
-      if (!names.size) continue;
-      const filed = (found) => found.map((f) => asDeclaredFinding(rule, f));
-      declaredSets.push({ names, filed });
-      const fresh = new Map([...names].filter(([name]) => !vendors.has(name)));
-      if (fresh.size) nameSets.push({ names: fresh, filed });
-    }
+    // Word readings keep the earliest name, shortest joined spelling first within each rule.
+    const kept = [...vendors.keys()];
+    const wordLength = (name) => nameWordParts(name).join("").length;
+    const addDeclared = (rule, names) => {
+      const fresh = new Map();
+      const ordered = [...names.keys()].sort().sort((a, b) => wordLength(a) - wordLength(b));
+      for (const name of ordered) {
+        if (rule === VENDOR_CONNECTION_KEY_RULE && allNames.has(name)) continue;
+        allNames.set(name, names.get(name));
+        declaredRules.set(name, rule);
+        const parts = nameWordParts(name);
+        if (kept.some((earlier) => carriesShortName(parts, earlier))) continue;
+        kept.push(name);
+        fresh.set(name, names.get(name));
+      }
+      if (fresh.size) nameSets.push({ names: fresh, filed: (found) => found.map((f) => asDeclaredFinding(rule, f)) });
+    };
+    addDeclared(VENDOR_PROVIDER_RULE, providerShortNames ??
+      (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map())));
+    addDeclared(VENDOR_CONNECTION_KEY_RULE, connectionKeyShortNames ??
+      (vendorShortNames ? new Map() : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, allNames, workspacePackages)));
   }
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
@@ -5835,10 +5856,12 @@ export function scanRepository({
         };
         const found = read(vendors, false);
         findings.push(...found);
-        for (const { names, filed } of declaredSets) {
-          if (!holdsName(text, names.keys())) continue;
-          const reported = new Set(found.map((f) => `${f.rule}::${f.detail}`));
-          findings.push(...filed(read(names, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`))));
+        if (declaredRules.size && holdsName(text, declaredRules.keys())) {
+          const reported = new Set(found.map(keyOf));
+          for (const f of read(allNames, true)) {
+            const rule = declaredRules.get(f.shortName);
+            if (rule && !reported.has(keyOf(f))) findings.push(asDeclaredFinding(rule, f));
+          }
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));

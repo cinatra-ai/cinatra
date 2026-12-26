@@ -1614,14 +1614,26 @@ A self-hosted connector may have no fixed host. This rule reads the strings in
 `cinatra.connectionKeys` from each pinned package's manifest. It skips artifacts.
 An unreadable manifest fails the gate.
 
-The rule leaves out names already known from hosts or declared providers. It also leaves out
-a key whose first word parts match the entire unscoped name of a core workspace package.
+The rule leaves out a key whose first word parts match the entire unscoped name of a core
+workspace package.
 Digits form separate parts. For example, `a2a` splits into `a`, `2`, `a`.
 A package named `@x/relay` excludes `relayServer` but leaves `relayed` in scope.
 A longer package name such as `@x/quill-login-connection` still leaves `quillLogin` in scope.
 
-The rule runs every vendor short-name reading listed above, including tag comparisons.
-Each ledger key ends with the original reading in brackets. Earlier findings keep their keys.
+Literal readings use exact spelling. The gate first reads host-derived names without tag
+operands. It then reads host names, declared providers and connection keys together, including
+tag operands. An identity union can combine all three sources. Every member other than
+`null` and `undefined` must be a known name. Findings from the first reading keep their keys.
+The second reading files new findings for declared providers under the provider rule, even
+when the host also gives that name. It files distinct connection keys under this rule.
+Host-only names contribute to union recognition but receive no second finding. The
+`pack-short-name-set-in-core` reading keeps precedence.
+
+File, folder, route, import, table, job and export readings compare whole words. The gate
+keeps all host names, then considers providers, then connection keys. Within each declared
+group it considers shorter joined word forms first, breaking ties by name. It keeps a name
+only if its word parts carry no previously kept name. This preserves the earlier finding
+and its text. Each declared finding's ledger key ends with the original reading in brackets.
 
 The same file and position limits apply as for declared providers. A connector key that begins
 with a whole core package name is outside this rule even when it names an outside system.

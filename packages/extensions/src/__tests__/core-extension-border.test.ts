@@ -8503,7 +8503,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     });
   });
 
-  const scan = (files: Record<string, string>, providers = names(), vendors = names()) =>
+  const scan = (files: Record<string, string>, providers = names(), vendors = names(), keys = names("quill")) =>
     withDeclaredTree(PACKAGES, files, (root) => {
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
@@ -8516,7 +8516,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
         singleFamilyKinds: new Map(),
         vendorShortNames: vendors,
         providerShortNames: providers,
-        connectionKeyShortNames: names("quill"),
+        connectionKeyShortNames: keys,
       }).violations.filter((f) => f.rule === RULE || f.rule === PROVIDER || f.rule.startsWith("vendor-short-name-"));
     });
 
@@ -8559,6 +8559,49 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     expect(hits[0].detail).toContain("quill");
     expect(scan(files("local"))).toEqual([]);
   });
+
+  it("files each declared member of a mixed identity union under its own rule", () => {
+    const read = (extra: string, vendors = names()) =>
+      scan(code(`type ConnectorKey = "quill" | "nib"${extra};`), names("quill"), vendors, names("nib"));
+    for (const hits of [read(""), read("", names("quill"))]) {
+      expect(hits).toHaveLength(2);
+      expect(hits.find((f) => f.rule === PROVIDER)?.detail).toMatch(/^quill vs ConnectorKey /);
+      expect(hits.find((f) => f.rule === RULE)?.detail).toMatch(/^nib vs ConnectorKey /);
+    }
+    expect(read(' | "plume"')).toEqual([]);
+  });
+
+  it("counts a host-only name in an identity union but leaves its tag operand alone", () => {
+    const hits = scan(code('type ConnectorKey = "quill" | "nib"; const a = providerKind === "quill";'),
+      names(), names("quill"), names("nib"));
+    expect(hits).toHaveLength(1);
+    expect(hits[0].rule).toBe(RULE);
+    expect(hits[0].detail).toMatch(/^nib vs ConnectorKey /);
+  });
+
+  it("keeps the original file and export findings while reading the exact key in a comparison", () => {
+    const files = { "src/lib/quill-cloud-sync.ts": 'export const QuillCloudClient = connectorKey === "quillCloud";' };
+    const hits = scan(files, names(), names("quill-cloud"), names("quillCloud"));
+    expect(hits.map((f) => f.rule).sort()).toEqual([RULE, "vendor-short-name-in-core-export", "vendor-short-name-in-core-name"]);
+    expect(hits.find((f) => f.rule === RULE)?.detail).toMatch(/^quillCloud vs connectorKey /);
+  });
+
+  it("keeps the vendor export finding when a key contains the vendor as a whole word", () => {
+    const files = code("export const QuillLoginClient = 1;");
+    const hits = scan(files, names(), names("quill"), names("quillLogin"));
+    expect(hits.map((f) => f.rule)).toEqual(["vendor-short-name-in-core-export"]);
+  });
+
+  it.each([["quill-login", "quillLogin"], ["quill", "quillLogin"]])(
+    "keeps the %s export finding unchanged when adding %s in either order",
+    (first, second) => {
+      const read = (...keys: string[]) => scan(code("export const QuillLoginClient = 1;"), names(), names(), names(...keys));
+      const original = read(first);
+      expect(original.map((f) => f.rule)).toEqual([RULE]);
+      expect(read(first, second)).toEqual(original);
+      expect(read(second, first)).toEqual(original);
+    },
+  );
 
   it("keeps overlapping findings under the provider or vendor rule exactly once", () => {
     const files = code('const a = h.includes("quill");');
