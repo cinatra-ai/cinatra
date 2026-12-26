@@ -11,14 +11,11 @@ import { ArrowDownAZ, ArrowLeftRight, ArrowUpAZ, Check, LayoutGrid, Plus, Slider
 // card badge and the setup surfaces all draw the identical glyph.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
 // The white logo tile (spec app-connectors §I) is ONE component, shared with the
-// setup AI provider step (cinatra#4517); it comes from the same subpath.
-import { ConnectorLogoTile } from "@cinatra-ai/sdk-ui/icons";
+// setup AI provider step (cinatra#4517); the letter and the picture come with it.
+import { ConnectorLogoLetter, ConnectorLogoPicture, ConnectorLogoTile, PlugConnectorKind, firstLetterOf } from "@cinatra-ai/sdk-ui/icons";
 import { ConnectorBadge } from "./connector-badge";
-// Paired-logo brand marks (the bidirectional assistant connectors render a
-// `[brand] ⇄ [Cinatra]` pair, not a single mark). The single-mark map lives in
-// the shared `@/components/connector-brand-icons` leaf (cinatra#1325).
-import SiWordpress from "@icons-pack/react-simple-icons/icons/SiWordpress.mjs";
-import SiDrupal from "@icons-pack/react-simple-icons/icons/SiDrupal.mjs";
+// The tile of a card draws the logo the connector declares, else the first letter
+// of its name (cinatra#4517).
 import { Button } from "@/components/ui/button";
 import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -30,7 +27,6 @@ import {
   ToolbarSearchInput,
   ToolbarSeparator,
 } from "@/components/ui/toolbar";
-import { iconForSlug } from "@/components/connector-brand-icons";
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
@@ -46,9 +42,8 @@ export type ConnectorCardData = {
   name: string;
   /**
    * Sanitized inline-SVG data URI from the extension's own manifest
-   * (`cinatra.logo`). When null the card falls back to the host `ICON_BY_SLUG`
-   * map, so a bundled connector keeps its existing icon and a marketplace
-   * connector can render its own logo with no host edit.
+   * (`cinatra.logo`). When null, or when it does not load, the card
+   * shows the first letter of the name.
    */
   logo?: string | null;
   connected: boolean;
@@ -92,13 +87,14 @@ type SortOrder = "asc" | "desc";
 
 // ---------------------------------------------------------------------------
 // Paired logos — the bidirectional assistant connectors render
-// `[brand] ⇄ [Cinatra]` in the card's logo area instead of the single brand
-// mark. (The plain MCP connectors keep their single mark via ICON_BY_SLUG.)
+// `[brand] ⇄ [Cinatra]` in the card's logo area instead of the single logo.
+// The bracketed mark is the logo the connector declares; no manifest field yet
+// says that a logo is drawn paired, or names the brand, so the names stay here.
 // ---------------------------------------------------------------------------
 
-const PAIRED_BRAND_BY_SLUG = new Map<string, { brand: string; icon: ReactNode }>([
-  ["drupal-assistant-connector", { brand: "Drupal", icon: <SiDrupal size={20} color="default" aria-hidden="true" /> }],
-  ["wordpress-assistant-connector", { brand: "WordPress", icon: <SiWordpress size={20} color="default" aria-hidden="true" /> }],
+const PAIRED_BRAND_BY_SLUG = new Map<string, { brand: string }>([
+  ["drupal-assistant-connector", { brand: "Drupal" }],
+  ["wordpress-assistant-connector", { brand: "WordPress" }],
 ]);
 
 function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }) {
@@ -114,7 +110,7 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
           `text-muted-foreground` arrow would turn light in the dark palette. */}
       <ArrowLeftRight className="size-4 text-brand-navy/60" aria-hidden="true" />
       {/* The Cinatra mark is ink only: `CinatraLogo` fills with currentColor,
-          so it takes the tile's own text colour, as the brand icon beside it. */}
+          so it takes the tile's own text colour. */}
       <CinatraLogo className="size-5" />
     </div>
   );
@@ -495,14 +491,27 @@ export function ConnectorsClient({
             >
               <div className="flex items-start justify-between gap-3">
                 {paired ? (
-                  <PairedConnectorLogo brand={paired.brand} icon={paired.icon} />
+                  <PairedConnectorLogo
+                    brand={paired.brand}
+                    icon={
+                      <ConnectorLogoPicture
+                        src={connector.logo}
+                        // A fixed box, so the pair keeps its width with a letter.
+                        fallback={
+                          <span className="flex size-5 items-center justify-center">
+                            <ConnectorLogoLetter name={paired.brand} />
+                          </span>
+                        }
+                      />
+                    }
+                  />
                 ) : (
                   // Spec §I: each connector's real brand logo sits "on a white
                   // tile". `bg-logo-tile` stays white in both palettes, so a logo
-                  // declared in a fixed black stays visible in dark mode, and the
-                  // navy ink keeps a `currentColor` mark legible on that white.
-                  <ConnectorLogoTile as="div" logo={connector.logo}>
-                    {iconForSlug(connector.slug)}
+                  // declared in a fixed black stays visible in dark mode.
+                  <ConnectorLogoTile as="div" logo={connector.logo} name={connector.name}>
+                    {/* Only for a name without a letter: the tile draws the letter itself. */}
+                    {firstLetterOf(connector.name) ? null : <PlugConnectorKind className="h-5 w-5" aria-hidden="true" />}
                   </ConnectorLogoTile>
                 )}
                 <ConnectorBadge

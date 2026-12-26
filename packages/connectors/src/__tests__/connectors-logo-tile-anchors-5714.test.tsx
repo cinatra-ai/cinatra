@@ -20,7 +20,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import SiGithub from "@icons-pack/react-simple-icons/icons/SiGithub.mjs";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, refresh: () => {} }),
@@ -170,11 +169,10 @@ describe("cinatra#4517 — /connectors: a declared logo suppresses the host icon
         ).container,
         mapped.slug,
       );
-    const githubPath = render(<SiGithub />).container.querySelector("path")?.getAttribute("d");
-    expect(githubPath).toBeTruthy();
+    // cinatra#4517: without a logo the tile shows the letter, no table mark.
     const fallback = tileWith(null);
-    expect(fallback.children).toHaveLength(1);
-    expect(fallback.querySelector("svg path")?.getAttribute("d")).toBe(githubPath);
+    expect(fallback.textContent).toBe("G");
+    expect(fallback.querySelector("svg")).toBeNull();
     const declared = tileWith(LOGO);
     expect(declared.children).toHaveLength(1);
     expect(declared.firstElementChild?.tagName).toBe("IMG");

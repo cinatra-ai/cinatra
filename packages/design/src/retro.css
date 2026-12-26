@@ -2515,6 +2515,14 @@
   box-shadow: var(--shadow-md);
 }
 
+/* The same letter on the connector tiles: 26/56 of the 40px and of the 32px tile. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="card"] {
+  font-size: 19px;
+}
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="step"] {
+  font-size: 15px;
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { PlugZap } from "lucide-react";
 import SiGmail from "@icons-pack/react-simple-icons/icons/SiGmail.mjs";
 import SiGooglecalendar from "@icons-pack/react-simple-icons/icons/SiGooglecalendar.mjs";
 import SiGoogle from "@icons-pack/react-simple-icons/icons/SiGoogle.mjs";
@@ -16,13 +15,12 @@ import { TailscaleLogo } from "@/components/tailscale-logo";
 // ---------------------------------------------------------------------------
 // Host connector brand-icon map — the SINGLE source of truth (cinatra#1325).
 //
-// Extracted out of `connectors-client.tsx` into this leaf, React-only module so
-// BOTH the `/connectors` grid AND the marketplace extension card resolve a
-// connector's brand mark from the SAME map — the root cause of #1325 was the
-// two surfaces reading DIFFERENT sources. `/connectors` consumes `iconForSlug`
-// (brand mark, else a neutral plug); the marketplace card consumes
-// `connectorBrandIcon` (brand mark, else null → the card's own catalog/emblem
-// tiers). No React state / hooks here, so it is a plain shared leaf.
+// Extracted out of `connectors-client.tsx` into this leaf, React-only module
+// (cinatra#1325). Its one reader today is the marketplace extension card, which
+// takes `connectorBrandIcon` (brand mark, else null). `/connectors` and the
+// setup model step draw the logo a connector declares, else the first letter of
+// its name, and read no table (cinatra#4517). No React state / hooks here, so it
+// is a plain shared leaf.
 //
 // Keyed by the connector slug = the scoped npm name minus its scope
 // (`@cinatra-ai/youtube-connector` → `youtube-connector`), matching the
@@ -106,24 +104,8 @@ const ICON_BY_SLUG = new Map<string, ReactNode>([
  * The host brand mark for a connector slug, or `null` when the slug has no
  * mapped mark. The marketplace extension card's CLIENT-ICON-MAP tier
  * (cinatra#1325): a null result falls through to the card's own catalog-icon /
- * vendor-logo / kind-emblem tiers rather than a neutral plug (the card owns its
- * own terminal emblem — `/connectors` owns the plug).
+ * vendor-logo / letter tiers.
  */
 export function connectorBrandIcon(slug: string): ReactNode | null {
   return ICON_BY_SLUG.get(slug) ?? null;
-}
-
-/**
- * The `/connectors` grid icon for a slug: the mapped brand mark, else a neutral
- * connector plug so a newly-added connector still reads AS a connector until its
- * mark is mapped. (The marketplace card uses `connectorBrandIcon` instead — it
- * has its own emblem tail.) The plug carries no colour of its own: it inks
- * the tile's navy, which stays legible on the white logo tile in both palettes.
- */
-export function iconForSlug(slug: string): ReactNode {
-  return (
-    connectorBrandIcon(slug) ?? (
-      <PlugZap className="h-5 w-5" aria-hidden="true" />
-    )
-  );
 }

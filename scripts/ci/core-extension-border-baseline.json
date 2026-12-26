@@ -63,16 +63,6 @@
     },
     {
       "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
       "key": "src/components/connector-brand-icons.tsx::FaLinkedin (react-icons/fa6)",
       "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
     },

@@ -132,11 +132,13 @@ describe("cinatra#4517 — the shared tile keeps what each place drew", () => {
     );
     const [card, step] = Array.from(container.children) as HTMLElement[];
     for (const [tile, size] of [
-      [card, "text-[19px]"],
-      [step, "text-[15px]"],
+      [card, "text-[17px]"],
+      [step, "text-sm"],
     ] as const) {
       expect(tile.textContent).toBe("P");
-      expect(tile.firstElementChild?.className).toBe(`font-display ${size} font-extrabold italic leading-none`);
+      expect(tile.firstElementChild?.className).toBe(`font-sans ${size} text-logo-tile-foreground leading-none font-semibold`);
+      // app-extensions §I.2: the avatar type on every tile; the retro theme restyles this slot.
+      expect(tile.firstElementChild?.getAttribute("data-slot")).toBe("extension-card-letter");
     }
   });
 
