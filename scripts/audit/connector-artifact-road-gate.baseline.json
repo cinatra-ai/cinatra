@@ -75,6 +75,9 @@
     },
     "nango-connection-materializer": {
       "createsArtifact": false
+    },
+    "sign-in-client": {
+      "createsArtifact": false
     }
   },
   "roads": {

@@ -5,7 +5,6 @@
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "blog-idea-selection", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "campaign-recipients-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "context-selector", "issue": "cinatra#5849" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "cta", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "final-list-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "list-picker", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "scrape-schema-review", "issue": "cinatra#5849" },
@@ -24,7 +23,6 @@
     },
     { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.campaign-recipients-review", "literal": "campaign-recipients-review", "count": 1, "issue": "cinatra#4852" },
     { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.context-selector", "literal": "context-selector", "count": 1, "issue": "cinatra#5962" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.cta", "literal": "cta", "count": 1, "issue": "cinatra#5649" },
     { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.list-picker", "literal": "list-picker", "count": 1, "issue": "cinatra#5649" }
   ]
 }

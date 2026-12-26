@@ -46,7 +46,6 @@ import {
   ARGS_MAX_BYTES,
   CONFIRMATION_POLICY_VERSION,
   PENDING_CALL_EXPIRY_MS,
-  computeArgsDigest,
   parkPendingCall,
   readConfirmationPolicy,
   type PendingCallStoreDeps,
@@ -288,7 +287,6 @@ export function buildConnectorInstanceDestructiveHook(
         // §7.3 `pending_call_parked` — awaited un-guarded (fail-closed doctrine
         // above); `reused: true` marks a dedup collapse onto an existing card
         // (the message contract's "a retry returns this same pending call").
-        const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
         await audit({
           resourceType: "connector_instance",
           resourceId: input.instanceId,
@@ -307,8 +305,9 @@ export function buildConnectorInstanceDestructiveHook(
             surface,
             derivedClass: input.derivedClass,
             floorHit: input.floorHit,
-            argsHash,
-            argsBytes,
+            // Of the park's own reading of the arguments: the audit names what the row holds.
+            argsHash: parked.argsHash,
+            argsBytes: parked.argsBytes,
             expiresAt: parked.expiresAt,
             reused: parked.reused,
             ...(input.primitiveName ? { primitiveName: input.primitiveName } : {}),

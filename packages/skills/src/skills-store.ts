@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1131,9 +1131,9 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
+  extensionRegistered?: boolean; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
-  const synced = await readSkillsCatalog(); const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], synced]; // guarded: snapshot read after its token
+  const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
 
   const isPersonal = input.type === "personal";
@@ -1328,7 +1328,7 @@ export async function upsertSkill(input: {
     // Access-configuration preservation on an existing-skill upsert
     // (cinatra#1416, AC1/AC8) - carry the canonical accessPolicy + projected
     // (level, scope) forward so a metadata/markdown edit never narrows grants.
-    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId),
+    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && !existingSkill ? OWNER_ONLY_SKILL_ACCESS : {}),
     basedOnSkillId: input.basedOnSkillId ?? existingSkill?.basedOnSkillId,
     basedOnSkillIds: input.basedOnSkillIds ?? existingSkill?.basedOnSkillIds,
     prefillText: input.prefillText ?? existingSkill?.prefillText,
