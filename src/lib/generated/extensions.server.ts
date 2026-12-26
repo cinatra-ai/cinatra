@@ -448,6 +448,8 @@ export type GeneratedWidgetStreamAgentEntry = {
   subjectNoun: string;
   skillCapability: string;
   relayAgentPackage?: string;
+  connectCallback?: { path: string; query?: Record<string, string> };
+  remoteChatPath?: string;
   contextFields: GeneratedWidgetStreamContextField[];
   auth: GeneratedWidgetStreamAuth;
 };

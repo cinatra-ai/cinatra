@@ -255,6 +255,44 @@ describe("resolveWidgetStreamAgentUnion — build-time arm", () => {
 });
 
 describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verification)", () => {
+  it("carries the approved site callback and chat path onto the resolved runtime entry", async () => {
+    const relay = "@example/examplesite-agent";
+    const facts = {
+      connectCallback: { path: "/answer", query: { action: "example_connect_callback" } },
+      remoteChatPath: "/",
+    };
+    const claim = makeClaim(makeCanon({
+      packageName: "@example/examplesite-connector",
+      agentSlug: "examplesite-editor",
+      factory: "createExampleWidgetChatTool",
+      relayAgentPackage: relay,
+      skillCapability: "widget-chat.examplesite-editor",
+      label: "Example site",
+      subjectNoun: "page",
+      contextFields: [{ key: "pageId", maxLength: 32 }],
+      auth: {
+        instancesConfigKey: "examplesite",
+        tokenConfigKey: "examplesite_widget_auth",
+        requiredInstanceFields: ["id"],
+        requireUserToken: true,
+      },
+      ...facts,
+    }));
+    const h = makeHarness({
+      claims: [claim],
+      signed: new Set([claim.packageName, relay]),
+      owners: new Map([[claim.canon.auth.tokenConfigKey, claim.packageName]]),
+      rows: [makeRow({
+        package_name: claim.packageName,
+        agent_slug: claim.agentSlug,
+        binding_hash_v2: claim.bindingHashV2,
+        canon_json: claim.canonJson,
+      })],
+    });
+    const resolved = await resolveWidgetStreamAgentUnion(claim.agentSlug, h.deps);
+    expect(resolved?.entry).toMatchObject(facts);
+  });
+
   it("resolves a fully-verified runtime entry and pins the grant descriptor", async () => {
     const h = makeHarness();
     const resolved = await resolveWidgetStreamAgentUnion(SLUG, h.deps);

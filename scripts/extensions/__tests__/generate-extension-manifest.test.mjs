@@ -662,6 +662,87 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     ).toEqual([]);
   });
 
+  const siteProblems = (facts) => validateWidgetStreamDeclaration("@example/site-connector", {
+    agentSlug: "examplesite-editor",
+    label: "Example site",
+    subjectNoun: "page",
+    skillCapability: "widget-chat.examplesite-editor",
+    contextFields: [{ key: "pageId", maxLength: 32 }],
+    auth: {
+      instancesConfigKey: "examplesite",
+      tokenConfigKey: "examplesite_widget_auth",
+      requiredInstanceFields: ["id"],
+    },
+    ...facts,
+  });
+
+  // red-first-pin: accepts a site callback with exact query parameters and chat on the front page
+  it("accepts a site callback with exact query parameters and chat on the front page", () => {
+    expect(siteProblems({
+      connectCallback: { path: "/admin/a_b-~.js/", query: { action: "example_connect_callback" } },
+      remoteChatPath: "/",
+    })).toEqual([]);
+    expect(siteProblems({ connectCallback: { path: "/" }, remoteChatPath: "/" + "a".repeat(199) })).toEqual([]);
+  });
+
+  it.each([
+    ["host", "//other.example/x"],
+    ["full URL", "https://other.example/x"],
+    ["scheme", "javascript:alert(1)"],
+    ["backslash", "/a\\b"],
+    ["parent", "/../x"],
+    ["embedded double dot", "/a..b"],
+    ["encoded parent", "/%2e%2e"],
+    ["current directory", "/./"],
+    ["control character", "/chat\n"],
+    ["query", "/chat?x=1"],
+    ["fragment", "/chat#x"],
+    ["space", "/chat room"],
+    ["empty segment", "/a//b"],
+    ["missing slash", "chat"],
+    ["empty path", ""],
+    ["overlong path", "/" + "a".repeat(200)],
+    ["number", 7],
+    ["null", null],
+  ])("explains how to correct both site paths for a %s", (_, path) => {
+    const problems = siteProblems({ remoteChatPath: path, connectCallback: { path } });
+    for (const key of ["remoteChatPath", "connectCallback.path"]) {
+      const problem = problems.find((p) => p.startsWith(`@example/site-connector cinatra.widgetStream.${key}:`));
+      expect(problem).toEqual(expect.stringContaining("write a path on the site's own origin"));
+      if (key === "connectCallback.path") expect(problem).toContain("connectCallback.query");
+    }
+  });
+
+  it.each([
+    ["null", null],
+    ["array", []],
+    ["string", "action=go"],
+    ["empty object", {}],
+    ["nine entries", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`key${i}`, "a"]))],
+    ["leading digit", { "1action": "go" }],
+    ["dot in name", { "a.b": "go" }],
+    ["long name", { ["a".repeat(65)]: "go" }],
+    ["empty value", { action: "" }],
+    ["long value", { action: "a".repeat(129) }],
+    ["numeric value", { action: 1 }],
+    ["double dot", { action: "a..b" }],
+    ["extra parameter", { action: "go&x=y" }],
+  ])("explains how to correct a callback query with %s", (_, query) => {
+    const problems = siteProblems({ connectCallback: { path: "/answer", query } });
+    expect(problems).toContainEqual(expect.stringMatching(/connectCallback\.query(?:\.action)?: write /));
+  });
+
+  it.each([
+    ["unknown key", { path: "/answer", extra: true }],
+    ["null callback", null],
+    ["array callback", []],
+    ["string callback", "/answer"],
+  ])("explains the callback object for a rejected %s", (_, connectCallback) => {
+    expect(siteProblems({ connectCallback })).toContainEqual(
+      expect.stringContaining("connectCallback: write an object with only path and optional query."),
+    );
+  });
+
   it("validateWidgetStreamDeclaration: FAILS CLOSED on malformed declarations", () => {
     const valid = {
       agentSlug: "x-content-editor",
