@@ -294,6 +294,24 @@ const TWO_BOOT_CEILING_MS =
   GATE_SHUTDOWN_GRACE_MS +
   GATE_PORT_FREE_BOUND_MS;
 
+/**
+ * Wait until the gate is open: first for the line the gate prints when every
+ * route has answered, then for its listener. No case decides by its own clock
+ * how long a loaded machine may take; the derived ceiling is only the failsafe,
+ * and a gate that exits ends the wait at once.
+ */
+async function waitForOpenGate(run, gatePort) {
+  const deadline = Date.now() + TWO_BOOT_CEILING_MS;
+  const announced = await waitForGateLine(run, `opening the gate on :${gatePort}`, TWO_BOOT_CEILING_MS);
+  return (
+    announced &&
+    (await waitUntil(() => gateAnswers(gatePort), Math.max(GATE_ROUTE_BOUND_MS, deadline - Date.now())))
+  );
+}
+
+/** A case that waits for the open gate may spend the ceiling, then stop the gate and its server. */
+const OPEN_GATE_CASE_TIMEOUT_MS = TWO_BOOT_CEILING_MS + 30_000;
+
 describe("parseGateArgs", () => {
   it("spends the readiness bound the Playwright tier spends, by default", () => {
     const options = parseGateArgs([
@@ -389,14 +407,14 @@ describe("shutdown", () => {
     const [appPort, gatePort] = await freePortPair();
     const run = runGate({ poisonedBoots: 0, maxBoots: 2, appPort, gatePort });
 
-    expect(await waitUntil(() => gateAnswers(gatePort), 25_000)).toBe(true);
+    expect(await waitForOpenGate(run, gatePort)).toBe(true);
     expect(await portAnswers(appPort)).toBe(true);
 
     process.kill(run.child.pid, "SIGTERM");
     await run.exited;
 
     expect(await waitUntil(async () => !(await portAnswers(appPort)), 15_000)).toBe(true);
-  });
+  }, OPEN_GATE_CASE_TIMEOUT_MS);
 });
 
 describe("a boot that registers the route", () => {
@@ -404,12 +422,12 @@ describe("a boot that registers the route", () => {
     const [appPort, gatePort] = await freePortPair();
     const run = runGate({ poisonedBoots: 0, maxBoots: 2, appPort, gatePort });
 
-    const opened = await waitUntil(() => gateAnswers(gatePort), 25_000);
+    const opened = await waitForOpenGate(run, gatePort);
     expect(opened).toBe(true);
     expect(run.read()).toContain("every route is routable");
     expect(run.read()).not.toContain("Replacing the boot");
     expect(run.read()).not.toContain("boot 2/2");
-  });
+  }, OPEN_GATE_CASE_TIMEOUT_MS);
 });
 
 describe("a server this run did not start", () => {
@@ -453,7 +471,7 @@ describe("a development server that dies on its own", () => {
     const [appPort, gatePort] = await freePortPair();
     const run = runGate({ poisonedBoots: 0, maxBoots: 2, appPort, gatePort, dieAfterMs: 4_000 });
 
-    expect(await waitUntil(() => gateAnswers(gatePort), 25_000)).toBe(true);
+    expect(await waitForOpenGate(run, gatePort)).toBe(true);
 
     // The server goes; the gate must stop claiming readiness AND stop existing,
     // rather than sitting on an open listener that outlives what it speaks for.
@@ -461,7 +479,7 @@ describe("a development server that dies on its own", () => {
     expect(code).not.toBe(0);
     expect(await gateAnswers(gatePort)).toBe(false);
     expect(run.read()).toContain("exited on its own");
-  });
+  }, OPEN_GATE_CASE_TIMEOUT_MS);
 
   it("is reported as a crash, not diagnosed as the routing fault and rebooted", async () => {
     const [appPort, gatePort] = await freePortPair();
