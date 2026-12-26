@@ -10,6 +10,11 @@ import {
 } from "../oas-compiler";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import {
+  __resetFieldRendererComponentMapForTests,
+  __setFieldRendererComponentMapForTests,
+  hasFieldRendererComponent,
+} from "../field-renderer-components";
+import {
   ensureDefaultFieldRenderersRegistered,
   registerFieldRendererBindings,
 } from "../register-default-renderers";
@@ -19,36 +24,11 @@ import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-binding
 // ---------------------------------------------------------------------------
 // #1959 — end-to-end resolution lock for the drafts-review APPROVAL GATE.
 //
-// The gate is an InputMessageNode whose `metadata.cinatra.renderer` names the
-// PACK renderer id (relocated into @cinatra-ai/email-artifacts, cinatra#1959).
-// This test bridges the two axes a prior investigation conflated:
+// The example pack supplies a component for an InputMessageNode gate.
+// The compiler must copy renderer to xRenderer so the registry can find
+// the pack wrapper. The surface id plays no part in resolution.
 //
-//   OAS gate `renderer` metadata (the pack id)
-//     → compiled approvalPolicy.steps[].xRenderer            (oas-compiler)
-//       → fieldRendererRegistry.resolve → the PACK wrapper   (register-default-renderers + generated map)
-//
-// The RESOLUTION KEY the run panel uses is the compiled step.xRenderer (sourced
-// from the `renderer` metadata), NOT the node's `a2uiSurfaceId` (which is inert
-// for an InputMessageNode gate — the compiler never copies it onto the step and
-// no runtime resolver reads it). A regression that (a) drops the renderer
-// passthrough in the InputMessageNode compile branch, (b) reverts the gate id to
-// the pre-#1959 RETIRED reviewer gate id, or (c) removes the
-// pack id from the generated component map, fails this test.
-//
-// RETIREMENT (cinatra#1796): the pre-#1959 reviewer gate id is RETIRED (it is
-// NOT in the generated map). Core keeps no drafts screen and no
-// `email-drafts-review` kind (cinatra#4852): a stored gate of an older pack that
-// is installed at runtime is drawn by the plain schema form.
-//
-// RETIREMENT (cinatra#3828): at the email artifact package's pin of c41b8292 the
-// drafting and follow-up agents no longer have this gate. Their flows name no
-// renderer and the package declares no step screen, so the two pack ids of the
-// gate left the generated map. The compile-and-resolve lock below therefore runs
-// on a pack-served binding that is still bundled (the list curator's final list
-// review), with the same assertions; the second block pins that no bundled
-// binding belongs to the two agents and that the two retired ids resolve to
-// nothing. What their flows name is not read here: a core test reads no pack
-// tree (cinatra#4853).
+// The remaining cases cover retired bindings and an older pack's fallback.
 // ---------------------------------------------------------------------------
 
 const PACK_WRAPPER_PREFIX = "ExtensionFieldRenderer(";
@@ -117,6 +97,7 @@ beforeEach(() => {
   tempDir = mkdtempSync(path.join(tmpdir(), "drafts-review-gate-"));
 });
 afterEach(() => {
+  __resetFieldRendererComponentMapForTests();
   rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -159,15 +140,25 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
     ensureDefaultFieldRenderersRegistered();
   });
 
-  // A pack-served binding that is still bundled, read from the generated map by
-  // its kind (a core test does not name a pinned pack, cinatra#4531).
-  const BUNDLED_PACK_BINDING = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "final-list-review");
+  it("no bundled binding uses the final-list-review kind", () => {
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.kind === "final-list-review")).toBe(false);
+  });
 
-  it.each([BUNDLED_PACK_BINDING?.id.split(":")[0] ?? "no bundled binding of this kind"])(
+  it.each(["@example-org/review-agent"])(
     "%s: OAS gate renderer → compiled xRenderer → PACK wrapper",
     async (packageName) => {
-      expect(BUNDLED_PACK_BINDING, "a bundled binding of the final list review kind").toBeTruthy();
-      const packId = BUNDLED_PACK_BINDING!.id;
+      const packId = `${packageName}:final-list-review`;
+      const binding = { id: packId, kind: "final-list-review", priority: 90, midRunHitl: true };
+      __setFieldRendererComponentMapForTests({
+        [packId]: {
+          resolution: "guardedOptional",
+          packageName,
+          propsApiVersion: 1,
+          load: async () => ({ default: () => null }),
+        },
+      });
+      registerFieldRendererBindings([binding]);
+      expect(hasFieldRendererComponent(packId)).toBeTruthy();
       const gate = await compileGateStep(packageName, packId);
 
       // 1. The compiler carries the OAS `renderer` metadata onto the step as the
@@ -178,15 +169,12 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
       // the step (so it can never be the resolution key).
       expect(gate.a2uiSurfaceId).toBeUndefined();
 
-      // 2. That exact compiled key resolves to the PACK renderer (the
-      //    ExtensionFieldRenderer wrapper that lazy-loads the email-artifacts
-      //    component), not a host component.
+      // The compiled key selects the pack wrapper.
       const entry = resolveRenderer(gate.xRenderer!);
       expect(entry, `no renderer resolved for ${packId}`).toBeTruthy();
       const resolved = entry!.renderer as ComponentType & { displayName?: string };
       expect(resolved.displayName).toBe(`${PACK_WRAPPER_PREFIX}${packId})`);
-      // The mid-run HITL flag is the one the binding declares in the manifest.
-      expect(entry!.midRunHitl).toBe(BUNDLED_PACK_BINDING!.midRunHitl === true);
+      expect(entry!.midRunHitl).toBe(binding.midRunHitl);
     },
   );
 

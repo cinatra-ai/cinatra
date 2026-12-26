@@ -46,11 +46,8 @@
  * the two fields a person supplies in `required`, which is how the host makes
  * a field visible, and this file follows that declaration below.
  *
- * list-curator-agent's pin is no longer held either: the EndNode invariant it
- * failed — an EndNode that specifies both inputs and outputs must have them
- * equal — was fixed in that repository, and its advanced head also turns the
- * two declared review screens into real pauses in the flow, so this file
- * follows that declaration below instead of pinning the gap.
+ * list-curator-agent declares no screens of its own. Core draws both
+ * reviews from the flow.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -474,19 +471,16 @@ describe("acceptance 2 — inputs: no required-and-hidden, and the visible picks
   });
 });
 
-describe("acceptance 2 — the curator's two declared pauses", () => {
-  it("the curator declares its two review screens", () => {
+describe("acceptance 2 — the curator's two approval steps", () => {
+  it("the curator declares no screen of its own because core draws both reviews", () => {
     const a = agent("list-curator-agent");
-    expect(a.declaredPauses).toEqual([
-      "@cinatra-ai/list-curator-agent:scrape-schema-review",
-      "@cinatra-ai/list-curator-agent:final-list-review",
-    ]);
+    expect(a.declaredPauses).toEqual([]);
+    expect(a.declaredPauses).not.toContain("@cinatra-ai/list-curator-agent:scrape-schema-review");
+    expect(a.declaredPauses).not.toContain("@cinatra-ai/list-curator-agent:final-list-review");
   });
 
-  // At the advanced pin the two declared screens ARE pauses in the flow, and
-  // the manifest's gate claim is true beside them — the pair the host reads
-  // together, so a later pin that loses either one reddens here.
-  it("the curator's declared screens are real pauses in its flow, and its gate claim is true", () => {
+  // The flow still has two approval steps, and the manifest claims a gate.
+  it("the curator's two reviews are approval steps in its flow, and its gate claim is true", () => {
     const a = agent("list-curator-agent");
     expect(a.approvalNodes).toBe(2);
     expect(a.gateClaim).toBe(true);

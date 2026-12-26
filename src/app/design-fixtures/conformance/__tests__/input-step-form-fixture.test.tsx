@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, within } from "@testing-library/react";
-import { InputStepFormFixture, inputStepFacts } from "../input-step-form-fixture";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("../../../../../packages/agents/src/hitl-actions", () => ({ approveReviewTask: vi.fn() }));
@@ -15,7 +14,10 @@ vi.mock("../../../../../packages/agents/src/server-actions", () => ({
 
 afterEach(() => cleanup());
 
-it("shows the paused step's facts and waits for a decision", () => {
+// red-first-expect: Cannot find module
+it("shows the paused step's facts and waits for a decision", async () => {
+  const { InputStepFormFixture, inputStepFacts } =
+    await vi.importActual<typeof import("../input-step-form-fixture")>("../input-step-form-fixture");
   const { container } = render(<InputStepFormFixture />);
   const region = container.querySelector<HTMLElement>(
     '#input-step-form[data-surface-id="hitl-screen-fields"] [data-conformance-id="hitl-screen-fields"]',
@@ -45,5 +47,9 @@ it("shows the paused step's facts and waits for a decision", () => {
   }
   const controls = region.querySelectorAll('[data-action="submit-hitl-screen"]');
   expect(controls).toHaveLength(1);
-  expect(form.getByRole("button", { name: "Continue" })).toBe(controls[0]);
+  const continueButton = form.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+  expect(continueButton).toBe(controls[0]);
+  expect(continueButton.disabled).toBe(true);
+  fireEvent.click(form.getByRole("radio", { name: "Approve" }));
+  expect(continueButton.disabled).toBe(false);
 });
