@@ -69,8 +69,21 @@ describe("truthful-attribution gate engine pins advance together", () => {
     expect(callerPins(caller)[0]?.ref, `no with.ref pin in ${CALLER_PATH}`).toBe(EXPECTED_PIN);
   });
 
-  it("can run alone on an open pull request after the pin moves", () => {
-    expect(parseYaml(caller).on.pull_request.types).toEqual(["opened", "synchronize", "reopened", "milestoned"]);
+  it("is the only workflow a milestone starts, and its job does not leave that event out", () => {
+    const directory = path.join(REPO_ROOT, ".github", "workflows");
+    const started = fs.readdirSync(directory)
+      .filter((name) => /\.ya?ml$/.test(name))
+      .filter((name) => {
+        const on = parseYaml(read(`.github/workflows/${name}`))?.on;
+        if (on === null || typeof on !== "object" || Array.isArray(on)) return [on].flat().includes("milestone");
+        return "milestone" in on || ["pull_request", "pull_request_target"]
+          .some((event) => [on[event]?.types ?? []].flat().includes("milestoned"));
+      });
+    expect(started).toEqual([path.basename(CALLER_PATH)]);
+    const { on, jobs } = parseYaml(caller);
+    expect(new Set(on.pull_request.types)).toEqual(new Set(["opened", "synchronize", "reopened", "milestoned"]));
+    const job = Object.values(jobs).find((each) => each?.uses?.startsWith(ENGINE_WORKFLOW));
+    expect(String(job.if)).not.toMatch(/github\.event\.action|milestone/);
   });
 
   it("carries a version comment whose short SHA matches the pin", () => {
