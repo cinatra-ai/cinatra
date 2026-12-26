@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "8ea6e983ebf95e8822af7a7d77e77ba041909cc3"
+      "resolvedSha": "0392de5c7f421272e14cd95b5579f28bee593079"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",
