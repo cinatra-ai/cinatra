@@ -8800,6 +8800,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "core-app-file-imports-vendor-named-module",
       "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
       "vendor-name-in-package-folder",
+      "vendor-name-in-stack-file",
     ]);
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
@@ -8810,7 +8811,8 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       const detail = key.replace(/ \[[^\]]+\]$/, "");
       const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
       const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
-      const place = `${reading}::${subject}${occurrence}`;
+      // Separate strings in one stack entry can name different systems.
+      const place = reading === "vendor-name-in-stack-file" ? `${reading}::${detail}` : `${reading}::${subject}${occurrence}`;
       expect(places.has(place), place).toBe(false);
       places.add(place);
     }
@@ -8843,24 +8845,27 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
+function inspectVendorPositions(files: Record<string, string>, entries: { rule: string; key: string }[] = []) {
+  const packages = ["@example-org/nib-connector"];
+  const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
+  return withDeclaredTree(packages, files, (root) => {
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+    const input = {
+      repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+      declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+      vendorShortNames: names("quill"), providerShortNames: names("quillLogin", "sable"), connectionKeyShortNames: names("brisk"),
+    };
+    return gate.scanRepository(input);
+  });
+}
+
 describe("core/extension border — three more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
   const rules = [MEMBER, HOST, FOLDER];
-  const packages = ["@example-org/nib-connector"];
-  const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
-  const inspect = (files: Record<string, string>, entries: { rule: string; key: string }[] = []) =>
-    withDeclaredTree(packages, files, (root) => {
-      const baselinePath = path.join(root, "ledger.json");
-      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-      const input = {
-        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
-        declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
-        vendorShortNames: names("quill"), providerShortNames: names("quillLogin", "sable"), connectionKeyShortNames: names("brisk"),
-      };
-      return gate.scanRepository(input);
-    });
+  const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
 
@@ -9046,4 +9051,154 @@ describe("core/extension border — three more vendor name positions", () => {
     expect(growth([...gate.KNOWN_RULES].filter((r) => r !== rule)).ok).toBe(true);
     expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${rule}::${row.key}`]);
   });
+});
+
+describe("vendor names in stack files", () => {
+  const rule = "vendor-name-in-stack-file";
+  const compose = "docker-compose.dev.yaml";
+  const matrix = "config/upgrade/upgrade-matrix.json";
+  const scan = (file: string, text: string) =>
+    inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line]);
+
+  it("groups service names, environment keys and values by entry and reads an anchor once", () => {
+    expect(scan(compose, [
+      "services:", "  quill-db: {}", "  worker: &worker", "    environment:",
+      "      SABLE_KEY: run brisk now", "      SABLE_URL: local", "  other: *worker",
+      "volumes:", "  quill-login: {}", "name: brisk",
+    ].join("\n"))).toEqual([
+      ["entry services.quill-db carries quill", 2],
+      ["entry services.worker carries sable", 3],
+      ["entry services.worker carries brisk", 3],
+      ["entry volumes.quill-login carries quill", 9],
+      ["entry volumes.quill-login carries quillLogin", 9],
+      ["entry name carries brisk", 10],
+    ]);
+    expect(scan(compose, "services: { quills: {} } # sable")).toEqual([]);
+    expect(scan(compose, 'services: { "a.b": quill }\n"services.a": { b: quill }')).toEqual([
+      ['entry services."a.b" carries quill', 1], ['entry "services.a".b carries quill', 2],
+    ]);
+  });
+
+  it.each([
+    [compose, "quill: {}", "quills: {}"],
+    [compose, "command: run quill", "command: run libquill"],
+    [compose, "args: [quill]", "args: [qui, ll]"],
+    [compose, "command: |\n  run\n  quill", "command: |\n  qui\n  ll"],
+    [matrix, '{"use quill":true}', '{"use quills":true}'],
+    [matrix, '{"image":"quill"}', '{"notes":"Use quill here."}'],
+    ["Dockerfile", 'RUN pip install "quill"', 'RUN pip install "quills"'],
+    ["Dockerfile", "ENV IMAGE=quill", "ENV IMAGE=libquill"],
+    ["Dockerfile", "RUN x='quill'", "RUN x='qui'\"ll\""],
+    ["Dockerfile", "RUN echo ${QUILL_KEY}", "RUN echo ${QUILLS_KEY}"],
+    ["Dockerfile", "RUN echo $(quill)", "RUN echo $(libquill)"],
+    ["Dockerfile", "RUN quill;", "# RUN quill;"],
+    ["Dockerfile", "RUN a|quill", "RUN qui|ll"],
+    ["Dockerfile", "RUN <quill>", "RUN <équill>"],
+    ["Dockerfile", "RUN fetch https://quill.example/pkg", "RUN fetch https://libquill.example/pkg"],
+    ["Dockerfile", "RUN printf 'a\\nquill'", "RUN printf 'a\\nquills'"],
+    ["Makefile", "IMAGE := quill", "IMAGE := quills"],
+    ["Makefile", "IMAGE:=quill", "IMAGE:=libquill"],
+    ["Makefile", "quill: build", "# quill: build"],
+  ])("reads whole names in %s with %s", (file, refused, accepted) => {
+    expect(scan(file, refused)).toEqual([[expect.stringMatching(/ carries quill$/), 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it("keeps literal matches and does not join quoted pieces", () => {
+    expect(scan("Dockerfile", 'RUN quill "login" \\brisk')).toEqual([
+      ["text carries quill", 1], ["text carries brisk", 1],
+    ]);
+  });
+
+  it.each([
+    [compose, "command: run quill sable", "entry command", "command: run qui ll"],
+    [matrix, '{"quill sable":true}', 'entry "quill sable"', '{"qui ll":true}'],
+    [matrix, '{"image":"quill/sable"}', "entry image", '{"image":"qui/ll"}'],
+    ["Dockerfile", "RUN build --with=quill,sable", "text", "RUN build --with=quills,libquill"],
+  ])("reports both names in %s with %s", (file, text, label, accepted) => {
+    expect(scan(file, text)).toEqual([[`${label} carries quill`, 1], [`${label} carries sable`, 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it.each([
+    [compose, "services:\n  worker:\n    command: run quill", "entry services.worker"],
+    ["Dockerfile", "RUN run quill", "text"],
+  ])("keeps the recorded name and refuses the added name in %s", (file, text, label) => {
+    const key = `${file}::${label} carries quill`;
+    const inspect = (value: string) => inspectVendorPositions({ [file]: value }, [{ rule, key }]);
+    expect(inspect(text)).toMatchObject({ violations: [], stale: [] });
+    expect(inspect(`${text} sable`)).toMatchObject({
+      violations: [{ rule, detail: `${label} carries sable` }], stale: [],
+    });
+  });
+
+  it("names matrix items by string id or index and reads keys even with whitespace", () => {
+    expect(scan(matrix, JSON.stringify({ services: [{ id: "local", image: "quill-db" }, { "use sable": true }] })))
+      .toEqual([["entry services[local] carries quill", 1], ["entry services[1] carries sable", 1]]);
+    expect(scan(matrix, JSON.stringify({ services: [{ notes: "Move quill to local storage" }] }))).toEqual([]);
+  });
+
+  it("counts YAML documents including empty ones", () => {
+    const first = "services: { worker: quill }\n---\n";
+    const key = `${compose}::entry services.worker carries quill`;
+    const inspect = (next: string) => inspectVendorPositions({ [compose]: first + next }, [{ rule, key }]);
+    expect(inspect("services: { worker: quill }")).toMatchObject({
+      violations: [{ rule, detail: "document 2 entry services.worker carries quill" }], stale: [],
+    });
+    expect(inspect("services: { worker: {} }")).toMatchObject({ violations: [], stale: [] });
+    expect(inspect("---\nservices: { worker: quill }").violations)
+      .toMatchObject([{ rule, detail: "document 3 entry services.worker carries quill" }]);
+  });
+
+  it.each([
+    [compose, '"a.b": quill\na: { b: quill }', '"a.b"', "a.b"],
+    [compose, '"services[0]": quill\nservices: [quill]', '"services[0]"', "services[0]"],
+    [compose, '1: quill\n"1": quill', "(1)", "1"],
+    [compose, '? [a]\n: quill\n"?1": quill', "?1", '"?1"'],
+    [compose, '"": quill\né: quill', '""', "é"],
+    [matrix, '{"services":["quill",{"id":"0","image":"quill"}]}', "services[0]", 'services["0"]'],
+    [matrix, '{"services":[{"id":"a","image":"quill"},{"id":"a","image":"quill"}]}', "services[a]", "services[a]#2"],
+    [matrix, '{"services":[{"id":"a]","image":"quill"},{"id":"a","image":"quill"}]}', 'services["a]"]', "services[a]"],
+  ])("distinguishes entries in %s with %s", (file, text, first, second) => {
+    const { violations } = inspectVendorPositions({ [file]: text });
+    expect(violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`)).toEqual([
+      `${file}::entry ${first} carries quill`, `${file}::entry ${second} carries quill`,
+    ]);
+  });
+
+  it("refuses duplicate services in one YAML document", () => {
+    expect(scan(compose, "services:\n  worker: quill\n  worker: quill"))
+      .toEqual([[expect.stringMatching(/^form not read yet \(the file does not parse as YAML:/), 1]]);
+  });
+
+  it.each(["Dockerfile", "Makefile"])("counts a name once per matching line in %s", (file) => {
+    const text = "  # quill\nRUN fetch https://quill.example/pkg quill";
+    expect(scan(file, text)).toEqual([["text carries quill", 2]]);
+    const key = `${file}::text carries quill`;
+    expect(inspectVendorPositions({ [file]: `${text}\nRUN quill` }, [{ rule, key }])).toMatchObject({
+      violations: [{ rule, detail: "text carries quill (occurrence 2)", line: 3 }], stale: [],
+    });
+    expect(scan(file, "  # quill\nrun-local:")).toEqual([]);
+  });
+
+  it.each([["docker-compose.yml", "services: ["], [matrix, "{"]])("fails closed on broken %s", (file, text) => {
+    expect(scan(file, text)).toEqual([[expect.stringMatching(/^form not read yet/), 1]]);
+  });
+
+  it("accepts a recorded place, refuses a new one and reports a removed one as stale", () => {
+    const key = `${compose}::entry services.quill-db carries quill`;
+    const inspect = (text: string) => inspectVendorPositions({ [compose]: text }, [{ rule, key }]);
+    expect(inspect("services: { quill-db: {} }")).toMatchObject({ violations: [], stale: [] });
+    expect(inspect("services: { quill-db: {}, sable: {} }").violations)
+      .toMatchObject([{ rule, detail: "entry services.sable carries sable" }]);
+    expect(inspect("services: {}").stale).toEqual([`${rule}::${key}`]);
+  });
+
+  it("matches the recorded places to the repository findings", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(rule);
+    expect(doc.entries.filter((e) => e.rule === rule).map((e) => e.key).sort())
+      .toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+  }, 60_000);
 });
