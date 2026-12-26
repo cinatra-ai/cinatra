@@ -368,6 +368,11 @@ export type ExtensionDiscoveryScope = {
   orgRole?: "org_owner" | "org_admin" | "member";
 };
 
+export type ExtensionUpdateOptions = {
+  rowOwnership?: Pick<ActiveExtensionManifest, "ownerLevel" | "ownerId" | "organizationId">;
+  installedRowId?: string;
+};
+
 export interface ExtensionTypeHandler {
   typeId: string;
   /** options.destination selects the publish registry ("private" | "public").
@@ -393,7 +398,7 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  update(ref: PackageRef, actor: Actor): Promise<void>;
+  update(ref: PackageRef, actor: Actor, options?: ExtensionUpdateOptions): Promise<void>;
   uninstall(ref: PackageRef, actor: Actor): Promise<void>;
   archive(ref: PackageRef, actor: Actor): Promise<void>;
   restore(ref: PackageRef, actor: Actor): Promise<void>;
