@@ -59,9 +59,9 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
@@ -80,6 +80,8 @@ import {
   SETUP_PAGE_FILES,
   setupPageExportFindings,
   loadTypeScriptParser,
+  moduleSpecifiers,
+  stringLiteralsInCode,
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
@@ -970,7 +972,45 @@ export function baselineGrowth(base, head) {
 
 /** The lock files that pin the extension packages. */
 export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]);
-const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
+// Where the rules file of a commit lies: in the package folder, or, at a commit
+// from before the move, at the old path.
+const MANIFEST_RULES_RELS = Object.freeze(["packages/extensions/check/src/conformance-rules.mjs", "scripts/extensions/lib/conformance-rules.mjs"]);
+
+/** The rules file at the base `ref`, as `readFileAtBase` answers, with the path it was read from. */
+function rulesFileAtBase(repoRoot, ref, readFileAtBase) {
+  const [moved, old] = MANIFEST_RULES_RELS;
+  const first = readFileAtBase(repoRoot, ref, moved);
+  return first.ok ? { ...first, rel: moved } : { ...readFileAtBase(repoRoot, ref, old), rel: old };
+}
+
+/**
+ * The module `rel` of the base `ref` and every module it names by a relative path, as a map of the
+ * repository path to the text; null when one of them cannot be read.
+ */
+function readModulesAtBase({ repoRoot, ref, rel, readFileAtBase }) {
+  const wanted = [rel];
+  const modules = new Map();
+  while (wanted.length > 0) {
+    const next = wanted.pop();
+    if (modules.has(next)) continue;
+    const read = next.startsWith("../") ? { ok: false } : readFileAtBase(repoRoot, ref, next);
+    if (!read.ok) return null;
+    modules.set(next, read.text);
+    for (const specifier of moduleSpecifiers(next, read.text)) {
+      if (specifier.startsWith(".")) wanted.push(posix.join(posix.dirname(next), specifier));
+    }
+  }
+  return modules;
+}
+
+/** Writes the modules of the base (`readModulesAtBase`) into `dir` at their repository paths. */
+function writeModules(dir, modules) {
+  for (const [rel, text] of modules) {
+    const to = join(dir, ...rel.split("/"));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, text);
+  }
+}
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
 const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -1075,7 +1115,15 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
  * read (`baseRulesText` is not a string).
  */
 export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
-  if (locksEqual !== true || typeof baseRulesText !== "string") return [];
+  if (locksEqual !== true) return [];
+  const texts = typeof baseRulesText === "string" ? [baseRulesText] : baseRulesText;
+  if (!Array.isArray(texts)) return [];
+  let known;
+  try {
+    known = new Set(texts.flatMap((text) => [...stringLiteralsInCode("base-rules.mjs", text)]));
+  } catch {
+    return []; // rules that do not parse admit nothing
+  }
   const out = [];
   for (const pkg of Object.keys(head).sort()) {
     const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
@@ -1083,10 +1131,22 @@ export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
       const rule = key.split("::")[0];
       // The exact rule id as a string literal of the base's rules: a rule whose id merely begins
       // like another rule's (`roles.ui-import-in-agent` beside `roles.ui-import-in-agent-skill-or-workflow`) is new.
-      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(`"${rule}"`)) out.push({ pkg, key });
+      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !known.has(rule)) out.push({ pkg, key });
     }
   }
   return out;
+}
+
+/** The texts of the rules file of the base and of the files it imports; null when one cannot be read. */
+function ruleTextsAtBase(repoRoot, ref, readFileAtBase) {
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
+  if (!rulesAtBase.ok) return null;
+  try {
+    const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+    return modules === null ? null : [...modules.values()];
+  } catch {
+    return null;
+  }
 }
 
 /** True when both lock files hold the same text at the base `ref` and at the head. */
@@ -1125,15 +1185,16 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   const { readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const locksEqual = pinLocksEqual(repoRoot, ref, readFileAtBase);
   if (!locksEqual) return [];
-  const rulesAtBase = readFileAtBase(repoRoot, ref, MANIFEST_RULES_REL);
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
   if (!rulesAtBase.ok) return [];
   const tmp = mkdtempSync(join(tmpdir(), "conformance-base-rules-"));
   try {
-    const at = join(tmp, "conformance-rules.mjs");
-    writeFileSync(at, rulesAtBase.text);
     let baseRules;
     try {
-      baseRules = await import(pathToFileURL(at).href);
+      const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+      if (modules === null) return [];
+      writeModules(tmp, modules);
+      baseRules = await import(pathToFileURL(join(tmp, ...rulesAtBase.rel.split("/"))).href);
     } catch {
       return [];
     }
@@ -1191,12 +1252,11 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
   if (result.status === "grew" && result.ref && result.baseFloor) {
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
     const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
-    const rulesAtBase = readFileAtBase(repoRoot, result.ref, MANIFEST_RULES_REL);
     const seeded = newRuleKeys({
       base: result.baseFloor,
       head,
       locksEqual: pinLocksEqual(repoRoot, result.ref, readFileAtBase),
-      baseRulesText: rulesAtBase.ok ? rulesAtBase.text : null,
+      baseRulesText: ruleTextsAtBase(repoRoot, result.ref, readFileAtBase),
     });
     if (proven.length + seeded.length > 0) {
       const admitted = new Set([...proven, ...seeded].map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
