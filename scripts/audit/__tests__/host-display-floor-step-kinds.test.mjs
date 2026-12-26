@@ -76,7 +76,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("refuses a made-up new kind added to the kind table", () => {
     reset();
-    const anchor = '  "list-picker": { renderer: ListPickerRenderer';
+    const anchor = '  "context-selector": {';
     edit(TABLE, anchor, `  "${MADE_UP_KIND}": { renderer: SchemaOnlyFloorRenderer },\n${anchor}`);
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([`kind-table :: ${MADE_UP_KIND}`]);
   });
@@ -190,8 +190,8 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     const tree = execFileSync("git", ["mktree"], { cwd: repo, input: "", encoding: "utf8" }).trim();
     const empty = git("commit-tree", tree, "-m", "empty");
     const grown = gate.checkStepKindGrowth(repo, empty);
-    expect(grown).toContain("kind-table :: list-picker");
-    expect(grown).toContain("admitted-kind :: list-picker");
+    expect(grown).toContain("kind-table :: context-selector");
+    expect(grown).toContain("admitted-kind :: context-selector");
     expect(grown).not.toContain("kind-table :: cta");
     expect(grown).not.toContain("admitted-kind :: cta");
   });
