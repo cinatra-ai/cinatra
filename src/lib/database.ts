@@ -100,9 +100,9 @@ type ConnectorConfigCacheEntry = {
 
 declare global {
   var __cinatraConnectorConfigCache: Map<string, ConnectorConfigCacheEntry> | undefined;
-  var __cinatraStartupDatasetCache: { data: import("@/lib/types").StartupDataset; version: number } | undefined;
+  var __cinatraStartupDatasetCache: { data: StartupDataset; version: number } | undefined;
   var __cinatraSkillCatalogCache: { data: { skillPackages: Array<Record<string, unknown>>; skills: Array<Record<string, unknown>> }; token: string | null } | undefined;
-  var __cinatraStartupOverridesCache: { data: import("@/lib/types").StartupOverrideStore; version: number } | undefined;
+  var __cinatraStartupOverridesCache: { data: StartupOverrideStore; version: number } | undefined;
   // (__cinatraPostgresSchemaInitialized moved to postgres-schema-init.ts.)
   // Survives HMR — prevents a Worker thread burst from notifications polling
   // when the module-level cache is reset by Turbopack.
