@@ -2876,6 +2876,10 @@ export async function dispatchRegisteredJob(job: Job, jobId: string): Promise<vo
   }
   const parsed = handler.payloadSchema.safeParse(job.data ?? {});
   if (!parsed.success) {
+    const paths = parsed.error.issues.map((issue) => issue.path.join(".") || "<root>");
+    console.error(
+      `[background-jobs] refusing to dispatch "${job.name}" (id=${jobId}): invalid payload at ${paths.join(", ")}`,
+    );
     throw new Error(
       `Invalid payload for background job "${job.name}": ${parsed.error.message}`,
     );

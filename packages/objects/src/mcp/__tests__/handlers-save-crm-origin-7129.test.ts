@@ -151,8 +151,10 @@ describe("one CRM record, one row", () => {
   ])("the same number in %s has its own row", async (_name, patch) => {
     await save(written);
     await save({ ...written, ...patch, name: "Grace" });
-    // Repeating the first save meets its own row, never the newer one.
-    await save({ ...written });
-    expect([...store.values()].map((row) => (row.data as { name: string }).name)).toEqual(["Ada", "Grace"]);
+    // Repairing the first record changes only its row.
+    await save({ ...written, name: "Ada Repaired" });
+    expect(store.size).toBe(2);
+    const names = [...store.values()].map((row) => (row.data as { name: string }).name);
+    expect(names).toEqual(["Ada Repaired", "Grace"]);
   });
 });

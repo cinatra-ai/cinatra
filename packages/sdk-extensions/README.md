@@ -43,7 +43,9 @@ The ABI is semantic-versioned independently of the npm package version (see
 - **MINOR** — a backward-compatible, *additive* change: a new **optional** method
   on an existing host port. Extensions built against an older MINOR keep working
   unchanged; only those that need the new method must raise their declared range
-  (or feature-detect it).
+  (or feature-detect it). If a minor release also makes a payload field
+  mandatory, its changelog entry names the field and payload builders must
+  include it in that release.
 - **PATCH** — documentation/typing clarifications with no surface change.
 
 ### ABI changelog
@@ -157,9 +159,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   a malformed event and counts it in its log (cinatra#5066).
 - **`2.18.0`** — added optional `describeWorkspace()` on `CrmConnector`: the
   CRM's own id of the workspace the connection reaches now, never an address.
-  A CRM without workspaces leaves it out. `CrmPointerWritePayload` also carries
-  `providerId` and `workspaceId`, so a repaired entry names the CRM that accepted
-  the record (cinatra#7129).
+  A CRM without workspaces leaves it out. `CrmPointerWritePayload` has two new
+  mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
+  must send both, using `null` for `workspaceId` when the CRM names no workspace
+  (cinatra#7129).
 
 ### ABI-evolution policy
 

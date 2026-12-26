@@ -117,17 +117,24 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
   });
 
   // red-first-expect: promise resolved "undefined" instead of rejecting
-  it("a payload that names no CRM never reaches the writer (cinatra#7129)", async () => {
+  it("refuses a repair without CRM origin and logs only job metadata and field paths", async () => {
     const writePointer = vi.fn(async () => {});
     registerCapabilityProvider("crm-pointer-writer", {
       packageName: "@v/crm-connector",
       impl: { writePointer },
     });
-    const { providerId: _providerId, ...withoutCrm } = payload;
-    await expect(
-      dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, withoutCrm)),
-    ).rejects.toThrow(/providerId/);
-    expect(writePointer).not.toHaveBeenCalled();
+    const { providerId: _providerId, workspaceId: _workspaceId, ...withoutCrm } = payload;
+    const job = makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, withoutCrm);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(dispatchBackgroundJob(job)).rejects.toThrow(`Invalid payload for background job "${job.name}":`);
+      expect(writePointer).not.toHaveBeenCalled();
+      expect(error.mock.calls).toEqual([
+        [`[background-jobs] refusing to dispatch "${job.name}" (id=${job.id}): invalid payload at providerId, workspaceId`],
+      ]);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("a writer failure propagates (BullMQ attempts/backoff own transient retries)", async () => {

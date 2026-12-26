@@ -83,8 +83,10 @@ import type { ExtensionHostContext } from "./host-context";
  *   `source: "service"`: an extension reports a billed call together with its
  *   cost, and the host stores that cost as given (cinatra#5066).
  * 2.18.0: added optional `describeWorkspace` on `CrmConnector` — the CRM's own
- *   id of the workspace the connection reaches; and `providerId` and
- *   `workspaceId` on `CrmPointerWritePayload` (cinatra#7129). */
+ *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
+ *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
+ *   the payload must send both, using `null` for `workspaceId` when the CRM
+ *   names no workspace (cinatra#7129). */
 export const SDK_EXTENSIONS_ABI_VERSION = "2.18.0" as const;
 
 /**
