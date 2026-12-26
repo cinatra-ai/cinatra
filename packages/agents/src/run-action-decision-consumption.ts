@@ -268,10 +268,10 @@ function storedSubjectPair(identity: unknown): string | null {
     ? itemPair({ artifactId, representationRevisionId }) : null;
 }
 
-// Under the run lock, compare other releases of this node across visits and attempts.
+// A new approval can repeat a send in the same attempt. Only a restart carries prior use across releases.
 // Only overlapping item sets or deeply equal nonempty value maps repeat. A refusal before
 // dispatch leaves no use across releases. A missing outcome still counts as used.
-async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecisionRow,
+async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecisionRow, runGeneration: number,
   subject: RunActionSubject | null, rows: { gateId: string; outcome: string | null; toolIdentity: unknown }[]) {
   const current: Coverage | null = subject ? { items: new Set([itemPair(subject)]) } : cardCoverage(decision);
   if (!current) return;
@@ -287,6 +287,7 @@ async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecision
     const split = gateId.indexOf(PUBLISH_DECISION_ITEM_SEPARATOR);
     const previous = keys.get(split < 0 ? gateId : gateId.slice(0, split));
     if (!previous) continue; // Another publishing node.
+    if ((previous.runGeneration ?? runGeneration) === runGeneration) continue;
     // An item key is authoritative. A whole key can still have a subject in its stored identity.
     const pair = split >= 0 ? gateId.slice(split + PUBLISH_DECISION_ITEM_SEPARATOR.length) : storedSubjectPair(toolIdentity);
     const earlier: Coverage | null = pair === null
@@ -410,7 +411,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *     is absent or not a string;
  *   - `action_subject_not_released`: the call's item and revision are not among the items the released decision
  *     surfaced;
- *   - `action_already_used_in_run`: another release of this node used a covered revision or the same approved values;
+ *   - `action_already_used_in_run`: an earlier attempt of this node used a covered revision or the same approved values;
  *   - `action_person_decision_already_consumed`: it was used before (by this or any other action); for a call that
  *     is not per item, also when any of its items was used by a per-item call; for a per-item call, when the whole
  *     decision was used by a call that is not per item;
@@ -471,7 +472,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       } else if (used.some((key) => typeof key === "string" && key.startsWith(decisionKey + PUBLISH_DECISION_ITEM_SEPARATOR))) {
         refuse("action_person_decision_already_consumed");
       }
-      await assertNoPriorUse(tx, decision, subject, rows);
+      await assertNoPriorUse(tx, decision, runGeneration, subject, rows);
       const inserted = await tx.insert(artifactReviewActionConsumptions).values({
         gateId: consumptionKey, runId, orgId, stepId: p.stepId,
         // A plain copy: the frozen identity is stored as its fields, never as the object. The step column holds the

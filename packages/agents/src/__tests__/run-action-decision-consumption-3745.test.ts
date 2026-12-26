@@ -269,6 +269,15 @@ const decision = (over: Row = {}): Row => ({ id: "decision-1", orgId: "org-1", r
   expiresAt: new Date("2026-11-25T09:00:00Z"), ...over });
 const consumptions = () => h.tables.get(artifactReviewActionConsumptions) ?? [];
 
+function retryFailedRun() {
+  const run = h.tables.get(agentRuns)![0]!;
+  const generation = Number(run.resetGeneration) + 1;
+  const executionAttemptId = `attempt-${generation + 1}`;
+  Object.assign(run, { resetGeneration: generation, executionAttemptId });
+  h.tables.get(agentRunOutwardActionPolicies)![0]!.executionAttemptId = executionAttemptId;
+  return { generation, executionAttemptId };
+}
+
 beforeEach(() => {
   h.calls = []; h.fail = null; h.barrier = null; h.decisionWhere = []; h.decisionOrder = [];
   h.lockRuns = false; h.runLock = { exclusive: false, shared: 0, waiting: [] }; h.commits = [];
@@ -879,7 +888,8 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
   const loopSource = JSON.stringify(loop);
   const loopSha = createHash("sha256").update(loopSource).digest("hex");
   const loopProof = { ...proofFor(SEND_STEP), sourceSha256: loopSha, executedSourceSha256: loopSha, declarationSourceSha256: loopSha };
-  const visitCall = (publishDecisionId: string) => input({ proof: loopProof, publishDecisionId });
+  const visitCall = (publishDecisionId: string, executionAttemptId = loopProof.executionAttemptId) =>
+    input({ proof: { ...loopProof, executionAttemptId }, publishDecisionId });
   const park = (gateTaskId: string, surfaced: Record<string, unknown>) => insertParkedDecision({
     orgId: "org-1", runId: "run-1", nodeId: SEND_STEP, gateTaskId, a2aContextId: "ctx", surfacedValues: surfaced,
     declaredRows: [{ input: "planJson", label: "Plan" }],
@@ -921,16 +931,26 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
       `publish_decision:${first.decision.id}`, `publish_decision:${second.decision.id}`]);
   });
 
-  it("refuses a second approval of plan-1 and leaves plan-2 open", async () => {
+  it("admits plan-1 again on a new card in the same loop, once per release", async () => {
+    for (const gate of ["gate-1", "gate-2"]) {
+      const { decision } = await park(gate, { planJson: "plan-1" });
+      release(decision.id);
+      expect(await consume(visitCall(decision.id))).toMatchObject({ decisionId: decision.id });
+      await expect(consume(visitCall(decision.id))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
+    }
+  });
+
+  it("refuses plan-1 after retrying a failed run and admits plan-2", async () => {
     const first = await park("gate-1", { planJson: "plan-1" });
     release(first.decision.id);
     await consume(visitCall(first.decision.id));
+    const { executionAttemptId } = retryFailedRun();
     const repeat = await park("gate-2", { planJson: "plan-1" });
     release(repeat.decision.id);
-    await expect(consume(visitCall(repeat.decision.id))).rejects.toMatchObject({ code: "action_already_used_in_run" });
+    await expect(consume(visitCall(repeat.decision.id, executionAttemptId))).rejects.toMatchObject({ code: "action_already_used_in_run" });
     const changed = await park("gate-3", { planJson: "plan-2" });
     release(changed.decision.id);
-    expect(await consume(visitCall(changed.decision.id))).toMatchObject({ decisionId: changed.decision.id });
+    expect(await consume(visitCall(changed.decision.id, executionAttemptId))).toMatchObject({ decisionId: changed.decision.id });
   });
 
   it("a call that names no visit is refused once the step has two decisions", async () => {
@@ -1163,13 +1183,19 @@ describe("the values a bound outward call takes from the released decision (cina
     const codeOf = (input: unknown) => consume(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
 
     function restart(next = row()) {
-      Object.assign(h.tables.get(agentRuns)![0]!, { resetGeneration: 1, executionAttemptId: "attempt-2" });
-      h.tables.get(agentRunOutwardActionPolicies)![0]!.executionAttemptId = "attempt-2";
-      h.tables.get(agentRunPublishDecisions)!.push({ ...next, runGeneration: 1, id: "again", gateTaskId: "next" });
-      return { proof: { ...boundProof(), executionAttemptId: "attempt-2" }, publishDecisionId: "again" };
+      const { generation, executionAttemptId } = retryFailedRun();
+      const publishDecisionId = `again-${generation}`;
+      h.tables.get(agentRunPublishDecisions)!.push({ ...next, runGeneration: generation, id: publishDecisionId, gateTaskId: `next-${generation}` });
+      return { proof: { ...boundProof(), executionAttemptId }, publishDecisionId };
     }
 
     for (const make of [itemInput, wholeInput]) {
+      it(`admits the same revision on a new release in one attempt (${make.name})`, async () => {
+        await consume(make());
+        h.tables.get(agentRunPublishDecisions)!.push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-task" }));
+        await expect(consume(make({ publishDecisionId: "another" }))).resolves.toMatchObject({ decisionId: "another" });
+      });
+
       it.each(["refused_before_run", "missing", "legacy"] as const)(
         `protects a revision across attempts and only retries a refusal before dispatch (${make.name}, %s)`, async (ending) => {
           const first = await consume(make());
@@ -1187,12 +1213,30 @@ describe("the values a bound outward call takes from the released decision (cina
         });
     }
 
-    it("two releases racing for one revision admit one call", async () => {
+    it.each([
+      { first: null, second: 1 },
+      { first: 1, second: null },
+    ])("treats a missing generation as current after a restart ($first then $second)", async ({ first, second }) => {
+      const { executionAttemptId } = retryFailedRun();
+      const proof = { ...boundProof(), executionAttemptId };
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { runGeneration: first })]);
+      await consume(itemInput({ proof }));
+      h.tables.get(agentRunPublishDecisions)!.push(row(SURFACED, ROWS,
+        { id: "another", gateTaskId: "another-task", runGeneration: second }));
+      expect(await codeOf(itemInput({ proof, publishDecisionId: "another" }))).toBeNull();
+    });
+
+    it("still refuses an item sent before the first restart after a second restart", async () => {
+      await consume(itemInput());
+      await consume(itemInput({ ...restart(), subject: ITEMS[0] }));
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
+
+    it("two releases racing for one revision in one attempt admit both calls", async () => {
       h.lockRuns = true;
       h.tables.get(agentRunPublishDecisions)!.push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-task" }));
       const codes = await Promise.all([codeOf(itemInput()), codeOf(itemInput({ publishDecisionId: "another" }))]);
-      expect(codes.filter((code) => code === null)).toHaveLength(1);
-      expect(codes).toContain("action_already_used_in_run");
+      expect(codes).toEqual([null, null]);
     });
 
     it("only the item refused before dispatch can be retried in a mixed batch", async () => {
