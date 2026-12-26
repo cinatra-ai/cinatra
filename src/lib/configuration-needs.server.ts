@@ -33,6 +33,7 @@ import "server-only";
 import {
   getConnectorSetupHref,
   resolveConnectorBadgeState,
+  type ConnectorReadiness,
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
@@ -92,7 +93,7 @@ export async function resolveAgentConfigurationNeeds(
  * promise so concurrent requesters share the in-flight probe rather than
  * starting a second one.
  */
-type ProbeCache = Map<string, Promise<{ connected: boolean }>>;
+type ProbeCache = Map<string, Promise<ConnectorReadiness>>;
 
 /**
  * How many connector readiness probes may be in flight at once (cinatra#2539).
@@ -105,7 +106,7 @@ function probeOnce(
   cache: ProbeCache,
   packageId: string,
   ctx: ConnectorReadinessContext,
-): Promise<{ connected: boolean }> {
+): Promise<ConnectorReadiness> {
   const inFlight = cache.get(packageId);
   if (inFlight) return inFlight;
   const started = resolveConnectorBadgeState(packageId, ctx);
@@ -189,6 +190,7 @@ async function resolveConfigurationNeedsBatch(
           displayName: edge.displayName,
           slug: edge.slug,
           connected: readiness.connected,
+          ...(readiness.unknown && { unknown: readiness.unknown }),
           settingsHref: getConnectorSetupHref(edge.slug),
           required: true,
         });
