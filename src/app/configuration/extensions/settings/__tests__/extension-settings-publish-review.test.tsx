@@ -160,7 +160,7 @@ async function loadPage(): Promise<ReactElement> {
 }
 
 /** The bound publish server action the loader hands to the view. */
-function publishActionOf(node: unknown): () => Promise<void> {
+function publishActionOf(node: unknown): () => Promise<unknown> {
   const seen = new Set<unknown>();
   const walk = (value: unknown): (() => Promise<void>) | null => {
     if (!value || typeof value !== "object" || seen.has(value)) return null;
@@ -197,7 +197,6 @@ afterEach(() => {
 });
 
 describe("Publish on marketplace goes through review (cinatra#6601)", () => {
-  // red-first-expect: promise resolved "undefined" instead of rejecting
   it("pending: creates a pending submission of the installed version and opens My extension submissions", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({
       ok: true,
@@ -220,19 +219,20 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     expect(mocks.redirect).toHaveBeenCalledWith(SUBMISSIONS_PATH);
   });
 
-  // red-first-expect: promise resolved "undefined" instead of rejecting
-  it("a refused submission ends with an error, opens nothing and never falls back to the public publish", async () => {
+  it("a refused submission returns an error without redirecting or publishing directly", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: false, code: "credentials-missing" });
     const publish = publishActionOf(await loadPage());
 
-    await expect(publish()).rejects.toThrow(/credentials-missing/);
+    await expect(publish()).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining("credentials-missing"),
+    });
 
     expect(mocks.submitExtensionForReviewAction).toHaveBeenCalledTimes(1);
     expect(mocks.promoteExtensionToPublicAction).not.toHaveBeenCalled();
     expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected 'Publishes Research Assistant to the m…' to contain 'Sends Research Assistant to the marke…'
   it("the confirm says the extension goes to review; title and buttons stay", async () => {
     render(await loadPage());
     fireEvent.click(screen.getByRole("button", { name: "Publish on marketplace" }));
