@@ -1341,7 +1341,7 @@ describe("the candidate reading", () => {
   });
 });
 
-// Stage 3: each suite runs in its own job of build-image.yml, in parallel with
+// Stage 3: suites run in separate jobs of build-image.yml, in parallel with
 // "Presence-degraded build", in a tree pruned the same way.
 describe("the workflow jobs", () => {
   const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
@@ -1371,9 +1371,10 @@ describe("the workflow jobs", () => {
   it.each([
     [SHARDS[0], "", " --shard 1/2"],
     [SHARDS[1], "", " --shard 2/2"],
-    [ID, " --suite agents", ""],
+    [`${ID}-1`, " --suite agents", " --shard 1/2"],
+    [`${ID}-2`, " --suite agents", " --shard 2/2"],
     [PACKAGES, " --suite packages", ""],
-  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
+  ])("%s prunes like the build job, then checks the list and runs its assigned tests", (id, flag, shard) => {
     const block = job(id);
     for (const key of ["needs", "if", "runs-on"]) expect(header(block, key), key).toBe(header(build, key));
     expect(block).toMatch(/^          fetch-depth: 0$/m);
