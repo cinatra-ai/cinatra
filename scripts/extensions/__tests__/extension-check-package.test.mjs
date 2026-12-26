@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, FILE_LIST_LIMITS, fileListFindings, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
@@ -330,6 +330,7 @@ describe("a display module ships when the file list holds it", () => {
 
   it.each([
     ["a module outside src/", "./ui/detail.tsx", "./ui/detail.tsx", { "ui/detail.tsx": display }, []],
+    ["a dotted module", "./ui/detail.v2", "./ui/detail.v2.tsx", { "ui/detail.v2.tsx": display }, []],
     ["a built extension the generator cannot resolve", "./ui/detail.js", "./ui/detail.tsx", { "ui/detail.tsx": display }, ["manifest.artifact-ui-entry-not-exported"]],
     ["an index with a file target", "./ui/detail", "./ui/detail/index.tsx", { "ui/detail/index.tsx": display }, []],
     ["an index with a folder target", "./ui/detail", "./ui/detail", { "ui/detail/index.tsx": display }, []],
@@ -437,5 +438,48 @@ describe("the headings, bullets and tags of a README", () => {
   ])("finds the tags of %j", (text, tags) => {
     const found = readmeContractProblems(readme.replace("This package", `${text} This package`));
     expect(found).toEqual(tags.length === 0 ? [] : [`it has raw HTML outside code: ${tags.slice(0, 3).join(", ")}`]);
+  });
+});
+
+it("reads file bytes only when a rule reads the file", () => {
+  let reads = 0;
+  const tree = packageTree([{
+    path: "cinatra/oas.json",
+    get bytes() {
+      reads++;
+      return bytes("{}");
+    },
+  }]);
+
+  expect(tree.isFile("cinatra/oas.json")).toBe(true);
+  expect(tree.packedFiles().files).toEqual(["cinatra/oas.json"]);
+  expect(reads).toBe(0);
+  expect(tree.readText("cinatra/oas.json")).toBe("{}");
+  expect(reads).toBe(1);
+});
+
+describe("the limits of a file list", () => {
+  const rules = (entries) => fileListFindings(entries).map((f) => f.rule);
+  const MIB = 1024 * 1024;
+
+  it("passes a list at the limits", () => {
+    expect(FILE_LIST_LIMITS).toEqual({ entries: 20_000, fileBytes: 64 * MIB, totalBytes: 128 * MIB });
+    expect(rules(Array.from({ length: 20_000 }, (_, i) => ({ path: `f${i}`, size: 0 })))).toEqual([]);
+    expect(rules([{ path: "a", size: 64 * MIB }, { path: "b", size: 64 * MIB }])).toEqual([]);
+  });
+
+  it("reports each limit that a list is beyond", () => {
+    expect(rules(Array.from({ length: 20_001 }, (_, i) => ({ path: `f${i}`, size: 0 })))).toEqual(["files.too-many-entries"]);
+    expect(rules([{ path: "a", size: 64 * MIB + 1 }])).toEqual(["files.file-too-large"]);
+    expect(rules([{ path: "a", size: 64 * MIB }, { path: "b", size: 64 * MIB }, { path: "c", size: 1 }])).toEqual(["files.total-too-large"]);
+  });
+
+  it("reports a name that is no plain path in the package", () => {
+    for (const path of ["/a", "../a", "a/../b", "a\\b"]) expect(rules([{ path, size: 0 }]), path).toEqual(["files.unsafe-path"]);
+    expect(rules([{ path: "a..b/c", size: 0 }])).toEqual([]);
+  });
+
+  it("is part of the result of the entry", () => {
+    expect(rulesOf(checkExtensionFiles(fileList({ ...connector, "../out.txt": "" })))).toEqual(["files.unsafe-path"]);
   });
 });

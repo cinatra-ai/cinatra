@@ -1,6 +1,7 @@
 // The shared extension rules over one package, given as a list of files.
 
 import { builtInRules } from "./constants.mjs";
+import { fileListFindings } from "./list-limits.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
   SETUP_PAGE_FILES,
@@ -20,6 +21,7 @@ import {
 } from "./conformance-rules.mjs";
 
 export { builtInRules } from "./constants.mjs";
+export { FILE_LIST_LIMITS, fileListFindings } from "./list-limits.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -63,6 +65,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
 
   return {
     findings: [
+      ...fileListFindings(files.map(({ path, bytes }) => ({ path, size: bytes.byteLength }))),
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, used),
       ...checkAgentKindRoles(pkg),
