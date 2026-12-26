@@ -447,9 +447,7 @@ export async function computeExtensionUpdatePlanPreview(
   // family as the required-pin refusal above → `denied-entitlement`; the named
   // dependents stay server-side (#685).
   try {
-    assertUpdateDoesNotBreakDependents(packageName, target, installedRows, {
-      organizationId: orgId,
-    });
+    assertUpdateDoesNotBreakDependents(packageName, target, installedRows, { installedRow: liveRow });
   } catch (err) {
     if (err instanceof DependencyClosureError && err.code === "UPDATE_BREAKS_DEPENDENTS") {
       throw new UpdatePlanRefusal(

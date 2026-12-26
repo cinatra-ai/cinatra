@@ -244,21 +244,19 @@ async function assertRootVisible(packageName: string, summary: MemberSummary): P
 /**
  * cinatra#4920: refuse a plan in which this batch would create a row for a
  * package of a kind that needs an access target (`accessTargets: "require"`).
- * `createsRow` answers for a member the batch will act on (not already
- * installed). An update needs this check unless its row resolves.
+ * An update never creates a row: the preflight refuses it when none resolves.
  */
 async function assertNoMemberNeedsAccessTarget(
   plan: DependencyInstallPlan,
   packageName: string,
-  createsRow: (m: DependencyInstallPlan["ordered"][number]) => Promise<boolean>,
 ): Promise<void> {
   const { isInstallAccessTargetKind } = await import(
     "@cinatra-ai/extensions/install-access-target"
   );
   const needTarget: string[] = [];
   for (const m of plan.ordered) {
-    if (m.alreadyInstalled || !isInstallAccessTargetKind(m.typeId)) continue;
-    if (await createsRow(m)) needTarget.push(`${m.packageName} (${m.typeId})`);
+    if (m.alreadyInstalled || m.action === "update" || !isInstallAccessTargetKind(m.typeId)) continue;
+    needTarget.push(`${m.packageName} (${m.typeId})`);
   }
   if (needTarget.length === 0) return;
   const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
@@ -362,7 +360,7 @@ export type InstallBatchSagaDeps = {
   ) => Promise<void>;
   /** Compensation skips committed updates regardless of pre-state. */
   updateMemberPackage: (
-    member: { typeId: string; packageName: string; version: string },
+    member: { typeId: string; packageName: string; version: string; installedRowId?: string },
     actor: Actor,
     /**
      * #1042 slice-1 CAS: forwarded to `extensionRegistry.update` as
@@ -523,8 +521,6 @@ export type InstallBatchSagaDeps = {
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
   preflightMember?: typeof import("@cinatra-ai/extensions").preflightHostInstall;
   resolveUpdateAnchor?: (packageName: string, actor: Actor) => Promise<RowOwnership>;
-  /** Only a resolved row exempts an update from the access target check. */
-  updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
@@ -1034,9 +1030,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         member.typeId,
         { registryUrl: "", packageName: member.packageName, version: member.version },
         actor,
-        // #1042 slice-1: forward the CAS precondition only when the batch
-        // supplied it (root update member). `undefined` = no CAS.
-        ...(expectedInstalledVersion !== undefined ? [{ expectedInstalledVersion }] : []),
+        { installedRowId: member.installedRowId, expectedInstalledVersion },
       );
     },
     isMemberProtected: async (packageName) => {
@@ -1120,20 +1114,6 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { resolveUpdateTarget } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
       return (await resolveUpdateTarget(packageName, actor)).anchor;
     },
-    updateFindsRow: async (packageName, actor) => {
-      try {
-        const { readInstalledExtensionsByPackageName } = await import(
-          "@cinatra-ai/extensions/canonical-store"
-        );
-        const { resolveLifecycleScope } = await import(
-          "@cinatra-ai/extensions/lifecycle-target-resolver"
-        );
-        const rows = await readInstalledExtensionsByPackageName(packageName);
-        return resolveLifecycleScope(rows, actor).ok;
-      } catch {
-        return false;
-      }
-    },
     readLiveRowVersion: async (packageName, orgId) => {
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
@@ -1175,8 +1155,8 @@ export async function installExtensionWithDependencies(
      * handed down by the install action. It becomes the plan's ROOT tuple, so
      * every member is planned, ledger-recorded, installed and compensated at
      * that anchor (an agent dependency of a workspace-anchored root excepted —
-     * see `resolveMemberRowOwnership`). Without a tuple, updates use the
-     * target row's anchor and installs use the actor's default.
+     * see `resolveMemberRowOwnership`). An in-place update takes the installed
+     * row's own anchor instead; without a tuple an install uses the actor's default.
      */
     rowOwnership?: RowOwnership;
     /** Checked before any member runs and again under the root's install lock. */
@@ -1202,8 +1182,7 @@ export async function installExtensionWithDependencies(
      * creates a row for is read with the workspace-wide fallback policy unless
      * its caller writes one afterwards. `"fallback"` (default): today's
      * behaviour. `"require"`: such a plan is refused before any work, for the
-     * root and for dependencies. An update counts unless `updateFindsRow`
-     * finds a row for the actor.
+     * root and for dependencies. An update creates no row.
      */
     accessTargets?: "fallback" | "require";
     /**
@@ -1366,13 +1345,13 @@ export async function installExtensionWithDependencies(
     //    lifecycle op behind the batch).
     const planned = await deps.withGlobalLifecycleLock(async () => {
       // Under a marketplace closure the planner still plans the root as an install.
-      const updateAnchor = !resolution && !input.rowOwnership && input.rootAction === "update"
+      const updateAnchor = !resolution && input.rootAction === "update"
         ? await deps.resolveUpdateAnchor?.(input.packageName, input.actor)
         : undefined;
       const plan = await deps.plan({
         root: { packageName: input.packageName, version: rootVersion },
         orgId, // Agent dependencies still need the installer's organization.
-        rowOwnership: input.rowOwnership ?? updateAnchor ?? {
+        rowOwnership: updateAnchor ?? input.rowOwnership ?? {
           ownerLevel: orgId ? "organization" : "platform",
           ownerId: orgId ?? null,
           organizationId: orgId ?? null,
@@ -1393,13 +1372,7 @@ export async function installExtensionWithDependencies(
         input.allowedRootKinds,
       );
       if (input.accessTargets === "require") {
-        await assertNoMemberNeedsAccessTarget(plan, input.packageName, async (m) =>
-          m.action === "update"
-            ? // The dispatcher's own question for this actor; an injected deps
-              // set without it fails closed.
-              !(deps.updateFindsRow && (await deps.updateFindsRow(m.packageName, input.actor)))
-            : true,
-        );
+        await assertNoMemberNeedsAccessTarget(plan, input.packageName);
       }
 
       if (input.agentDependencies === "refuse") {
@@ -1409,16 +1382,26 @@ export async function installExtensionWithDependencies(
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
       // Compensation keeps upgrades, so check the whole plan before starting one.
       const upgrades = new Map<string, PlannedMember>();
+      const updatePreStates = new Map<string, { present: boolean; version?: string }>();
       for (const member of toInstall) {
         const { packageName, version, action } = member;
         const target = await deps.preflightMember?.(
           { registryUrl: "", packageName, version },
           input.actor,
           action === "update" ? "update" : "install",
-          packageName === input.packageName ? { expectedInstalledVersion: input.expectedRootInstalledVersion } : undefined,
+          {
+            installedRowId: member.installedRowId,
+            expectedInstalledVersion: packageName === input.packageName ? input.expectedRootInstalledVersion : undefined,
+          },
           upgrades,
         );
-        if (target) upgrades.set(target.row.id, member);
+        if (target) {
+          member.rowOwnership = target.anchor;
+          member.installedRowId = target.row.id;
+          const source = target.row.source as { version?: string } | null;
+          updatePreStates.set(packageName, { present: true, version: source?.version });
+          upgrades.set(target.row.id, member);
+        }
       }
 
       const alreadyInstalled = plan.ordered
@@ -1460,7 +1443,8 @@ export async function installExtensionWithDependencies(
         // write (an org-NULL workspace row is invisible to an org-scoped read).
         // Identical to the batch org for every org-anchored install.
         const memberScope = memberScopeOf(m);
-        const row = await deps.readLiveRowVersion(m.packageName, memberScope);
+        const row = updatePreStates.get(m.packageName) ??
+          await deps.readLiveRowVersion(m.packageName, memberScope);
         const op = await deps.readInstallOp(m.packageName, memberScope);
         members.push({
           packageName: m.packageName,

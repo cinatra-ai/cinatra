@@ -767,6 +767,7 @@ export async function preflightHostInstall(
     rowSelector?: LifecycleRowSelector | null;
     replaceInstalledRowId?: string;
     expectedInstalledVersion?: string;
+    installedRowId?: string;
   },
   upgrades?: ReadonlyMap<string, { version: string; edges: InstalledExtension["dependencies"] }>,
 ) {
@@ -777,6 +778,11 @@ export async function preflightHostInstall(
   const target = op === "update" && resolveRefSourceRoad(ref) !== "handler-owned"
     ? await (await import("./lifecycle-target-resolver")).resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
     : null;
+  if (target && options?.installedRowId !== undefined && target.row.id !== options.installedRowId) {
+    throw Object.assign(new Error(
+      `${ref.packageName} has more than one installation, and the one to update is not clear. Update it by itself first, then try again.`,
+    ), { code: "UPDATE_TARGET_MISMATCH" });
+  }
   if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
     const { listInstalledExtensions } = await import("./canonical-store");
     const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
@@ -786,14 +792,10 @@ export async function preflightHostInstall(
       return next ? { ...row, version: next.version, dependencies: next.edges, dependencyEdges: undefined } : row;
     }) : rows;
     const row = target?.row ?? rows.find((r) => r.id === options?.replaceInstalledRowId);
-    // All installations of an agent share one template and runtime folder.
-    if (row?.kind === "agent") {
-      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, projected);
-    } else {
-      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, projected, {
-        organizationId: row ? row.organizationId : actor.orgId ?? null,
-      });
-    }
+    assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, projected, {
+      installedRow: row,
+      organizationId: actor.orgId ?? null,
+    });
   }
   if (target) assertExpectedInstalledVersion(target.row, options?.expectedInstalledVersion);
   return target;
@@ -1540,6 +1542,7 @@ class ExtensionRegistryImpl {
     actor: Actor,
     options?: {
       expectedInstalledVersion?: string;
+      installedRowId?: string;
       /** cinatra#2698 (S4): the operator's explicit anchor-tier choice, where a
        *  package carries more than one addressable row. The update RESOLVES the
        *  existing row through it and rewrites THAT row's version in place —
@@ -1594,6 +1597,7 @@ class ExtensionRegistryImpl {
     options?: {
       destination?: "private" | "public";
       expectedInstalledVersion?: string;
+      installedRowId?: string;
       rowOwnership?: InstallRowOwnership;
       rowSelector?: LifecycleRowSelector | null;
       replaceInstalledRowId?: string;
@@ -1644,6 +1648,7 @@ class ExtensionRegistryImpl {
     options?: {
       destination?: "private" | "public";
       expectedInstalledVersion?: string;
+      installedRowId?: string;
       rowOwnership?: InstallRowOwnership;
       rowSelector?: LifecycleRowSelector | null;
       replaceInstalledRowId?: string;
