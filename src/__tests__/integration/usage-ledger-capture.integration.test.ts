@@ -226,7 +226,6 @@ import {
 import { usageEvents } from "../../../packages/metric-cost-api/src/schema";
 import {
   addEpisode,
-  setKnowledgeGraphIndexingProbe,
 } from "../../../packages/objects/src/graphiti-client";
 import { POST as keyValidationPOST } from "@/app/configuration/mcp/llm-access/test/route";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -447,7 +446,6 @@ describe.skipIf(!HAS_REAL_DB)(
     });
 
     afterAll(async () => {
-      setKnowledgeGraphIndexingProbe(null);
       if (admin) {
         // Only what this process created.
         if (createdSchema) await admin.query(`DROP SCHEMA "${SCHEMA}" CASCADE`);
@@ -463,7 +461,6 @@ describe.skipIf(!HAS_REAL_DB)(
       h.mcpCallTool = () => ({
         content: [{ type: "text", text: JSON.stringify({ message: "Episode added" }) }],
       });
-      setKnowledgeGraphIndexingProbe(null);
     });
 
     // -----------------------------------------------------------------------
@@ -923,13 +920,6 @@ describe.skipIf(!HAS_REAL_DB)(
     // -----------------------------------------------------------------------
 
     describe("a Graphiti episode hand-over", () => {
-      beforeEach(() => {
-        setKnowledgeGraphIndexingProbe(() => ({
-          providerKey: "configured",
-          reason: "stored connection carries a key (integration fixture)",
-        }));
-      });
-
       it("books one COUNTED, UNPRICED row per episode", async () => {
         await addEpisode({
           name: "Acme Corp",
@@ -942,7 +932,7 @@ describe.skipIf(!HAS_REAL_DB)(
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({
           source: "graphiti",
-          provider: "openai",
+          provider: "unknown",
           operation: "episode",
           model: null,
           input_tokens: 0,
@@ -952,23 +942,6 @@ describe.skipIf(!HAS_REAL_DB)(
         // unknown — and an unknown rendered as 0 is how a $0 row starts reading
         // as "free". cinatra#2591 owns closing the pricing half.
         expect(rows[0]!.cost_usd).toBeNull();
-      });
-
-      it("books nothing when the indexer has no key — no key, no spend", async () => {
-        setKnowledgeGraphIndexingProbe(() => ({
-          providerKey: "absent",
-          reason: "no key in the stored configuration (integration fixture)",
-        }));
-
-        await addEpisode({
-          name: "Acme Corp",
-          episode_body: '{"name":"Acme Corp"}',
-          source: "json",
-          group_id: "cinatra-org-org-1",
-        } as never);
-
-        await sleep(300);
-        expect(await ledgerRows()).toHaveLength(0);
       });
     });
 
@@ -1021,10 +994,6 @@ describe.skipIf(!HAS_REAL_DB)(
           getConfiguredConnection: async () => ({ apiKey: "fake-key-never-used-on-a-network" }),
           listAvailableModels: async () => ["gpt-5.5"],
         };
-        setKnowledgeGraphIndexingProbe(() => ({
-          providerKey: "configured",
-          reason: "stored connection carries a key (integration fixture)",
-        }));
 
         await chat.stream({ model: "gpt-5.5", logLabel: "chat-turn" } as never);
         await chat.generate({ model: "gpt-5.5", logLabel: "assistant-turn" } as never);

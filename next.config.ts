@@ -48,16 +48,9 @@ const SONNER_ALIAS = "./node_modules/sonner";
 // Required environment variables — fail fast at server startup.
 // ---------------------------------------------------------------------------
 const REQUIRED_ENV: string[] = [
-  // NOTE: OPENAI_API_KEY is intentionally NOT required here. The Next.js app
-  // never reads it as a provider credential (provider config is in-app via
-  // /setup/ai). Since cinatra#2582 the Graphiti knowledge-graph container is
-  // handed the key resolved from that stored configuration at bring-up
-  // (scripts/gen-graphiti-env.mjs), with this env var as the fallback source;
-  // a keyless install is a REPORTED state ("knowledge-graph indexing OFF"), and
-  // object save/list degrade gracefully to Postgres. Requiring it at app boot
-  // crashed fresh `make setup && make dev` (the copied .env.example ships it
-  // empty) for no functional reason. See .env.example for when to set it.
-  //
+  // Whole-stack starts leave the indexer keyless. With the application running,
+  // npm run kg:refresh supplies its key. Each make dev or npm run services
+  // starts it without a key again.
   // Required at build time too: `next build` page-data collection imports
   // DB-backed modules. The Dockerfile / CI build step supplies a placeholder
   // value; runtime supplies the real connection string. Asserting it here gives

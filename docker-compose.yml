@@ -567,56 +567,9 @@ services:
       # the only other consumer is a developer on the box. So the binding stays,
       # scoped to 127.0.0.1.
       - "127.0.0.1:8000:8000"
-    # PROVIDER CONFIG (cinatra#2582, multi-provider by cinatra#2591) — delivered
-    # through the PROCESS ENVIRONMENT of the `docker compose` command that
-    # creates this container. NO FILE HOLDS THE KEY, and none ever will:
-    # `docker/graphiti/.graphiti.env` is never written and is never present.
-    #
-    # THE FIRST DEFECT this replaces: the key was inlined here as
-    # `OPENAI_API_KEY: "${OPENAI_API_KEY:-}"`. That interpolation reads the
-    # *shell* env, and the app's provider keys do not live there — they live in
-    # the app database, configured in-app. So every normal install started this
-    # container with an EMPTY key, logged "No LLM client configured - entity
-    # extraction will be limited", and — because extraction runs BEFORE the graph
-    # write — accepted and then dropped every episode. The graph was silently
-    # empty.
-    #
-    # THE SECOND DEFECT, which the first fix created: the generator wrote the
-    # decrypted key in clear to `docker/graphiti/.graphiti.env` and this service
-    # read it with `env_file:`. That file outlived `docker compose down`, `make
-    # clean`, a branch switch and a whole checkout, and being gitignored no gate
-    # could see it. `scripts/gen-graphiti-env.mjs` now resolves the key in memory
-    # and RUNS the compose command itself with the variables below set in its
-    # environment:
-    #
-    #     npm run kg:refresh      (or `npm run services`, which ends with it)
-    #
-    # VALUE-LESS ON PURPOSE. Each provider entry below is written `NAME:` with no
-    # value — "take it from the environment of the compose process". Compose
-    # OMITS such a variable from the container when it is unset, rather than
-    # setting it to the empty string, so `docker/graphiti/config.yaml`'s
-    # keyless-safe defaults (the named boot sentinel and the no-egress local
-    # URLs) still apply to a bare `docker compose up` that never ran the
-    # generator. Writing `${NAME:-}` instead would set the empty string and
-    # override those defaults — the same override trap the nango and wayflow
-    # services document above, and it would crash-loop this server.
-    #
-    # A BARE `docker compose up` IS THEREFORE KEYLESS, and that is the designed
-    # behaviour, not an oversight: extraction is off, nothing reaches a vendor,
-    # and the app reports the state. Bring the indexer up with a key through the
-    # generator; there is no file to inspect instead.
-    #
-    # …KEYLESS UNLESS THE INVOKING SHELL HAS ONE. "Value-less" means "take it
-    # from the environment of the compose process", so a compose invocation
-    # whose shell happens to export `OPENAI_API_KEY` — `npm run services` does
-    # `set -a && source .env.local` — would hand the container a key the app's
-    # own resolver never approved: the wrong vendor on an Anthropic install, or
-    # a key the operator disconnected in the app. The generator cannot prevent
-    # that, because it is not in that road at all. So every whole-stack entry
-    # point (`npm run services`, `make dev`, `scripts/setup.sh`) strips exactly
-    # the names below with `env -u …` before its `up`, and hands the key over
-    # afterwards through `kg:up`. A suite asserts that list stays in step with
-    # `GRAPHITI_GENERATED_NAMES`.
+    # Whole-stack starts leave the indexer keyless. With the application running,
+    # npm run kg:refresh supplies its key. Each make dev or npm run services
+    # starts it without a key again.
     environment:
       # The upstream server is YAML-first: CONFIG_PATH selects the file, and env
       # vars (pydantic-settings, `__` nested delimiter) deep-merge OVER it. So
