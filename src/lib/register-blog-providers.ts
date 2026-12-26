@@ -39,12 +39,7 @@ export function registerBlogProviders(): void {
   // SDK slot → capability registry. A connector registered through the slot is
   // keyed by its own connectorId (synthetic per-connector package key, so two
   // site connectors never replace each other) and surfaces to the facade via
-  // its lazy `BLOG_PROVIDER_CAPABILITY` resolution. It is registered under the
-  // older package-named key as well, because the released blog facade
-  // reads only that key; the facade keeps the first connector per
-  // connectorId, so the two registrations never list one connector twice.
-  // The older key leaves once a released facade reads BLOG_PROVIDER_CAPABILITY
-  // (cinatra#5319).
+  // its lazy `BLOG_PROVIDER_CAPABILITY` resolution.
   setBlogConnectorProvider({
     registerBlogConnector: (connector) => {
       const provider = {
@@ -52,7 +47,6 @@ export function registerBlogProviders(): void {
         impl: connector,
       };
       registerCapabilityProvider(BLOG_PROVIDER_CAPABILITY, provider);
-      registerCapabilityProvider("blog-connector", provider);
     },
   });
 }
