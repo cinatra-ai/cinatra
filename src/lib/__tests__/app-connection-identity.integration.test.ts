@@ -395,7 +395,10 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     expect(await access()).toEqual({});
   });
 
-  it.each(["throws", "saves nothing", "still runs"])("handles a later dialog of the same id that %s", async (mode) => {
+  // The connection service refuses the second dialog when the first one wrote another id meanwhile.
+  it.each(["same", "another"].flatMap((wanted) =>
+    ["throws", "saves nothing", "still runs"].map((mode) => [wanted, mode] as const),
+  ))("handles a later dialog for %s id that %s", async (wanted, mode) => {
     const { access, narrow, pauseOnce } = fixture;
     const { save, dialog, delays } = connector;
     await save("old");
@@ -410,17 +413,16 @@ describe.skipIf(!hasDb)("app connection identity", () => {
       if (mode === "still runs") await b.wait();
       return false as const;
     };
-    const second = dialog("same");
+    const second = dialog(wanted);
     if (mode === "throws") await expect(second).rejects.toThrow("Failed save");
     else if (mode === "saves nothing") expect((await second).status).toBe(400);
     else await b.started;
     a.resume();
     expect((await first).status).toBe(201);
     if (mode === "still runs") {
+      expect(await access()).toEqual(wanted === "same" ? { old: ["first"] } : { same: ["first"] });
       b.resume();
       expect((await second).status).toBe(400);
-      expect(await access()).toEqual({ old: ["first"] });
-      await save("same");
     }
     expect(await access()).toEqual({ same: ["first"] });
   });

@@ -182,6 +182,34 @@ it("does not revive a delayed dialog save after disconnect and a new save", asyn
   expect([...rows.values()]).toMatchObject([{ id: "row-2", connectionId: "current" }]);
 });
 
+it.each(["same", "another"])("a dialog that never ends for %s id does not keep an earlier save from its record", async (wanted) => {
+  await connector.save("old");
+  policies.set("row-1", "chosen");
+  const first = pauseOnce();
+  connector.delays.afterWrite = first.wait;
+  const saving = connector.dialog("new");
+  await first.started;
+  const hanging = pauseOnce();
+  connector.delays.beforeWrite = hanging.wait;
+  vi.useFakeTimers();
+  try {
+    const open = connector.dialog(wanted === "same" ? "new" : "another");
+    await hanging.started;
+    first.resume();
+    expect((await saving).status).toBe(201);
+    if (wanted === "same") {
+      expect([...rows.keys()]).toEqual(["old"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect([...rows.values()]).toMatchObject([{ id: "row-1", connectionId: "new" }]);
+    hanging.resume();
+    expect((await open).status).toBe(201);
+    expect([...rows.values()]).toMatchObject([{ id: "row-1", connectionId: wanted === "same" ? "new" : "another" }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("preserves sharing when a remove misses during a dialog save", async () => {
   await connector.save("old");
   const pause = pauseOnce();

@@ -217,9 +217,14 @@ type AppWrites = {
   active: number;
   ids: Set<string>;
   mark: number;
-  changes: Map<number, string | null | undefined>;
+  // By mark: the id a change saved, null for a disconnect. An open dialog names the id it wants.
+  changes: Map<number, { id: string | null; open?: boolean }>;
+  // The last save that left its record to an open dialog.
+  waiting?: { mark: number; connectionId: string; actor: SaveActor };
   repair: boolean;
 };
+/** After this time an open dialog no longer keeps an earlier save from its record. */
+const OPEN_DIALOG_MS = 60_000;
 const appWrites = new Map<string, AppWrites>();
 
 /** A missing savedId callback means disconnect. A missing id means the save failed. */
@@ -229,8 +234,9 @@ export async function withConnectionIdentityChange<T>(
   scope: "app" | "user",
   invoke: () => Promise<T>,
   savedId?: (result: T) => unknown,
-  dialogActor?: SaveActor,
+  dialog?: SaveActor & { connectionId?: string },
 ): Promise<T> {
+  const dialogActor = dialog && { ownerUserId: dialog.ownerUserId, organizationId: dialog.organizationId };
   const single = scope === "app" && connectorKey !== EXTERNAL_MCP_CONNECTOR_KEY
     && gateway.connectorDefinitions?.[connectorKey]?.multiple !== true
     && typeof gateway.listSavedNangoConnections === "function";
@@ -261,15 +267,16 @@ export async function withConnectionIdentityChange<T>(
   appWrites.set(connectorKey, writes);
   writes.active++;
 
-  async function finish(mark: number, connectionId: string | null) {
-    const actor = connectionId ? dialogActor ?? await connectorActor() : null;
+  async function finish(mark: number, connectionId: string | null, actor: SaveActor | null) {
     if (connectionId && !actor) throw new Error("Missing connection owner");
     const current = new Set(pointers());
     if (connectionId) {
       if (!current.has(connectionId)) return;
-      // Undefined is a dialog still running, null a disconnect.
-      for (const [later, id] of writes.changes) {
-        if (later > mark && (id == null || id === connectionId)) return;
+      const later = [...writes.changes].filter(([other]) => other > mark).map(([, change]) => change);
+      if (later.some(({ id, open }) => !open && (id === null || id === connectionId))) return;
+      if (actor && later.some(({ id, open }) => open && (id === null || id === connectionId))) {
+        writes.waiting = { mark, connectionId, actor };
+        return;
       }
     }
     const formerIds = [...writes.ids].filter((id) => !current.has(id));
@@ -302,8 +309,24 @@ export async function withConnectionIdentityChange<T>(
   async function record(result: T, mark: number, id: string | null) {
     // Keep the former ids for the next change while this record is open.
     writes.repair = true;
-    await finish(mark, id);
+    await finish(mark, id, id ? dialogActor ?? await connectorActor() : null);
     return result;
+  }
+
+  // An open dialog failed or took too long: the save that waited for it gets its record.
+  async function release() {
+    const { waiting } = writes;
+    if (!waiting) return;
+    writes.waiting = undefined;
+    try {
+      await finish(waiting.mark, waiting.connectionId, waiting.actor);
+    } catch (error) {
+      writes.repair = true;
+      console.error(
+        `[connection-identity] The "${connectorKey}" connection identity could not be updated ` +
+          `(${error instanceof Error ? error.constructor?.name ?? "Error" : "Unknown"}).`,
+      );
+    }
   }
 
   const snapshot = () => {
@@ -311,7 +334,7 @@ export async function withConnectionIdentityChange<T>(
     for (const id of before) writes.ids.add(id);
     return before;
   };
-  function enqueue(work: () => Promise<T>) {
+  function enqueue<R>(work: () => Promise<R>) {
     const pending = writes.tail.then(work, work);
     writes.tail = pending;
     return pending;
@@ -322,16 +345,28 @@ export async function withConnectionIdentityChange<T>(
     if (dialogActor) {
       snapshot();
       const mark = ++writes.mark;
-      writes.changes.set(mark, undefined);
+      writes.changes.set(mark, { id: dialog?.connectionId ?? null, open: true });
+      const drop = () => {
+        writes.changes.delete(mark);
+        return enqueue(release);
+      };
+      const limit = setTimeout(() => void drop(), OPEN_DIALOG_MS);
+      limit.unref?.();
       let result: T;
       try {
         result = await invoke();
+      } catch (error) {
+        await drop();
+        throw error;
       } finally {
-        writes.changes.delete(mark);
+        clearTimeout(limit);
       }
       const id = savedConnectionId(result);
-      if (!id) return result;
-      writes.changes.set(mark, id);
+      if (!id) {
+        await drop();
+        return result;
+      }
+      writes.changes.set(mark, { id });
       return await enqueue(() => record(result, mark, id));
     }
     return await enqueue(async () => {
@@ -344,12 +379,13 @@ export async function withConnectionIdentityChange<T>(
         if (before.every((former) => current.has(former))) return result;
       }
       const mark = ++writes.mark;
-      writes.changes.set(mark, id);
+      writes.changes.set(mark, { id });
       return record(result, mark, id);
     });
   } finally {
     if (--writes.active === 0) {
       writes.changes.clear();
+      writes.waiting = undefined;
       writes.tail = Promise.resolve();
       if (!writes.repair || !writes.ids.size) appWrites.delete(connectorKey);
     }

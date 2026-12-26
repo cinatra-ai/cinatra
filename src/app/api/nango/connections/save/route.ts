@@ -106,7 +106,7 @@ export async function POST(request: Request) {
             const { connection } = response as { connection?: { connectionId?: unknown } };
             return typeof connection?.connectionId === "string" ? connection.connectionId : body.connectionId;
           },
-          { ownerUserId: session.user.id, organizationId: activeOrganizationId },
+          { ownerUserId: session.user.id, organizationId: activeOrganizationId, connectionId: body.connectionId },
         )
       : await save();
   } catch (err) {
