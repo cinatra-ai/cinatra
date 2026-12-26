@@ -152,12 +152,16 @@ export async function reviewsOfAttempt(runId: string, generation: number, execut
   return attemptStatus(await reviewSeam().listReviews(runId, ...via(executor)), generation);
 }
 
-function attemptStatus(rows: ReviewOfRun[], generation: number) {
+function attemptReviews(rows: ReviewOfRun[], generation: number) {
   const all = rows.map((g) =>
     Number.isSafeInteger(g.reproducedGeneration) && g.runGeneration != null && (g.reproducedGeneration as number) > g.runGeneration
       ? { ...g, runGeneration: g.reproducedGeneration as number } : g);
-  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return { own: true, approved: false };
-  const reviews = all.filter((g) => (g.runGeneration ?? 0) === generation || (g.runGeneration == null && g.disposition !== "approve"));
+  return all.filter((g) => (g.runGeneration ?? 0) === generation ||
+    (g.runGeneration == null && (g.status !== "resolved" || g.disposition !== "approve")));
+}
+
+function attemptStatus(rows: ReviewOfRun[], generation: number) {
+  const reviews = attemptReviews(rows, generation);
   return { own: reviews.length > 0, approved: approvedSet(reviews) };
 }
 
@@ -296,4 +300,15 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
   } catch {
     return null;
   }
+}
+
+/** True when every review of the attempt pins exactly this revision. After a rewrite the reviews name two revisions, and
+ *  the values the paused flow still holds belong to the first one. */
+export async function onlyVersionReviewed(input: { runId: string; generation: number; target: string; executor?: unknown }):
+  Promise<boolean> {
+  const reviews = attemptReviews(await reviewSeam().listReviews(input.runId, ...via(input.executor)), input.generation);
+  return reviews.length > 0 && reviews.every((g) => {
+    const read = normalizeReviewTargets(g.targets);
+    return read.ok && read.targets.every((t) => reviewTargetKey(t) === input.target);
+  });
 }

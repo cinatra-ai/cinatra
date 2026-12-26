@@ -130,11 +130,14 @@ async function seedRun(flow = FLOW): Promise<Run> {
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: flow }) });
   // The review a person approved earlier in this attempt: every external write needs one (cinatra#4762).
-  const { gateId } = await gates.emitArtifactReviewGate({ runId: run.id, orgId: ORG, reviewTaskId: `review-${randomUUID()}`, runGeneration: 0,
-    targets: [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }] });
+  await approve(run.id, [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }]);
+  return run;
+}
+
+async function approve(runId: string, targets: Array<{ artifactId: string; representationRevisionId: string }>) {
+  const { gateId } = await gates.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId: `review-${randomUUID()}`, runGeneration: 0, targets });
   await admin.query(`UPDATE ${S}."artifact_review_gates" SET status = 'resolved', disposition = 'approve', fingerprint = $2,
     resolved_by = 'person-1', resolved_at = now() WHERE id = $1`, [gateId, createHmac("sha256", KEY).update(gateId).digest("hex")]);
-  return run;
 }
 
 /** An item the run made, as the review row of the card shows it. */
@@ -282,7 +285,7 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     }
   });
 
-  it("serves the extract value once for one shown item and refuses two without using the release", async () => {
+  it("serves the extract value once for one shown item, and refuses two items or a rewritten one without using the release", async () => {
     const nodes = {
       start: NODES.start, read_page: NODES.read_page, write_page: NODES.write_page, end: NODES.end,
       make: { id: "make", name: "make", component_type: "PluginExtractNode" },
@@ -298,8 +301,15 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
         edge("file", "reviewTargets", "write_page", "snapshot"), edge("make", "fields", "write_page", "fields"),
       ] });
     const stepCall = { flow, step: "write_page", tool: "example_page_write" };
-    const run = await seedRun(flow);
-    const decision = await card(run, stepCall.step);
+    // A run whose review approved the item it made.
+    const reviewed = async () => {
+      const run = await seedRun(flow);
+      const made = await seedItem(run.id);
+      await admin.query(`UPDATE ${S}."artifact_review_gates" SET pinned_targets = $2 WHERE run_id = $1`, [run.id, JSON.stringify(made)]);
+      return { run, made };
+    };
+    const { run, made } = await reviewed();
+    const decision = await card(run, stepCall.step, { surfaced: { snapshot: made } });
     expect((await call(run, { ...stepCall, decision })).status).toBe(200);
     expect((await call(run, { ...stepCall, decision })).body.code).toBe("action_person_decision_already_consumed");
     expect(h.calls).toEqual([{ tool: stepCall.tool, input: REACHED }]);
@@ -310,6 +320,13 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const snapshot = [...await seedItem(pair.id), ...await seedItem(pair.id)];
     const two = await card(pair, stepCall.step, { surfaced: { snapshot } });
     await expectRefused(pair, await call(pair, { ...stepCall, decision: two }), "passthrough_step_argument_not_shown");
+
+    // The card shows the rewritten item, and the flow still holds the values of the first one.
+    const rewritten = await reviewed();
+    const second = await seedItem(rewritten.run.id);
+    await approve(rewritten.run.id, second);
+    const later = await card(rewritten.run, stepCall.step, { surfaced: { snapshot: second } });
+    await expectRefused(rewritten.run, await call(rewritten.run, { ...stepCall, decision: later }), "passthrough_step_argument_not_shown");
   });
 
   it("two calls at once under one release: one runs", async () => {

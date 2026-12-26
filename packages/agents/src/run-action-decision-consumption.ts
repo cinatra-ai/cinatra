@@ -73,7 +73,7 @@ import {
   artifactReviewActionConsumptions,
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
-import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
+import { cardItemsAdmittedByEarlierReviews, onlyVersionReviewed } from "./declared-review-pause";
 import { isDeepStrictEqual } from "node:util";
 import { ARTIFACT_MATERIALIZE_TOOL, isHostPassthroughUrl, readArtifactReviewTargetsInput } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
@@ -771,7 +771,8 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
 /**
  * The arguments of a publishing call, built by the host from the bound flow's written step and the released decision's
  * frozen values (see the module note). `itemsShown`: the card shows every stored item it releases, at least one.
- * `oneItemShown`: it shows them all and they are one artifact revision. Left out, no value of an extract step is served.
+ * `oneItemShown`: it shows them all, they are one artifact revision, and no other was reviewed in this attempt. Left
+ * out, no value of an extract step is served.
  * Refuses with `passthrough_step_argument_unreadable` (a form this cannot read), `passthrough_step_argument_not_released`
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
@@ -812,7 +813,7 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
   }
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
-      const { decision, source } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
+      const { decision, source, runGeneration } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
@@ -828,8 +829,11 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
           for (const target of list.targets) targets.add(reviewTargetKey(target));
         }
       }
+      const [only] = targets;
+      const oneItemShown = targets.size === 1 && !!only &&
+        await onlyVersionReviewed({ runId, generation: runGeneration, target: only, executor: tx });
       return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced,
-        itemsShown: targets.size > 0, oneItemShown: targets.size === 1 });
+        itemsShown: targets.size > 0, oneItemShown });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
