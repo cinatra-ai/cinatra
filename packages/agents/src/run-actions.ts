@@ -2,8 +2,6 @@
 import {
   requireAuthSession,
   requireActorContext,
-  isPlatformAdmin,
-  resolveOrgRoleForSession,
   resolveActorGrantsForUserInOrg,
   // cinatra#3692: the session-lineage ActorContext RESOLVER, aliased as the
   // in-process A2A action aliases it — it is not the ALS frame reader of the
@@ -17,7 +15,7 @@ import { buildActorContext } from "@/lib/authz/enforce";
 // mint fail-closes if membership was revoked — acceptable per the design.
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { resolveTemplateVisibilityActor } from "./auth-policy";
-import type { ActorRoleHints } from "./auth-policy";
+import { runReaderFromSession } from "./run-reader";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import type { AgentTemplateRecord } from "./store";
 import { asActionablePreflightError, connectorSetupRoute, type ConnectorConfigurationRefusal } from "./actionable-preflight-error";
@@ -38,7 +36,6 @@ import {
   type RunOutputEvidence,
   type RunProducedOutput,
 } from "./run-status";
-import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { isChoiceRetryRecord, stepFiresRendererGate } from "./orchestrator-gate-predicate";
 import {
   setRunTriggerForActor,
@@ -715,12 +712,9 @@ export async function buildSubmissionMapByStepIndex(
   const session = await requireAuthSession().catch(() => null);
   const userId = session?.user?.id ?? null;
   if (!userId) return [];
-  const actor: PrimitiveActorContext = {
-    actorType: "human",
-    source: "ui",
-    userId,
-  };
-  const run = await readAgentRunById(runId, actor).catch(() => null);
+  const reader = await runReaderFromSession(session).catch(() => null);
+  if (!reader) return [];
+  const run = await readAgentRunById(runId, reader.actor, reader.roles).catch(() => null);
   if (!run) return [];
 
   const allPrompts = await readAllHitlPromptsForRun(runId, agentId); // capturedAt asc
@@ -897,8 +891,9 @@ export type AnsweredContextRailReading = {
 export async function readAnsweredContextHistory(runId: string): Promise<AnsweredContextRailReading[]> {
   const session=await requireAuthSession().catch(()=>null);
   if(!session?.user?.id) return [];
-  const actor:PrimitiveActorContext={actorType:"human",source:"ui",userId:session.user.id};
-  const run=await readAgentRunById(runId,actor).catch(()=>null);
+  const reader=await runReaderFromSession(session).catch(()=>null);
+  if(!reader) return [];
+  const run=await readAgentRunById(runId,reader.actor,reader.roles).catch(()=>null);
   if(!run || run.id!==runId || !run.orgId) return [];
   const {readAgentTemplateById}=await import("./store");
   const template=await readAgentTemplateById(run.templateId).catch(()=>null);
@@ -1037,19 +1032,7 @@ export async function readRunOutputEvidence(args: {
   const userId = session?.user?.id ?? null;
   if (!userId) return { ok: false, error: "unauthorized" };
 
-  const isAdmin = isPlatformAdmin(session);
-  const actor: PrimitiveActorContext = {
-    actorType: "human",
-    source: "ui",
-    userId,
-  };
-  const roles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor, roles } = await runReaderFromSession(session);
 
   let run: Awaited<ReturnType<typeof readAgentRunById>>;
   try {

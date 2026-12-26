@@ -271,6 +271,59 @@ describe("hydrated dynamic-select-options — the saved value survives an option
     ],
   });
 
+  async function renderMissingChoice(formSurface = surface) {
+    const options = [
+      { value: "gpt-5.4", label: "Basic" },
+      { value: "gpt-5.5", label: "Standard" },
+    ];
+    const { calls } = stubActions(async (actionId) =>
+      new Response(JSON.stringify({ result: actionId === "listModels" ? { options } : {} })),
+    );
+    await renderForm({
+      installId: "i1",
+      packageName: "@x/c",
+      surface: formSurface,
+      initialValues: { defaultModel: "gpt-5.5-pro" },
+    });
+    return calls;
+  }
+
+  it("shows and submits the missing saved value even when the default is offered", async () => {
+    const calls = await renderMissingChoice();
+    expect(submittedValue("defaultModel")).toBe("gpt-5.5-pro");
+    expect(container.querySelector('button[role="combobox"]')?.textContent).toBe("gpt-5.5-pro");
+    await clickSave();
+    expect(calls.find((c) => c.actionId === "save")?.body).toEqual({ defaultModel: "gpt-5.5-pro" });
+  });
+
+  it("keeps the missing saved value over the first option when there is no default", async () => {
+    const calls = await renderMissingChoice(surfaceOf({
+      fields: [
+        {
+          kind: "dynamic-select-options",
+          key: "defaultModel",
+          label: "Default model",
+          optionsAction: "listModels",
+        },
+        SAVE_ACTION,
+      ],
+    }));
+    expect(container.querySelector('button[role="combobox"]')).toBeTruthy();
+    await clickSave();
+    expect(calls.find((c) => c.actionId === "save")?.body).toEqual({ defaultModel: "gpt-5.5-pro" });
+  });
+
+  it("submits an offered option when the user chooses it", async () => {
+    const calls = await renderMissingChoice();
+    const trigger = container.querySelector('button[role="combobox"]');
+    await act(async () => {
+      trigger!.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }));
+    });
+    expect(submittedValue("defaultModel")).toBe("gpt-5.4");
+    await clickSave();
+    expect(calls.find((c) => c.actionId === "save")?.body).toEqual({ defaultModel: "gpt-5.4" });
+  });
+
   it("keeps the saved value while the options are still LOADING", async () => {
     // An options action that never settles: the picker stays in its loading
     // state, so the user cannot have chosen anything.
