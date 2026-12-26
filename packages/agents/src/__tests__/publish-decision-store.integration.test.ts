@@ -494,6 +494,34 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(await approvedReviewPrecedes(idle, 0)).toBe(false);
   });
 
+  async function parkWithRevision(runId: string) {
+    const artifactId = randomUUID();
+    const revision = randomUUID();
+    const add = (id: string, n: number) => admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}".representation (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
+       VALUES ($1, $2, $3, $4, $5, 'file', $6)`, [id, ORG, artifactId, randomUUID(), n, runId]);
+    await add(revision, 1);
+    const { decision } = await store.insertParkedDecision(park({ runId,
+      declaredRows: [{ kind: "artifacts", label: "Items", input: "items" }],
+      surfacedValues: { items: [{ artifactId, representationRevisionId: revision }] } }));
+    return { decision, replace: () => add(randomUUID(), 2) };
+  }
+
+  // Pins endResetAttemptDecisionsInTx and endAttemptParkedDecisionsInTx.
+  it.each(["reset", "stop"])("closes a parked decision after replacement on %s", async (edge) => {
+    const runId = await seedRun(randomUUID(), "running");
+    const { decision, replace } = await parkWithRevision(runId);
+    await replace();
+    if (edge === "reset") {
+      await setRun(runId, "failed");
+      await reset(runId, 0);
+    } else {
+      await transitions.transitionRunStatus(runId, "running", "stopped",
+        { completedAt: new Date(), attemptGeneration: 0, endParkedDecisions: true }, { orgId: ORG, can: () => true } as never);
+    }
+    expect(await rowOf(decision.id)).toMatchObject({ status: "run_ended" });
+  });
+
   it("cinatra#4762: a move of an attempt a retry ended lands nothing on the next attempt's row", async () => {
     const runId = await seedRun(`run-${randomUUID()}`, "running");
     await admin.query(`UPDATE ${RUNS_TABLE} SET reset_generation = 1 WHERE id = $1`, [runId]);
@@ -739,7 +767,7 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     const approved = (await emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId: `review-${randomUUID()}`,
       targets: [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }], runGeneration: 0 })).gateId;
     await settleAsPerson(GATES, approved, "approve");
-    const parked = await store.insertParkedDecision(park({ runId, gateTaskId: "task-claim" }));
+    const parked = await parkWithRevision(runId);
     expect(await store.decide(parked.decision.id, { from: "parked", to: "released", actor: REVIEWER })).toMatchObject({ outcome: "won" });
     const inFlight = async () =>
       (await admin.query(`SELECT calls_in_flight FROM ${TABLE} WHERE id = $1`, [parked.decision.id])).rows[0].calls_in_flight as number | null;
@@ -771,6 +799,8 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     const hold = (release: () => Promise<void>) => { releases.push(release); };
     expect(await publishCallAllowed(run, "publish", hold)).toBe(true);
     expect(await inFlight()).toBe(1);
+    // Pins publishCallInFlight and buildProducedEventInsertOp while a claimed call finishes.
+    await parked.replace();
     // While it runs, an output and a review of the run are refused, and nothing of either is written.
     const gatesBefore = (await admin.query(`SELECT count(*)::int AS n FROM ${GATES} WHERE run_id = $1`, [runId])).rows[0].n;
     await expect(writeOutput()).rejects.toMatchObject({ code: "22P02", message: expect.stringContaining("cinatra_publish_call_in_flight") });

@@ -85,6 +85,7 @@ vi.mock("../org-write-run-seam", () => ({
     let holdsRun = false;
     const rowsOf = (table: unknown) => h.tables.get(table) ?? [];
     const tx = {
+      execute: vi.fn(),
       select: (columns?: Record<string, unknown>) => ({
         from: (table: unknown) => {
           let where: unknown = null; let order: unknown[] | null = null; let limit = Infinity; let lock: string | null = null;
@@ -102,6 +103,9 @@ vi.mock("../org-write-run-seam", () => ({
                 if (h.fail) throw h.fail;
                 if (table === agentRuns && lock === "update" && h.lockRuns && !holdsRun) { await lockRun("update"); holdsRun = true; }
                 if (table === artifactReviewActionConsumptions && h.barrier) await h.barrier.arrive();
+                if (isRevisionTable(table) && columns?.currentId) {
+                  return resolve(h.revisions.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
+                }
                 if (isRevisionTable(table)) return resolve(revisionRead(where));
                 let rows = rowsOf(table).map((r) => ({ ...r }));
                 if (table === agentRunPublishDecisions) rows = databaseDecisionRead(rows, where, order).slice(0, limit);
@@ -482,8 +486,11 @@ describe("the person's affirmative decision for the run's action, used once", ()
       expect(String((refused as Error).message)).not.toMatch(/not json|Subject/);
     }
     expect(consumptions()).toEqual([]);
-    // A valid row, with or without recorded declared rows, is still consumed once.
+    // Pins the distinction between an unknown card and a known empty card.
     h.tables.set(agentRunPublishDecisions, [decision({ declaredRows: null })]);
+    await expect(consume(input())).rejects.toMatchObject({ code: "action_bound_item_not_drawn" });
+    expect(consumptions()).toEqual([]);
+    h.tables.set(agentRunPublishDecisions, [decision({ declaredRows: "[]" })]);
     await expect(consume(input())).resolves.toMatchObject({ consumptionKey: "publish_decision:decision-1" });
     await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
     expect(consumptions()).toHaveLength(1);
@@ -883,6 +890,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
   const visitCall = (publishDecisionId: string) => input({ proof: loopProof, publishDecisionId });
   const park = (gateTaskId: string, surfaced: Record<string, unknown>) => insertParkedDecision({
     orgId: "org-1", runId: "run-1", nodeId: SEND_STEP, gateTaskId, a2aContextId: "ctx", surfacedValues: surfaced,
+    declaredRows: [{ label: "Plan", input: "planJson" }],
   });
   const release = (id: string) => {
     const row = h.tables.get(agentRunPublishDecisions)!.find((r) => r.id === id)!;

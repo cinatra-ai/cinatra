@@ -18,7 +18,7 @@ import {
   insertParkedDecision,
   listParkedOfEndedRuns,
   listSettledWithWaitingRun,
-  publishCardRowsOf,
+  lockDecisionArtifacts,
   publishDecisionItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
@@ -329,6 +329,11 @@ export async function holdRunAtPublishGate(args: {
   // of this attempt still parked (a gate redelivered after its row parked, before this rule): no parked row outlives
   // the attempt the move ends.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
+  const declaredRows = await readDispatchedPublishRows(run.id, nodeId).then(async (snapshot) => {
+    if (snapshot !== null) return snapshot;
+    const map = (await readAgentTemplateById(run.templateId))?.publishRows;
+    return map == null ? null : declaredPublishRowsFor(map, nodeId);
+  }).catch(() => null);
   let reviewed: boolean;
   try {
     // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
@@ -338,8 +343,7 @@ export async function holdRunAtPublishGate(args: {
       items: {
         releaser: CARD_NOT_ANSWERED,
         card: async () => ({
-          declared: (await readDispatchedPublishRows(run.id, nodeId)) ??
-            declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId),
+          declared: declaredRows ?? [],
           surfacedValues: surfacedValuesOf(task),
         }),
       },
@@ -386,7 +390,7 @@ export async function holdRunAtPublishGate(args: {
       gateTaskId: task.id,
       a2aContextId: contextId ?? null,
       surfacedValues,
-      declaredRows: await readDispatchedPublishRows(run.id, nodeId).catch(() => null),
+      declaredRows,
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
       ...(sendFence ? { sendFence } : {}),
@@ -718,29 +722,30 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
         // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
         // a decision released before keeps the basis it recorded.
+        const declared = target.declaredRows;
+        if (!Array.isArray(declared)) return ITEMS_NOT_SHOWN;
+        await lockDecisionArtifacts(tx, target);
         const basis = await reviewFenceBasis({
           runId: run.id, orgId: run.orgId, generation, executor: tx, releaseBasis: target.releaseBasis ?? null,
           items: {
             releaser: deciderId,
-            card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: target.surfacedValues }),
           },
         });
         if (basis === null) return null;
         if (!answerOn) return { outcome: "won" as const };
-        // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
-        // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
-        // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
+        // Check the recorded rows with the same item reader as the island.
         const items = await publishDecisionItemsShown({
           run: { id: run.id, orgId: run.orgId },
           decision: target,
-          declared: publishCardRowsOf(target, template.publishRows),
+          declared,
           executor: tx,
           // Recheck the items as the decider under the same review basis as the fence.
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
             items: {
               releaser: deciderId,
-              card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+              card: async () => ({ declared, surfacedValues: target.surfacedValues }),
             },
           }),
         });
@@ -1154,6 +1159,8 @@ export async function publishCallAllowed(
         if (!locked || locked.status !== "running") return false;
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
+        const declared = current.declaredRows;
+        if (!Array.isArray(declared)) return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
         if (!(await reviewFenceHolds({
           runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,
@@ -1162,7 +1169,7 @@ export async function publishCallAllowed(
           releaseBasis: current.releaseBasis ?? null,
           items: {
             releaser: current.decidedBy,
-            card: async () => ({ declared: publishCardRowsOf(current, template?.publishRows), surfacedValues: current.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: current.surfacedValues }),
           },
         }))) return false;
         return claimPublishCall(current.id, tx);

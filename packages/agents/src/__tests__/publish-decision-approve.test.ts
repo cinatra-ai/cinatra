@@ -130,7 +130,7 @@ function run(overrides: Record<string, unknown> = {}) {
 function decision(overrides: Record<string, unknown> = {}) {
   return {
     id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", gateTaskId: "task-1", a2aContextId: "ctx-1",
-    status: "parked", surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
+    status: "parked", declaredRows: [], surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
     createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
   };
 }
