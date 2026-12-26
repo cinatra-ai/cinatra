@@ -94,6 +94,18 @@ beforeEach(() => {
 });
 
 describe("a default installation is still priced by the pinned connectors", () => {
+  it("no declared model has a price before a list is stored", async () => {
+    const models = Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS).flatMap(
+      (declaration) => (declaration as { models: { allowed: string[] } }).models.allowed,
+    );
+    expect(models.length).toBeGreaterThan(0);
+    const priced: string[] = [];
+    for (const model of models) {
+      if ((await computeLlmCostUsd({ model, inputTokens: 100, outputTokens: 0, cachedInputTokens: 0 })) !== null) priced.push(model);
+    }
+    expect(priced).toEqual([]);
+  });
+
   it("uses the only price list provider without a stored choice and stores per-million prices", async () => {
     const manifest = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
     const names = (manifest.cinatra.systemExtensions as string[]).filter((name) => name.includes("price-list"));
