@@ -83,7 +83,7 @@ beforeEach(async () => {
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   decisions.readLatestDecisionForRun.mockResolvedValue(decision());
   // cinatra#5203: the subject read asks publishRowItemsShown, which reads the revisions too; by default the run made both.
-  dbState.rows = TARGETS.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+  dbState.rows = TARGETS.map((t) => ({ id: t.representationRevisionId, currentId: t.representationRevisionId, artifactId: t.artifactId }));
   dbState.where = [];
   dbState.throws = false;
 });

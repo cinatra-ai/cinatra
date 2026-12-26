@@ -7,6 +7,7 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-conf
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 
 import { getRepresentationByIdForReplay } from "./representation-store";
+import { currentRepresentationSql } from "./current-representation-sql";
 import {
   deriveIdempotencyKey,
   type PublicationDestination,
@@ -286,7 +287,7 @@ export async function schedulePublication(
 
 /**
  * Claim a due operation for delivery. Wins ONLY if the row is still `pending`,
- * still at the expected cancellation generation, and due. A cancelled /
+ * still at the expected cancellation generation, due and pinned to the current revision. A cancelled /
  * re-scheduled / not-yet-due operation returns `null` — a stale worker
  * publishes nothing (the schedule→cancel→edit fence). No status effect (the
  * artifact was locked at schedule).
@@ -298,10 +299,16 @@ export async function claimDueOperation(input: {
 }): Promise<PublicationOperationRow | null> {
   const res = await run([
     {
-      text: `UPDATE "${q()}"."artifact_publication_operations"
+      text: `UPDATE "${q()}"."artifact_publication_operations" AS op
         SET state = 'running', attempt = attempt + 1, started_at = now(), updated_at = now()
         WHERE id = $1 AND org_id = $2 AND state = 'pending'
           AND cancellation_generation = $3 AND due_at <= now()
+          AND EXISTS (
+            SELECT 1 FROM "${q()}"."representation"
+            WHERE representation.id = op.pinned_representation_revision_id
+              AND representation.org_id = op.org_id AND representation.artifact_id = op.artifact_id
+              AND ${currentRepresentationSql(postgresSchema)}
+          )
         RETURNING ${COLS}`,
       values: [input.operationId, input.orgId, input.expectedGeneration],
     },

@@ -141,6 +141,30 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority a real run holds", () => {
+  async function replace(run: Run) {
+    await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form)
+      SELECT $1, org_id, artifact_id, resource_id, revision + 1, form FROM ${S}."representation" WHERE id = $2`,
+      [`rev-${randomUUID()}`, run.item.revisionId]);
+  }
+
+  // Pins the numeric successor predicate and the subjectless consumption check.
+  it.each(Object.keys(ROADS))("refuses a replaced release without consumption on %s", async (road) => {
+    const run = await seedRun();
+    await replace(run);
+    expect((await use(road, run)).answer).toBe("action_bound_item_not_drawn");
+    expect(await uses(run)).toBe(0);
+  });
+
+  // Pins the locked revision read for a queued job's decision.
+  it("checks a carried release again when the job acts", async () => {
+    const run = await seedRun();
+    const job = { runId: run.id, orgId: run.org, publishDecisionId: run.decision };
+    await host.assertJobCarriedDecision(job);
+    await replace(run);
+    await expect(host.assertJobCarriedDecision(job)).rejects.toMatchObject({ code: "job_decision_not_released" });
+    expect(await uses(run)).toBe(0);
+  });
+
   it("the call of a model step: once", async () => {
     const run = await seedRun();
     expect((await use("the call of a model step", run)).answer).toBe("used");

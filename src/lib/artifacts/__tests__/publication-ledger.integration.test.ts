@@ -112,6 +112,18 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constraints)", () => {
+  // Pins claimDueOperation's current representation predicate in the pending-to-running update.
+  it("leaves a scheduled revision pending without an attempt when a successor exists", async () => {
+    const { artifactId, revisionId, objectTypeId } = freshArtifact();
+    const { operation } = await ledger.schedulePublication({
+      orgId: ORG, artifactId, objectTypeId, pinnedRepresentationRevisionId: revisionId, destination: DEST,
+    });
+    sql(`INSERT INTO "${S()}"."representation" (id, org_id, artifact_id, resource_id, revision, form)
+         VALUES ($1, $2, $3, $4, 2, 'file')`, [nextId("rev"), ORG, artifactId, nextId("res")]);
+    expect(await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 })).toBeNull();
+    expect(await ledger.getPublicationOperation(ORG, operation.id)).toMatchObject({ state: "pending", attempt: 0 });
+  });
+
   it("schedule 'publish now' pins the revision, is immediately due, and locks the artifact", async () => {
     const { artifactId, revisionId, objectTypeId } = freshArtifact();
     const port = new portMod.RecordingPublicationStatusPort();

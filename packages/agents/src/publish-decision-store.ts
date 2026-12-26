@@ -16,6 +16,7 @@ import { and, asc, desc, eq, getTableColumns, gt, inArray, sql } from "drizzle-o
 import { pgSchema, text } from "drizzle-orm/pg-core";
 
 import { normalizeReviewTargets, type ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
+import { currentRepresentationSql } from "@/lib/artifacts/current-representation-sql";
 
 import { db } from "./db";
 import {
@@ -551,20 +552,19 @@ export async function readDecisionForRunNode(
   return row ? deserialize(row) : null;
 }
 
-/** One decision of the run's current attempt, by its id: the decision a publishing call claimed (cinatra#4150). */
+/** The decision carried by a job, checked with its released revisions under the run lock. */
 export async function readDecisionOfRun(runId: string, decisionId: string): Promise<PublishDecisionRow | null> {
-  const [row] = await db
-    .select()
-    .from(agentRunPublishDecisions)
-    .where(
-      and(
-        eq(agentRunPublishDecisions.runId, requireText(runId, "runId")),
-        eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")),
-        CURRENT_ATTEMPT,
-      ),
-    )
-    .limit(1);
-  return row ? deserialize(row) : null;
+  return withRunRowLock(runId, async (tx, run) => {
+    if (!run) return null;
+    const [row] = await tx.select().from(agentRunPublishDecisions)
+      .where(and(eq(agentRunPublishDecisions.runId, runId),
+        eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")), CURRENT_ATTEMPT))
+      .limit(1).for("share");
+    if (!row) return null;
+    const decision = deserialize(row);
+    if (decision.status === "released" && !(await decisionRevisionsCurrent(run.orgId, decision, tx))) return null;
+    return decision;
+  });
 }
 
 /** The newest decision of the run's current attempt still waiting for an answer. */
@@ -807,9 +807,10 @@ export function releasedDecisionText(input: {
 // ---------------------------------------------------------------------------
 
 // The `representation` table, referenced the narrow way lifecycle-declared-review-store.ts references `objects`: this
-// package owns no artifact schema, and this read needs four columns of it. The table is append-only (a revision row is
+// package owns no artifact schema. The table is append-only (a revision row is
 // never updated), so the run that created a revision is a fact that cannot change after it is read.
-const appSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
+const schemaName = process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra";
+const appSchema = pgSchema(schemaName);
 const representationRef = appSchema.table("representation", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),
@@ -826,6 +827,35 @@ const ownKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o,
 
 /** A reader of the revision rows: the pool, or a transaction (the release action reads in its run-row lock). */
 type RevisionReader = Pick<typeof db, "select">;
+
+/** Return the requested pins that are still current in this organization. */
+async function currentPublishTargets(orgId: string, targets: readonly ArtifactReviewTarget[], reader: RevisionReader = db) {
+  const r = representationRef;
+  try {
+    const rows = await reader.select({ currentId: r.id, artifactId: r.artifactId }).from(r)
+      .where(and(eq(r.orgId, orgId), inArray(r.id, targets.map(t => t.representationRevisionId)),
+        sql.raw(currentRepresentationSql(schemaName))));
+    const current = new Map(rows.map(row => [row.currentId, row.artifactId]));
+    return targets.filter(t => current.get(t.representationRevisionId) === t.artifactId);
+  } catch {
+    return [];
+  }
+}
+
+/** A call without an item acts on the entire released card. */
+export async function decisionRevisionsCurrent(orgId: string, decision: PublishDecisionRow, reader: RevisionReader): Promise<boolean> {
+  const targets: ArtifactReviewTarget[] = [];
+  let valid = true;
+  publishDecisionCardRows(decision.declaredRows ?? [], decision.surfacedValues, (_row, raw) => {
+    // A row that names no item has nothing that could be replaced.
+    if (Array.isArray(raw) && raw.length === 0) return null;
+    const parsed = normalizeReviewTargets(raw);
+    if (parsed.ok) targets.push(...parsed.targets);
+    else valid = false;
+    return null;
+  });
+  return valid && (!targets.length || (await currentPublishTargets(orgId, targets, reader)).length === targets.length);
+}
 
 /**
  * True only when EVERY target's revision row exists in the run's organization, for that target's artifact, and was
@@ -895,7 +925,7 @@ export type PublishRowNotShownReason =
   /** The value is not a list of 1 to 50 `{artifactId, representationRevisionId}` entries (one malformed entry refuses
    *  all of them; duplicates are folded, not refused). */
   | "targets_invalid"
-  /** One revision is missing, of another organization, of another run, named with another artifact, or its id is too
+  /** One revision is missing, replaced, of another organization, of another run, named with another artifact, or its id is too
    *  long, or the revision read failed. */
   | "revisions_not_made_by_run";
 
@@ -924,9 +954,14 @@ export type PublishRowItemsInput = {
  * Does the publish card draw the items of the artifacts row over `input`? Shown only when the card declares an
  * artifacts row over that input, the decision is of the run's organization (or names none), the decision's frozen value
  * for that input (own key) is a valid target list (1 to 50, deduped, every entry well formed), and every target's
- * revision was made by this run in its organization or the whole row is admitted by review. A failed read hides the row.
+ * revision was made by this run in its organization or the whole row is admitted by review. Each requested pin
+ * must still be current. A failed read hides the row.
  */
-export async function publishRowItemsShown(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
+export async function publishRowItemsShown(args: PublishRowItemsInput & {
+  input: string;
+  /** After release, calls and usage reports address individual items of the approved row. */
+  item?: ArtifactReviewTarget | "available";
+}): Promise<PublishRowItemsShown> {
   const { run, decision, declared, input, executor, elsewhere } = args;
   if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
   if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
@@ -935,21 +970,25 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & { input:
   const targets = normalizeReviewTargets(surfaced[input]);
   if (!targets.ok) return { shown: false, reason: "targets_invalid" };
   const made = await readRevisionsMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
-  if (made === true) return { shown: true, targets: targets.targets };
+  const unavailable = { shown: false, reason: "revisions_not_made_by_run" } as const;
   // cinatra#5649: items the run did not make, only when the caller's reading admits every one of them, exactly.
-  if (elsewhere) {
+  if (!made) {
+    if (!elsewhere) return unavailable;
     let admitted: readonly ArtifactReviewTarget[] | null;
     try {
       admitted = await elsewhere();
     } catch {
       admitted = null;
     }
-    if (Array.isArray(admitted) && targets.targets.every((t) => admitted.some((a) =>
-      a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) {
-      return { shown: true, targets: targets.targets, from: "earlier-reviews" };
-    }
+    if (!Array.isArray(admitted) || !targets.targets.every((t) => admitted.some((a) =>
+      a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) return unavailable;
   }
-  return { shown: false, reason: "revisions_not_made_by_run" };
+  const { item } = args;
+  const requested = item && item !== "available" ? targets.targets.filter(t =>
+    t.artifactId === item.artifactId && t.representationRevisionId === item.representationRevisionId) : targets.targets;
+  const current = await currentPublishTargets(run.orgId, requested, executor);
+  if (!current.length || (item !== "available" && current.length !== requested.length)) return unavailable;
+  return made ? { shown: true, targets: current } : { shown: true, targets: current, from: "earlier-reviews" };
 }
 
 /**

@@ -21,14 +21,14 @@ vi.mock("../store", () => storeMock);
 
 // The revision rows the representation read answers, keyed as the real read is (organization and creating run), and
 // which reader ran it: the pool (the island's subject read) or the run-row lock's transaction (the release action).
-const revs = vi.hoisted(() => ({ rows: [] as unknown[], throws: false, readers: [] as string[] }));
+const revs = vi.hoisted(() => ({ rows: [] as unknown[], current: [] as unknown[], throws: false, readers: [] as string[] }));
 const reader = vi.hoisted(() => (name: string) => ({
-  select: () => ({
+  select: (columns: Record<string, unknown>) => ({
     from: () => ({
       where: async () => {
         revs.readers.push(name);
         if (revs.throws) throw new Error("db down");
-        return revs.rows;
+        return columns.currentId ? revs.current : revs.rows;
       },
     }),
   }),
@@ -128,6 +128,7 @@ const released = () => decisions.decide.mock.calls.filter((c) => (c as unknown[]
 beforeEach(() => {
   vi.clearAllMocks();
   revs.rows = MADE;
+  revs.current = MADE.map(r => ({ currentId: r.id, artifactId: r.artifactId }));
   revs.throws = false;
   revs.readers = [];
   reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", status: "resolved", disposition: "approve",
@@ -184,6 +185,15 @@ const NOT_SHOWN: Array<[string, () => void]> = [
 ];
 
 describe("Allow on a decision whose items could not be shown (cinatra#5203)", () => {
+  // Pins publishRowItemsShown's current revision check for the island and locked Allow.
+  it.each([1, 2])("withholds a row of %i items when its last revision was replaced", async (count) => {
+    useDecision(decision({ surfacedValues: { reviewTargets: TARGETS.slice(0, count) } }));
+    revs.current = revs.current.slice(0, count - 1);
+    expect(await readPublishDecisionIslandSubject({ runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO })).toBeNull();
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
+    expect(released()).toEqual([]);
+  });
+
   it.each(NOT_SHOWN)("release is refused when %s, and the decision stays parked", async (_name, arrange) => {
     arrange();
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
@@ -213,7 +223,7 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     }));
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
-    expect(revs.readers).toEqual(["tx"]);
+    expect(revs.readers).toEqual(["tx", "tx"]);
   });
 
   it("a second artifacts row whose items are not shown refuses the whole decision", async () => {

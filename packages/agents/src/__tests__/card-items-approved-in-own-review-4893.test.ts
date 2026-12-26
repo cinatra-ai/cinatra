@@ -25,6 +25,9 @@ const makeTx = vi.hoisted(() => (nameOf: (table: unknown) => string) => ({
     from: (table: unknown) => {
       const chain: Record<string, unknown> = {
         then: (resolve: (v: unknown) => unknown) => {
+          if (nameOf(table) === "representation" && columns?.currentId) {
+            return resolve([PICTURE, POST].map(t => ({ currentId: t.representationRevisionId, artifactId: t.artifactId })));
+          }
           if (nameOf(table) === "representation") return resolve(h.made.map((r) => ({ ...r })));
           const rows = (h.tables.get(nameOf(table)) ?? []).map((r) => ({ ...r }));
           return resolve(columns ? rows.map((r) => Object.fromEntries(Object.keys(columns).map((k) => [k, r[k]]))) : rows);
