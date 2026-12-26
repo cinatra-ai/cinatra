@@ -42,6 +42,7 @@ import { act, cleanup, configure, render, waitFor } from "@testing-library/react
 // reason that has nothing to do with the card.
 configure({ asyncUtilTimeout: 15_000 });
 
+import { AGENT_RUN_TOOL_NAME, NAMED_AGENT_START_TOOL_NAME } from "../run-start-tool-names";
 import type { UiMessage } from "../types";
 
 // The composer this column mounts reads `window.localStorage` on mount. jsdom
@@ -189,11 +190,11 @@ import {
   surfaceElement,
 } from "./conversation-column-harness";
 
-/** The assistant turn a parked chat dispatch actually produces: one `agent_run`
+/** The assistant turn a parked chat dispatch actually produces: one run-start
  *  tool call with the server-pinned run id, and the dispatch line beside it.
  *  The line is the sentence the platform mints for a parked start
  *  (`RUN_START_PARKED_CLAUSE`), the line the 3062-walk1 round recorded. */
-function dispatchTurn(): UiMessage[] {
+function dispatchTurn(startName = AGENT_RUN_TOOL_NAME): UiMessage[] {
   return [
     { id: "u1", role: "user", content: `run cinatra_blog-draft-writer-agent for me` },
     {
@@ -204,7 +205,7 @@ function dispatchTurn(): UiMessage[] {
         {
           kind: "tool_call",
           id: "explicit_dispatch_pre_router",
-          name: "agent_run",
+          name: startName,
           status: "completed",
           runId: RUN_ID,
           result: JSON.stringify({ runId: RUN_ID, status: "pending_input" }),
@@ -1161,9 +1162,13 @@ describe("the settled skills row survives the transcript's own re-creation", () 
 });
 
 describe("settled recommendation history survives a terminal stream error", () => {
-  it.each([false, true])("retains the decided card and original slot when slackMode=%s", async (slackMode) => {
+  const cases = [AGENT_RUN_TOOL_NAME, NAMED_AGENT_START_TOOL_NAME].flatMap((startName) =>
+    [false, true].map((slackMode) => ({ startName, slackMode })),
+  );
+
+  it.each(cases)("$startName retains the decided card and original slot when slackMode=$slackMode", async ({ startName, slackMode }) => {
     holdState.current = { state: "confirmed", runId: RUN_ID, skillNames: ["blog-content"] };
-    const messages = dispatchTurn();
+    const messages = dispatchTurn(startName);
     const assistant = messages[1]!;
     // A non-lifecycle predecessor proves filtering must retain the original slot.
     assistant.parts!.unshift({ kind: "text", content: "The earlier dispatch context." });
@@ -1205,12 +1210,12 @@ describe("settled recommendation history survives a terminal stream error", () =
     expect(result.container.textContent).not.toContain("The earlier dispatch context.");
   });
 
-  it.each([false, true])("keeps the decided card when every later read is refused, slackMode=%s", async (slackMode) => {
+  it.each(cases)("$startName keeps the decided card when every later read is refused, slackMode=$slackMode", async ({ startName, slackMode }) => {
     // The visible failure a remount still causes: a rebuilt card seeds the
     // remembered answer, and when its own reads are all REFUSED it drops that
     // answer and draws nothing. The card that obtained the answer itself keeps it.
     holdState.current = { state: "confirmed", runId: RUN_ID, skillNames: ["blog-content"] };
-    const messages = dispatchTurn();
+    const messages = dispatchTurn(startName);
     const assistant = messages[1]!;
     const result = await mountSurface("chat", { messages, slackMode });
     const selector = '[data-lifecycle-card="recommendation_hold"][data-run-recommendation-decision="confirmed"]';
