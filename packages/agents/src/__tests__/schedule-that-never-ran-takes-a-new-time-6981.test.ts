@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   jobs: [] as Array<{ id?: string; data: { runId: string }; dueAt: number; at: "waiting" | "in progress" | "done" }>,
   starts: [] as string[],
   missing: [] as string[],
+  missingFor: null as string | null,
   askedFor: [] as unknown[],
   duringCheck: null as null | (() => Promise<unknown>),
   beforeClaim: null as null | (() => unknown),
@@ -114,6 +115,7 @@ vi.mock("@/lib/pm-integration-providers", () => ({
 vi.mock("@/lib/agent-run-readiness", () => ({
   assertAgentRunReadyByPackage: async (...asked: unknown[]) => {
     state.askedFor.push(asked);
+    if (state.missingFor && (asked[2] as Row | undefined)?.userId !== state.missingFor) return null;
     if (state.checkFails) throw new Error("the check failed (test)");
     const answer = state.missing.length
       ? { error: `Connect ${state.missing.join(", ")} first`, unconfiguredConnectors: state.missing.map((displayName) => ({ displayName, packageName: "@example/x", settingsHref: null })) }
@@ -179,6 +181,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-12T08:00:00.000Z") });
   for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
   Object.assign(state, {
+    missingFor: null,
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", runBy: "user-1", orgId: "org-1", inputParams: {} },
     trigger: null, jobs: [], starts: [], missing: [], askedFor: [], duringCheck: null, beforeClaim: null, checkFails: false, whileQueueing: null, consumed: null,
   });
@@ -187,6 +190,50 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it("both cards give the delay until the next change -6981", async () => {
+  for (const [elapsed, delay] of [[-5000, 5000], [0, 60_001], [30_000, 30_001], [60_000, 1], [60_001, null]] as const) {
+    vi.setSystemTime(Date.parse(FIRST) + elapsed);
+    expect((await card()).nextReadInMs).toBe(delay);
+    expect((await cardInTheConversation()).nextReadInMs).toBe(delay);
+  }
+});
+
+it("only a waiting one-off asks for another read -6981", async () => {
+  const trigger = state.trigger;
+  for (const change of [
+    { releasedAt: new Date() }, { stoppedAt: new Date() }, { enabled: false },
+    { triggerType: "recurring", scheduledAt: null, cronExpression: "0 12 * * *" },
+  ]) {
+    state.trigger = { ...trigger, ...change };
+    expect((await card()).nextReadInMs).toBeNull();
+  }
+  state.trigger = trigger;
+  state.run.status = "completed";
+  expect((await card()).nextReadInMs).toBeNull();
+});
+
+it("a reader who cannot save gets the same delay -6981", async () => {
+  const reader = { ...READER, userId: "user-2" };
+  const answer = await resolveProposalForRun(RUN, reader, {
+    actor: { actorType: "human", source: "ui", userId: reader.userId },
+  });
+  expect(settled(answer)).toMatchObject({ canSave: false, nextReadInMs: 7_200_000 });
+});
+
+it("an administrator sees the missing connection of the run owner -6981", async () => {
+  vi.setSystemTime(Date.parse(FIRST));
+  state.missingFor = OWNER.userId;
+  state.missing = ["Made-up CRM"];
+  state.askedFor = [];
+  const admin = { ...READER, userId: "user-2" };
+  const answer = await resolveProposalForRun(RUN, admin, {
+    actor: { actorType: "human", source: "ui", userId: admin.userId },
+    roles: { platformRole: "platform_admin" },
+  });
+  expect(settled(answer)).toMatchObject({ canSave: true, saveRefusal: NOT_STARTED });
+  expect(state.askedFor).toEqual([[expect.any(String), expect.any(String), { userId: OWNER.userId }]]);
 });
 
 describe("a one-off that is still armed past its time", () => {

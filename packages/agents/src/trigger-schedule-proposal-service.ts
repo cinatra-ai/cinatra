@@ -832,6 +832,8 @@ export type ProposalResolution =
        * no known cause appears only after the first minute.
        */
       saveRefusal: string | null;
+      // Only the server clock counts, so send a delay instead of a timestamp.
+      nextReadInMs: number | null;
       /**
        * MAY THIS READER ACT ON THE CARD AT ALL (plan (A) §7.1: the run's owner
        * or an administrator)?
@@ -1540,10 +1542,11 @@ async function settledSaveState(input: {
   mayAct: boolean;
   packageName: string | null;
   runOwnerId: string | null;
-}): Promise<{ canSave: boolean; saveRefusal: string | null }> {
+}): Promise<{ canSave: boolean; saveRefusal: string | null; nextReadInMs: number | null }> {
   const { trigger, run } = input;
+  const unavailable = { canSave: false, saveRefusal: null, nextReadInMs: null };
   // Without a row or a run there is nothing to change; the write refuses it too.
-  if (!trigger || !run) return { canSave: false, saveRefusal: null };
+  if (!trigger || !run) return unavailable;
   const changeable = canSaveInstalled({
     triggerType: trigger.triggerType,
     scheduledAt: trigger.scheduledAt,
@@ -1551,11 +1554,22 @@ async function settledSaveState(input: {
     arming: input.arming,
     stopped: trigger.stoppedAt != null,
   });
-  if (!changeable) return { canSave: false, saveRefusal: null };
+  if (!changeable) return unavailable;
   const overWithTheRun = await scheduleRefusalByRun(trigger, run);
-  if (overWithTheRun) return { canSave: false, saveRefusal: overWithTheRun };
-  if (!input.mayAct) return { canSave: false, saveRefusal: SAVE_SCHEDULE_REFUSALS.notYours };
-  return { canSave: true, saveRefusal: await missedStartReason({ ...input, trigger, runStatus: run.status }) };
+  if (overWithTheRun) return { ...unavailable, saveRefusal: overWithTheRun };
+
+  // canSaveInstalled already rules out stopped schedules and released one-offs.
+  const elapsed =
+    run.status === "armed" && trigger.triggerType === "scheduled" && trigger.enabled && trigger.scheduledAt
+      ? Date.now() - trigger.scheduledAt.getTime()
+      : null;
+  let nextReadInMs: number | null = null;
+  if (elapsed !== null && elapsed <= MISSED_START_GRACE_MS) {
+    nextReadInMs = elapsed < 0 ? -elapsed : MISSED_START_GRACE_MS + 1 - elapsed;
+  }
+  if (!input.mayAct) return { canSave: false, saveRefusal: SAVE_SCHEDULE_REFUSALS.notYours, nextReadInMs };
+  const saveRefusal = elapsed !== null && elapsed >= 0 ? await missedStartReason(input, elapsed) : null;
+  return { canSave: true, saveRefusal, nextReadInMs };
 }
 
 // Give the release job a minute to start the run.
@@ -1563,24 +1577,11 @@ const MISSED_START_GRACE_MS = 60_000;
 
 /** Report a missing connection right away, or a missed one-off after a minute. */
 async function missedStartReason(input: {
-  trigger: NonNullable<Awaited<ReturnType<typeof readRunTriggerByRunId>>>;
-  runStatus: string;
   packageName: string | null;
   runOwnerId: string | null;
-}): Promise<string | null> {
-  const { trigger, packageName } = input;
-  if (
-    input.runStatus !== "armed" ||
-    trigger.triggerType !== "scheduled" ||
-    trigger.releasedAt ||
-    trigger.stoppedAt ||
-    !trigger.enabled ||
-    !trigger.scheduledAt ||
-    trigger.scheduledAt.getTime() > Date.now()
-  ) {
-    return null;
-  }
-  const notice = Date.now() - trigger.scheduledAt.getTime() > MISSED_START_GRACE_MS
+}, elapsed: number): Promise<string | null> {
+  const { packageName } = input;
+  const notice = elapsed > MISSED_START_GRACE_MS
     ? "This run did not start at its set time. Set a new time."
     : null;
   if (!packageName) return notice;

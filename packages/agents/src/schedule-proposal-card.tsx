@@ -591,6 +591,34 @@ export function ScheduleProposalCard({
     enabled: present,
     reloadToken: reloadToken + settleSignal,
   });
+  const refresh = useCallback(() => setReloadToken((n) => n + 1), []);
+
+  // TIME ALONE CAN CHANGE THIS CARD (cinatra#6981): ask once at the moment the
+  // answer names. A hidden tab asks when it is visible again.
+  useEffect(() => {
+    const delay = resolved?.aside?.nextReadInMs;
+    if (delay === undefined) return;
+    const deadline = Date.now() + Math.max(1000, delay);
+    let timer: number | undefined;
+    function check() {
+      window.clearTimeout(timer);
+      const remaining = deadline - Date.now();
+      if (remaining > 0) {
+        // The longest wait a browser timer can carry.
+        timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647));
+      } else if (document.visibilityState !== "hidden") {
+        document.removeEventListener("visibilitychange", check);
+        refresh();
+      }
+    }
+    document.addEventListener("visibilitychange", check);
+    check();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [resolved, refresh]);
+
   const state: LifecycleCardState | null = resolved?.state ?? null;
   const body = resolved?.body ?? null;
   // THE FIRED READING, OFF THE ANSWER'S OWN ASIDE (cinatra#3193). It is the
@@ -663,8 +691,6 @@ export function ScheduleProposalCard({
             ? "fired-recurring"
             : "never-fired",
   );
-
-  const refresh = useCallback(() => setReloadToken((n) => n + 1), []);
 
   // ONE BINDING ROAD FOR EVERY LIFECYCLE CARD KIND (cinatra#2853, the picture
   // leg; plan (A) §2.2 — "the prompt window acts on the ACTIVE card").

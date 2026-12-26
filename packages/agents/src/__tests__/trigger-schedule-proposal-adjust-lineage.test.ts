@@ -843,6 +843,8 @@ describe("a superseded card resolves to the truth, not to its own rows", () => {
       phase: "settled",
       runId: "run_1",
       saveRefusal: null,
+      // A recurring schedule names no moment to ask again (cinatra#6981).
+      nextReadInMs: null,
       mayAct: true,
       runOwnerId: USER,
       agentName: "Weekly digest",
