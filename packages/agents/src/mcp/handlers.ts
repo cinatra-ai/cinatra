@@ -1712,22 +1712,15 @@ async function handleAgentBuilderDelete(
     // cinatra#1061: re-apply the removal gate this dispatcher-bypassing delete
     // would otherwise skip, then delete + audit — all in deleteAgentTemplateGuarded
     // (a returned refusal names the blocking dependents; MCP renders it, unmasked).
-    const outcome = await deleteAgentTemplateGuarded(template.packageName, templateId, {
+    const outcome = await deleteAgentTemplateGuarded(template, {
+      cleanupForAgent,
       logAuditEvent,
       actor: request.actor,
       policyVersion: POLICY_VERSION,
     });
     if ("error" in outcome) return outcome;
     if (!outcome.deleted) return { error: `Template not found: ${templateId}` };
-    // Purge purge skill_matches rows for this agent.
-    //
-    // same legacy-template behavior
-    // as agent_save above. When `template.packageName` is null/empty the
-    // skill_matches rows (if any) were keyed on the canonical packageId, so
-    // a UUID-based cleanup would no-op. Emit a structured warning and skip;
-    // any orphan rows are still purged on the next backfill of packageName
-    // or via an explicit admin-triggered cleanup. Failures of the cleanup
-    // itself MUST NOT raise — the delete already completed.
+    // Legacy templates have no package key for skill match cleanup.
     if (!template.packageName) {
       console.warn(
         JSON.stringify({
@@ -1737,15 +1730,6 @@ async function handleAgentBuilderDelete(
           context: "agent_delete",
         }),
 );
-    } else {
-      try {
-        await cleanupForAgent(template.packageName);
-      } catch (err) {
-        console.warn(
-          `[agents/mcp] cleanupForAgent failed for ${template.packageName}:`,
-          err instanceof Error ? err.message : err,
-);
-      }
     }
     return { templateId, deleted: true };
   } catch (err) {

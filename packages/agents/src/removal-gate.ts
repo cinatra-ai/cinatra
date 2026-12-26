@@ -30,7 +30,8 @@ import {
   listInstalledExtensions,
   readEffectiveStatusByPackageNames,
 } from "@cinatra-ai/extensions/canonical-store";
-import { readAgentTemplatesDependingOn, deleteAgentTemplate } from "./store";
+import { withGlobalExtensionLifecycleLock, withInstallLock } from "./materialize-agent-package";
+import { type AgentTemplateRecord, readAgentTemplateById, readAgentTemplatesDependingOn, deleteAgentTemplate } from "./store";
 // Type-only (erased): the audit-event shape the injected logger accepts. Injected
 // rather than imported-as-value so this gate module keeps no authz/audit runtime
 // edge (dependency inversion) — the MCP handler passes its own logAuditEvent.
@@ -167,14 +168,15 @@ export async function listActiveAgentTemplateDependents(packageName: string): Pr
  * bypass does not grow the tracked bottleneck file (file-size ratchet).
  */
 export async function deleteAgentTemplateGuarded(
-  packageName: string | null | undefined,
-  templateId: string,
+  template: Pick<AgentTemplateRecord, "id" | "packageName" | "orgId" | "ownerLevel" | "ownerId">,
   ctx: {
+    cleanupForAgent: (packageName: string) => Promise<void>;
     logAuditEvent: (event: AuditEventInput) => void;
     actor: { userId?: string; actorType?: string; source?: string } | undefined;
     policyVersion: AuditEventInput["policyVersion"];
   },
 ): Promise<{ error: string } | { deleted: boolean }> {
+  const { id: templateId, packageName } = template;
   const auditBase: Omit<AuditEventInput, "decision"> = {
     actorPrincipalId: ctx.actor?.userId,
     actorPrincipalType: (ctx.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
@@ -185,16 +187,34 @@ export async function deleteAgentTemplateGuarded(
     policyVersion: ctx.policyVersion,
     runId: undefined,
   };
-  if (packageName) {
-    try {
-      await assertAgentTemplateRemovable(packageName);
-    } catch (gateErr) {
-      ctx.logAuditEvent({ ...auditBase, decision: "denied" });
-      return { error: gateErr instanceof Error ? gateErr.message : String(gateErr) };
+  const remove = async () => {
+    const current = await readAgentTemplateById(templateId);
+    // Keep the package and ownership checked by the caller.
+    if (
+      !current || current.packageName !== packageName || current.orgId !== template.orgId ||
+      current.ownerLevel !== template.ownerLevel || current.ownerId !== template.ownerId
+    ) {
+      return { deleted: false };
     }
-  }
-  const deleted = await deleteAgentTemplate(templateId);
-  if (!deleted) return { deleted: false };
-  ctx.logAuditEvent({ ...auditBase, decision: "allowed" });
-  return { deleted: true };
+    if (packageName) {
+      try {
+        await assertAgentTemplateRemovable(packageName);
+      } catch (gateErr) {
+        ctx.logAuditEvent({ ...auditBase, decision: "denied" });
+        return { error: gateErr instanceof Error ? gateErr.message : String(gateErr) };
+      }
+    }
+    const deleted = await deleteAgentTemplate(templateId);
+    if (!deleted) return { deleted: false };
+    ctx.logAuditEvent({ ...auditBase, decision: "allowed" });
+    if (packageName) {
+      try {
+        await ctx.cleanupForAgent(packageName);
+      } catch (err) {
+        console.warn(`[agents/mcp] cleanupForAgent failed for ${packageName}:`, err instanceof Error ? err.message : err);
+      }
+    }
+    return { deleted: true };
+  };
+  return packageName ? withInstallLock(packageName, remove) : withGlobalExtensionLifecycleLock(remove);
 }

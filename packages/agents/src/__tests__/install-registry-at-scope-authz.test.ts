@@ -784,3 +784,56 @@ describe("assertCanInstallAtTarget — workspace/admin scopes (cinatra#1527)", (
     ).resolves.toEqual({});
   });
 });
+
+vi.mock("../removal-gate", () => ({ assertAgentTemplateRemovable: vi.fn() }));
+
+describe("registry uninstall", () => {
+  const input = { packageName: "@fixture/one", templateId: "12345678-1234-4123-8123-123456789abc" };
+
+  it.each(["same", "other id", "other org"])("rechecks the authorized template under lock (%s)", async (change) => {
+    vi.clearAllMocks();
+    setActor(actorPlatformAdmin());
+    const { uninstallRegistryPackage } = await importAction();
+    const { canDo } = await import("@/lib/authz");
+    const { assertAgentTemplateRemovable } = await import("../removal-gate");
+    const { readAgentTemplateByPackageName, deleteAgentTemplate } = await import("../store");
+    const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+    const row = { id: input.templateId, orgId: ORG_A };
+    vi.mocked(readAgentTemplateByPackageName)
+      .mockResolvedValueOnce(row as never)
+      .mockResolvedValueOnce({
+        id: change === "other id" ? "replacement" : row.id,
+        orgId: change === "other org" ? ORG_B : row.orgId,
+      } as never);
+    const authorized = Promise.withResolvers<void>();
+    vi.mocked(canDo).mockReturnValueOnce(true).mockImplementationOnce(() => {
+      authorized.resolve();
+      return true;
+    });
+    const release = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const holder = withGlobalExtensionLifecycleLock(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    await entered.promise;
+    const pending = uninstallRegistryPackage(input);
+    try {
+      await Promise.race([authorized.promise, pending]);
+      expect(readAgentTemplateByPackageName).toHaveBeenCalledOnce();
+      expect(assertAgentTemplateRemovable).not.toHaveBeenCalled();
+      expect(deleteAgentTemplate).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
+    await holder;
+    if (change === "same") {
+      await expect(pending).rejects.toThrow("__REDIRECT__");
+      expect(assertAgentTemplateRemovable).toHaveBeenCalledWith(input.packageName);
+      expect(deleteAgentTemplate).toHaveBeenCalledWith(input.templateId);
+    } else {
+      await expect(pending).rejects.toMatchObject({ statusCode: 404 });
+      expect(deleteAgentTemplate).not.toHaveBeenCalled();
+    }
+  });
+});

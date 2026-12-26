@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // reverse-dependency reader; the closure predicate and the system-extension
 // inventory are the REAL (pure / host-declared) modules.
 
+const readAgentTemplateById = vi.fn();
+const deleteAgentTemplate = vi.fn();
 const listInstalledExtensions = vi.fn();
 const readEffectiveStatusByPackageNames = vi.fn();
 const readAgentTemplatesDependingOn = vi.fn();
@@ -18,10 +20,13 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 }));
 
 vi.mock("../store", () => ({
+  readAgentTemplateById: (...a: unknown[]) => readAgentTemplateById(...a),
+  deleteAgentTemplate: (...a: unknown[]) => deleteAgentTemplate(...a),
   readAgentTemplatesDependingOn: (...a: unknown[]) => readAgentTemplatesDependingOn(...a),
 }));
 
 import {
+  deleteAgentTemplateGuarded,
   assertAgentTemplateRemovable,
   listActiveAgentTemplateDependents,
 } from "../removal-gate";
@@ -142,4 +147,44 @@ describe("listActiveAgentTemplateDependents — non-throwing preview", () => {
     readAgentTemplatesDependingOn.mockRejectedValueOnce(new Error("db down"));
     await expect(listActiveAgentTemplateDependents(NON_SYSTEM)).resolves.toEqual([]);
   });
+});
+
+it.each(["@fixture/one", null])("waits before checking and deleting %s", async (packageName) => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const holder = withGlobalExtensionLifecycleLock(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  await entered.promise;
+  const template = { id: "template", packageName, orgId: "org", ownerLevel: null, ownerId: null };
+  readAgentTemplateById.mockResolvedValue(template);
+  deleteAgentTemplate.mockResolvedValue(true);
+  const cleanupForAgent = vi.fn();
+  const pending = deleteAgentTemplateGuarded(template, {
+    cleanupForAgent, logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
+  });
+  try {
+    await Promise.resolve();
+    expect(readAgentTemplateById).not.toHaveBeenCalled();
+    expect(listInstalledExtensions).not.toHaveBeenCalled();
+    expect(deleteAgentTemplate).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+  }
+  await holder;
+  await expect(pending).resolves.toEqual({ deleted: true });
+  expect(listInstalledExtensions).toHaveBeenCalledTimes(packageName ? 1 : 0);
+  expect(deleteAgentTemplate).toHaveBeenCalledWith("template");
+  expect(cleanupForAgent).toHaveBeenCalledTimes(packageName ? 1 : 0);
+});
+
+it("refuses a template that changed owners after authorization", async () => {
+  const template = { id: "template", packageName: "@fixture/one", orgId: "org", ownerLevel: "team", ownerId: "a" };
+  readAgentTemplateById.mockResolvedValue({ ...template, ownerId: "b" });
+  await expect(deleteAgentTemplateGuarded(template, {
+    cleanupForAgent: vi.fn(), logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
+  })).resolves.toEqual({ deleted: false });
+  expect(deleteAgentTemplate).not.toHaveBeenCalled();
 });
