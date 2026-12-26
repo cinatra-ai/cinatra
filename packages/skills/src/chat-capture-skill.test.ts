@@ -10,11 +10,32 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+type ChatRow = {
+  id: string;
+  ownerUserId: string;
+  packageId: string;
+  name: string;
+  description: string;
+  content: string;
+  level: string;
+  scope?: string;
+  accessPolicy?: { runListVisibility: string[] };
+};
+
+type ChatWrite = {
+  skillId: string;
+  name: string;
+  description: string;
+  content: string;
+  ownerOnly?: boolean;
+  guardWrite?: () => Promise<Array<{ values?: unknown[] }>>;
+};
+
 const {
   runResolvedDeterministicLlmTaskMock,
   resolveConfiguredLlmRuntimeMock,
   upsertSkillMock,
-  listCustomSkillsMock,
+  readSnapshotMock,
 } = vi.hoisted(() => {
   const defaultResponse = JSON.stringify({
     description: "Durable chat preferences",
@@ -29,23 +50,18 @@ const {
       provider: "openai" as const,
       connection: { apiKey: "sk-test" },
     })),
-    upsertSkillMock: vi.fn(async (input: { skillId?: string; name: string; content: string }) => ({
-      id: input.skillId ?? "persisted-1",
-      name: input.name,
-      slug: "chat-capture",
-      description: "d",
-      content: input.content,
-      packageId: "custom:personal-skills",
-      packageName: "Custom Skills",
-      packageSlug: "custom-skills",
-      usedBy: [],
-      isCustomSkill: true,
-      level: "personal" as const,
-    })),
-    listCustomSkillsMock: vi.fn(async (_ownerUserId?: string) => [] as Array<Record<string, unknown>>),
+    upsertSkillMock: vi.fn<(input: ChatWrite) => Promise<ChatRow>>(),
+    readSnapshotMock: vi.fn(async () => ({ skills: row ? [{ ...row }] : [], skillPackages: packages })),
   };
 });
 
+vi.mock("@/lib/database", () => ({ postgresSchema: "test" }));
+vi.mock("@/lib/database-metadata", () => ({ SKILL_CATALOG_MOVED: "cinatra.skill_catalog_moved" }));
+vi.mock("./skill-packages", async (orig) => ({
+  ...(await orig<typeof import("./skill-packages")>()),
+  readSkillsCatalogSnapshot: readSnapshotMock,
+  readSkillCoOwners: async () => coOwners,
+}));
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedDeterministicLlmTask: runResolvedDeterministicLlmTaskMock,
@@ -62,7 +78,7 @@ vi.mock("./skills-registry", () => ({
 }));
 vi.mock("./skills-store", () => ({
   upsertSkill: upsertSkillMock,
-  listCustomSkills: listCustomSkillsMock,
+  listCustomSkills: async (owner?: string) => row && row.ownerUserId === owner ? [{ ...row }] : [],
   upsertCustomSkill: vi.fn(),
   getCustomSkillForAgent: vi.fn(async () => null),
   listCustomSkillsForAgent: vi.fn(async () => []),
@@ -77,6 +93,28 @@ import { buildChatCaptureSkillId, createOrUpdateChatCaptureSkill } from "./perso
 
 const PROVENANCE = { threadId: "thread-1", turnId: "legacy:8:thread-1:m3" };
 
+const original: ChatRow = {
+  id: buildChatCaptureSkillId("user-1"),
+  ownerUserId: "user-1",
+  packageId: "custom:personal-skills",
+  name: "My chat rules",
+  description: "Original description",
+  content: "## Preferences\n- Existing rule.",
+  level: "personal",
+};
+const sharedPackage = { id: original.packageId, accessPolicy: { runListVisibility: ["workspace"] } };
+let row: ChatRow | undefined;
+let packages: typeof sharedPackage[];
+let coOwners: Array<{ userId: string }>;
+
+function save() {
+  return createOrUpdateChatCaptureSkill({
+    ownerUserId: "user-1",
+    instruction: "Always answer in German.",
+    provenance: PROVENANCE,
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   runResolvedDeterministicLlmTaskMock.mockResolvedValue({
@@ -90,7 +128,30 @@ beforeEach(() => {
     provider: "openai" as const,
     connection: { apiKey: "sk-test" },
   });
-  listCustomSkillsMock.mockResolvedValue([]);
+  row = undefined;
+  packages = [];
+  coOwners = [];
+  upsertSkillMock.mockImplementation(async (input) => {
+    const guard = await input.guardWrite?.();
+    if (guard) {
+      const values = guard.at(-1)?.values ?? [];
+      expect(values[0]).toBe(input.skillId);
+      const changed = values.length === 1
+        ? !!row
+        : !row || row.name !== values[3] || row.content !== values[4] || row.description !== values[5] ||
+          row.accessPolicy?.runListVisibility.some((grant) => grant !== "owner");
+      if (changed) throw new Error("cinatra.private_skill_changed");
+    }
+    const access = input.ownerOnly ? (await import("./skill-packages")).OWNER_ONLY_SKILL_ACCESS : {};
+    row = {
+      ...original, ...row, ...access,
+      id: input.skillId,
+      name: input.name,
+      description: input.description,
+      content: input.content,
+    };
+    return row;
+  });
 });
 
 describe("buildChatCaptureSkillId", () => {
@@ -106,12 +167,10 @@ describe("buildChatCaptureSkillId", () => {
 
 describe("createOrUpdateChatCaptureSkill", () => {
   it("creates the standalone skill with NO installed-agent and NO matched-skills requirement", async () => {
-    const result = await createOrUpdateChatCaptureSkill({
-      ownerUserId: "user-1",
-      instruction: "Always answer in German.",
-      provenance: PROVENANCE,
-    });
-    expect(result.id).toBe(buildChatCaptureSkillId("user-1"));
+    packages = [sharedPackage];
+    const result = await save();
+    expect(row?.accessPolicy?.runListVisibility).toEqual(["owner"]);
+    expect(result?.id).toBe(buildChatCaptureSkillId("user-1"));
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
     const args = upsertSkillMock.mock.calls[0][0] as Record<string, unknown>;
     expect(args.type).toBe("personal");
@@ -140,41 +199,80 @@ describe("createOrUpdateChatCaptureSkill", () => {
   });
 
   it("amends in place: existing content is embedded and the same deterministic id is upserted", async () => {
-    const skillId = buildChatCaptureSkillId("user-1");
-    listCustomSkillsMock.mockResolvedValue([
-      {
-        id: skillId,
-        ownerUserId: "user-1",
-        name: "Chat capture — personal instructions",
-        description: "existing",
-        content: "## Preferences\n- Existing rule.",
-      },
-    ]);
-    await createOrUpdateChatCaptureSkill({
-      ownerUserId: "user-1",
-      instruction: "Always answer in German.",
-      provenance: PROVENANCE,
-    });
-    const llmInput = runResolvedDeterministicLlmTaskMock.mock.calls[0][0] as { user: string };
-    expect(llmInput.user).toContain("Existing rule.");
-    expect(llmInput.user).not.toContain("no existing skill yet");
-    const args = upsertSkillMock.mock.calls[0][0] as Record<string, unknown>;
-    expect(args.skillId).toBe(skillId);
+    row = { ...original };
+    const result = await save();
+    expect(result?.id).toBe(original.id);
+    expect(row.content).toContain("Always answer in German.");
+    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.stringContaining(original.content) }),
+    );
   });
 
-  it("refuses to amend a row owned by a different user (defense-in-depth)", async () => {
-    const skillId = buildChatCaptureSkillId("user-1");
-    listCustomSkillsMock.mockResolvedValue([
-      { id: skillId, ownerUserId: "someone-else", name: "x", description: "d", content: "c" },
-    ]);
-    await expect(
-      createOrUpdateChatCaptureSkill({
-        ownerUserId: "user-1",
-        instruction: "Always answer in German.",
-        provenance: PROVENANCE,
-      }),
-    ).rejects.toThrow(/not owned by/);
+  async function expectSkipped() {
+    const before = structuredClone(row);
+    expect(await save()).toBeNull();
+    expect(row).toEqual(before);
+    expect(runResolvedDeterministicLlmTaskMock).not.toHaveBeenCalled();
     expect(upsertSkillMock).not.toHaveBeenCalled();
+  }
+
+  it.each(["team:t1", "project:p1", "org:o1", "workspace"])(
+    "leaves a skill shared with %s untouched", async (grant) => {
+      row = { ...original, accessPolicy: { runListVisibility: ["owner", grant] } };
+      await expectSkipped();
+    },
+  );
+
+  it("skips an inherited package grant", async () => {
+    row = { ...original };
+    packages = [sharedPackage];
+    await expectSkipped();
+  });
+
+  it("skips a co-owned skill", async () => {
+    row = { ...original };
+    coOwners = [{ userId: "user-2" }];
+    await expectSkipped();
+  });
+
+  it.each([{ ownerUserId: "someone-else" }, { level: "team" }, { scope: "t1" }])(
+    "skips a row with %o", async (change) => {
+      row = { ...original, ...change };
+      await expectSkipped();
+    },
+  );
+
+  function changeDuringDistillation(next: ChatRow) {
+    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      row = next;
+      return { text: JSON.stringify({ content: "Stale draft", description: "Stale description" }), rawBody: null };
+    });
+  }
+
+  it("stops if the skill is shared during distillation", async () => {
+    row = { ...original };
+    const shared = { ...original, accessPolicy: { runListVisibility: ["workspace"] } };
+    changeDuringDistillation(shared);
+    expect(await save()).toBeNull();
+    expect(row).toEqual(shared);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["content edited", { ...original, content: "Manually edited rule." }],
+    ["description edited", { ...original, description: "Manually edited description" }],
+    ["created", { ...original, content: "Concurrent creation.", description: "New description" }],
+  ] satisfies [string, ChatRow][])("retries from the current skill when %s during distillation", async (change, next) => {
+    if (change !== "created") row = { ...original };
+    changeDuringDistillation(next);
+    const result = await save();
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(2);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: expect.stringContaining(next.content) }),
+    );
+    expect(result?.description).toBe(next.description);
+    expect(result?.content).toContain("Always answer in German.");
   });
 
   it("fails loudly when no LLM runtime is configured", async () => {

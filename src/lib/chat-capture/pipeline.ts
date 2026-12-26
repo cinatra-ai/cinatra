@@ -201,6 +201,10 @@ export async function runChatCaptureDetectionJob(
         instruction,
         provenance: { threadId, turnId },
       });
+      if (!skill) {
+        finalize("skipped_missing", { detail: "skill-not-private" });
+        return;
+      }
 
       // 9. Provenance: the revision the write moved the active pointer to.
       let revisionId: string | null = null;

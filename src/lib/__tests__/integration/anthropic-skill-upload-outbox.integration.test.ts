@@ -37,7 +37,7 @@ import {
   buildInsertUploadGcOutboxQuery,
 } from "@/lib/skill-lifecycle-store";
 import { buildBumpSkillCatalogGenerationQuery, buildSkillCatalogUnmovedGuardQuery } from "@/lib/database-metadata";
-import { buildPrivateSkillUnchangedGuard } from "../../../../packages/skills/src/skill-packages";
+import * as skillPackages from "../../../../packages/skills/src/skill-packages";
 import { skillUploadConsentSchemaQueries } from "@/lib/skill-lifecycle-schema";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -708,8 +708,9 @@ describe.skipIf(!hasDb)("S5 upload-on-install outbox + consent projection (real 
 // The statements run in the order `replaceSkillCatalogInDatabase` sends them
 // (lock, guards, generation bump); that function itself is not called here.
 describe.skipIf(!hasDb)("catalog write guards on the personal skill and the generation", () => {
+  const { buildPrivateSkillUnchangedGuard } = skillPackages;
   const S = "cinatra_test_catalog_guard_6807";
-  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", content: "Text." };
+  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", description: "Original.", content: "Text." };
   const policy = (...tokens: string[]) => ({ runListVisibility: tokens });
   let one: Client;
   let two: Client;
@@ -776,6 +777,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   });
 
   it.each([
+    ["has another description", { description: "Edited." }, {}, undefined],
     ["has another text", { content: "Edited." }, {}, undefined],
     ["has another name", { name: "Other" }, {}, undefined],
     ["has another agent", { agentId: "other-agent" }, {}, undefined],
@@ -789,6 +791,24 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   ])("aborts the write when the skill %s", async (_case, skill, pkg, coOwner) => {
     await seed(skill, pkg, coOwner);
     expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
+  });
+
+  it("checks a standalone skill without an agentId", async () => {
+    const guard = buildPrivateSkillUnchangedGuard(S, { ...read, agentId: "" });
+    await seed({ agentId: undefined });
+    expect(await write(one, guard)).toBe("written");
+    await seed({ agentId: undefined, accessPolicy: policy("workspace") });
+    expect(await write(one, guard)).toBe("aborted");
+  });
+
+  it("allows creation only while the id is absent", async () => {
+    expect(skillPackages).toHaveProperty("buildSkillAbsentGuard");
+    const guard = skillPackages.buildSkillAbsentGuard(S, read.id);
+    await seed();
+    await one.query(`DELETE FROM "${S}"."skills" WHERE id = 's1'`);
+    expect(await write(one, guard)).toBe("written");
+    await seed();
+    expect(await write(one, guard)).toBe("aborted");
   });
 
   it("holds a new co-owner back while the guarded write is open", async () => {

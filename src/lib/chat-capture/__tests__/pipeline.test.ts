@@ -39,7 +39,7 @@ const {
       instruction: "Always answer in German.",
     }),
   ),
-  captureSkillMock: vi.fn(async (_input?: unknown) => ({
+  captureSkillMock: vi.fn(async (_input?: unknown): Promise<{ id: string } | null> => ({
     id: "custom:personal-skills:chat-capture-abc",
   })),
   readActiveRevisionMock: vi.fn(() => ({
@@ -121,6 +121,19 @@ beforeEach(() => {
 });
 
 describe("runChatCaptureDetectionJob", () => {
+  it("skips a non-private skill without recording a capture", async () => {
+    seedThread("always answer in German please");
+    captureSkillMock.mockResolvedValueOnce(null);
+    const outcome = await runChatCaptureDetectionJob(payload(), "job-1").then(() => "done", () => "threw");
+    expect(outcome).toBe("done");
+    expect(finalizeMock).toHaveBeenCalledTimes(1);
+    expect(finalizeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "skipped_missing", detail: "skill-not-private" }),
+    );
+    expect(readActiveRevisionMock).not.toHaveBeenCalled();
+    expect(logAuditEventMock).not.toHaveBeenCalled();
+  });
+
   it("captures a flagged turn: ledger 'captured' with skill+revision, audit event emitted", async () => {
     seedThread("always answer in German please");
     await runChatCaptureDetectionJob(payload(), "job-1");
