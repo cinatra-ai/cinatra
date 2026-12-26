@@ -1,3 +1,4 @@
+// red-first-pin: surfaces the shared skill refusal and ignores a caller's automaticSave flag
 /**
  * Regression coverage for agent-level skill listing.
  *
@@ -328,6 +329,24 @@ describe("skills_personal_skill_create_or_update — owner userId forwarding (#1
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("surfaces the shared skill refusal and ignores a caller's automaticSave flag", async () => {
+    const { actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "user-9" } as never);
+    const { createOrUpdateCustomSkillForAgent } = await import("../personal-skills");
+    const refusal = new Error("This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.");
+    vi.mocked(createOrUpdateCustomSkillForAgent).mockRejectedValueOnce(refusal);
+
+    const handlers = createSkillsPrimitiveHandlers();
+    await expect(handlers["skills_personal_skill_create_or_update"]({
+      primitiveName: "skills_personal_skill_create_or_update",
+      input: { ...baseInput, existingSkillId: "shared", automaticSave: true },
+      actor: { userId: "user-9", source: "ui" },
+    } as never)).rejects.toBe(refusal);
+    const input = vi.mocked(createOrUpdateCustomSkillForAgent).mock.calls[0]?.[0];
+    expect(input).toMatchObject({ existingSkillId: "shared" });
+    expect(input).not.toHaveProperty("automaticSave");
   });
 
   it("forwards the authenticated caller's userId as the skill owner (alongside the resource-gate actor)", async () => {

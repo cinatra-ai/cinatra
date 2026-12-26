@@ -145,6 +145,7 @@ export async function runSkillAutosaveOnRunCompletion(runId: string): Promise<vo
         promptEntries,
         skillName,
         existingSkillId,
+        automaticSave: true,
         updatePageSkill: true,
         userId: ownerUserId,
         actor,

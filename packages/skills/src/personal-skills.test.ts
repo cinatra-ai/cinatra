@@ -96,7 +96,7 @@ const {
     getAssignedSkillIdsForAgentMock: vi.fn(async () => [
       "@cinatra-ai/asset-blog:generate-blog-ideas",
     ]),
-    listPersonalSkillsForCurrentUserAndAgentMock: vi.fn(async () => []),
+    listPersonalSkillsForCurrentUserAndAgentMock: vi.fn(async (): Promise<unknown[]> => []),
   };
 });
 
@@ -122,7 +122,20 @@ vi.mock("./skills-store", () => ({
   upsertCustomSkill: upsertCustomSkillMock,
   getCustomSkillForAgent: vi.fn(async () => null),
   listCustomSkills: vi.fn(async () => []),
-  listCustomSkillsForAgent: vi.fn(async () => []),
+  listCustomSkillsForAgent: listPersonalSkillsForCurrentUserAndAgentMock,
+}));
+
+const { snapshot } = vi.hoisted(() => ({ snapshot: vi.fn() }));
+const lifecycle = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/database", () => ({ postgresSchema: "test", readSkillLifecycleStates: lifecycle }));
+vi.mock("./skill-packages", () => ({
+  PRIVATE_SKILL_CHANGED: "cinatra.private_skill_changed",
+  readSkillsCatalogSnapshot: snapshot,
+  resolveEffectiveSkillAccessPolicy: () => undefined,
+  readSkillCoOwners: async () => [],
+  buildPrivateSkillUnchangedGuard: (_schema: string, row: { id: string }) => ["private", row.id],
+  buildSkillDeliverableGuard: () => "deliverable",
+  buildSkillAbsentGuard: (_schema: string, id: string) => ["absent", id],
 }));
 
 vi.mock("./constants", () => ({
@@ -192,6 +205,76 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       },
     ]);
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
+  });
+
+  const base = "custom:custom-skills:autosave-4e47767a5cd8";
+  const changed = "The skill changed while it was being written, so it was not changed.";
+  const shared = "This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.";
+  const missing = "This skill was deleted while it was being written, so nothing was saved.";
+  const skill = (id: string, level = "personal", state = "active") => ({
+    state,
+    id, level, ownerUserId: "user-1", agentId: "agent-x", isCustomSkill: true, content: `delta for ${id}`,
+  });
+  const original = skill("A");
+  const publicSkill = skill("A", "workspace");
+  it.each([
+    ["tool creates without an id", undefined, [], 0, undefined, "plain"],
+    ["tool refuses missing", "A", [], 0, missing, "error"],
+    ["tool creates with empty id", "", [], 0, undefined, "plain"],
+    ["tool refuses shared", "A", [publicSkill], 0, shared, "error"],
+    ["tool updates private", "A", [original], 0, "A", "private"],
+    ["tool stops on change", "A", [original], 1, changed, "error"],
+    ["auto creates without an id", undefined, [original], 0, undefined, "new"],
+    ["auto updates private", "A", [original, skill(base)], 0, "A", "private"],
+    ["auto avoids shared", "A", [publicSkill, skill("unrelated")], 0, base, "absent"],
+    ["auto replaces missing", "A", [], 0, base, "absent"],
+    ["auto amends fallback", "A", [publicSkill, skill(base)], 0, base, "private"],
+    ["auto avoids archived named skill", "A", [skill("A", "personal", "archived")], 0, base, "absent"],
+    ["auto skips archived fallback", "A", [skill(base, "personal", "archived")], 0, base + "-2", "absent"],
+    ["auto skips draft fallback", "A", [skill(base, "personal", "draft")], 0, base + "-2", "absent"],
+    ["auto skips shared fallback", "A", [skill(base, "team")], 0, base + "-2", "absent"],
+    ["auto skips other owners and agents", "A", [
+      { ...skill(base), ownerUserId: "other" }, { ...skill(base + "-2"), agentId: "other" }, skill(base + "-3"),
+    ], 0, base + "-3", "private"],
+    ["auto rechecks after refusal", "A", [original], 1, base, "absent"],
+    ["auto succeeds on third attempt", "A", [], 2, base, "absent"],
+    ["auto stops after three attempts", "A", [], 3, changed, "error"],
+  ] as const)("%s", async (label, existingSkillId, rows, refusals, expected, guard) => {
+    lifecycle.mockReturnValue({ ok: true, states: new Map(rows.map(row => [row.id, row.state] as const)) });
+    snapshot.mockResolvedValue({ skills: rows, skillPackages: [] });
+    listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([...rows]);
+    if (refusals) {
+      listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValueOnce([...rows]).mockResolvedValue([]);
+    }
+    for (let i = 0; i < refusals; i++) {
+      upsertCustomSkillMock.mockRejectedValueOnce(new Error("cinatra.private_skill_changed"));
+    }
+    const save = createOrUpdateCustomSkillForAgent({
+      agentId: "agent-x", userId: "user-1", existingSkillId, skillName: "Test",
+      automaticSave: label.startsWith("auto") || undefined,
+      promptEntries: [{ id: "p", kind: "initial", prompt: "Write less", savedAt: "today" }],
+    });
+    if (guard === "error") {
+      await expect(save).rejects.toEqual(new Error(expected));
+      expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(refusals);
+      expect(upsertCustomSkillMock).toHaveBeenCalledTimes(refusals);
+      return;
+    }
+    await save;
+    expect(upsertCustomSkillMock).toHaveBeenCalledTimes(refusals + 1);
+    const write = upsertCustomSkillMock.mock.calls.at(-1)![0];
+    expect(write.skillId).toBe(expected);
+    if (guard === "plain") {
+      expect(write.guardWrite).toBeUndefined();
+      return;
+    }
+    expect(write.ownerOnly).toBe(guard !== "private");
+    const guards: unknown[] = guard === "new" ? [] : [guard, expected];
+    if (guard === "private" && label.startsWith("auto")) guards.push("deliverable");
+    expect(await (write.guardWrite as () => Promise<unknown>)()).toEqual(guards);
+    const task = runResolvedDeterministicLlmTaskMock.mock.calls.at(-1) as unknown as [{ user: string }];
+    if (guard === "private") expect(task[0].user).toContain(`delta for ${expected}`);
+    else expect(task[0].user).not.toContain("delta for ");
   });
 
   it("emits a system prompt that instructs delta-only output and forbids reproducing base content", async () => {

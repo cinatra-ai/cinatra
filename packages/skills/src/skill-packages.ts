@@ -1057,6 +1057,16 @@ export function buildPrivateSkillUnchangedGuard(
   ];
 }
 
+export function buildSkillDeliverableGuard(schema: string, id: string) {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return {
+    text: `SELECT CASE WHEN EXISTS (SELECT 1 FROM ${s}."skills" WHERE id = $1 ` +
+      `AND (lifecycle_state IS NULL OR lifecycle_state IN ('active', 'deprecated'))) ` +
+      `THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+    values: [id],
+  };
+}
+
 export function buildSkillAbsentGuard(schema: string, id: string): Array<{ text: string; values: unknown[] }> {
   const s = `"${schema.replaceAll('"', '""')}"`;
   return [{

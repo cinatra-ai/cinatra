@@ -8,6 +8,7 @@ import {
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
 import { resolveCanonicalAgentPackage } from "./agent-package-resolver";
+import { isRuntimeDeliverableLifecycleState } from "./skill-source";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
 // SavedDraftUpdatePrompt is only used locally in this file.
@@ -222,16 +223,25 @@ async function guardPageSkillWrite(
   return guardPrivateSkillWrite(ownerUserId, read);
 }
 
+async function isDeliverable(id: string) {
+  const { readSkillLifecycleStates } = await import("@/lib/database");
+  const result = readSkillLifecycleStates([id]);
+  return result.ok && isRuntimeDeliverableLifecycleState(result.states.get(id));
+}
+
 async function guardPrivateSkillWrite(
   ownerUserId: string,
   read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+  automaticSave = false,
 ) {
-  const { buildPrivateSkillUnchangedGuard } = await import("./skill-packages");
+  const { buildPrivateSkillUnchangedGuard, buildSkillDeliverableGuard } = await import("./skill-packages");
   const { postgresSchema } = await import("@/lib/database");
-  return buildPrivateSkillUnchangedGuard(postgresSchema, {
+  const guards = buildPrivateSkillUnchangedGuard(postgresSchema, {
     id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
     description: read.description,
   });
+  if (automaticSave) guards.push(buildSkillDeliverableGuard(postgresSchema, read.id));
+  return guards;
 }
 
 /** Reads the access policy (its own or its package's), the access labels and the co-owners. */
@@ -318,6 +328,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   promptEntries: SavedDraftUpdatePrompt[];
   skillName: string;
   existingSkillId?: string;
+  automaticSave?: boolean;
   /**
    * Set by the run-completion autosave: a skill the person made on the skills
    * page for this agent is updated, under the key and name it has there.
@@ -337,6 +348,13 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   // `basedOnSkillIds`.
   actor?: import("@/lib/authz").ActorContext;
 }) {
+  return saveCustomSkill(input, 1);
+}
+
+async function saveCustomSkill(
+  input: Parameters<typeof createOrUpdateCustomSkillForAgent>[0],
+  attempt: number,
+): ReturnType<typeof upsertCustomSkill> {
   const promptEntries = input.promptEntries.filter((entry) => entry.prompt.trim().length > 0);
   if (promptEntries.length === 0) {
     throw new Error("No saved global draft update prompts are available yet.");
@@ -348,18 +366,51 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     input.updatePageSkill && input.userId ? await getPageSkillForAutosave(input.agentId, input.userId) : null;
   const savedUnder = pageSkill?.agentId ?? input.agentId;
 
-  const [allAgents, assignedSkillIds, installedSkills, existingPersonalSkill] = await Promise.all([
+  let resolvedOwnerUserId = input.userId;
+  if (!resolvedOwnerUserId && process.env.BETTER_AUTH_DEV_BYPASS === "true") {
+    const constants = await import("./constants");
+    resolvedOwnerUserId = constants.LOCAL_USER_ID;
+  }
+  if (!resolvedOwnerUserId) throw new Error("createOrUpdateCustomSkillForAgent: input.userId is required.");
+  const ownerId = resolvedOwnerUserId;
+
+  let existingPersonalSkill = pageSkill;
+  let skillId = pageSkill?.id;
+  if (!pageSkill && input.existingSkillId) {
+    const skills = await listCustomSkillsForCurrentUserAndAgent(input.agentId, ownerId);
+    const named = skills.find((skill) => skill.id === input.existingSkillId);
+    if (named && (!input.automaticSave || await isDeliverable(named.id)) && await isReadByItsOwnerOnly(named, ownerId)) {
+      existingPersonalSkill = named;
+      skillId = named.id;
+    } else if (!input.automaticSave) {
+      if (!named) throw new Error("This skill was deleted while it was being written, so nothing was saved.");
+      throw new Error("This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.");
+    } else {
+      const { createHash } = await import("node:crypto");
+      const hash = createHash("sha256").update(ownerId + "\n" + input.agentId).digest("hex").slice(0, 12);
+      const base = `custom:custom-skills:autosave-${hash}`;
+      const { readSkillsCatalogSnapshot } = await import("./skill-packages");
+      const catalog = await readSkillsCatalogSnapshot();
+      for (let n = 1; ; n++) {
+        skillId = n === 1 ? base : `${base}-${n}`;
+        const row = catalog.skills.find((skill) => skill.id === skillId);
+        if (!row) break;
+        if (row.isCustomSkill && row.ownerUserId === ownerId && row.agentId === input.agentId &&
+            await isDeliverable(row.id) && await isReadByItsOwnerOnly(row, ownerId, catalog.skillPackages)) {
+          existingPersonalSkill = row;
+          break;
+        }
+      }
+    }
+  }
+
+  const [allAgents, assignedSkillIds, installedSkills] = await Promise.all([
     readAgentsForSkillMatching(),
     // Thread actor so the resolver's custom + workspace assignments resolve
     // under the actor's scope. Actor-less resolution is post-filtered below
     // so system-level skills are not exposed without authorization.
     getAssignedSkillIdsForAgent(input.agentId, input.actor),
     listInstalledSkills(),
-    pageSkill
-      ? Promise.resolve(pageSkill)
-      : input.existingSkillId
-        ? listCustomSkillsForCurrentUserAndAgent(input.agentId, input.userId).then((skills) => skills.find((skill) => skill.id === input.existingSkillId) ?? null)
-        : Promise.resolve(null),
   ]);
 
   const agents = selectAttachableAgents(allAgents);
@@ -516,17 +567,6 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   const basedOnIds = matchedSkills.map((skill) => skill.id);
   const contentWithBasedOn = injectBasedOnFrontmatter(normalizedContent, basedOnIds);
 
-  let resolvedOwnerUserId = input.userId;
-  if (!resolvedOwnerUserId) {
-    if (process.env.BETTER_AUTH_DEV_BYPASS === "true") {
-      const constants = await import("./constants");
-      resolvedOwnerUserId = constants.LOCAL_USER_ID;
-    } else {
-      throw new Error(
-        "createOrUpdateCustomSkillForAgent: input.userId is required.",
-      );
-    }
-  }
   // Resolve ownership scope (project > team > org > user) and forward it to
   // upsertCustomSkill so the custom_skill_assignments row is written.
   // Without this, getAssignedSkillIdsForAgent cannot see the newly-saved
@@ -543,9 +583,8 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   } catch {
     resolvedOwner = { ownerType: "user", ownerId: resolvedOwnerUserId };
   }
-  const ownerId = resolvedOwnerUserId;
   const write = {
-    skillId: existingPersonalSkill?.id,
+    skillId,
     ownerUserId: resolvedOwnerUserId,
     agentId: savedUnder,
     name,
@@ -557,15 +596,26 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     ownerId: resolvedOwner.ownerId,
     createdBy: resolvedOwnerUserId,
   };
-  if (!pageSkill) return upsertCustomSkill(write);
-  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  if (!pageSkill && !input.automaticSave && !existingPersonalSkill) return upsertCustomSkill(write);
+  const { PRIVATE_SKILL_CHANGED, buildSkillAbsentGuard } = await import("./skill-packages");
   try {
     return await upsertCustomSkill({
       ...write,
-      guardWrite: () => guardPageSkillWrite(input.agentId, ownerId, pageSkill),
+      ownerOnly: !existingPersonalSkill,
+      guardWrite: async () => {
+        if (pageSkill) return guardPageSkillWrite(input.agentId, ownerId, pageSkill);
+        if (existingPersonalSkill) return guardPrivateSkillWrite(ownerId, existingPersonalSkill, input.automaticSave);
+        if (!skillId) return [];
+        const { postgresSchema } = await import("@/lib/database");
+        return buildSkillAbsentGuard(postgresSchema, skillId);
+      },
     });
   } catch (err) {
     if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+    if (!pageSkill) {
+      if (input.automaticSave && attempt < 3) return saveCustomSkill(input, attempt + 1);
+      throw new Error("The skill changed while it was being written, so it was not changed.");
+    }
     // The page's skill changed during the model call: it is left as it is, and
     // the autosave goes its own road.
     return createOrUpdateCustomSkillForAgent({ ...input, updatePageSkill: false });
