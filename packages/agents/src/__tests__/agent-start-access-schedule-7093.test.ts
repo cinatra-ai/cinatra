@@ -6,6 +6,9 @@
  * memberships and the session authority. All people are made up.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { triggerConfigSetSchema } from "../../../trigger/src/mcp/schemas";
+import { assertAgentStartAllowed } from "../agent-start-access";
+import { syncRunTriggerPmTask } from "@/lib/pm-integration-providers";
 
 const RUN_ID = "run-7093";
 const ORG = "org-7093";
@@ -14,6 +17,7 @@ const state = vi.hoisted(() => ({
   status: "pending_trigger",
   runBy: "member",
   startedByRunId: null as string | null,
+  previous: null as { triggerType: string; enabled: boolean; jobSchedulerId: string } | null,
   admins: [] as string[],
 }));
 const store = vi.hoisted(() => ({
@@ -33,7 +37,7 @@ const store = vi.hoisted(() => ({
 }));
 const triggerStore = vi.hoisted(() => ({
   createOrUpdateRunTrigger: vi.fn(async () => undefined),
-  readRunTriggerByRunId: vi.fn(async () => null),
+  readRunTriggerByRunId: vi.fn(async () => state.previous),
   deleteRunTriggerByRunId: vi.fn(async () => undefined),
   stopRunTriggerInDb: vi.fn(async () => undefined),
 }));
@@ -47,9 +51,13 @@ const enqueue = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("../agent-start-access", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agent-start-access")>();
+  return { ...actual, assertAgentStartAllowed: vi.fn(actual.assertAgentStartAllowed) };
+});
 vi.mock("../trigger-claim", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  withTriggerClaim: async (_runId: string, body: (live: null) => Promise<unknown>) => body(null),
+  withTriggerClaim: async (_runId: string, body: (live: typeof state.previous) => Promise<unknown>) => body(state.previous),
 }));
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => triggerStore);
@@ -91,6 +99,10 @@ const KINDS: Record<string, () => SetTriggerForActorArgs> = {
 };
 const nothingIsLeft = () => {
   expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
+  expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+  expect(triggerStore.stopRunTriggerInDb).not.toHaveBeenCalled();
+  expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalled();
+  expect(syncRunTriggerPmTask).not.toHaveBeenCalled();
   expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
   expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
   expect(store.transitionRunStatus).not.toHaveBeenCalled();
@@ -98,6 +110,7 @@ const nothingIsLeft = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  state.previous = null;
   Object.assign(state, { status: "pending_trigger", runBy: "member", startedByRunId: null, admins: [] });
   store.readAgentRunById.mockImplementation(async () => ({
     id: RUN_ID,
@@ -138,11 +151,56 @@ describe("the schedule step asks the access set on the agent (cinatra#7093)", ()
     nothingIsLeft();
   });
 
-  it("does not ask when a schedule is switched off", async () => {
-    const result = await setRunTriggerForActor(
-      { userId: "member", source: "ui" },
-      { ...KINDS["a later time"]!(), enabled: false },
-    );
-    expect(result).not.toEqual({ ok: false, error: AGENT_TEMPLATE_SCOPE_START_REFUSAL });
+  it.each([
+    ["immediate", true, "refused"],
+    ["immediate", false, "refused"],
+    ["scheduled", true, "refused"],
+    ["scheduled", false, "disabled"],
+    ["recurring", true, "refused"],
+    ["recurring", false, "disabled"],
+  ] as const)("MCP %s with enabled=%s is %s", async (triggerType, enabled, expected) => {
+    state.previous = { triggerType: "recurring", enabled: true, jobSchedulerId: "previous" };
+    const scheduledAt = new Date(Date.now() + 86_400_000).toISOString();
+    const input = triggerConfigSetSchema.parse({
+      runId: RUN_ID,
+      triggerType,
+      enabled,
+      scheduledAt: triggerType === "scheduled" ? scheduledAt : undefined,
+      cronExpression: triggerType === "recurring" ? "0 9 * * *" : undefined,
+    });
+    const caller = { actorType: "human", source: "mcp", userId: "member", platformRole: "member" };
+    const result = await setRunTriggerForActor({ userId: caller.userId, role: null, source: caller.source, caller }, {
+      ...input,
+      scheduledAt: input.scheduledAt ?? undefined,
+      cronExpression: input.cronExpression ?? undefined,
+    });
+    if (expected === "refused") {
+      expect(assertAgentStartAllowed).toHaveBeenCalledWith({
+        templateId: "tpl-7093", orgId: ORG, userId: "member", caller,
+      });
+      expect(result).toEqual({ ok: false, error: AGENT_TEMPLATE_SCOPE_START_REFUSAL });
+      nothingIsLeft();
+      return;
+    }
+
+    expect(assertAgentStartAllowed).not.toHaveBeenCalled();
+    expect(result).toEqual({ ok: true, runId: RUN_ID, jobSchedulerId: "sched-7093" });
+    expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalledTimes(1);
+    expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalledWith(expect.objectContaining({
+      runId: RUN_ID,
+      triggerType,
+      enabled: false,
+      scheduledAt: triggerType === "scheduled" ? new Date(scheduledAt) : null,
+      jobSchedulerId: "sched-7093",
+    }));
+    expect(schedule.cancelTriggerSchedule).toHaveBeenCalledWith({ triggerType: "recurring", jobSchedulerId: "previous" });
+    expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("checks a new start even when another run initiated this run", async () => {
+    state.startedByRunId = "earlier-run";
+    const result = await setRunTriggerForActor({ userId: "member", source: "ui" }, KINDS["run now"]!());
+    expect(result).toEqual({ ok: false, error: AGENT_TEMPLATE_SCOPE_START_REFUSAL });
+    nothingIsLeft();
   });
 });
