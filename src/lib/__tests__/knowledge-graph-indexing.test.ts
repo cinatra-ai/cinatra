@@ -53,6 +53,10 @@ it("uses the first available key and distinguishes missing connections from unre
   keys.set("first", async () => { throw Error(key); });
   expect((await readIndexerKey()).state).toBe("unreadable");
   keys.set("second", async () => key);
+  expect(await readIndexerKey()).toEqual({ state: "unreadable", provider: null });
+  keys.set("first", async () => null);
+  expect(await readIndexerKey()).toEqual({ state: "unreadable", provider: null });
+  saved.delete("first");
   expect((await readIndexerKey()).provider).toBe("second");
   keys.set("first", async () => key);
   expect((await readIndexerKey()).provider).toBe("first");

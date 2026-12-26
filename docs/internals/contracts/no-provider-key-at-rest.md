@@ -38,7 +38,8 @@ That file had a lifetime nobody managed:
 
 `npm run kg:up` asks the running application once over loopback with the bridge
 token. The application asks the selected connector. Without a selection it tries
-the image providers in order. Only the application reads the selection. Only
+the image providers in order and stops at one whose connection it cannot read.
+Only the application reads the selection. Only
 the connector reads its credential. The response seals the key with the instance
 key and binds it to the indexer and provider. Neither side saves a copy.
 The application caches only presence for one minute.

@@ -114,6 +114,7 @@ describe("one episode = one usage row", () => {
     mockCallTool.mockRejectedValue(new Error("connection refused"));
 
     await expect(addEpisode(EPISODE)).rejects.toThrow("connection refused");
+    await nextTurn();
     expect(emitUsageEvent).not.toHaveBeenCalled();
   });
 

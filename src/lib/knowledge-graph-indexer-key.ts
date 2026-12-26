@@ -59,14 +59,15 @@ export async function readIndexerKey(): Promise<Answer> {
     return { state: "unreadable", provider: null };
   }
 
-  let unreadable = false;
+  // Only "not connected" goes on to the next provider. A failed read ends the search, so it
+  // never changes the vendor.
   for (const provider of selected ? [selected] : providers) {
     try {
       const key = await answered(ask(provider));
       if (key) return { state: "configured", provider, key };
     } catch {
-      unreadable = true;
+      return { state: "unreadable", provider: selected };
     }
   }
-  return { state: unreadable ? "unreadable" : "absent", provider: selected };
+  return { state: "absent", provider: selected };
 }
