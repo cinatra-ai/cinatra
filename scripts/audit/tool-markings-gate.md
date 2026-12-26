@@ -56,7 +56,10 @@ Core's own tools declare them in the second argument of `registerTool`; core's
 registries type them as `McpToolMarkings` (`@cinatra-ai/mcp-server`), which
 requires all five. They are set by what the handler does (cinatra#6471):
 
-- `readOnlyHint: true` only when the handler and what it calls store nothing;
+- `readOnlyHint: true` only when the handler and what it calls store nothing.
+  Records that Cinatra keeps about the call itself (usage, audit entry) are not a
+  write of the tool; a tool that otherwise changes nothing states
+  `readOnlyHint: true`;
 - `destructiveHint: true` when a call can overwrite or delete something stored;
   `false` for a write that only adds;
 - `idempotentHint: true` when a repeat with the same input leaves nothing more

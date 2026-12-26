@@ -19,7 +19,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       sourceNl: z.string().describe("Natural language description of the workflow to compile."),
       executionProvider: z.enum(["wayflow"]).optional().describe("Execution backend. Only 'wayflow' is accepted because LangGraph is retired. Defaults to 'wayflow'."),
     }),
-    annotations: { title: "Compile an agent definition", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    // Saves nothing: the model's usage record and the audit entry of a server
+    // connection are records of the call itself.
+    annotations: { title: "Compile an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   "agent_save": {
     description: "Save a compiled agent definition as a reusable template with a version snapshot.",

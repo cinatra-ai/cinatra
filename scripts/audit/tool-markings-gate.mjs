@@ -53,7 +53,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { compareFloorWithBase, isPermitReason, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, isPermitReason, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "tool-markings";
 export const ISSUE = "cinatra#6423";
@@ -231,11 +231,10 @@ export function readList(repoRoot = REPO_ROOT) {
 export function compareListWithBase({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: readList(repoRoot), parse: parseList, grown: listGrowth, repoRoot, env });
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
-    const notOnBase = (path) => {
-      const read = readFileAtBase(repoRoot, guard.ref, path);
-      return !read.ok && read.reason.includes("is not on the base");
-    };
-    if (notOnBase(GATE_REL) && notOnBase(LIST_REL)) {
+    // Only a base whose tree lists neither file is the change that introduces the
+    // check; a file that is listed and cannot be read is not.
+    const absent = (path, shape) => readBaseFloor(repoRoot, guard.ref, path, shape).absent === true;
+    if (absent(GATE_REL, "object") && absent(LIST_REL, { arrayAt: "unmarked" })) {
       return { ok: true, lines: [`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${LIST_REL} (the change that introduces the check); the list is not compared on this run.`] };
     }
   }

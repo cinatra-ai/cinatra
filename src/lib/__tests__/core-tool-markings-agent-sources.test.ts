@@ -44,8 +44,9 @@ const writes = (title: string, ...hints: ("destructiveHint" | "idempotentHint" |
   values(title, false, hints.includes("destructiveHint"), hints.includes("idempotentHint"), hints.includes("openWorldHint"));
 
 const TEMPLATES = {
-  // Lists the tools of the saved outside MCP servers, then asks the model.
-  agent_compile: writes("Compile an agent definition", "openWorldHint"),
+  // Lists the tools of the saved outside MCP servers, then asks the model; it saves
+  // nothing but the records of the call itself.
+  agent_compile: values("Compile an agent definition", true, false, true, true),
   agent_save: writes("Save an agent template"),
   agent_list: reads("List agent templates"),
   agent_get: reads("Read an agent template"),
@@ -79,7 +80,7 @@ const SOURCES = {
   skill_source_compile: reads("Check a skill package"),
 };
 const PROPOSALS = {
-  // The review asks the model, and each call adds its usage.
+  // A call that names a thread posts the progress of the review to it.
   agent_creation_review: writes("Review an agent proposal"),
   // Publishes the proposal to the instance's package registry again.
   agent_creation_request_edit: writes("Resubmit an agent proposal", "destructiveHint", "openWorldHint"),

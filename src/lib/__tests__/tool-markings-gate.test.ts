@@ -87,7 +87,7 @@ type Gate = {
   listGrowth: (base: MarkingsList, head: MarkingsList) => string[];
   judge: (reading: readonly ReadTool[], list: MarkingsList, notRead?: readonly string[]) => Judgement;
   readList: (repoRoot?: string) => MarkingsList;
-  compareListWithBase: (o?: { repoRoot?: string }) => { ok: boolean; lines: string[] };
+  compareListWithBase: (o?: { repoRoot?: string; env?: Record<string, string> }) => { ok: boolean; lines: string[] };
 };
 
 /** The rule, loaded inside each test, so a tree without it fails the test (and names the module). */
@@ -330,6 +330,40 @@ describe("the rule on made-up tools", () => {
     expect(listed.ok).toBe(false);
     expect(listed.fresh).toEqual([]);
     expect(listed.readsAndWrites).toEqual([`${PKG}: example_org_both`]);
+  });
+
+  it("takes only a base that lists neither the check nor its list as their introduction", async () => {
+    const gate = await loadGate();
+    const root = mkdtempSync(path.join(tmpdir(), "markings-list-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "pipe" });
+    const files = ["scripts/audit/tool-markings-gate.mjs", "scripts/audit/tool-markings-gate.recorded.json"];
+    const write_ = (items: string[]) => {
+      mkdirSync(path.join(root, "scripts", "audit"), { recursive: true });
+      writeFileSync(path.join(root, files[0]), "// the check\n");
+      writeFileSync(path.join(root, files[1]), JSON.stringify({ unmarked: items.map((item) => ({ item, issue: "cinatra#6471" })) }));
+    };
+    const compare = () => gate.compareListWithBase({ repoRoot: root, env: { TOOL_MARKINGS_BASE: "HEAD" } });
+    try {
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "before the check");
+      write_(["@a/b: t1"]);
+      expect(compare().ok, "the change that introduces the check").toBe(true);
+      git("add", "-A");
+      git("commit", "-q", "-m", "the check");
+      write_(["@a/b: t1", "@a/b: t2"]);
+      expect(compare().ok).toBe(false);
+      // The base's tree holds both files but their content cannot be read: that is no first introduction.
+      write_(["@a/b: t1"]);
+      for (const file of files) {
+        const blob = String(git("rev-parse", `HEAD:${file}`)).trim();
+        rmSync(path.join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+      }
+      const unreadable = compare();
+      expect(unreadable.ok, unreadable.lines.join("\n")).toBe(false);
+      expect(unreadable.lines.join("\n")).toContain("cannot be compared with the base");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reads a made-up extension's markings in the host registry, so a ctx.mcp.registerTool registration keeps its annotations", async () => {
