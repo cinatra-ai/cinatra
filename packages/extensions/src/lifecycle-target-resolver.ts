@@ -1149,11 +1149,12 @@ export function pickLifecycleTargetRow(
   rows: readonly InstalledExtension[],
   actor: Actor,
   selector?: LifecycleRowSelector | null,
+  packageName?: string,
 ): InstalledExtension {
   const resolution = resolveLifecycleScope(rows, actor, selector);
   if (resolution.ok) return resolution.row;
   if (resolution.code === "no_addressable_row") {
-    throw new NoAddressableRowError(resolution.packageName, resolution.scope);
+    throw new NoAddressableRowError(packageName ?? resolution.packageName, resolution.scope);
   }
   throw new AmbiguousLifecycleTargetError(
     resolution.packageName,

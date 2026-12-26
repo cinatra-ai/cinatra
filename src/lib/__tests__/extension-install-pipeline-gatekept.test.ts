@@ -252,6 +252,54 @@ describe("makeDefaultInstallPipelineDeps — flag ON (broker grant/proxy)", () =
     });
   });
 
+  it("verifies the plan before downloading and reuses broker bytes only at their exact coordinates", async () => {
+    const { prefetchRegistryUpdate } = await import("@/lib/extension-install-pipeline-deps");
+    expect(prefetchRegistryUpdate).toBeTypeOf("function");
+    const { computeClosureHash, parseMaterializationPlan } = await import("@/lib/extension-materialization-plan-core");
+    const { sriForBytes } = await import("@/lib/extension-package-store-core");
+    const { signExtensionV2 } = await import("@/lib/extension-signature");
+    const packageName = "@x7108/root";
+    const version = "1.0.0";
+    const integrity = sriForBytes(Buffer.from("tarball"));
+    const lib = { name: "fixture-lib", placementPath: "node_modules/fixture-lib" };
+    const plan = parseMaterializationPlan({
+      format: "cinatra-materialization-plan/v1",
+      package: { name: packageName, version },
+      rootDependencies: [lib],
+      nodes: [{ ...lib, version, integrity, dependencies: [] }],
+    });
+    const dist = { resolvedVersion: version, integrity, registryUrl: BROKER_URL, materializationPlan: plan };
+    h.resolveExtensionDistIntegrity.mockResolvedValueOnce(dist);
+    await expect(prefetchRegistryUpdate(packageName, version)).rejects.toThrow(/VERIFIED v2/);
+    expect(h.fetchExtensionTarballBytes).not.toHaveBeenCalled();
+
+    const key = generateExtensionSigningKeyPair();
+    process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = key.publicKeyDerB64;
+    const signature = signExtensionV2(
+      { packageName, version, integrity, closureHash: computeClosureHash(plan) }, key.privateKeyPkcs8DerB64,
+    );
+    h.resolveExtensionDistIntegrity.mockResolvedValueOnce({ ...dist, signature });
+    h.fetchExtensionTarballBytes.mockResolvedValue({ bytes: Buffer.from("tarball"), integrity });
+    const prepared = await prefetchRegistryUpdate(packageName, version);
+    expect(h.fetchExtensionTarballBytes.mock.calls.map(([i, cfg]) => [i.packageName, cfg.registryUrl]))
+      .toEqual([[packageName, BROKER_URL], [lib.name, BROKER_URL]]);
+    const deps = await makeDefaultInstallPipelineDeps(undefined, prepared);
+    const record = await deps.resolveIntegrity(packageName, version);
+    expect(record.registryUrl).toBe(FINAL_REGISTRY);
+    await deps.materialize({ packageName, version, expectedIntegrity: integrity, registryUrl: record.registryUrl });
+    const { fetchTarball } = h.materializePackageToStore.mock.calls[0]![1];
+    const request = { packageName, packageVersion: version, expectedIntegrity: integrity };
+    await expect(fetchTarball(request)).resolves.toMatchObject({ integrity });
+    await expect(fetchTarball({ ...request, packageName: lib.name })).resolves.toMatchObject({ integrity });
+    await expect(fetchTarball({ ...request, packageVersion: "1.0.1" })).rejects.toThrow();
+    await expect(fetchTarball({ ...request, expectedIntegrity: "other" })).rejects.toThrow();
+    await expect(fetchTarball({ ...request, packageName: "another" })).rejects.toThrow();
+    expect(h.resolveExtensionDistIntegrity).toHaveBeenCalledTimes(2);
+    expect(h.fetchExtensionTarballBytes).toHaveBeenCalledTimes(2);
+    expect(h.resolveGatekeptInstallConfig).toHaveBeenCalledTimes(2);
+    expect(h.loadVerdaccioConfigForServer).not.toHaveBeenCalled();
+  });
+
   it("resolveIntegrity fetches the packument THROUGH the broker grant but RETURNS the FINAL registry identity (not the broker URL) so trust classification stays correct", async () => {
     const deps = await makeDefaultInstallPipelineDeps();
     const out = await deps.resolveIntegrity("@cinatra-ai/foo", "1.0.0");

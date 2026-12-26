@@ -94,7 +94,18 @@ export type ExtensionActivateHook = (
  * install, where the org IS the identity) the host keeps its exact existing pick.
  */
 export type ExtensionActivateAnchor = {
+  /** What an update read and downloaded before it took the lifecycle lock, or
+   *  the failure of that. The pipeline still checks the bytes (cinatra#7108). */
+  prefetched?: {
+    packageName: string;
+    version: string;
+    record: Awaited<ReturnType<typeof import("@cinatra-ai/registries").resolveExtensionDistIntegrity>>;
+    fetchTarball: (input: { packageName: string; packageVersion?: string; expectedIntegrity?: string }) =>
+      Promise<{ bytes: Buffer; integrity: string }>;
+  } | { error: unknown };
   ownerLevel?: string;
+  /** The installed row an update or a replacement works on; no other is taken. */
+  installedRowId?: string;
   /**
    * The source of the uploaded package that replaces the row's installed version
    * (cinatra#5567). The row keeps its own source until the pipeline records the
@@ -104,15 +115,20 @@ export type ExtensionActivateAnchor = {
 };
 
 const ACTIVATE_HOOK_SLOT = Symbol.for("cinatra.extensions.activateHook.v1");
-type HookHolder = { hook: ExtensionActivateHook | null };
+type UpdatePrefetchHook = (name: string, version: string) => Promise<ExtensionActivateAnchor["prefetched"]>;
+type HookHolder = { hook: ExtensionActivateHook | null; prefetch?: UpdatePrefetchHook };
 function hookHolder(): HookHolder {
   const g = globalThis as unknown as Record<symbol, HookHolder | undefined>;
   return (g[ACTIVATE_HOOK_SLOT] ??= { hook: null });
 }
 
 /** Host wiring entry: inject the in-process activator. Pass `null` to clear (tests). */
-export function setExtensionActivateHook(hook: ExtensionActivateHook | null): void {
-  hookHolder().hook = hook;
+export function setExtensionActivateHook(hook: ExtensionActivateHook | null, prefetch?: UpdatePrefetchHook): void {
+  Object.assign(hookHolder(), { hook, prefetch });
+}
+
+export function getUpdatePrefetchHook() {
+  return hookHolder().prefetch;
 }
 
 /** Fire (and AWAIT) the injected activator for `packageName`. No-op (returns
@@ -133,7 +149,7 @@ export async function fireExtensionActivate(
     // hook invocations (and their tests asserting `toHaveBeenCalledWith(pkg,
     // orgId)` / `(pkg, orgId, version)`) stay byte-identical — cinatra#2698's
     // `anchor` appears in the call ONLY where the caller supplies it.
-    if (version === undefined) return await hook(packageName, orgId ?? null);
+    if (version === undefined && anchor === undefined) return await hook(packageName, orgId ?? null);
     return anchor === undefined
       ? await hook(packageName, orgId ?? null, version)
       : await hook(packageName, orgId ?? null, version, anchor);

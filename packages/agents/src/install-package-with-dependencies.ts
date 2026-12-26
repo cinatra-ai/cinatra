@@ -359,6 +359,7 @@ export function buildAgentDependencyPlanDeps(opts: {
   config: VerdaccioConfig;
   rowOwnership: RowOwnership;
   actor: InstallActorRoleBag | null;
+  rootManifest?: { packageName: string; version: string; manifest: Record<string, unknown> };
   /** Test seams. */
   fetchSummary?: DependencyPlanDeps["fetchSummary"];
   readInstalledRows?: DependencyPlanDeps["readInstalledRows"];
@@ -369,6 +370,11 @@ export function buildAgentDependencyPlanDeps(opts: {
     fetchSummary:
       opts.fetchSummary ??
       (async (packageName, versionOrRange) => {
+        const root = opts.rootManifest;
+        if (root && packageName === root.packageName && versionOrRange === root.version) {
+          if ((root.manifest.cinatra as { kind?: unknown })?.kind !== "agent") throw new Error("Expected an agent manifest");
+          return { resolvedVersion: root.version, kind: "agent", manifest: root.manifest };
+        }
         const isExact = isExactVersion(versionOrRange);
         let exact = isExact ? versionOrRange : undefined;
         if (!isExact && versionOrRange !== "latest" && versionOrRange !== "") {
@@ -451,6 +457,8 @@ export type InstallAgentPackageWithDependenciesInput = {
   /** cinatra#793: store-payload resolution scope for the ROOT node (see
    *  InstallAgentFromPackageInput.anchorOrgId). */
   anchorOrgId?: string | null;
+  /** The existing template claims its name in this organization. */
+  claimantOrgId?: string;
   /** cinatra#793: require the ROOT node's finalized store payload (the
    *  dispatcher path); transitive dependency nodes always keep the registry
    *  extract (they never routed through the dispatcher pipeline). */
@@ -476,6 +484,8 @@ export type InstallAgentPackageWithDependenciesInput = {
    * same-scope dedupe-upward still executes, cross-scope refuses.
    */
   actor?: InstallActorRoleBag;
+  installedRowId?: string;
+  registryManifest?: Record<string, unknown> | null;
   /** cinatra#5567: see InstallAgentFromPackageInput; run for the ROOT only. */
   whileReversible?: () => Promise<void>;
 };
@@ -541,7 +551,7 @@ async function _installAgentPackageWithDependenciesImpl(
   // PLATFORM scope and never see its own org rows). Deliberately decoupled
   // from the TEMPLATE-ROW stamping below, which keeps forwarding the caller's
   // literal `orgId`/owner tier so org/owner columns behave exactly as before.
-  const scopeOrgId = input.orgId ?? input.anchorOrgId ?? null;
+  const scopeOrgId = input.orgId ?? input.anchorOrgId ?? input.claimantOrgId ?? null;
   const rowOwnership = agentRowOwnershipFromInstallInput({
     ...(scopeOrgId !== null ? { orgId: scopeOrgId } : {}),
     ...(input.ownerLevel !== undefined ? { ownerLevel: input.ownerLevel } : {}),
@@ -549,6 +559,9 @@ async function _installAgentPackageWithDependenciesImpl(
   });
   const planDeps = buildAgentDependencyPlanDeps({
     config: resolvedConfig,
+    rootManifest: input.packageVersion && input.registryManifest?.version === input.packageVersion
+      ? { packageName: input.packageName, version: input.packageVersion, manifest: input.registryManifest }
+      : undefined,
     rowOwnership,
     actor: input.actor ?? null,
   });
@@ -611,6 +624,7 @@ async function _installAgentPackageWithDependenciesImpl(
     // dependencies every instance actually has in common are boot-seeded and
     // org-less, and an org-less row is unclaimed — those keep installing.
     const memberClaim = deriveAgentTemplateIdentityClaim({
+      claimantOrgId: scopeOrgId,
       orgId: input.orgId ?? null,
       anchorOrgId: input.anchorOrgId ?? null,
     });
@@ -690,6 +704,7 @@ async function _installAgentPackageWithDependenciesImpl(
           ? { anchorOrgId: input.anchorOrgId }
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
+        ...(isRootNode && input.installedRowId ? { installedRowId: input.installedRowId } : {}),
         ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
         ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple

@@ -35,6 +35,47 @@ import {
 } from "@/lib/extension-package-store-core";
 import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
+type Prefetched = import("@cinatra-ai/extensions").ExtensionActivateAnchor["prefetched"];
+
+export async function prefetchRegistryUpdate(packageName: string, version: string): Promise<Prefetched> {
+  const { fetchExtensionTarballBytes, resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
+  const { isGatekeptInstallEnabled, resolveGatekeptInstallConfig } = await import("@/lib/gatekept-install");
+  const broker = isGatekeptInstallEnabled();
+  const config = broker
+    ? (await resolveGatekeptInstallConfig(packageName, version)).config
+    : await (await import("@/lib/verdaccio-config")).loadVerdaccioConfigForServer();
+  const dist = await resolveExtensionDistIntegrity({ packageName, packageVersion: version, includeManifest: true }, config);
+  const record = broker
+    ? { ...dist, registryUrl: (await import("@/lib/deployment-registry-config")).getPublicRegistryIdentityUrl() }
+    : dist;
+  const { verifyRegistryRecord } = await import("@/lib/extension-registry-record");
+  const { planExecutionOrder } = await import("@/lib/extension-materialization-plan-core");
+  const { MAX_PLAN_TOTAL_TARBALL_BYTES } = await import("@/lib/extension-materialization-plan-executor");
+  const { resolvedVersion, plan } = verifyRegistryRecord({ packageName, version }, record);
+  const files = new Map<string, import("@/lib/extension-package-store").FetchTarballResult>();
+  const root = { name: packageName, version: resolvedVersion, integrity: record.integrity };
+  let total = 0;
+  for (const node of [root, ...(plan ? planExecutionOrder(plan) : [])]) {
+    const { name, version: packageVersion, integrity: expectedIntegrity } = node;
+    const key = JSON.stringify([name, packageVersion, expectedIntegrity]);
+    if (files.has(key)) continue;
+    const file = await fetchExtensionTarballBytes({ packageName: name, packageVersion, expectedIntegrity }, config);
+    if (node !== root) total += file.bytes.length;
+    if (total > MAX_PLAN_TOTAL_TARBALL_BYTES) {
+      throw new Error("Plan tarballs exceed the size limit");
+    }
+    files.set(key, file);
+  }
+  return {
+    packageName, version, record,
+    async fetchTarball(input) {
+      const file = files.get(JSON.stringify([input.packageName, input.packageVersion, input.expectedIntegrity]));
+      if (!file) throw new Error("Unexpected update tarball");
+      return file;
+    },
+  };
+}
+
 /**
  * Wire the production install-pipeline defaults (the seam writer):
  *  - `resolveIntegrity` → `resolveExtensionDistIntegrity` (sha512 SRI root +
@@ -58,7 +99,7 @@ import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/ext
  * to drive the REAL-integrity pipeline against the real registry. This factory
  * also exists so the DI defaults are wired + unit-testable.
  */
-export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineDeps> {
+export async function makeDefaultInstallPipelineDeps(boundRowId?: string, prefetched?: Prefetched): Promise<InstallPipelineDeps> {
   const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
   const { materializePackageToStore } = await import("@/lib/extension-package-store");
   const [{ readRequestedHostPortsFromStore }, { makeHostPortGrantInstallDeps }] = await Promise.all([import("@/lib/extension-host-port-grants"), import("@/lib/extension-host-port-grant-install-deps")]);
@@ -93,6 +134,13 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
 
   return {
     resolveIntegrity: async (packageName, version) => {
+      if (prefetched) {
+        if ("error" in prefetched) throw prefetched.error;
+        if (packageName !== prefetched.packageName || version !== prefetched.version) {
+          throw new Error("Unexpected update package or version");
+        }
+        return prefetched.record;
+      }
       if (isGatekeptInstallEnabled()) {
         // Broker-pointed config: registryUrl = broker base, token = opaque grant.
         // We fetch the packument THROUGH the broker to read dist.integrity, but
@@ -120,7 +168,9 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       // fetch path (real registry) runs unchanged.
       let fetchTarball: import("@/lib/extension-package-store").FetchTarball | undefined;
       let persistRegistryUrl = i.registryUrl;
-      if (isGatekeptInstallEnabled()) {
+      if (prefetched && "fetchTarball" in prefetched) {
+        fetchTarball = prefetched.fetchTarball;
+      } else if (isGatekeptInstallEnabled()) {
         const { config } = await resolveGatekeptInstallConfig(i.packageName, i.version);
         const { fetchExtensionTarballBytes } = await import("@cinatra-ai/registries");
         fetchTarball = (input) =>
@@ -216,6 +266,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     // the FINAL registry identity, NEVER the broker URL (the loader classifies
     // trust on the recorded registry URL).
     ...makeCanonicalRowInstallDeps({
+      boundRowId,
       provenanceRegistryUrl: (requestUrl) => (isGatekeptInstallEnabled() ? finalRegistryUrl : requestUrl),
     }),
     applyMigrations: async (i) => {
@@ -509,7 +560,7 @@ export async function isStoreDirInUse(input: StoreDirUse): Promise<boolean> {
  * the content digest, plus the store's active digest so the pipeline's
  * finalize-time cross-check has the same basis it has for a registry install.
  */
-async function makeSuppliedProvenanceWriter(): Promise<
+async function makeSuppliedProvenanceWriter(installedRowId?: string): Promise<
   Pick<
     SuppliedInstallPipelineDeps,
     "recordSuppliedProvenance" | "readActiveDigest" | "readCurrentSource" | "recordProvenance"
@@ -521,6 +572,9 @@ async function makeSuppliedProvenanceWriter(): Promise<
     );
     const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
     const rows = await readInstalledExtensionsByPackageName(packageName);
+    if (installedRowId) return rows.find((r) =>
+      r.id === installedRowId && r.status !== "archived" && (r.organizationId ?? null) === orgId,
+    ) ?? null;
     return pickSingleActiveRow(rows, orgId);
   };
 
@@ -622,12 +676,12 @@ async function makeSuppliedProvenanceWriter(): Promise<
  * Production deps for `installExtensionFromSuppliedSnapshot`. The base is the
  * registry road's own default deps — unchanged — plus the three supplied seams.
  */
-export async function makeDefaultSuppliedInstallPipelineDeps(): Promise<SuppliedInstallPipelineDeps> {
+export async function makeDefaultSuppliedInstallPipelineDeps(installedRowId?: string): Promise<SuppliedInstallPipelineDeps> {
   const { makeDefaultInstallPipelineDeps } = await import("@/lib/extension-install-pipeline-deps");
-  const base = await makeDefaultInstallPipelineDeps();
+  const base = await makeDefaultInstallPipelineDeps(installedRowId);
   const { materializeSuppliedPackageToStore, computeSuppliedContentDigestForStoreDir } =
     await import("@/lib/extension-package-store");
-  const provenance = await makeSuppliedProvenanceWriter();
+  const provenance = await makeSuppliedProvenanceWriter(installedRowId);
 
   return {
     ...base,

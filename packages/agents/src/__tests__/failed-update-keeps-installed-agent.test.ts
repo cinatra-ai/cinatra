@@ -50,6 +50,7 @@ vi.mock("@cinatra-ai/extensions/manifest-dependencies", async (importOriginal) =
   writeDependencyEdgesToCanonicalRows: edges.write,
 }));
 vi.mock("../../../extensions/src/activate-hook", () => ({
+  getUpdatePrefetchHook: () => undefined,
   fireExtensionActivate: vi.fn(async (_pkg: string, _org: string | null, version: string) => {
     state.storeVersion = version;
     state.rows[0].source = { ...(state.rows[0].source as object), version };

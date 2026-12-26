@@ -90,6 +90,7 @@ vi.mock("../lifecycle-primitive", () => ({
   deleteNonFinalizedCanonicalRow: vi.fn(async () => {}),
 }));
 vi.mock("../activate-hook", () => ({
+  getUpdatePrefetchHook: () => undefined,
   fireExtensionActivate: vi.fn(async () => ({
     finalized: true,
     activated: false,
@@ -206,7 +207,11 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor);
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    // The installed row, its anchor and its id, goes with it (cinatra#7108).
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      installedRowId: "iext_seed",
+      rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
+    });
   });
 
   // #1042 slice-1: expected-version CAS threaded through the shared registry
@@ -218,7 +223,11 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor, { expectedInstalledVersion: "1.0.0" });
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    // The installed row, its anchor and its id, goes with it (cinatra#7108).
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      installedRowId: "iext_seed",
+      rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
+    });
   });
 
   it("update with a STALE expectedInstalledVersion refuses (CAS) BEFORE the handler — fail-closed, no double-apply", async () => {
@@ -258,7 +267,8 @@ describe("ExtensionRegistry", () => {
       extensionRegistry.update("agent", makeRef(), makeActor(), {
         expectedInstalledVersion: "1.0.0",
       }),
-    ).rejects.toBeInstanceOf(ExpectedInstalledVersionMismatchError);
+      // Refused where the row is chosen, one step before the version check (cinatra#7108).
+    ).rejects.toMatchObject({ code: "AMBIGUOUS_LIFECYCLE_TARGET" });
     expect(handler.update).not.toHaveBeenCalled();
   });
 
@@ -267,7 +277,7 @@ describe("ExtensionRegistry", () => {
     extensionRegistry.register(handler);
     const canonicalStore = await import("../canonical-store");
     // Even with a wildly different live version, no option → no CAS → proceeds.
-    vi.mocked(canonicalStore.readInstalledExtensionsByPackageName).mockResolvedValueOnce([
+    const live = [
       {
         id: "r1",
         packageName: "@cinatra/my-pkg",
@@ -275,7 +285,11 @@ describe("ExtensionRegistry", () => {
         status: "active",
         source: { type: "verdaccio", version: "5.5.5" },
       },
-    ] as never);
+    ] as never;
+    // Read when the row is chosen and again before the first write.
+    vi.mocked(canonicalStore.readInstalledExtensionsByPackageName)
+      .mockResolvedValueOnce(live)
+      .mockResolvedValueOnce(live);
     await extensionRegistry.update("agent", makeRef(), makeActor());
     expect(handler.update).toHaveBeenCalled();
   });

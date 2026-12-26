@@ -126,8 +126,12 @@ export function createConnectorExtensionHandler(
       );
     },
 
-    async update(ref: PackageRef, _actor: Actor): Promise<void> {
-      await assertRuntimeInstallable(ref, "update");
+    async update(ref, _actor, options): Promise<void> {
+      const manifest = options?.registryManifest;
+      if (manifest === undefined) await assertRuntimeInstallable(ref, "update");
+      else if ((manifest?.cinatra as { uiSurface?: unknown })?.uiSurface === "bundled-react") {
+        throw new ConnectorRequiresRebuildError(ref.packageName, "update");
+      }
       console.info(
         `[connectorExtensionHandler] runtime update permitted for "${ref.packageName}" ` +
           `(model-B / schema-config — dispatcher pipeline re-materializes + re-activates)`,

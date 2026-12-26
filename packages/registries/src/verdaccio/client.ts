@@ -550,7 +550,7 @@ export async function cleanupExtractedPackage(tempDir: string): Promise<void> {
  * ADDITIVE attestation — never a replacement for sha512.
  */
 export async function resolveExtensionDistIntegrity(
-  input: { packageName: string; packageVersion?: string },
+  input: { packageName: string; packageVersion?: string; includeManifest?: boolean },
   config?: VerdaccioConfig,
 ): Promise<{
   integrity: string;
@@ -578,6 +578,7 @@ export async function resolveExtensionDistIntegrity(
    * `null` when the version carries no plan (the closure-less default).
    */
   materializationPlan: unknown;
+  manifest?: Record<string, unknown>;
 }> {
   const resolvedConfig = ensureConfig(config, "resolveExtensionDistIntegrity");
   const packument = (await pacote.packument(
@@ -653,6 +654,7 @@ export async function resolveExtensionDistIntegrity(
   // closure package to closure-less v1 semantics).
   const materializationPlan = versionDoc?.cinatraMaterializationPlan ?? null;
   return {
+    ...(input.includeManifest ? { manifest: versionDoc } : {}),
     integrity: sha512Sri,
     registryUrl: resolvedConfig.registryUrl,
     ...(sha256 ? { sha256 } : {}),

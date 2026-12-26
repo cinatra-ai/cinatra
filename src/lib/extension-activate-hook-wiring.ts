@@ -53,12 +53,15 @@ export function wireExtensionActivateHook(): void {
     // cinatra#2698: `anchor` (the target row's owner-level tier) travels the same
     // way — forwarded only when the dispatcher supplied it, so every pre-#2698
     // call shape reaches the host unchanged.
-    if (version === undefined) {
+    if (version === undefined && anchor === undefined) {
       return runHostExtensionInstallAndActivate(packageName, orgId ?? null);
     }
     return anchor === undefined
       ? runHostExtensionInstallAndActivate(packageName, orgId ?? null, version)
       : runHostExtensionInstallAndActivate(packageName, orgId ?? null, version, anchor);
+  }, async (packageName, version) => {
+    const { prefetchRegistryUpdate } = await import("@/lib/extension-install-pipeline-deps");
+    return prefetchRegistryUpdate(packageName, version);
   });
 
   // Wire the install-op JOURNAL-phase reader so the dispatcher's rollback + re-run
