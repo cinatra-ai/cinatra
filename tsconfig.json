@@ -374,7 +374,6 @@
       "@cinatra-ai/extensions/extension-resource-identity": ["./packages/extensions/src/extension-resource-identity.ts"],
       "@cinatra-ai/extensions/scope-containment": ["./packages/extensions/src/scope-containment.ts"],
       "@cinatra-ai/extensions/scope-containment-filter": ["./packages/extensions/src/scope-containment-filter.ts"],
-      "@cinatra-ai/extensions/promotion-errors": ["./packages/extensions/src/promotion-errors.ts"],
       "@cinatra-ai/extensions/destination-resolver": ["./packages/extensions/src/destination-resolver.ts"],
       "@cinatra-ai/extensions/license-detection": ["./packages/extensions/src/license-detection.ts"],
       "@cinatra-ai/extensions/components/license-warning-dialog": ["./packages/extensions/src/components/license-warning-dialog.tsx"],
