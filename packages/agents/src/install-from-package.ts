@@ -133,6 +133,8 @@ export type InstallAgentFromPackageInput = {
    * claim as the root's organization instead of falling back to platform.
    */
   claimantOrgId?: string | null;
+  /** Only rewrite dependency edges on this installation. */
+  installedRowId?: string;
   /**
    * cinatra#5567: further work of this install, run while the previous version
    * can still be put back: the new runtime files are in place, the template is
@@ -453,7 +455,12 @@ async function _installAgentFromPackageImpl(
     }).edges;
     const dependencyEdgeTargets = await resolveLiveCanonicalEdgeTargets({
       packageName: extracted.packageName,
+      installedRowId: input.installedRowId,
+      organizationId: input.installedRowId ? input.anchorOrgId : undefined,
     });
+    if (input.installedRowId && !dependencyEdgeTargets.length) {
+      throw new Error(`No live installation for ${extracted.packageName} at the selected scope`);
+    }
 
     // PROJECT-TEMPLATE KIND GATE (cinatra#1032 deliverable 3): a shipped
     // cinatra/project-template.json must validate against the typed template

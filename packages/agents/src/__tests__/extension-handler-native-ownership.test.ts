@@ -62,6 +62,7 @@ vi.mock("@cinatra-ai/agents", () => ({
 }));
 
 vi.mock("@cinatra-ai/skills", () => ({
+  readSkillsCatalog: vi.fn(async () => ({ skills: [] })),
   upsertSkill: vi.fn(),
   parseFrontmatter: vi.fn(() => ({ attributes: {} })),
   deleteAgentSkillsForSlugs: vi.fn(),
@@ -82,7 +83,7 @@ vi.mock("../materialize-agent-package", () => ({
 }));
 
 import { createAgentExtensionHandler } from "../extension-handler";
-import { installAgentPackageWithDependencies, installAgentFromPackage } from "@cinatra-ai/agents";
+import { installAgentPackageWithDependencies, installAgentFromPackage, readAgentTemplateByPackageName } from "@cinatra-ai/agents";
 
 const BROKER_URL = "https://marketplace.cinatra.ai/install/v1";
 const actor = {
@@ -205,6 +206,26 @@ describe("a SUPPLIED package is installed root-only — there is no registry clo
           provenance: { type: "local", path: "abc.tgz", contentDigest: "a".repeat(64) },
         },
       }),
+      expect.anything(),
+    );
+  });
+
+  it("targets the replaced upload's edges and keeps the install owner", async () => {
+    vi.mocked(readAgentTemplateByPackageName).mockResolvedValueOnce({ orgId: actor.orgId } as never);
+    const options = {
+      replaceInstalledRowId: "uploaded",
+      rowOwnership: { ownerLevel: "organization", ownerId: actor.orgId, organizationId: actor.orgId },
+    };
+    await createAgentExtensionHandler().install(
+      {
+        registryUrl: "supplied:operator", packageName: "@scope/ext", version: "1.2.3",
+        provenance: { type: "local", path: "abc.tgz", contentDigest: "a".repeat(64) },
+      },
+      actor,
+      options,
+    );
+    expect(installAgentFromPackage).toHaveBeenCalledWith(
+      expect.objectContaining({ installedRowId: "uploaded", ownerLevel: "organization", ownerId: actor.orgId }),
       expect.anything(),
     );
   });
