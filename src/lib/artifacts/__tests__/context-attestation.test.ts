@@ -149,7 +149,7 @@ describe("attestation signature", () => {
     expect(parseContextAttestationHeader("v2:-5:" + sig)).toBeNull();
     expect(parseContextAttestationHeader("v2:1.5:" + sig)).toBeNull();
     expect(parseContextAttestationHeader(`v2:1760000300:not-hex!!`)).toBeNull();
-    expect(parseContextAttestationHeader("v3:1760000300:" + sig)).toBeNull();
+    expect(parseContextAttestationHeader("v4:1760000300:" + sig)).toBeNull();
     expect(parseContextAttestationHeader("v1:not-hex!!")).toBeNull();
     expect(parseContextAttestationHeader("no-colon")).toBeNull();
     expect(parseContextAttestationHeader(":" + sig)).toBeNull();
@@ -192,14 +192,13 @@ describe("resolveContextNodeProvenance", () => {
     expect(resolveContextNodeProvenance(oas, "ctx-slotA-resolve_context")).toEqual({
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
     });
     expect(
       resolveContextNodeProvenance(oas, "ctx-slotA-finalize_interactive"),
-    ).toEqual({ slotId: "slotA", kind: "finalize", anchor: "marker" });
+    ).toEqual({ slotId: "slotA", kind: "finalize" });
     expect(
       resolveContextNodeProvenance(oas, "ctx-slotB-finalize_autonomous"),
-    ).toEqual({ slotId: "slotB", kind: "finalize", anchor: "marker" });
+    ).toEqual({ slotId: "slotB", kind: "finalize" });
   });
 
   it("returns null for an unknown node id (fail closed)", () => {
@@ -370,17 +369,14 @@ describe("cinatra#1151 — real-grammar re-anchor + drifted-build fail-closed bo
       expect(resolveContextNodeProvenance(oas, `ctx-${slot}-resolve_context`)).toEqual({
         slotId: slot,
         kind: "resolve",
-        anchor: "marker",
       });
       expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_interactive`)).toEqual({
         slotId: slot,
         kind: "finalize",
-        anchor: "marker",
       });
       expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_autonomous`)).toEqual({
         slotId: slot,
         kind: "finalize",
-        anchor: "marker",
       });
     }
   });
@@ -501,13 +497,11 @@ describe("evaluateContextAttestation — fail-closed matrix", () => {
       ok: true,
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
     });
     expect(evaluateContextAttestation(goodInput("slotB", "finalize"))).toEqual({
       ok: true,
       slotId: "slotB",
       kind: "finalize",
-      anchor: "marker",
     });
   });
 
@@ -654,7 +648,7 @@ describe("#1192 — v2 expiry + legacy v1 acceptance", () => {
 
   it("ACCEPTANCE: a fresh v2 attestation passes (and is NOT flagged legacy)", () => {
     const res = evalV2(NOW_S + 60);
-    expect(res).toEqual({ ok: true, slotId: "slotA", kind: "resolve", anchor: "marker" });
+    expect(res).toEqual({ ok: true, slotId: "slotA", kind: "resolve" });
     // no legacyV1 marker on a v2 accept
     if (res.ok) expect(res.legacyV1).toBeUndefined();
   });
@@ -728,7 +722,6 @@ describe("#1192 — v2 expiry + legacy v1 acceptance", () => {
       ok: true,
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
       legacyV1: true,
     });
   });

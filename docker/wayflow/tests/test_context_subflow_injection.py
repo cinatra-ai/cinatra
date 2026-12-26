@@ -8,8 +8,8 @@ Docker image, where the pin is present).
 The load-bearing guarantee: for a slim (declaration-only) spec, injection
 produces a graph STRUCTURALLY IDENTICAL to the historical hand-authored
 format — same subflow definition bytes, same control/data-flow topology,
-same input schema — because the server-side attestation minter signs the
-executing node ids and the #907 re-anchor grammar must not drift.
+same input schema. The runtime signs the executing node id and the server
+checks its grammar.
 """
 
 from __future__ import annotations
@@ -697,7 +697,7 @@ class _FakeLoader:
         return _Agent()
 
 
-def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any]):
+def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any], loader=None):
     import agent_loader as al
 
     oas_path = tmp_path / "cinatra" / "oas.json"
@@ -714,11 +714,103 @@ def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any]):
 
     monkeypatch.setattr(al, "A2AServer", _FakeServer)
     monkeypatch.setattr(al, "_discover_a2a_asgi_app", lambda server, label: object())
-    fake_loader = _FakeLoader()
+    if loader is None:
+        loader = _FakeLoader()
     mounted = al._mount_one_sync(
-        fake_loader, "cinatra-ai", "under-test", oas_path, fingerprint, "http://x"
+        loader, "cinatra-ai", "under-test", oas_path, fingerprint, "http://x"
     )
-    return raw, fake_loader, mounted
+    return raw, loader, mounted
+
+
+_RECORDS = json.loads((FIXTURES / "context_slot_records.json").read_text())
+
+
+@pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
+def test_context_slot_records(row):
+    from agent_loader import encode_context_record, sign_context_attestation
+
+    records = {}
+    _, report = inject_context_subflows(row["flow"], row["name"], records=records)
+    nodes = [
+        f"ctx-{entry['slot']}-{kind}"
+        for entry in report
+        if "satisfies" not in entry and "filled" not in entry
+        for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")
+    ]
+    assert all("record" not in entry for entry in report)
+    assert nodes == [s["nodeId"] for s in row["steps"]]
+    assert records == {s["nodeId"]: s["record"] for s in row["steps"] if s["record"] is not None}
+    for node_id, expected in zip(nodes, row["steps"]):
+        record = records.get(node_id)
+        encoded = encode_context_record(record) if record is not None else None
+        assert (encoded or "") == expected["encoded"]
+        assert sign_context_attestation(
+            _RECORDS["key"], _RECORDS["contextId"], node_id, _RECORDS["expiry"], encoded
+        ) == expected["attestation"]
+
+
+def test_large_embedded_agent_composed_oas_before_first_dispatch(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    import agent_loader as al
+
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    leaf = doc["$referenced_components"]["leaf"]
+    names = [f"@example-org/note-{i:03d}" for i in range(100)]
+    slots = [_slot(f"slot{i}", acceptedArtifactExtensions=names) for i in range(100)]
+    leaf["metadata"]["cinatra"]["contextSlots"] = slots
+    leaf["$referenced_components"]["leaf-work"]["inputs"] = [
+        {"title": f"{s['slotId']}ContextSlotBindings", "type": "array"} for s in slots
+    ]
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    registry = SimpleNamespace(find={mounted.label: mounted}.get)
+    path = "/.internal/composed-oas/{vendor}/{slug}"
+    app = Starlette(routes=[Route(path, al._build_composed_oas_handler(registry))])
+    monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
+    with TestClient(app) as client:
+        response = client.get(
+            f"/.internal/composed-oas/{mounted.label}", headers={"X-Cinatra-Bridge-Token": "test-token"}
+        )
+    assert response.status_code == 200
+    entries = response.json()["injectedSlots"]
+    assert len(entries) == 100
+    for entry in entries:
+        assert set(entry) == {"slot", "definition", "packageName", "templateVersion"}
+    # The host limits this response in packages/agents/src/agent-run-serde.ts.
+    assert len(response.content) < 16 * 1024 * 1024
+
+
+def test_mount_records_share_the_slots_of_one_definition(monkeypatch, tmp_path):
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    records = mounted.server.agent._cinatra_context_records
+    first = records["ctx-first-resolve_context"]
+    second = records["ctx-second-resolve_context"]
+    assert first["slots"] is second["slots"]
+
+
+def test_mount_records_include_declared_author_placed_sibling(monkeypatch, tmp_path):
+    from types import MappingProxyType
+
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    child = doc["$referenced_components"]["leaf"]
+    marker = build_context_flow_node("second")
+    marker["metadata"]["cinatra"]["purpose"] = "author-placed-context-resolution-for-second"
+    child["$referenced_components"][marker["id"]] = marker
+    child["$referenced_components"]["context-second-subflow"] = build_context_subflow("second")
+    child["nodes"].append({"$component_ref": marker["id"]})
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    records = mounted.server.agent._cinatra_context_records
+    assert isinstance(records, MappingProxyType)
+    expected = _RECORDS["rows"][1]["steps"][0]["record"]
+    assert records == {
+        f"ctx-first-{kind}": expected
+        for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")
+    }
 
 
 def test_mount_legacy_doc_reaches_load_json_byte_identical(
@@ -991,6 +1083,91 @@ def test_composed_oas_handler_auth_and_lookup(monkeypatch) -> None:
 # OPTIONAL: real pyagentspec deserialization smoke (Docker image / dev host
 # with the wayflowcore pin installed; skipped elsewhere).
 # ---------------------------------------------------------------------------
+
+
+def test_first_embedded_context_call(monkeypatch, tmp_path):
+    pytest.importorskip("wayflowcore")
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from wayflowcore.agentspec import AgentSpecLoader
+    from wayflowcore.steps import ApiCallStep
+
+    import agent_loader as al
+
+    row = next(r for r in _RECORDS["rows"] if r["name"] == "two embedded slots")
+    expected = row["firstCall"]
+    # The fixture describes injection only. Supply end nodes and a runnable work API.
+    doc = copy.deepcopy(row["flow"])
+    refs = doc["$referenced_components"]
+    owner = refs["leaf"]["metadata"]["cinatra"]
+    leaf = _slim_spec(
+        owner["contextSlots"], ["firstContextSlotBindings", "secondContextSlotBindings"],
+        owner["packageName"],
+    )
+    doc["agentspec_version"] = leaf.pop("agentspec_version")
+    refs["leaf"] = leaf
+    leaf["id"] = "leaf"
+    doc["name"] = "Root"
+    doc["inputs"] = leaf["inputs"].copy()
+    doc["outputs"] = leaf["outputs"]
+    refs["root-start"].update(name="Start", inputs=doc["inputs"])
+    refs["root-call-leaf"]["name"] = "Leaf"
+    refs["root-end"] = leaf["$referenced_components"]["end"].copy()
+    refs["root-end"]["id"] = "root-end"
+    doc["nodes"].append({"$component_ref": "root-end"})
+    doc["control_flow_connections"] = copy.deepcopy(leaf["control_flow_connections"])
+    doc["data_flow_connections"] = copy.deepcopy(leaf["data_flow_connections"])
+    ids = {"start": "root-start", "work": "root-call-leaf", "end": "root-end"}
+    for edge in doc["control_flow_connections"] + doc["data_flow_connections"]:
+        for ref in edge.values():
+            if isinstance(ref, dict) and "$component_ref" in ref:
+                ref["$component_ref"] = ids[ref["$component_ref"]]
+
+    pristine = ApiCallStep._execute_request
+    while getattr(pristine, "__cinatra_patched__", False):
+        pristine = pristine.__wrapped__
+    monkeypatch.setattr(ApiCallStep, "_execute_request", pristine)
+    monkeypatch.setenv("CINATRA_BASE_URL", "http://host.test")
+    monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
+    monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
+    al._patch_api_call_step_bridge_token()
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc, AgentSpecLoader())
+    flow = mounted.server.agent
+
+    class FirstCall(BaseException):
+        pass
+
+    calls = []
+
+    def capture(request):
+        calls.append(request)
+        raise FirstCall
+
+    real_client = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(capture)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    now = _RECORDS["expiry"] - al._CONTEXT_ATTESTATION_TTL_SECONDS
+    monkeypatch.setattr(al, "time", SimpleNamespace(time=lambda: now))
+
+    async def run():
+        al._WAYFLOW_CONTEXT_ID.set(_RECORDS["contextId"])
+        al._set_context_records_for(flow)
+        await flow.start_conversation({"brief": "test"}).execute_async()
+
+    with pytest.raises(FirstCall):
+        asyncio.run(run())
+    (request,) = calls
+    assert {
+        "path": request.url.path,
+        "headers": {name: request.headers[name] for name in expected["headers"]},
+        "body": json.loads(request.content),
+    } == expected
 
 
 def test_composed_slim_doc_deserializes_with_real_pyagentspec() -> None:

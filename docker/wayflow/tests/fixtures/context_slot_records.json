@@ -1,0 +1,443 @@
+{
+ "key": "made-up-key-for-tests",
+ "contextId": "made-up-context",
+ "expiry": 1900000000,
+ "rows": [
+  {
+   "name": "root only",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {
+     "madeUpFlow": true,
+     "cinatra": {
+      "packageName": "@example-org/root",
+      "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+     }
+    },
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-work"}],
+    "control_flow_connections": [{"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-work"}}],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "root-work": {"component_type":"ApiNode","id":"root-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":null,"encoded":"","attestation":"v2:1900000000:f4a51257e07e089e9c893cdc85f3bf31b8e8be0531e3879afde01710fbd6826c"},
+    {"nodeId":"ctx-first-finalize_interactive","record":null,"encoded":"","attestation":"v2:1900000000:5297e5df97597ed8d3fdaffcf51bc1df50e53cfb2307c0f53de055ea5c3d1b02"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":null,"encoded":"","attestation":"v2:1900000000:63e58691a0488f616ea4207ba3c79b447234a695f026c5b4b30d6affe2f5b037"}
+   ]
+  },
+  {
+   "name": "two embedded slots",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-leaf"}],
+    "control_flow_connections": [{"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-leaf"}}],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [
+         {"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},
+         {"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}
+        ]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"},{"title":"secondContextSlotBindings","type":"string"}]}
+      }
+     },
+     "root-call-leaf": {"component_type":"FlowNode","id":"root-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+    }
+   },
+   "firstCall": {
+    "path": "/api/context-resolve",
+    "headers": {
+     "x-cinatra-a2a-context-id": "made-up-context",
+     "x-cinatra-context-node": "ctx-first-resolve_context",
+     "x-cinatra-context-attestation": "v3:1900000000:1069dc5974964a39d2f8b4c5d592f622ecc38ac5b173cab01c771af19ee73746"
+    },
+    "body": {
+     "parentRunId": "",
+     "parentPackageName": "@example-org/leaf",
+     "slotId": "first",
+     "projectId": "",
+     "contextRecord": "eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In0seyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJzZWNvbmQifV19"
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In0seyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJzZWNvbmQifV19","attestation":"v3:1900000000:1069dc5974964a39d2f8b4c5d592f622ecc38ac5b173cab01c771af19ee73746"},
+    {"nodeId":"ctx-first-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In0seyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJzZWNvbmQifV19","attestation":"v3:1900000000:388f55ebb3a2446618220f8258abb90c4c6a2c545597556766ef4785f6cf2d68"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In0seyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJzZWNvbmQifV19","attestation":"v3:1900000000:bc8616cc1db2f2a1a89113a89ac6b1c4b25a4e3e5f362ac23780e80d0ceb4ce4"},
+    {"nodeId":"ctx-second-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"second","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoic2Vjb25kIiwic2xvdHMiOlt7ImFjY2VwdGVkQXJ0aWZhY3RFeHRlbnNpb25zIjpbIkBleGFtcGxlLW9yZy9ub3RlIl0sIm1heEl0ZW1zIjozLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJmaXJzdCJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoic2Vjb25kIn1dfQ","attestation":"v3:1900000000:9f07a38f0ee498106afd13d034cd925e1a4ccd51fe2ec069714cfcf049515671"},
+    {"nodeId":"ctx-second-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"second","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoic2Vjb25kIiwic2xvdHMiOlt7ImFjY2VwdGVkQXJ0aWZhY3RFeHRlbnNpb25zIjpbIkBleGFtcGxlLW9yZy9ub3RlIl0sIm1heEl0ZW1zIjozLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJmaXJzdCJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoic2Vjb25kIn1dfQ","attestation":"v3:1900000000:662ad705fd40ae6a0711eb13538c42323e8454c91b598ab4aec8228c777957f2"},
+    {"nodeId":"ctx-second-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"second","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoic2Vjb25kIiwic2xvdHMiOlt7ImFjY2VwdGVkQXJ0aWZhY3RFeHRlbnNpb25zIjpbIkBleGFtcGxlLW9yZy9ub3RlIl0sIm1heEl0ZW1zIjozLCJyZXNvbHV0aW9uTW9kZSI6ImFjY3VtdWxhdGUiLCJzZWxlY3Rpb25Nb2RlIjoiaW50ZXJhY3RpdmUiLCJzbG90SWQiOiJmaXJzdCJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoic2Vjb25kIn1dfQ","attestation":"v3:1900000000:78255b619f9e33271755bb6ce7d9e5a68e0b7acaf5e1ab4d68c94aa97b68318f"}
+   ]
+  },
+  {
+   "name": "two callers two levels down",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-left"},{"$component_ref":"root-call-right"}],
+    "control_flow_connections": [
+     {"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-left"}},
+     {"from_node":{"$component_ref":"root-call-left"},"to_node":{"$component_ref":"root-call-right"}}
+    ],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "left": {
+      "component_type": "Flow",
+      "id": "left",
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/left"}},
+      "start_node": {"$component_ref":"left-start"},
+      "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-call-leaf"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-call-leaf"}}],
+      "$referenced_components": {
+       "left-start": {"component_type":"StartNode","id":"left-start"},
+       "left-call-leaf": {"component_type":"FlowNode","id":"left-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+      }
+     },
+     "root-call-left": {"component_type":"FlowNode","id":"root-call-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example-org/left"}}},
+     "right": {
+      "component_type": "Flow",
+      "id": "right",
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/right"}},
+      "start_node": {"$component_ref":"right-start"},
+      "nodes": [{"$component_ref":"right-start"},{"$component_ref":"right-call-leaf"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"right-start"},"to_node":{"$component_ref":"right-call-leaf"}}],
+      "$referenced_components": {
+       "right-start": {"component_type":"StartNode","id":"right-start"},
+       "right-call-leaf": {"component_type":"FlowNode","id":"right-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+      }
+     },
+     "root-call-right": {"component_type":"FlowNode","id":"root-call-right","subflow":{"$component_ref":"right"},"metadata":{"cinatra":{"packageName":"@example-org/right"}}},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]}
+      }
+     }
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:b90d48ea71e11b317743afac9c0133f3794f43b3d6cab9ab14c9b9e83b53733d"},
+    {"nodeId":"ctx-first-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:073948a8ec46385187f0a30a5ac32c2ca720639fc4b6f1d64429bf2d1048401a"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:e4ee5c8a2922d4544c9e0e6939991e69c9d10986a1b2cd1105354ca386f56ba8"}
+   ]
+  },
+  {
+   "name": "outer supplies first",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {
+     "madeUpFlow": true,
+     "cinatra": {
+      "packageName": "@example-org/root",
+      "contextSlots": [{"slotId":"outer","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+      "parentSatisfiedContextSlots": [{"parentSlotId":"outer","childPackage":"@example-org/leaf","childSlotId":"first"}]
+     }
+    },
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-work"},{"$component_ref":"root-call-leaf"}],
+    "control_flow_connections": [
+     {"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-work"}},
+     {"from_node":{"$component_ref":"root-work"},"to_node":{"$component_ref":"root-call-leaf"}}
+    ],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "root-work": {"component_type":"ApiNode","id":"root-work","inputs":[{"title":"outerContextSlotBindings","type":"string"}]},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [
+         {"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3},
+         {"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}
+        ]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"},{"title":"secondContextSlotBindings","type":"string"}]}
+      }
+     },
+     "root-call-leaf": {"component_type":"FlowNode","id":"root-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-outer-resolve_context","record":null,"encoded":"","attestation":"v2:1900000000:d2ecce09748c60e1f4d8493597e1434b393d3a4e53d6b38e63c766f3ee2456fb"},
+    {"nodeId":"ctx-outer-finalize_interactive","record":null,"encoded":"","attestation":"v2:1900000000:ebf1f108f8e87980746ba86acb7e367c90e8d5797a9b9aacdc62bcb15b433470"},
+    {"nodeId":"ctx-outer-finalize_autonomous","record":null,"encoded":"","attestation":"v2:1900000000:7f7ba056f6730c046359fe4e7099d518c7d8d9848b32cb9b20825f3eb996ce99"},
+    {"nodeId":"ctx-second-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"second","slots":[{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoic2Vjb25kIiwic2xvdHMiOlt7ImFjY2VwdGVkQXJ0aWZhY3RFeHRlbnNpb25zIjpbIkBleGFtcGxlLW9yZy9ub3RlIl0sInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6InNlY29uZCJ9XX0","attestation":"v3:1900000000:015820b55250af6b03f138d76319ea4ff86a3ca81c377a6907c6f6e7535083c9"},
+    {"nodeId":"ctx-second-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"second","slots":[{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoic2Vjb25kIiwic2xvdHMiOlt7ImFjY2VwdGVkQXJ0aWZhY3RFeHRlbnNpb25zIjpbIkBleGFtcGxlLW9yZy9ub3RlIl0sInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6InNlY29uZCJ9XX0","attestation":"v3:1900000000:f1fa5d12c1fb0b6ec214fca9a020f91215b7b9dcc5dc1aa9a76ac159908ab9ae"},
+    {"nodeId":"ctx-second-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"second","slots":[{"slotId":"second","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoic2Vjb25kIiwic2xvdHMiOlt7ImFjY2VwdGVkQXJ0aWZhY3RFeHRlbnNpb25zIjpbIkBleGFtcGxlLW9yZy9ub3RlIl0sInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6InNlY29uZCJ9XX0","attestation":"v3:1900000000:7f0757c233719d6f796e7d3d4c0e9129f138e6ee96daf72bd8a005a4e2f7878b"}
+   ]
+  },
+  {
+   "name": "intermediate without slots",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-middle"}],
+    "control_flow_connections": [{"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-middle"}}],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "middle": {
+      "component_type": "Flow",
+      "id": "middle",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {"packageName":"@example-org/middle","parentSatisfiedContextSlots":[{"parentSlotId":"outer","childPackage":"@example-org/leaf","childSlotId":"first"}]}
+      },
+      "start_node": {"$component_ref":"middle-start"},
+      "nodes": [{"$component_ref":"middle-start"},{"$component_ref":"middle-call-leaf"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"middle-start"},"to_node":{"$component_ref":"middle-call-leaf"}}],
+      "$referenced_components": {
+       "middle-start": {"component_type":"StartNode","id":"middle-start"},
+       "leaf": {
+        "component_type": "Flow",
+        "id": "leaf",
+        "metadata": {
+         "madeUpFlow": true,
+         "cinatra": {
+          "packageName": "@example-org/leaf",
+          "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+         }
+        },
+        "start_node": {"$component_ref":"leaf-start"},
+        "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+        "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+        "$referenced_components": {
+         "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+         "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]}
+        }
+       },
+       "middle-call-leaf": {"component_type":"FlowNode","id":"middle-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+      }
+     },
+     "root-call-middle": {"component_type":"FlowNode","id":"root-call-middle","subflow":{"$component_ref":"middle"},"metadata":{"cinatra":{"packageName":"@example-org/middle"}}}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:b90d48ea71e11b317743afac9c0133f3794f43b3d6cab9ab14c9b9e83b53733d"},
+    {"nodeId":"ctx-first-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:073948a8ec46385187f0a30a5ac32c2ca720639fc4b6f1d64429bf2d1048401a"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:e4ee5c8a2922d4544c9e0e6939991e69c9d10986a1b2cd1105354ca386f56ba8"}
+   ]
+  },
+  {
+   "name": "only definition names package",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-leaf"}],
+    "control_flow_connections": [{"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-leaf"}}],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]}
+      }
+     },
+     "root-call-leaf": {"component_type":"FlowNode","id":"root-call-leaf","subflow":{"$component_ref":"leaf"}}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:b90d48ea71e11b317743afac9c0133f3794f43b3d6cab9ab14c9b9e83b53733d"},
+    {"nodeId":"ctx-first-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:073948a8ec46385187f0a30a5ac32c2ca720639fc4b6f1d64429bf2d1048401a"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:e4ee5c8a2922d4544c9e0e6939991e69c9d10986a1b2cd1105354ca386f56ba8"}
+   ]
+  },
+  {
+   "name": "embedded supplies same slot",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-middle"}],
+    "control_flow_connections": [{"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-middle"}}],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "middle": {
+      "component_type": "Flow",
+      "id": "middle",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/middle",
+        "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}],
+        "parentSatisfiedContextSlots": [{"parentSlotId":"first","childPackage":"@example-org/leaf","childSlotId":"first"}]
+       }
+      },
+      "start_node": {"$component_ref":"middle-start"},
+      "nodes": [{"$component_ref":"middle-start"},{"$component_ref":"middle-work"},{"$component_ref":"middle-call-leaf"}],
+      "control_flow_connections": [
+       {"from_node":{"$component_ref":"middle-start"},"to_node":{"$component_ref":"middle-work"}},
+       {"from_node":{"$component_ref":"middle-work"},"to_node":{"$component_ref":"middle-call-leaf"}}
+      ],
+      "$referenced_components": {
+       "middle-start": {"component_type":"StartNode","id":"middle-start"},
+       "middle-work": {"component_type":"ApiNode","id":"middle-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]},
+       "leaf": {
+        "component_type": "Flow",
+        "id": "leaf",
+        "metadata": {
+         "madeUpFlow": true,
+         "cinatra": {
+          "packageName": "@example-org/leaf",
+          "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+         }
+        },
+        "start_node": {"$component_ref":"leaf-start"},
+        "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+        "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+        "$referenced_components": {
+         "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+         "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]}
+        }
+       },
+       "middle-call-leaf": {"component_type":"FlowNode","id":"middle-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+      }
+     },
+     "root-call-middle": {"component_type":"FlowNode","id":"root-call-middle","subflow":{"$component_ref":"middle"},"metadata":{"cinatra":{"packageName":"@example-org/middle"}}}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":{"packageName":"@example-org/middle","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9taWRkbGUiLCJzbG90SWQiOiJmaXJzdCIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MywicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiZmlyc3QifV19","attestation":"v3:1900000000:da5c75dd7033dd51ab1878de6549ea8c47b5052cf21ae8b3ad23464175d78a42"},
+    {"nodeId":"ctx-first-finalize_interactive","record":{"packageName":"@example-org/middle","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9taWRkbGUiLCJzbG90SWQiOiJmaXJzdCIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MywicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiZmlyc3QifV19","attestation":"v3:1900000000:39d253255c07a48b742c419c5951cd6194607fc971dec32f483bf05d40e4dd60"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":{"packageName":"@example-org/middle","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9taWRkbGUiLCJzbG90SWQiOiJmaXJzdCIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MywicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiZmlyc3QifV19","attestation":"v3:1900000000:1b168285227533b6b655ea56b0b2494fa7c93c176d3993dd16ad2c5864ec8ff4"}
+   ]
+  },
+  {
+   "name": "author placed",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-leaf"}],
+    "control_flow_connections": [{"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-leaf"}}],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"mark"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"mark"}},{"from_node":{"$component_ref":"mark"},"to_node":{"$component_ref":"leaf-work"}}],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]},
+       "mark": {"component_type":"FlowNode","id":"mark","metadata":{"cinatra":{"purpose":"author-placed-context-resolution-for-first"}},"subflow":{"$component_ref":"placed"}},
+       "placed": {"component_type":"Flow","id":"placed","metadata":{"madeUpFlow":true},"nodes":[]}
+      }
+     },
+     "root-call-leaf": {"component_type":"FlowNode","id":"root-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+    }
+   },
+   "steps": []
+  },
+  {
+   "name": "also mapped",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-call-leaf"},{"$component_ref":"each"}],
+    "control_flow_connections": [
+     {"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-call-leaf"}},
+     {"from_node":{"$component_ref":"root-call-leaf"},"to_node":{"$component_ref":"each"}}
+    ],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [{"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"leaf-work"}}],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {"component_type":"ApiNode","id":"leaf-work","inputs":[{"title":"firstContextSlotBindings","type":"string"}]}
+      }
+     },
+     "root-call-leaf": {"component_type":"FlowNode","id":"root-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}},
+     "each": {"component_type":"MapNode","id":"each","subflow":{"$component_ref":"leaf"}}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-first-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:b90d48ea71e11b317743afac9c0133f3794f43b3d6cab9ab14c9b9e83b53733d"},
+    {"nodeId":"ctx-first-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:073948a8ec46385187f0a30a5ac32c2ca720639fc4b6f1d64429bf2d1048401a"},
+    {"nodeId":"ctx-first-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"first","slots":[{"slotId":"first","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":3}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiZmlyc3QiLCJzbG90cyI6W3siYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjMsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImZpcnN0In1dfQ","attestation":"v3:1900000000:e4ee5c8a2922d4544c9e0e6939991e69c9d10986a1b2cd1105354ca386f56ba8"}
+   ]
+  }
+ ]
+}

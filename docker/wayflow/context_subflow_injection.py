@@ -5,8 +5,7 @@ injects the canonical 8-node context-resolution subflow at mount time from
 the single in-repo template (``context_subflow_template.json``) that versions
 together with the server routes it calls (/api/context-resolve,
 /api/context-finalize) and the server-side verifier
-(src/lib/artifacts/context-attestation.ts — the declaration re-anchor keys
-off the SAME deterministic id grammar rendered here).
+(src/lib/artifacts/context-attestation.ts).
 
 Replaces the hand-copied per-agent subflow (``context-<slotId>-subflow`` +
 the ``author-placed-context-resolution-for-<slotId>`` marker FlowNode) whose
@@ -36,9 +35,8 @@ Fail posture (converged with Codex, 2026-07-10):
 
 All ids follow the EXISTING grammar (``context-<slotId>-subflow``,
 ``context_<slotId>``, ``ctx-<slotId>-<kind>``): the runtime attestation
-minter signs the executing ApiCallStep's OWN id, and the server re-anchors
-that id either to the legacy marker structure or — for declaration-only
-specs on the run-token path — to this grammar + the declaration.
+minter signs the executing ApiCallStep's own id and, for injected embedded
+steps, the owning definition's remaining slots.
 """
 
 from __future__ import annotations
@@ -922,6 +920,7 @@ def _inject_into_definition(
     all_ids: set,
     satisfied_slots: Optional[set] = None,
     hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
+    records: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Inject every not-yet-carried declared slot into one Flow definition.
 
@@ -1028,6 +1027,7 @@ def _inject_into_definition(
 
     report: List[Dict[str, Any]] = []
     consumer_edges: List[Dict[str, Any]] = []
+    requested = [s for s in slots if s["slotId"] not in satisfied]
     prev_node_id = start_ref
     for slot in pending:
         slot_id = slot["slotId"]
@@ -1092,6 +1092,10 @@ def _inject_into_definition(
                 "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
             }
         )
+        if definition is not doc and records is not None:
+            record = {"packageName": owner_package, "slotId": slot_id, "slots": requested}
+            for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous"):
+                records[f"ctx-{slot_id}-{kind}"] = record
 
     # Retarget the original start successors to run AFTER the last injected
     # context node (all other edge attributes preserved).
@@ -1357,11 +1361,12 @@ def _fill_allocation_token_plumbing(
 
 
 def inject_context_subflows(
-    doc: Dict[str, Any], label: str
+    doc: Dict[str, Any], label: str, *, records: Optional[Dict[str, Dict[str, Any]]] = None
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Inject the canonical context subflow for every declared-but-not-carried
     slot in ``doc`` (the parsed, PRE-placeholder-substitution OAS).
 
+    If supplied, ``records`` maps each injected embedded step id to its slot record.
     Returns ``(document, report)``. When no slot needed injection and no
     marked subflow lacked the allocation token, the ORIGINAL ``doc`` object is
     returned untouched with an empty report — the caller keeps the raw-text
@@ -1472,6 +1477,7 @@ def inject_context_subflows(
                 all_ids,
                 copy_satisfied.get(id(definition), set()),
                 hand_down,
+                records=records,
             )
         )
     return composed, fill_report + report

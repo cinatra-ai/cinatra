@@ -25,9 +25,8 @@ import {
 // ---------------------------------------------------------------------------
 // THE GATE HALF of the manifest-wide planner (cinatra#2815 S3 part 3).
 //
-// The planner itself is pure; this is the one place that feeds it. It reads
-// EVERY slot the trusted package declares — not just the one the callback
-// names — resolves each slot's candidates, and plans the whole manifest once.
+// Resolve every slot in the verified embedded record or, for other steps,
+// the installed package's manifest. Plan the entire set together.
 //
 // CACHED PER GATE. One human gate produces several callbacks (a resolve for
 // the slot being drawn, then the finalize when the human answers, and in a
@@ -173,6 +172,7 @@ export async function planAllocationForGate(
     actor: ActorContext;
     runId: string;
     trustedSlotPackageName: string;
+    verifiedSlots?: AgentContextSlot[] | null;
     projectId: string | undefined;
     /** The run's frozen assignment scopes (its snapshot and durable
      *  organization): the scopes whose assigned context this run receives. */
@@ -182,10 +182,12 @@ export async function planAllocationForGate(
 ): Promise<GateAllocation> {
   // Read the manifest FIRST, on every call: its digest is part of the gate's
   // identity, so a declaration that moved cannot be served from the memo.
-  const oas = await readInstalledOasForPackage(input.trustedSlotPackageName);
-  // A manifest that declares nothing still plans — to an empty allocation with
-  // its own stable token, which is a perfectly good thing to compare.
-  const slots = oas ? readAgentContextSlotsFromOas(oas) : [];
+  // A manifest that declares nothing still plans, to an empty allocation with its own token.
+  let slots = input.verifiedSlots;
+  if (slots == null) {
+    const oas = await readInstalledOasForPackage(input.trustedSlotPackageName);
+    slots = oas ? readAgentContextSlotsFromOas(oas) : [];
+  }
   const key = gateCacheKey({ ...input, manifestDigest: computeContextManifestDigest(slots) });
   const now = Date.now();
   if (!options.fresh) {
