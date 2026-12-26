@@ -66,24 +66,24 @@ const TEMPLATES = {
 const SOURCES = {
   agent_source_list: reads("List agent source files"),
   agent_source_read: reads("Read an agent source file"),
-  agent_source_write: writes("Write an agent definition file", "destructiveHint", "idempotentHint"),
-  agent_source_write_files: writes("Write an agent's package files", "destructiveHint", "idempotentHint"),
+  agent_source_write: writes("Write an agent definition file", "destructiveHint"),
+  agent_source_write_files: writes("Write an agent's package files", "destructiveHint"),
   agent_source_validate: reads("Validate an agent definition"),
   // Saves the package's skills to the skill catalog, which can be copied to the model provider.
   agent_source_compile: writes("Compile an agent's source", "destructiveHint", "openWorldHint"),
   agent_source_review: reads("Review an agent's source"),
-  artifact_source_write: writes("Write an artifact package", "destructiveHint", "idempotentHint"),
+  artifact_source_write: writes("Write an artifact package", "destructiveHint"),
   artifact_source_validate: reads("Validate an artifact package"),
   artifact_source_compile: reads("Check an artifact package"),
-  skill_source_write: writes("Write a skill package", "destructiveHint", "idempotentHint"),
+  skill_source_write: writes("Write a skill package", "destructiveHint"),
   skill_source_validate: reads("Validate a skill package"),
   skill_source_compile: reads("Check a skill package"),
 };
 const PROPOSALS = {
-  // A call that names a thread posts the progress of the review to it.
-  agent_creation_review: writes("Review an agent proposal"),
-  // Publishes the proposal to the instance's package registry again.
-  agent_creation_request_edit: writes("Resubmit an agent proposal", "destructiveHint", "openWorldHint"),
+  // Progress notifications are deduplicated by recipient, run and milestone.
+  agent_creation_review: writes("Review an agent proposal", "idempotentHint"),
+  // Resubmission moves the request out of the rejected state required for editing.
+  agent_creation_request_edit: writes("Resubmit an agent proposal", "destructiveHint", "openWorldHint", "idempotentHint"),
   agent_creation_request_list: reads("List agent proposals"),
   agent_creation_request_get: reads("Read an agent proposal"),
 };

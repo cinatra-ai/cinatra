@@ -182,7 +182,7 @@ export async function registerPublishedAgentTools(
         title: template.name,
         description,
         inputSchema: z.object({}).passthrough(),
-        annotations: publishedAgentToolMarkings(template.name || toolName),
+        annotations: publishedAgentToolMarkings(template.name.trim() || toolName),
       },
       (async (args: unknown) => {
         const inputParams = (args && typeof args === "object") ? args as Record<string, unknown> : {};

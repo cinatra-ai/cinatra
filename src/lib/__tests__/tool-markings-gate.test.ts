@@ -24,7 +24,7 @@
 //      against a recording server; a registration whose name no extension road above
 //      registered is core's, owned by the root package.
 //   4. Core's two forms the pass does not give a recording server: the tool of each published
-//      agent (`registerPublishedAgentTools`, read with two made-up published agents in place
+//      agent (`registerPublishedAgentTools`, read with three made-up published agents in place
 //      of the instance's store) and the built-ins the runtime server registers after the pass
 //      (read from the built server's own registrations).
 // Each registration's `annotations` is read by the rule's `readMarkings`. A pack pinned only
@@ -49,17 +49,18 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
 }));
 
-// The published agents of an instance live in its database: two made-up ones stand for
+// The published agents of an instance live in its database: three made-up ones stand for
 // them, so the registration each published agent gets is read.
 vi.mock("../../../packages/agents/src/store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readPublishedAgentTemplates: async () => [
     { id: "made-up-1", packageName: "@example-org/first-agent", name: "First made-up agent", description: null, packageVersion: "1.0.0", origin: null },
     { id: "made-up-2", packageName: "@example-org/second-agent", name: "", description: "A made-up agent without a name.", packageVersion: "1.0.0", origin: null },
+    { id: "made-up-3", packageName: "@example-org/third-agent", name: "   ", description: "A made-up agent with a blank name.", packageVersion: "1.0.0", origin: null },
   ],
 }));
 
-const PUBLISHED_AGENT_TOOLS = ["example-org_first-agent", "example-org_second-agent"];
+const PUBLISHED_AGENT_TOOLS = ["example-org_first-agent", "example-org_second-agent", "example-org_third-agent"];
 const BUILTIN_TOOLS = ["system_screen_lookup"];
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
@@ -259,6 +260,7 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     const agentRun = (title: string) => ({ title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
     expect(declared("example-org_first-agent")).toStrictEqual(agentRun("First made-up agent"));
     expect(declared("example-org_second-agent")).toStrictEqual(agentRun("example-org_second-agent"));
+    expect(declared("example-org_third-agent")).toStrictEqual(agentRun("example-org_third-agent"));
     expect(declared("system_screen_lookup")).toStrictEqual({ title: "Screen lookup", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   }, 300_000);
 

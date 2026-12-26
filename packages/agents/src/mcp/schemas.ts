@@ -354,7 +354,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Optional append-only progress context. When set together with a HumanUser actor, the handler emits a writing_files progress event after the write preflight passes.",
         ),
     }),
-    annotations: { title: "Write an agent definition file", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { title: "Write an agent definition file", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_source_write_files": {
     description:
@@ -393,7 +393,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Optional append-only progress context. When set together with a HumanUser actor, the handler emits a writing_files progress event after the write preflight passes.",
         ),
     }),
-    annotations: { title: "Write an agent's package files", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { title: "Write an agent's package files", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_source_validate": {
     description:
@@ -489,7 +489,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Append-only creation-progress emit context; recipient is server-derived from the actor (HumanUser only)."),
     }),
-    annotations: { title: "Write an artifact package", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { title: "Write an artifact package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "artifact_source_validate": {
     description:
@@ -559,7 +559,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Append-only creation-progress emit context; recipient is server-derived from the actor (HumanUser only)."),
     }),
-    annotations: { title: "Write a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { title: "Write a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "skill_source_validate": {
     description:
@@ -654,7 +654,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Optional append-only progress context. When set together with a HumanUser actor, the handler emits creation-progress events tagged with progressContext.runId.",
         ),
     }),
-    annotations: { title: "Review an agent proposal", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { title: "Review an agent proposal", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 
   "agent_source_review": {
@@ -810,7 +810,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         skillMd: z.string().nullable().optional().describe("Optional instruction text; placed into the flow's single model step, as in agent_creation_request_propose."),
       })
       .strict(),
-    annotations: { title: "Resubmit an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    annotations: { title: "Resubmit an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_creation_request_list": {
     description:
