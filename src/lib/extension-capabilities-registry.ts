@@ -164,13 +164,29 @@ function ownershipReaders(): ConnectionOwnershipReaders {
  * whose own manifest declares the key in `cinatra.connectionKeys`.
  */
 export async function readConnectionKeyDeclarers(connectorKey: string): Promise<string[]> {
+  const { declarers } = await readConnectionKeyDeclarations(connectorKey);
+  return [...declarers];
+}
+
+export async function isSharedConnectionKey(connectorKey: string): Promise<boolean> {
+  return (await readConnectionKeyDeclarations(connectorKey)).shared;
+}
+
+async function readConnectionKeyDeclarations(connectorKey: string) {
   const declarers = new Set<string>();
+  let shared = false;
   for (const row of await ownershipReaders().listConnectorRecords()) {
     if (row.kind !== "connector" || (row.status !== "active" && row.status !== "locked")) continue;
-    const keys = (row.connectorConnectionDeclaration as { connectionKeys?: unknown } | null | undefined)?.connectionKeys;
-    if (Array.isArray(keys) && keys.includes(connectorKey)) declarers.add(row.packageName);
+    const declaration = row.connectorConnectionDeclaration as {
+      connectionKeys?: unknown;
+      sharedConnectionKeys?: unknown;
+    } | null | undefined;
+    if (!Array.isArray(declaration?.connectionKeys) || !declaration.connectionKeys.includes(connectorKey)) continue;
+    declarers.add(row.packageName);
+    const keys = declaration.sharedConnectionKeys;
+    if (Array.isArray(keys) && keys.includes(connectorKey)) shared = true;
   }
-  return [...declarers];
+  return { declarers, shared };
 }
 
 /** A change of a connection was refused before anything was sent, stored or changed. */

@@ -313,6 +313,15 @@ Key properties, per the contract module:
   separate, host-owned, dev-only shape; changing it is a dev-DX concern, not an
   SDK ABI break.
 
+## `cinatra.sharedConnectionKeys` — shared connections (NOT part of the ABI)
+
+A connector MAY declare which of its `cinatra.connectionKeys` hold a shared
+connection, not a person's own (cinatra#7362):
+`"sharedConnectionKeys": ["exampleDesk"]`. Only an administrator starts, connects
+again or saves such a connection. A host decides how far a shared connection
+reaches. A key that is not in `cinatra.connectionKeys` is refused at install and by
+the conformance check. A host without this field ignores it.
+
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 
 A connector MAY declare `cinatra.devServices`: the package-relative path of one

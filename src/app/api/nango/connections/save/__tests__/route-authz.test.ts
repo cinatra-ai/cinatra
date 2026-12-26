@@ -17,8 +17,9 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 
 // The installed connector that declares the connection keys used below (cinatra#5317).
+const listInstalledExtensions = vi.fn();
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  listInstalledExtensions: async () => [
+  listInstalledExtensions: async () => listInstalledExtensions() ?? [
     {
       id: "row-made-up",
       packageName: "@made-up/keys-connector",
@@ -27,6 +28,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
       connectorConnectionDeclaration: { connectionKeys: ["github", "gmail"] },
     },
   ],
+}));
+
+const readIdentity = vi.fn(async () => null);
+vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  readNangoConnectionByNaturalKey: () => readIdentity(),
 }));
 
 import {
@@ -64,6 +70,7 @@ function saveRequest(body: Record<string, unknown>): Request {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  listInstalledExtensions.mockReset();
   __resetCapabilityRegistry();
   registerNangoSurface();
   handleNangoConnectionSaveRequest.mockResolvedValue({ body: { success: true }, status: 200 } as never);
@@ -134,5 +141,84 @@ describe("nango connections/save — session + manage authz", () => {
       userId?: string;
     };
     expect(opts.userId).toBe("u1");
+  });
+});
+
+describe("shared connection keys", () => {
+  const connectorKey = "probeDesk";
+  const personal = {
+    packageName: "@made-up/desk-connector",
+    kind: "connector",
+    status: "active",
+    connectorConnectionDeclaration: { connectionKeys: [connectorKey] },
+  };
+  const empty = {
+    ...personal,
+    connectorConnectionDeclaration: { connectionKeys: [connectorKey], sharedConnectionKeys: [] },
+  };
+  const shared = {
+    ...personal,
+    connectorConnectionDeclaration: { connectionKeys: [connectorKey], sharedConnectionKeys: [connectorKey] },
+  };
+
+  beforeEach(() => {
+    getAuthSession.mockResolvedValue({ user: { id: "probe-user" } });
+    resolveOrgRoleForSession.mockResolvedValue("member");
+    listInstalledExtensions.mockResolvedValue([shared]);
+  });
+
+  for (const scope of ["user", "app", undefined]) {
+    const body = { connectorKey, scope };
+    it(`refuses a member for ${JSON.stringify(body)}`, async () => {
+      handleNangoConnectionSaveRequest.mockResolvedValue({ body: { success: false }, status: 200 });
+      const res = await POST(saveRequest({ ...body, connectionId: "probe-id" }));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "Forbidden." });
+      expect(handleNangoConnectionSaveRequest).not.toHaveBeenCalled();
+      expect(readIdentity).not.toHaveBeenCalled();
+      expect(listInstalledExtensions).toHaveBeenCalledTimes(scope === "user" ? 1 : 0);
+    });
+
+    it.each(["org_admin", "org_owner", "platform_admin"])(`allows %s for ${JSON.stringify(body)}`, async (role) => {
+      if (role === "platform_admin") isPlatformAdmin.mockReturnValue(true);
+      else resolveOrgRoleForSession.mockResolvedValue(role);
+      const request = saveRequest(body);
+      expect((await POST(request)).status).toBe(200);
+      expect(handleNangoConnectionSaveRequest).toHaveBeenCalledWith(request, expect.objectContaining({ userId: "probe-user" }));
+      expect(await request.json()).toEqual(body);
+    });
+  }
+
+  for (const [label, rows] of [
+    ["absent", [personal]],
+    ["empty", [empty]],
+    ["archived", [personal, { ...shared, packageName: "@made-up/old-connector", status: "archived" }]],
+  ] as const) {
+    it(`allows only user scope for a member when the shared declaration is ${label}`, async () => {
+      listInstalledExtensions.mockResolvedValue(rows);
+      expect((await POST(saveRequest({ connectorKey, scope: "app" }))).status).toBe(403);
+      expect(handleNangoConnectionSaveRequest).not.toHaveBeenCalled();
+      expect((await POST(saveRequest({ connectorKey, scope: "user" }))).status).toBe(200);
+      expect(handleNangoConnectionSaveRequest).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("checks the session before reading declarations", async () => {
+    getAuthSession.mockResolvedValue(null);
+    expect((await POST(saveRequest({ connectorKey, scope: "user" }))).status).toBe(401);
+    expect(listInstalledExtensions).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "", 7])("skips the lookup for an unusable key %j", async (key) => {
+    await POST(saveRequest({ connectorKey: key, scope: "user" }));
+    expect(listInstalledExtensions).not.toHaveBeenCalled();
+  });
+
+  it("stops before identity lookup and delegation if install records cannot be read", async () => {
+    listInstalledExtensions.mockRejectedValue(new Error("records unavailable"));
+    const request = saveRequest({ connectorKey, scope: "user", connectionId: "probe-id" });
+    await expect(POST(request)).rejects.toThrow("records unavailable");
+    expect(readIdentity).not.toHaveBeenCalled();
+    expect(handleNangoConnectionSaveRequest).not.toHaveBeenCalled();
   });
 });

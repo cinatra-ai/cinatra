@@ -1,4 +1,4 @@
-// The four optional fields a connector declares about its tools and its
+// The optional fields a connector declares about its tools and its
 // connection (cinatra#5317), and the ONE rule that judges them:
 //
 //   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
@@ -12,8 +12,9 @@
 //                                       client and connects no account.
 //   cinatra.connectionKeys              a list of unique non-empty strings: the keys
 //                                       under which the host stores this connector's
-//                                       connections (such as ["exampleMail"]). Core
-//                                       does not read it yet (cinatra#5317, step 4b).
+//                                       connections (such as ["exampleMail"]).
+//   cinatra.sharedConnectionKeys        the subset of connectionKeys that hold
+//                                       shared connections.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)

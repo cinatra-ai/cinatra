@@ -326,7 +326,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "sharedConnectionKeys"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -376,12 +376,20 @@ export function connectorConnectionProblems(declaration, ownName) {
   if (has("connectionConfigurationOnly") && typeof declaration.connectionConfigurationOnly !== "boolean") {
     problems.push(`cinatra.connectionConfigurationOnly must be true or false; it is ${JSON.stringify(declaration.connectionConfigurationOnly)}.`);
   }
-  if (has("connectionKeys")) {
-    const keys = declaration.connectionKeys;
+  for (const field of ["connectionKeys", "sharedConnectionKeys"]) {
+    if (!has(field)) continue;
+    const keys = declaration[field];
     if (!Array.isArray(keys) || !keys.every((k) => typeof k === "string" && k.length > 0)) {
-      problems.push(`cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
+      problems.push(`cinatra.${field} must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
     } else if (new Set(keys).size !== keys.length) {
-      problems.push(`cinatra.connectionKeys must name each key once; it is ${JSON.stringify(keys)}.`);
+      problems.push(`cinatra.${field} must name each key once; it is ${JSON.stringify(keys)}.`);
+    } else if (field === "sharedConnectionKeys") {
+      const owned = declaration.connectionKeys;
+      for (const key of keys) {
+        if (!Array.isArray(owned) || !owned.includes(key)) {
+          problems.push(`cinatra.sharedConnectionKeys names ${JSON.stringify(key)}; add it to cinatra.connectionKeys or remove it from cinatra.sharedConnectionKeys.`);
+        }
+      }
     }
   }
   return problems;

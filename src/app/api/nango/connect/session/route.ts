@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getNangoSystem } from "@/lib/nango-system";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
+import { isSharedConnectionKey } from "@/lib/extension-capabilities-registry";
 import "@/lib/register-connection-ownership-readers";
 
 export const dynamic = "force-dynamic";
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
   // connector treats a missing scope as the privileged *app* default — so a
   // missing scope must be gated as the most-privileged path, not the least.
   const body = (await request.clone().json().catch(() => null)) as
-    | { scope?: string }
+    | { connectorKey?: string; scope?: string }
     | null;
   const scope = body?.scope ?? "app";
 
@@ -69,14 +70,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
-  if (scope === "user") {
-    // User scope: require & pass a validated userId; never fall through.
-    if (!session.user.id) {
-      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-    }
-  } else {
-    // app / missing scope mutates shared, instance-global connector state —
-    // require org-admin/org-owner OR platform-admin manage authority.
+  if (scope === "user" && !session.user.id) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
+
+  const key = body?.connectorKey;
+  if (
+    scope !== "user" ||
+    (typeof key === "string" && key.length > 0 && (await isSharedConnectionKey(key)))
+  ) {
     const orgRole = await resolveOrgRoleForSession(session);
     const isManager =
       isPlatformAdmin(session) || orgRole === "org_owner" || orgRole === "org_admin";

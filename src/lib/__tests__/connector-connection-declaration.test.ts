@@ -88,6 +88,36 @@ const WRONG: { what: string; cinatra: Record<string, unknown>; sentence: string 
     sentence: 'cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is "probe_".',
   },
   {
+    what: "shared keys outside a list",
+    cinatra: { ...KEYS, sharedConnectionKeys: "probeMail" },
+    sentence: 'cinatra.sharedConnectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is "probeMail".',
+  },
+  {
+    what: "an empty shared key",
+    cinatra: { ...KEYS, sharedConnectionKeys: [""] },
+    sentence: 'cinatra.sharedConnectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is [""].',
+  },
+  {
+    what: "a non-string shared key",
+    cinatra: { ...KEYS, sharedConnectionKeys: [7] },
+    sentence: 'cinatra.sharedConnectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is [7].',
+  },
+  {
+    what: "a doubled shared key",
+    cinatra: { ...KEYS, sharedConnectionKeys: ["probeMail", "probeMail"] },
+    sentence: 'cinatra.sharedConnectionKeys must name each key once; it is ["probeMail","probeMail"].',
+  },
+  {
+    what: "a shared key outside connectionKeys",
+    cinatra: { ...KEYS, sharedConnectionKeys: ["probeOther"] },
+    sentence: 'cinatra.sharedConnectionKeys names "probeOther"; add it to cinatra.connectionKeys or remove it from cinatra.sharedConnectionKeys.',
+  },
+  {
+    what: "a shared key without connectionKeys",
+    cinatra: { sharedConnectionKeys: ["probeOther"] },
+    sentence: 'cinatra.sharedConnectionKeys names "probeOther"; add it to cinatra.connectionKeys or remove it from cinatra.sharedConnectionKeys.',
+  },
+  {
     what: "an empty prefix",
     cinatra: { mcpPrimitivePrefixes: ["probe_", ""] },
     sentence: 'cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is ["probe_",""].',
@@ -218,6 +248,14 @@ describe("the manifest generator", () => {
 });
 
 describe("the install road", () => {
+  for (const sharedConnectionKeys of [["probeMail"], []]) {
+    it(`installs and generates sharedConnectionKeys ${JSON.stringify(sharedConnectionKeys)}`, async () => {
+      const fields = { ...KEYS, sharedConnectionKeys };
+      expect(await install("connector", fields)).toEqual({ begun: 1, error: null });
+      expect((await generate("connector", fields)).connectorConnectionDeclaration).toEqual(fields);
+    });
+  }
+
   it("installs a connector that declares none of the fields", async () => {
     expect(await install("connector", {})).toEqual({ begun: 1, error: null });
   });
@@ -277,6 +315,11 @@ describe("the runtime package store", () => {
 
   it("a store record carries the declared fields of its own manifest", async () => {
     expect((await discover(DECLARED)).connectorConnectionDeclaration).toEqual(DECLARED);
+  });
+
+  it("a store record carries the shared connection keys", async () => {
+    const fields = { ...KEYS, sharedConnectionKeys: ["probeMail"] };
+    expect((await discover(fields)).connectorConnectionDeclaration).toEqual(fields);
   });
 
   it("a store record carries the connection keys of its own manifest", async () => {

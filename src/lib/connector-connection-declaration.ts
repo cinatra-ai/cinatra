@@ -1,6 +1,7 @@
 // What a connector's own manifest declares about its tools and its connection
-// (cinatra#5317): `cinatra.mcpPrimitivePrefixes`, `cinatra.consumesConnectionFrom`
-// and `cinatra.connectionConfigurationOnly`. The fields and their rule are stated
+// (cinatra#5317): `cinatra.mcpPrimitivePrefixes`, `cinatra.consumesConnectionFrom`,
+// `cinatra.connectionConfigurationOnly`, `cinatra.connectionKeys` and
+// `cinatra.sharedConnectionKeys`. The fields and their rule are stated
 // in scripts/extensions/lib/connector-connection-fields.mjs.
 //
 // Where the declaration comes from (as for `cinatra.consumes`,

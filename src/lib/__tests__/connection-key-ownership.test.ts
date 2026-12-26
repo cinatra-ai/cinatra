@@ -5,6 +5,8 @@
 // connectors are made up; the stores and the provider are mocked, the gate, the
 // resolver and the inventory are the real ones.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import "@/lib/register-connection-ownership-readers";
+import { isSharedConnectionKey } from "@/lib/extension-capabilities-registry";
 import type { ActorContext } from "@/lib/authz";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 
@@ -176,4 +178,32 @@ it("an external MCP connection stays the host's, whatever a connector declares",
   world.installed = [connector(SECOND, ["externalMcp"])];
   const identity = mine(EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, "c-1", "externalMcp");
   expect((await decideConnectionUse({ identity, actor, subjectUserId: ME })).allowed).toBe(true);
+});
+
+// red-first-expect: isSharedConnectionKey is not a function
+describe("isSharedConnectionKey", () => {
+  const key = "probeDesk";
+  const shared = {
+    ...connector("@made-up/desk-connector", [key]),
+    connectorConnectionDeclaration: { connectionKeys: [key], sharedConnectionKeys: [key] },
+  };
+
+  it("reads every live declarer again on each call", async () => {
+    const personal = connector("@made-up/other-connector", [key]);
+    world.installed = [personal, shared];
+    expect(await isSharedConnectionKey(key)).toBe(true);
+    world.installed = [personal, { ...shared, status: "locked" }];
+    expect(await isSharedConnectionKey(key)).toBe(true);
+    world.installed = [personal, { ...shared, status: "archived" }];
+    expect(await isSharedConnectionKey(key)).toBe(false);
+  });
+
+  it("requires both lists on the same connector", async () => {
+    world.installed = [
+      connector("@made-up/other-connector", [key]),
+      { ...shared, kind: "skill" },
+      { ...shared, connectorConnectionDeclaration: { connectionKeys: ["probeElse"], sharedConnectionKeys: [key] } },
+    ];
+    expect(await isSharedConnectionKey(key)).toBe(false);
+  });
 });

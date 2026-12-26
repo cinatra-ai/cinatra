@@ -1524,6 +1524,34 @@ describe("conformance-gate — the declared connection fields of a connector (ci
     }
   });
 
+  it("accepts only shared keys declared once and present in connectionKeys", () => {
+    const KEYS = { connectionKeys: ["probeMail", "probeMailOauth"] };
+    for (const [fields, problems] of [
+      [{ ...KEYS, sharedConnectionKeys: ["probeMail"] }, []],
+      [{ sharedConnectionKeys: [] }, []],
+      [{ ...KEYS, sharedConnectionKeys: "probeMail" },
+        ['cinatra.sharedConnectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is "probeMail".']],
+      [{ ...KEYS, sharedConnectionKeys: [""] },
+        ['cinatra.sharedConnectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is [""].']],
+      [{ ...KEYS, sharedConnectionKeys: [7] },
+        ['cinatra.sharedConnectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is [7].']],
+      [{ ...KEYS, sharedConnectionKeys: ["probeMail", "probeMail"] },
+        ['cinatra.sharedConnectionKeys must name each key once; it is ["probeMail","probeMail"].']],
+      [{ ...KEYS, sharedConnectionKeys: ["probeOther"] },
+        ['cinatra.sharedConnectionKeys names "probeOther"; add it to cinatra.connectionKeys or remove it from cinatra.sharedConnectionKeys.']],
+      [{ sharedConnectionKeys: ["probeOther"] },
+        ['cinatra.sharedConnectionKeys names "probeOther"; add it to cinatra.connectionKeys or remove it from cinatra.sharedConnectionKeys.']],
+    ]) {
+      const pkgDir = writeFixture(cleanConnectorFiles({
+        pkg: { name: "@made-up/probe-connector", cinatra: { ...CLEAN_CONNECTOR_PKG.cinatra, ...fields } },
+      }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(connectionFieldDetails(result)).toEqual(problems);
+      expect(result.conform).toBe(problems.length === 0);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
   it("flags a wrong value of the other declared fields too", () => {
     const pkgDir = writeFixture(connectorDeclaring({ mcpPrimitivePrefixes: "probe_" }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });

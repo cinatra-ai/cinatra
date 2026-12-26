@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getNangoSystem } from "@/lib/nango-system";
 import type { NangoConnectionSavedHook } from "@cinatra-ai/sdk-extensions";
 import { NANGO_CONNECTION_SAVED_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { isSharedConnectionKey, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
 import {
   registerSavedConnectionIdentity,
@@ -43,12 +43,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
-  if (scope === "user") {
-    if (!session.user.id) {
-      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-    }
-  } else {
-    // app / missing scope mutates shared, instance-global connector state.
+  if (scope === "user" && !session.user.id) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
+
+  const key = body?.connectorKey;
+  if (
+    scope !== "user" ||
+    (typeof key === "string" && key.length > 0 && (await isSharedConnectionKey(key)))
+  ) {
     const orgRole = await resolveOrgRoleForSession(session);
     const isManager =
       isPlatformAdmin(session) || orgRole === "org_owner" || orgRole === "org_admin";
