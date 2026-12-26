@@ -28,7 +28,6 @@ The recorded dependencies today:
 
 | Package | Manifest | Issue |
 |---|---|---|
-| `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
 | `octokit` | `packages/skills/package.json` | cinatra#5069 |
 
 ## What the dependency rule reads

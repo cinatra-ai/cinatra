@@ -4,8 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import NangoFrontend from "@nangohq/frontend";
-import type { ConnectUI } from "@nangohq/frontend";
+import { useConnectWindow, type ConnectWindow } from "./connect-window";
 import { Check } from "lucide-react";
 import { AppDialog } from "./app-dialog";
 import { Button } from "./ui/button";
@@ -40,10 +39,13 @@ type NangoManagedApiCardProps = {
 
 export function NangoManagedApiCard(props: NangoManagedApiCardProps) {
   const router = useRouter();
+  const open = useConnectWindow();
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [prerequisiteModalOpen, setPrerequisiteModalOpen] = useState(false);
   const connectionServiceReady = props.connectionServiceReady ?? Boolean(props.nangoFrontendConfig?.apiURL);
+
+  const disabled = pending || (!open && connectionServiceReady && !props.prerequisiteErrorMessage);
 
   // Map the connection badge tone to the canonical StatusPill status (never
   // hand-roll a status pill with raw color classes).
@@ -80,15 +82,17 @@ export function NangoManagedApiCard(props: NangoManagedApiCardProps) {
       return;
     }
 
+    if (!open) return;
+
     setPending(true);
     setErrorMessage(null);
 
     // Hoisted so the catch blocks below can close the Connect UI iframe.
-    // openConnectUI() mounts a full-viewport modal (skeleton loaders) BEFORE a
+    // open() mounts a full-viewport modal (skeleton loaders) BEFORE a
     // session token exists; without close() on the failure paths the modal is
     // orphaned: it spins forever and keeps body scroll locked (#48).
-    // ConnectUI.close() is idempotent and safe to call before a token is set.
-    let connect: ConnectUI | undefined;
+    // close() is idempotent and safe to call before a token is set.
+    let connect: ConnectWindow | undefined;
     let connectUiClosed = false;
     const closeConnectUi = () => {
       if (!connectUiClosed) {
@@ -97,51 +101,45 @@ export function NangoManagedApiCard(props: NangoManagedApiCardProps) {
       }
     };
     try {
-      const nangoFrontend = new NangoFrontend();
-      connect = nangoFrontend.openConnectUI({
-        ...(props.nangoFrontendConfig?.baseURL ? { baseURL: props.nangoFrontendConfig.baseURL } : {}),
-        ...(props.nangoFrontendConfig?.apiURL ? { apiURL: props.nangoFrontendConfig.apiURL } : {}),
-        onEvent: async (event) => {
-          if (event.type === "connect") {
-            // This callback is invoked as `void onEvent(event)` by
-            // @nangohq/frontend — a thrown error would become an unhandled
-            // rejection and orphan the modal, so failures must be handled here.
-            try {
-              await fetch("/api/nango/connections/save", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  connectorKey: props.connectorKey,
-                  providerConfigKey: event.payload.providerConfigKey,
-                  connectionId: event.payload.connectionId,
-                }),
-              }).then(async (response) => {
-                if (!response.ok) {
-                  const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-                  throw new Error(payload?.error ?? "Unable to save the connection.");
-                }
-              });
-              closeConnectUi();
-              setPending(false);
-              router.refresh();
-            } catch (error) {
-              closeConnectUi();
-              setPending(false);
-              setErrorMessage(error instanceof Error ? error.message : "Unable to save the connection.");
-            }
-          }
-
-          if (event.type === "error") {
+      connect = await open({
+        settings: props.nangoFrontendConfig,
+        async onConnected({ providerConfigKey, connectionId }) {
+          // The caller does not await onConnected — a thrown error would become
+          // an unhandled rejection and orphan the modal, so failures must be
+          // handled here.
+          try {
+            await fetch("/api/nango/connections/save", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                connectorKey: props.connectorKey,
+                providerConfigKey,
+                connectionId,
+              }),
+            }).then(async (response) => {
+              if (!response.ok) {
+                const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+                throw new Error(payload?.error ?? "Unable to save the connection.");
+              }
+            });
+            closeConnectUi();
             setPending(false);
-            setErrorMessage(event.payload.errorMessage || "Authorization failed.");
-          }
-
-          if (event.type === "close") {
-            connectUiClosed = true;
+            router.refresh();
+          } catch (error) {
+            closeConnectUi();
             setPending(false);
+            setErrorMessage(error instanceof Error ? error.message : "Unable to save the connection.");
           }
+        },
+        onError(message) {
+          setPending(false);
+          setErrorMessage(message || "Authorization failed.");
+        },
+        onClosed() {
+          connectUiClosed = true;
+          setPending(false);
         },
       });
 
@@ -221,7 +219,7 @@ export function NangoManagedApiCard(props: NangoManagedApiCardProps) {
             type="button"
             variant={props.isConnected && connectionServiceReady ? "outline" : "default"}
             onClick={handleConnect}
-            disabled={pending}
+            disabled={disabled}
           >
             <span className="inline-flex items-center gap-1.5">
               {props.isConnected && connectionServiceReady ? <Check data-icon="inline-start" aria-hidden="true" /> : null}
@@ -245,7 +243,7 @@ export function NangoManagedApiCard(props: NangoManagedApiCardProps) {
 
   if (props.clickToConnect && props.usesConnectUI) {
     return (
-      <Button type="button" onClick={handleConnect} disabled={pending} className={`${cardClassName} w-full text-left disabled:opacity-70`}>
+      <Button type="button" onClick={handleConnect} disabled={disabled} className={`${cardClassName} w-full text-left disabled:opacity-70`}>
         {cardContent}
       </Button>
     );

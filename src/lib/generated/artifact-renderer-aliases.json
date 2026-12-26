@@ -119,6 +119,7 @@
     { "alias": "@cinatra-ai/media-feeds-connector/mcp-module", "file": "src/mcp/module.ts" },
     { "alias": "@cinatra-ai/media-feeds-connector/register", "file": "src/register.ts" },
     { "alias": "@cinatra-ai/nango-connector", "file": "src/index.ts" },
+    { "alias": "@cinatra-ai/nango-connector/connect-window", "file": "src/connect-window.ts" },
     { "alias": "@cinatra-ai/nango-connector/register", "file": "src/register.ts" },
     { "alias": "@cinatra-ai/openai-connector", "file": "src/index.ts" },
     { "alias": "@cinatra-ai/openai-connector/register", "file": "src/register.ts" },

@@ -2789,9 +2789,6 @@ importers:
       '@hookform/resolvers':
         specifier: ^5.4.0
         version: 5.4.0(react-hook-form@7.79.0(react@19.2.7))
-      '@nangohq/frontend':
-        specifier: ^0.70.7
-        version: 0.70.7
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -4320,18 +4317,12 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@nangohq/frontend@0.70.7':
-    resolution: {integrity: sha512-/jbMB0b6x+/prZjYgjBakicaPvOyEHSRBfboBFZH96NvNl8wgTZZgKVMDMn1lwTIHarTGdr8qImr/irbZ067Ig==}
-
   '@nangohq/frontend@0.71.2':
     resolution: {integrity: sha512-Bw83T4OI+qIdliibXiIYj/65SvVkFlNls+7c5dslMkdAqyJ8ybXW2PECf/6NB7WUKFdeHxe+wRn20lfqlP2Gpw==}
 
   '@nangohq/node@0.71.4':
     resolution: {integrity: sha512-axqYoIrsRULiYD5Rr/bnTavWOZtznmgfw8f8Pg+4WWvSFQPzCuVmHtOsIYDfDipFvb33oL8nTfHhjxCWO1jiXQ==}
     engines: {node: '>=20.0'}
-
-  '@nangohq/types@0.70.7':
-    resolution: {integrity: sha512-Mvv7OXl/Qwey248oqOE4M8GfWBhOJezU421WiQNWcQA27L8BmMexuPcJBNuY4YG3pHNmdELrzI3KmsUq04ORNw==}
 
   '@nangohq/types@0.71.2':
     resolution: {integrity: sha512-1UU8SIQfTZMADGLRFaprT34KkMWx8KUoqIZHmpUmbjvv0OuLkLU8bE1XXsjOA66c/aaVO39JtLna6uKPpIOdEA==}
@@ -7821,9 +7812,6 @@ packages:
   axe-core@4.12.1:
     resolution: {integrity: sha512-s7iGf5GaVMxEG0ENN9x+xTr7GFZCb1ZP/1uATUpCEK2X78nDB3RwbtFCo9pGAf9ru+VwoQ464DkaLEeRM08wJA==}
     engines: {node: '>=4'}
-
-  axios@1.16.1:
-    resolution: {integrity: sha512-caYkukvroVPO8KrzuJEb50Hm07KwfBZPEC3VeFHTsqWHvKTsy54hjJz9BS/cdaypROE2rH6xvm9mHX4fgWkr3A==}
 
   axios@1.18.0:
     resolution: {integrity: sha512-E32NzpYKp++W7XRe52rHiXV2ehxmh3wbdgO7MHeFM+vqxLBYHzt0ElkiImtOBxtOmyp0yoC8C6uESVV84Y2/hw==}
@@ -13429,13 +13417,6 @@ snapshots:
   '@msgpackr-extract/msgpackr-extract-win32-x64@3.0.4':
     optional: true
 
-  '@nangohq/frontend@0.70.7':
-    dependencies:
-      '@nangohq/types': 0.70.7
-    transitivePeerDependencies:
-      - debug
-      - supports-color
-
   '@nangohq/frontend@0.71.2':
     dependencies:
       '@nangohq/types': 0.71.2
@@ -13447,15 +13428,6 @@ snapshots:
     dependencies:
       '@nangohq/types': 0.71.4
       axios: 1.18.0
-    transitivePeerDependencies:
-      - debug
-      - supports-color
-
-  '@nangohq/types@0.70.7':
-    dependencies:
-      axios: 1.16.1
-      json-schema: 0.4.0
-      type-fest: 4.41.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -17088,16 +17060,6 @@ snapshots:
   axe-core@4.11.4: {}
 
   axe-core@4.12.1: {}
-
-  axios@1.16.1:
-    dependencies:
-      follow-redirects: 1.16.0
-      form-data: 4.0.6
-      https-proxy-agent: 5.0.1
-      proxy-from-env: 2.1.0
-    transitivePeerDependencies:
-      - debug
-      - supports-color
 
   axios@1.18.0:
     dependencies:
