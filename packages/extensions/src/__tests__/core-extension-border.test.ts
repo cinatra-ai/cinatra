@@ -382,11 +382,16 @@ describe("core/extension border — the repository itself", () => {
     const baseline = gate.readBaseline(BASELINE_PATH);
     const keys = [...baseline.keys].join("\n");
     expect(keys).toContain("src/lib/blog");
-    expect(keys).toContain("packages/agents/src/campaign-recipients-review-renderer.tsx");
   });
 
   it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
     const screen = "packages/agents/src/email-drafts-review-renderer.tsx";
+    expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
+  });
+
+  it("records the recipients review screen no longer: the screen left core (cinatra#4852)", () => {
+    const screen = "packages/agents/src/campaign-recipients-review-renderer.tsx";
     expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
     expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
   });
@@ -1863,8 +1868,17 @@ describe("core/extension border — a step kind that one extension family uses",
     const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const recorded = doc.entries.filter((e: { rule: string }) => e.rule === RULE).map((e: { key: string }) => e.key).sort();
-    expect(recorded.length).toBeGreaterThan(0);
     expect(found).toEqual(recorded);
+    // The record can be empty. The rule still reads the product's own kind table:
+    // told that one made-up extension uses a kind of it, it reports that entry.
+    const probe = gate.scanRepository({
+      repoRoot: REPO_ROOT,
+      baselinePath: BASELINE_PATH,
+      singleFamilyKinds: new Map([["list-picker", ["@example-org/quill-agent"]]]),
+    });
+    expect(probe.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`)).toEqual([
+      "packages/agents/src/register-default-renderers.ts::list-picker",
+    ]);
   });
 });
 

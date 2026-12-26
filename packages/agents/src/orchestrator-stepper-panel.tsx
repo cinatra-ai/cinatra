@@ -905,14 +905,6 @@ function HitlApprovalCard({
   // state via useEffect([aiSuggestions]). Only changes when the user submits
   // the bottom prompt — not on every poll tick.
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, unknown> | undefined>(undefined);
-  // Live data the active renderer publishes via onHitlContextChange. Merged
-  // into the fill road's own reading of the screen so the assistant sees the current
-  // array (e.g. recipients) rather than the empty interrupt payload that would
-  // otherwise be sent.
-  const [rendererHitlContext, setRendererHitlContext] = useState<Record<string, unknown>>({});
-  const handleHitlContextChange = useCallback((ctx: Record<string, unknown>) => {
-    setRendererHitlContext(ctx);
-  }, []);
   const [promptPending, setPromptPending] = useState(false);
   // Conversation history for the AI-assist portal — user prompts + assistant replies.
   // Conversation overlay open-state, refs, outside-click handler, auto-scroll,
@@ -1753,7 +1745,6 @@ function HitlApprovalCard({
               if (isGateOnScreen(rendererGateKey)) handleApply(suggestions);
             }}
             aiSuggestions={aiSuggestions}
-            onHitlContextChange={handleHitlContextChange}
             // cinatra#3532 — where the product owns the send, the renderer's own
             // submit is not drawn inside the field (the shared props contract
             // says a renderer that draws its own Continue must skip it), and the
