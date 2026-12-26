@@ -20,6 +20,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { contrastAgainst, parseCssColor } from "../../../../src/lib/color-contrast";
 
 import { classifyEtchedRule, SPEC_NAVY, type RuleComputed } from "./etched-rule";
+import { waitForHydration } from "../../config/hydration";
 import { openInPack } from "../pack-state";
 
 // Graded in the retro pack before the suite switched to the default pack; it
@@ -48,7 +49,8 @@ async function visitInTheme(page: Page, theme: "light" | "dark"): Promise<void> 
   await page.evaluate((t) => {
     window.localStorage.setItem("theme", t === "dark" ? "dark" : "cinatra");
   }, theme);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "load" });
+  await waitForHydration(page, { selectors: ['[data-testid="fixture-page-header"]'] });
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
   const root = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
   expect(root, `the root carries data-mode="${root}" rather than the ${theme} mode`).toBe(theme === "dark" ? "dark" : "light");

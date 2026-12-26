@@ -951,6 +951,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
       { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
+  {
+    file: "src/lib/sign-in-clients.ts",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "socialProviders[id]",
+        tag: "socialProviders[id]",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "one entry of the sign-in library's table of server-side provider functions, picked by the id of a sign-in method and called with that method's client (no React component in it): it draws nothing",
+        tagIncludes: [],
+        fileIncludes: ['import { socialProviders } from "better-auth/social-providers";', "(socialProviders[id] as SocialProviderFactory)({"],
+      },
+    ],
+  },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
   { file: "packages/chat/src/syntax-highlight.ts", tokens: 0, sites: [], loads: { count: 1, modules: "shiki", reading: LIBRARY_LOADS } },
   {
@@ -968,12 +984,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   { file: "src/lib/generated/chat-views.ts", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-artifact/src/views/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/connector-setup-pages.ts", tokens: 0, sites: [], loads: { count: 23, modules: "@cinatra-ai/[a-z0-9-]+-connector/(?:setup|settings)-page", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 89, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
-  {
-    file: "src/lib/generated/field-renderer-components.ts",
-    tokens: 0,
-    sites: [],
-    loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+", reading: EXTENSION_LOADS },
-  },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];
 

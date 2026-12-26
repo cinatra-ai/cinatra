@@ -9,7 +9,7 @@
  * stand-in that keeps the rows of each table; the graph is the repository's synthetic agent fixture with a made-up
  * bound tool on its publishing step. The review seam is a stand-in too. Made-up fixtures only: no extension is read.
  */
-// red-first-expect: expected null to be 'action_release_on_earlier_reviews'
+// red-first-expect: expected null to be 'action_bound_item_not_drawn'
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -77,7 +77,7 @@ const PERSON = "f".repeat(64);
 /** A review of the run's own, in its current attempt, that a person approved. */
 const OWN_REVIEW: Row = { id: "own-review", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON,
   resolvedBy: "user-reviewer" };
-type ItemReview = { orgId: string; artifactId: string; representationRevisionId: string; status: string;
+type ItemReview = { runId: string; orgId: string; artifactId: string; representationRevisionId: string; status: string;
   disposition: string | null; fingerprint: string | null; resolvedBy: string | null };
 const seam = { own: [] as Row[], items: [] as ItemReview[], readable: new Set<string>(), fails: false };
 function bindSeam() {
@@ -127,7 +127,7 @@ const decision: Row = { id: "decision-1", orgId: "org-1", runId: "run-1", nodeId
   declaredRows: JSON.stringify(ROWS), a2aContextId: "ctx", decisionNote: null, expiresAt: new Date("2026-12-11T09:00:00Z"),
   releaseBasis: "earlier_reviews" };
 const approve = (t: { artifactId: string; representationRevisionId: string }, over: Partial<ItemReview> = {}): ItemReview => ({
-  orgId: "org-1", ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
+  runId: "run-0", orgId: "org-1", ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
 
 const send = (over: Record<string, unknown> = {}) => ({ orgId: "org-1", runId: "run-1", authority: { orgId: "org-1" },
   proof, action, publishDecisionId: "decision-1", subject: ITEM2, perItem: true, contentFromRevision: true, ...over });
@@ -245,6 +245,30 @@ describe("cinatra#5649 — the call under a card released on earlier reviews", (
 });
 
 describe("cinatra#5649 — a decision released on the run's own review, or before the basis was recorded", () => {
+  it.each([
+    { releaseBasis: null, own: false, reason: "null basis with only an earlier run's approval" },
+    { releaseBasis: null, own: true, reason: "null basis despite a current own approval" },
+    { releaseBasis: "own_review", own: false, reason: "own_review with only an earlier run's approval left" },
+  ])("refuses a named call, per-item call and fill without revision text for $reason", async ({ releaseBasis, own }) => {
+    storeDecision({ releaseBasis });
+    if (own) {
+      seam.own = [{ ...OWN_REVIEW, orgId: "org-1", targets: [ITEM1, ITEM2] }];
+      seam.items.push(...[ITEM1, ITEM2].map((item) => approve(item, { runId: "run-1" })));
+    }
+    expect(await codeOf(unbound())).toBe("action_bound_item_not_drawn");
+    expect(await codeOf(send({ contentFromRevision: false }))).toBe("action_bound_item_not_drawn");
+    expect(await readBound()).toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toEqual([]);
+  });
+
+  it("fills and serves a per-item call without revision text on own_review and current approval", async () => {
+    storeDecision({ releaseBasis: "own_review" });
+    seam.own = [{ ...OWN_REVIEW, orgId: "org-1", targets: [ITEM1, ITEM2] }];
+    seam.items = [ITEM1, ITEM2].map((item) => approve(item, { runId: "run-1" }));
+    expect(await readBound()).toEqual({ heading: "A plain heading", target: "second@example.test" });
+    expect(await codeOf(send({ contentFromRevision: false }))).toBeNull();
+  });
+
   it("serves every call as before when the run made the items", async () => {
     seam.own = [OWN_REVIEW];
     h.made = MADE;

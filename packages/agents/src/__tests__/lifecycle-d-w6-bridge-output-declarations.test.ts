@@ -70,7 +70,7 @@ const INTENTIONALLY_FREE_FORM = [
     packageName: `${VENDOR}/list-curator-agent`,
     node: "propose",
     path: "outputSchema",
-    because: "the person edits as text at the schema_gate review",
+    because: "the schema_gate review shows as text",
   },
   {
     packageName: `${VENDOR}/list-curator-agent`,

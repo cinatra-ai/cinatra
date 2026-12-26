@@ -180,12 +180,12 @@
     {
       "packageName": "@cinatra-ai/drupal-assistant-connector",
       "repo": "cinatra-ai/drupal-assistant-connector",
-      "resolvedSha": "b83f707fbb9248b135ca7eaca7233f2f9930f525"
+      "resolvedSha": "603ca4b488a0109fd54c8c43ee8344b580a4a20b"
     },
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "0a42b1d7046fe7a47fc70ce6c73d2974ddda0675"
+      "resolvedSha": "677ce0a66daa99853fc067fc485e015f1a831968"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -215,7 +215,7 @@
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
       "repo": "cinatra-ai/email-follow-up-agent",
-      "resolvedSha": "4557cf83b57b6f36fd22d998741a2278a667d795"
+      "resolvedSha": "43bc002560a011af394f498062c92362e0c9cc58"
     },
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
@@ -235,7 +235,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "6e95539e11ab247da68ca09a135369a369910f73"
+      "resolvedSha": "be67f4a390ceea33f363834316882643e5da69a3"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
@@ -285,7 +285,7 @@
     {
       "packageName": "@cinatra-ai/list-curator-agent",
       "repo": "cinatra-ai/list-curator-agent",
-      "resolvedSha": "8bde4675159c848c5e046e87868f8686466b69e7"
+      "resolvedSha": "df38493d17df0fe237ff565d54d6bb5ddaec2d01"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-artifact",
@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "365cd829915ea8c16267c1ca1c6518c51f82a854"
+      "resolvedSha": "37016864dcee6b01fc5e2d283287cdf1b9c93304"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",
