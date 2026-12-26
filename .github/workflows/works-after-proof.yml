@@ -91,6 +91,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # detect — does this PR touch an upgrade-relevant path? On push/dispatch/
   # merge_group there is no PR diff, so `run` is forced true (always exercise).
