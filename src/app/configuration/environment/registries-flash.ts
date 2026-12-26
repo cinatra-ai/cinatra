@@ -50,6 +50,8 @@ const PUBLISH_ERROR: Record<string, string> = {
   env_conflict:
     "Marketplace and pre-provisioned registry credentials are both configured (split-brain). Configure exactly one.",
   terms_not_accepted: "You must accept the marketplace terms to register as a vendor.",
+  trader_required:
+    "The marketplace needs to know whether you act as a trader. Answer the question in the Cinatra Marketplace card and register again.",
   marketplace_unavailable: "The marketplace is not configured on this instance (MARKETPLACE_INSTANCE_TOKEN is unset).",
   encryption_key_unset: "CINATRA_ENCRYPTION_KEY is not set. Configure it before publishing.",
   submit_failed: "Could not complete vendor registration. See server logs for details.",

@@ -39,7 +39,7 @@ import { FLOW_REL, forEachPinnedAgentFlow } from "../../../../scripts/audit/outw
 // connector registered the step's tool as a read. No connector is registered in
 // a test, so the answer is given here; the publish gate section at the end of
 // this file, the only one that compiles, does not judge that rule.
-vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read" }));
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read", readOutwardToolNames: async () => new Set<string>() }));
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // packages/agents/src/__tests__/ → cinatra repo root

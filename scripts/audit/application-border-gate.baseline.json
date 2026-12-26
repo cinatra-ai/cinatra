@@ -8,10 +8,6 @@
     "src/lib/register-email-providers.ts": {
       "count": 15,
       "owner": "@cinatra-ai/email-delivery-agent (sent-email and received-reply records) and @cinatra-ai/email-connector (routing)"
-    },
-    "src/lib/trigger-email-send-use-cases.ts": {
-      "count": 20,
-      "owner": "@cinatra-ai/email-delivery-agent"
     }
   },
   "setup": {

@@ -15,7 +15,7 @@
  */
 import "server-only";
 
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 
 import { createDashboardCubeMcpHandlers } from "./handlers";
@@ -32,22 +32,26 @@ import { buildDashboardCubeMcpSecurityContext } from "./security-context";
 // `key: {` after each entry). String-valued shape was the original drift
 // that caused dashboards_cube_* to be silently missing from the authz
 // inventory and rejected at runtime as `unclassified_primitive`.
-const CUBE_TOOL_META: Record<string, { description: string }> = {
+const CUBE_TOOL_META: Record<string, { description: string; annotations: McpToolMarkings }> = {
   dashboards_cube_discover: {
     description:
       "Discover dashboards cubes by topic or intent. Returns cube definitions (dimensions, measures, joins) plus the drizzle-cube query-language reference. ALWAYS call this BEFORE dashboards_cube_validate / dashboards_cube_load when authoring a new query.",
+    annotations: { title: "Discover data cubes", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   dashboards_cube_validate: {
     description:
       "Validate a CubeQuery without executing it. Returns the parsed query, any auto-corrections, and (when auth is available) the generated SQL. Use to confirm correctness before running dashboards_cube_load.",
+    annotations: { title: "Check a cube query", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   dashboards_cube_load: {
     description:
       "Execute a CubeQuery against the caller's accessible data and return rows. Read-only. Tenant-isolated — rows are filtered at the SQL predicate layer to runs the caller personally triggered OR runs in ANY organization the caller is a member of (see SecurityContext.accessibleOrgIds). The query language is drizzle-cube's standard CubeQuery (see the discover response for full reference).",
+    annotations: { title: "Run a cube query", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   dashboards_cube_chart: {
     description:
       "Execute a CubeQuery (same shape and same multi-org tenant isolation as dashboards_cube_load) and return an interactive chart visualization via the MCP Apps protocol. MCP-Apps-aware clients (Claude Desktop, Claude.ai) render the chart inline; text-only clients see the JSON payload. Use this when the answer is better shown than told (time series, comparisons, top-N).",
+    annotations: { title: "Chart a cube query", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 };
 
@@ -106,7 +110,8 @@ export function registerDashboardCubePrimitives(server: McpRuntimeToolServer): v
   for (const def of tools.definitions) {
     const handler = handlerMap[def.name];
     if (!handler) continue;
-    const description = CUBE_TOOL_META[def.name]?.description ?? def.description;
+    const meta = CUBE_TOOL_META[def.name];
+    const description = meta?.description ?? def.description;
     // drizzle-cube attaches `_meta` to the `chart` tool with
     // `ui.resourceUri` pointing at the MCP App visualization payload.
     // The MCP SDK forwards `_meta` to clients through the underlying
@@ -122,6 +127,7 @@ export function registerDashboardCubePrimitives(server: McpRuntimeToolServer): v
         // (see packages/lists/src/mcp/registry.ts:registerListPrimitives).
         // The MCP SDK accepts a StandardSchema (Zod implements it).
         inputSchema: def.inputSchema,
+        annotations: meta?.annotations,
         ...(def._meta ? { _meta: def._meta } : {}),
       } as never,
       (async (input: unknown) => {

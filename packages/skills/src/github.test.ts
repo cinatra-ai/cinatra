@@ -6,7 +6,7 @@
  * when an `agents/` tree is present, and surfaces the result on the
  * return value as `agentSkills`.
  *
- * The test fully mocks Octokit (network) + the package store layer
+ * The test fully mocks the connector repository client (network) + the package store layer
  * (DB) + compile-agent-skills (the unit under test asserts only the *call*).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -14,6 +14,10 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
+// Before the fix core asked the connector for a token (getAccessToken) and
+// built its own client; the connector mock here offers only the repository
+// client, so the earlier code fails at that call.
+// red-first-expect: client.getAccessToken is not a
 vi.mock("server-only", () => ({}));
 
 const {
@@ -53,22 +57,17 @@ const {
 
 vi.mock("@/lib/connector-client-providers", () => ({
   requireGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
   resolveGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
 }));
 
-vi.mock("octokit", () => ({
-  Octokit: function MockOctokit() {
-    return octokitInstance;
-  },
-}));
 
 vi.mock("./skills-store", () => ({
   upsertRepositoryBackedSkillPackage: upsertRepositoryBackedSkillPackageMock,

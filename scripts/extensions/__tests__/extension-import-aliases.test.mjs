@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -171,8 +171,9 @@ function generateFor(packages) {
   const root = mkdtempSync(join(tmpdir(), "extension-manifest-run-"));
   try {
     const noTests = { recursive: true, filter: (src) => !src.endsWith("__tests__") };
-    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src"]) {
-      cpSync(join(REPO_ROOT, rel), join(root, rel), noTests);
+    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src", "packages/extensions/check/src"]) {
+      // A tree from before the package of the rules holds no folder of it.
+      if (existsSync(join(REPO_ROOT, rel))) cpSync(join(REPO_ROOT, rel), join(root, rel), noTests);
     }
     symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
     // No path alias in core stands behind any made-up package.

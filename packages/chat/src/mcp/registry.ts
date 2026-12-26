@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createChatPrimitiveHandlers } from "./handlers";
 
@@ -9,7 +9,7 @@ import { createChatPrimitiveHandlers } from "./handlers";
 // they read/write the AUTHORITATIVE structured store — no chat_thread_update
 // project-move surface survives, so the projectGrants resolution the update
 // primitive needed is gone with it.
-const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
+const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations?: McpToolMarkings }> = {
   "chat_mentions_poll": {
     description:
       "Poll for pending @mentions directed at the calling assistant. " +
@@ -26,6 +26,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       // replace this with proper OAuth client_credentials authentication.
       assistantClientId: z.string().optional().describe("Your assistant client_id. Only set this if your session token does not carry your client_credentials identity."),
     }),
+    annotations: { title: "List pending mentions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // Narrow mention-reply primitive (cinatra#1037 P5.6 PR2 CUTOVER). Replies into
   // the MENTIONED thread ONLY; authorized SOLELY by the pending mention's
@@ -61,6 +62,7 @@ export function registerChatPrimitives(server: McpRuntimeToolServer): void {
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        annotations: TOOL_META[name]?.annotations,
       },
       (async (input: unknown) => {
         // Resolve identity from AsyncLocalStorage (populated by the MCP

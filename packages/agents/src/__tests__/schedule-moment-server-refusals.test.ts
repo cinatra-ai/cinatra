@@ -60,6 +60,11 @@ const schedule = vi.hoisted(() => ({
 // this tier has no database. The pass-through preserves the CONTRACT the claim
 // gives its callers — the body decides on the row as read at claim time — while
 // the row itself keeps coming from this file's own mocked store.
+// The gate's fast flag lives in Redis, and this tier has none.
+vi.mock("../trigger-gate", () => ({
+  openTriggerGateFlag: vi.fn(async () => undefined),
+  clearTriggerReleased: vi.fn(async () => undefined),
+}));
 vi.mock("../trigger-claim", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../trigger-claim")>();
   const { readRunTriggerByRunId } = await import("../trigger-store");
