@@ -2271,6 +2271,11 @@ const ARTIFACT_TEMPLATE_KEYS = Object.freeze(["id", "form", "mimeType", "path", 
 const ARTIFACT_DESCRIPTOR_KEYS = Object.freeze(["accepts", "satisfies", "templates", "skills", "agentDependencies", "matcherConfidenceThreshold", "ui", "objectTypes"]);
 const isStringList = (v) => Array.isArray(v) && v.every(nonEmptyStr);
 const isSkillId = (v) => nonEmptyStr(v) && !/\.md$/i.test(v) && !/^\.{0,2}\//.test(v);
+// A list of a package's content goes in one item at a time: spread into a
+// call's arguments, a very long one overflows the stack.
+const appendAll = (into, items) => {
+  for (const item of items) into.push(item);
+};
 const unknownKeys = (obj, allowed, at) => Object.keys(obj).filter((k) => !allowed.includes(k)).map((k) => `${at} has the unknown key ${JSON.stringify(k)}`);
 
 /** The problems of a `cinatra.artifact` block; the rules of the install handler's descriptor schema. */
@@ -2279,13 +2284,13 @@ export function artifactDescriptorProblems(a) {
   const problems = unknownKeys(a, ARTIFACT_DESCRIPTOR_KEYS, "the descriptor");
   if (!isPlainObject(a.accepts)) problems.push("accepts must be an object");
   else {
-    problems.push(...unknownKeys(a.accepts, ARTIFACT_FORMS, "accepts"));
+    appendAll(problems, unknownKeys(a.accepts, ARTIFACT_FORMS, "accepts"));
     if (!ARTIFACT_FORMS.some((form) => a.accepts[form] !== undefined)) problems.push(`accepts must name one of ${ARTIFACT_FORMS.join(", ")}`);
     for (const [form, list] of Object.entries(ARTIFACT_MIME_LIST)) {
       const value = a.accepts[form];
       if (value === undefined) continue;
       if (!isPlainObject(value) || !isStringList(value[list]) || value[list].length === 0) problems.push(`accepts.${form} must hold a non-empty list ${list}`);
-      else problems.push(...unknownKeys(value, [list], `accepts.${form}`));
+      else appendAll(problems, unknownKeys(value, [list], `accepts.${form}`));
     }
     if (a.accepts.dashboard !== undefined && a.accepts.dashboard !== true) problems.push("accepts.dashboard must be true");
   }
@@ -2297,7 +2302,7 @@ export function artifactDescriptorProblems(a) {
       problems.push(`${at} must be an object`);
       continue;
     }
-    problems.push(...unknownKeys(t, ARTIFACT_TEMPLATE_KEYS, at));
+    appendAll(problems, unknownKeys(t, ARTIFACT_TEMPLATE_KEYS, at));
     for (const key of ["id", "mimeType", "path"]) if (!nonEmptyStr(t[key])) problems.push(`${at}.${key} must be a non-empty string`);
     if (!ARTIFACT_FORMS.includes(t.form)) problems.push(`${at}.form must be one of ${ARTIFACT_FORMS.join(", ")}`);
     if (t.default !== undefined && typeof t.default !== "boolean") problems.push(`${at}.default must be true or false`);
@@ -2305,7 +2310,7 @@ export function artifactDescriptorProblems(a) {
   if (a.skills !== undefined) {
     if (!isPlainObject(a.skills)) problems.push("skills must be an object");
     else {
-      problems.push(...unknownKeys(a.skills, ARTIFACT_SKILL_FACETS, "skills"));
+      appendAll(problems, unknownKeys(a.skills, ARTIFACT_SKILL_FACETS, "skills"));
       for (const facet of ARTIFACT_SKILL_FACETS) {
         const ids = a.skills[facet];
         if (ids !== undefined && !(Array.isArray(ids) && ids.every(isSkillId))) problems.push(`skills.${facet} must be a list of skill ids, not file paths`);
@@ -3147,10 +3152,10 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     // cinatra.artifact.ui (cinatra#1621): the versioned renderer block. NESTED
     // (cinatra.artifact.ui.sdkAbiRange), so it is NOT the top-level
     // artifact-sdkAbiRange ban above — that stays. Derived, fail-closed checks.
-    findings.push(...checkArtifactUi(tree, pkg, rules));
+    appendAll(findings, checkArtifactUi(tree, pkg, rules));
   } else if (kind === "connector") {
-    findings.push(...checkConnectorAccessConfig(tree, rules));
-    findings.push(...checkWebhooksDeclaration(pkg));
+    appendAll(findings, checkConnectorAccessConfig(tree, rules));
+    appendAll(findings, checkWebhooksDeclaration(pkg));
     // The fields a connector declares about its tools and its connection
     // (cinatra#5317): the one rule the manifest generator and the install road
     // use, with the same sentence.
@@ -3159,7 +3164,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
-    findings.push(...checkConnectorManifestBorder(tree, pkg, rules));
+    appendAll(findings, checkConnectorManifestBorder(tree, pkg, rules));
     if (!("sdkAbiRange" in cinatra)) {
       findings.push({
         rule: "manifest.connector-sdk-abi-range-advisory",
@@ -3169,27 +3174,27 @@ export function checkManifest(tree, pkg, rules, options = {}) {
       });
     }
   } else if (kind === "agent") {
-    findings.push(...checkAgentManifest(tree, pkg));
+    appendAll(findings, checkAgentManifest(tree, pkg));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
 
   // cinatra.views chat renderable-view providers (cinatra#1626, S9): CROSS-KIND
   // (the carrier kinds are extendable), so this runs regardless of kind —
   // fail-closed on a malformed block, exactly as the host path degrades it.
-  findings.push(...checkChatViews(tree, pkg, rules));
+  appendAll(findings, checkChatViews(tree, pkg, rules));
 
   // cinatra.llmProvider LLM-provider declaration (cinatra#1712, S1 AC1):
   // OPTIONAL (no connector declares it yet — AC6 is a later cross-repo wave),
   // so an absent block yields zero findings; a present block validates
   // fail-closed against the leaf. Cross-kind for the same reason checkChatViews
   // is (the carrier is a connector, but running it regardless is strictly safe).
-  findings.push(...checkLlmProvider(pkg, rules));
+  appendAll(findings, checkLlmProvider(pkg, rules));
 
   // cinatra.logo self-declared card glyph (cinatra#2469): CROSS-KIND by the
   // maintainer decision "every extension kind must be able to self-define
   // cinatra.logo". Absent → zero findings (the documented default); declared →
   // fail-closed, including the PACKAGING check that no other layer can make.
-  findings.push(...checkDeclaredLogo(tree, pkg, options));
+  appendAll(findings, checkDeclaredLogo(tree, pkg, options));
 
   return findings;
 }
@@ -3455,9 +3460,9 @@ function checkArtifactUi(tree, pkg, rules) {
     });
   }
   if (renderersIsValidMap) {
-    findings.push(...checkArtifactUiRenderers(tree, pkg, renderers, rules));
+    appendAll(findings, checkArtifactUiRenderers(tree, pkg, renderers, rules));
   }
-  findings.push(...checkArtifactUiRegistryItems(tree, pkg, registryItems, rules));
+  appendAll(findings, checkArtifactUiRegistryItems(tree, pkg, registryItems, rules));
   return findings;
 }
 
@@ -3568,7 +3573,7 @@ function selectExportTargets(tree, node, depth = 0) {
       if (entry === null) continue;
       if (typeof entry === "string" && !isUiEntryContained(entry)) continue;
       const selected = selectExportTargets(tree, entry, depth + 1);
-      fallbackTargets.push(...selected.targets);
+      appendAll(fallbackTargets, selected.targets);
       if (selected.guaranteed) {
         // This entry always resolves, so nothing after it is reachable.
         fallbackGuaranteed = true;
@@ -3597,7 +3602,7 @@ function selectExportTargets(tree, node, depth = 0) {
     if (isDeclarationOnlyCondition(condition)) continue;
     if (isImportUnreachableCondition(condition)) continue;
     const r = selectExportTargets(tree, value, depth + 1);
-    targets.push(...r.targets);
+    appendAll(targets, r.targets);
     if (isAlwaysMatchedCondition(condition) && r.guaranteed) {
       // The condition matches AND its value always resolves, so every later key
       // is unreachable. When the value does NOT always resolve — an `import`

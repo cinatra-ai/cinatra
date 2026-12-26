@@ -23,13 +23,25 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 // A made-up failure of `lstat` for each path that ends in a key of this map.
 const lstatFailures = vi.hoisted(() => new Map<string, string>());
+// A made-up folder, by the end of its path, that lists this many files without
+// one of them being written.
+const madeUpFolders = vi.hoisted(() => new Map<string, number>());
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const lstat = ((target: string) => {
     const code = [...lstatFailures].find(([end]) => String(target).endsWith(end))?.[1];
-    return code ? Promise.reject(Object.assign(new Error(`made-up ${code}`), { code })) : real.lstat(target);
+    if (code) return Promise.reject(Object.assign(new Error(`made-up ${code}`), { code }));
+    const folder = [...madeUpFolders.keys()].find((end) => String(target).endsWith(end) || String(target).includes(`${end}/`));
+    if (!folder) return real.lstat(target);
+    const isFile = !String(target).endsWith(folder);
+    return Promise.resolve({ size: 0, isFile: () => isFile, isDirectory: () => !isFile });
   }) as typeof real.lstat;
-  return { ...real, lstat, default: { ...real, lstat } };
+  const readdir = ((target: string, options: unknown) => {
+    const count = [...madeUpFolders].find(([end]) => String(target).endsWith(end))?.[1];
+    if (count === undefined) return (real.readdir as (...args: unknown[]) => unknown)(target, options);
+    return Promise.resolve(Array.from({ length: count }, (_, i) => ({ name: `${i}.txt` })));
+  }) as typeof real.readdir;
+  return { ...real, lstat, readdir, default: { ...real, lstat, readdir } };
 });
 
 const ORIGINAL_PATH = process.env.PATH;
@@ -39,6 +51,7 @@ afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
   processes.length = 0;
   lstatFailures.clear();
+  madeUpFolders.clear();
 });
 afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
@@ -175,4 +188,41 @@ describe("the listing of the store folder", () => {
     const skill = JSON.stringify({ name: "@example-org/made-up-skill", version: "1.0.0", cinatra: { kind: "skill" } });
     await expect(rulesAtInstall(storeDir({ "package.json": skill, src: "a file" }))).resolves.toEqual([]);
   });
+});
+
+// More items than a call takes as arguments.
+const VERY_MANY = 200_000;
+
+describe("a package with very many files or entries", () => {
+  const packageName = "@example-org/made-up-agent";
+
+  it("installs with a warning when one folder holds them", async () => {
+    madeUpFolders.set("/data/many", VERY_MANY);
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "data/many/written.txt": "" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false });
+      expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("files.too-many-entries"))).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  }, 120_000);
+
+  it("reads them where a setup page is looked for", async () => {
+    madeUpFolders.set("/src/setup-page.tsx", VERY_MANY);
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "src/setup-page.tsx/written.txt": "" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(readKindRoleFindingsFromStore(dir)).resolves.toBeInstanceOf(Array);
+    } finally {
+      warn.mockRestore();
+    }
+  }, 120_000);
+
+  it("answers with the rules' finding when the manifest holds them", async () => {
+    const accepts = Object.fromEntries(Array.from({ length: VERY_MANY }, (_, i) => [`made-up-${i}`, 1]));
+    const pkg = { name: "@example-org/made-up-artifact", version: "1.0.0", cinatra: { kind: "artifact", artifact: { accepts } } };
+    const findings = await readKindRoleFindingsFromStore(storeDir({ "package.json": JSON.stringify(pkg) }), "artifact");
+    expect(findings.some((f) => f.detail.includes("accepts has the unknown key"))).toBe(true);
+  }, 120_000);
 });

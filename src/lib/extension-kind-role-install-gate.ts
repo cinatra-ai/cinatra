@@ -194,28 +194,30 @@ export class KindRoleRuleError extends Error {
 }
 
 /**
- * The regular files at and below `rel`. With `optional`, `rel` is a path the
- * caller looks for and nothing may stand there; an entry a folder listed must be
- * there. Every other failure ends the check, so the install is refused.
+ * The regular files at and below `rel`, added to `out`. With `optional`, `rel`
+ * is a path the caller looks for and nothing may stand there; an entry a folder
+ * listed must be there. Every other failure ends the check, so the install is
+ * refused. One list is filled file by file: a list spread into a call's
+ * arguments overflows the stack on a very large folder.
  */
-async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<string, number>, optional = false): Promise<string[]> {
+async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<string, number>, optional = false, out: string[] = []): Promise<string[]> {
   let st;
   try {
     st = await lstat(path.join(storeDir, rel));
   } catch (err) {
     // ENOTDIR: a file stands where a folder of `rel` would, so nothing is there.
     const code = (err as NodeJS.ErrnoException)?.code;
-    if (optional && (code === "ENOENT" || code === "ENOTDIR")) return [];
+    if (optional && (code === "ENOENT" || code === "ENOTDIR")) return out;
     throw err;
   }
   if (st.isFile()) {
     sizes?.set(rel, st.size);
-    return [rel];
+    out.push(rel);
+    return out;
   }
-  if (!st.isDirectory()) return [];
-  const out: string[] = [];
+  if (!st.isDirectory()) return out;
   for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes)));
+    await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes, false, out);
   }
   return out;
 }
@@ -240,7 +242,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const kind = expectedKind ?? declaredKind;
   const judged = kind === undefined ? pkg : { ...pkg, cinatra: { ...(block ?? {}), kind } };
   const published: string[] = [];
-  for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel, undefined, true)));
+  for (const rel of SETUP_PAGE_FILES) await regularFilesUnder(storeDir, rel, undefined, true, published);
   // cinatra#3828: the UI imports rule and the program file rule read every file
   // of the package (the program file rule only the shipped ones of a whole tree).
   // The UI imports rule reads code only for an agent, a skill or a workflow; a file that does not parse is an error, so the
