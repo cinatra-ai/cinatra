@@ -16,6 +16,7 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
+import { CHOICE_AUTO_READ_KEY, CHOICE_RETRY_RECORD_KEY } from "./orchestrator-gate-predicate";
 import type { FormStep, FormStepEntry } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import {
   GATE_DRAWING_HINT,
@@ -137,11 +138,13 @@ export class GateAnswerMissingError extends Error {
   }
 }
 
-/** What an approve press did: the outcomes above, or a refusal for want of an answer. Returned as data, as they are. */
-export type GateApproveOutcome = GateSubmitOutcome | { ok: false; answerMissing: true };
+export { hasChoiceAutoRead } from "./orchestrator-gate-predicate";
+export type AutomaticReadRefusal = { ok: false; automaticReadRefused: true };
+export type GateApproveOutcome = GateSubmitOutcome | AutomaticReadRefusal | { ok: false; answerMissing: true };
 
 /** A surface's reading of an approve press: the missing answer is thrown into the surface's own failure path. */
 export function readApproveOutcome(outcome: GateApproveOutcome): GateSubmitOutcome {
+  if ("automaticReadRefused" in outcome) return { ok: false, blocked: "no-longer-pending" };
   if ("answerMissing" in outcome) throw new GateAnswerMissingError();
   return outcome;
 }
@@ -977,12 +980,9 @@ export function gateCarriesPresentationHint(gate: {
 
 /**
  * Keys every approval payload carries; a schema naming only these asks nothing.
- * `choiceRetryRecord` is the key a Try again is recorded under
- * (`CHOICE_RETRY_RECORD_KEY`, orchestrator-gate-predicate.ts, which this module
- * does not import): a form never draws a field of this name, so no answer of a
- * form is recorded in the shape of a Try again (cinatra#6050).
+ * A form must never look like a retry record or ask for an automatic read.
  */
-const APPROVAL_BOOKKEEPING_KEYS: ReadonlySet<string> = new Set(["approved", "approvedAt", "choiceRetryRecord"]);
+const APPROVAL_BOOKKEEPING_KEYS: ReadonlySet<string> = new Set(["approved", "approvedAt", CHOICE_RETRY_RECORD_KEY, CHOICE_AUTO_READ_KEY]);
 
 function isPlainSchemaObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);

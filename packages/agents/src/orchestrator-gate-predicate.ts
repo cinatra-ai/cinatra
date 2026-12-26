@@ -280,6 +280,13 @@ export function readPausedStepDrawingHintFrom(steps: unknown, stepNumber: number
  */
 export const CHOICE_RETRY_ANSWER_KEY = "choiceRetry";
 
+/** Marks an automatic read of an empty list. The server strips it before recording the retry. */
+export const CHOICE_AUTO_READ_KEY = "choiceAutoRead";
+
+export function hasChoiceAutoRead(values: unknown): values is Record<string, unknown> {
+  return isPlainObject(values) && Object.hasOwn(values, CHOICE_AUTO_READ_KEY);
+}
+
 /**
  * The key a Try again is recorded under, and no answer of any form is: a record
  * of this key alone is a Try again. The key is reserved (`hitl-gate-submit.ts`

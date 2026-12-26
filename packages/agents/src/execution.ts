@@ -2067,6 +2067,7 @@ async function resolveWayflowXRenderer(
 //   - other (completed) → emit TEXT_MESSAGE_*, persist stepResults, RUN_FINISHED, transition to completed
 // ---------------------------------------------------------------------------
 export type HandleWayflowTaskStateArgs = {
+  quietWait?: boolean;
   runId: string;
   run: AgentRunRecord;
   fromStatus: AgentRunStatus;
@@ -2384,7 +2385,7 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
 }
 
 /** cinatra#6074: the leg a resume's fence started, and whether the leg before it had recorded its end. */
-export type ResumedLeg = { leg: number | undefined; previousLegEnded: boolean };
+export type ResumedLeg = { quietWait?: boolean; leg: number | undefined; previousLegEnded: boolean };
 
 /**
  * cinatra#6074: the handler of a leg a RESUME started, for the roads on which one handler runs per leg: the resume tool,
@@ -2401,6 +2402,7 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
   try {
     await handleFirstDispatchTaskState({
       ...handlerArgs,
+      quietWait: resumed.quietWait,
       // cinatra#5983: the caller learns it too (the resume tool answers with the run's real outcome).
       onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
       leg: resumed.previousLegEnded ? resumed.leg : undefined,
@@ -2436,7 +2438,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   const sendFence: SendFence | undefined =
     pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
   const sendFenceArg = sendFence ? { sendFence } : {};
-  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined = sendFence ? { sendFence } : undefined;
+  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence; quietWait?: boolean } | undefined =
+    sendFence ? { sendFence, ...(args.quietWait ? { quietWait: true } : {}) } : undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2458,7 +2461,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
+    legFence = { ...legFence, resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId } };
   }
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
@@ -2615,7 +2618,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // cinatra#4150: a publish gate is classified first. It parks on its decision record
     // only: no renderer, no generic review task. A missing or unverified claim on a
     // publishing template ends the run failed.
-    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg })) return;
+    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg, quietWait: args.quietWait })) return;
     // cinatra#3089: ONE read of the steps for this pause (readPausePolicyTemplate:
     // those bound from the source that runs), used for every decision below (the
     // renderer's too). A step that names its gate's node is the step of a pause

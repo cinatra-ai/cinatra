@@ -1328,10 +1328,11 @@ export function AgenticRunPanel({
       clearAttachmentsOnSuccess: boolean;
       errorMode: "rethrow" | "toast";
       holdKey?: string | null;
+      automatic?: boolean;
     }) => {
       // Reported unsendable: nothing is sent and nothing is changed.
       if (args.holdKey !== undefined && gateValidity.isHeld(args.holdKey)) return;
-      if (args.trackApproving) setIsApproving(true);
+      if (args.trackApproving && !args.automatic) setIsApproving(true);
       // This submit's own token: a failure below releases only what it added,
       // never the pair or the claim of another submit (cinatra#3080).
       let ownToken: number | null = null;
@@ -1345,7 +1346,7 @@ export function AgenticRunPanel({
           current === args.reviewTaskId && !stillClaimed ? null : current,
         );
       };
-      if (args.suppressGate) {
+      const suppress = () => {
         ownToken = armAnsweredGate(answeredGateLedgerRef.current, {
           xRenderer: args.xRenderer,
           reviewTaskId: args.reviewTaskId,
@@ -1359,12 +1360,13 @@ export function AgenticRunPanel({
             fieldName: latestHitlContextRef.current?.fieldName,
           }),
         );
-      }
+      };
+      if (args.suppressGate && !args.automatic) suppress();
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit; an answer put into
       // words here takes the pending attachments with it.
       const asking = latestHitlContextRef.current;
-      const sent = carryGateAnswer({
+      const sent = args.automatic ? args.payload : carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
         xRenderer: args.xRenderer,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
@@ -1375,6 +1377,10 @@ export function AgenticRunPanel({
         const outcome = readApproveOutcome(
           await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
         );
+        if (args.automatic) {
+          if (outcome.ok && latestHitlContextRef.current?.reviewTaskId === args.reviewTaskId) suppress();
+          return;
+        }
         if (!outcome.ok) {
           // cinatra#3219 — the gate moved on under this submit. It is a
           // RETURNED outcome, so it is handled here and never becomes a throw:
@@ -1389,6 +1395,7 @@ export function AgenticRunPanel({
         }
         if (args.clearAttachmentsOnSuccess || sent !== args.payload) pendingAttachmentsRef.current = [];
       } catch (err) {
+        if (args.automatic) return;
         const msg = err instanceof Error ? err.message : "unknown";
         if (!isAlreadyResolvedError(msg)) {
           releaseOwnSuppression();
@@ -1396,7 +1403,7 @@ export function AgenticRunPanel({
           toast.error(gateSubmitFailureText(err));
         }
       } finally {
-        if (args.trackApproving) setIsApproving(false);
+        if (args.trackApproving && !args.automatic) setIsApproving(false);
       }
     },
     [gateValidity],
@@ -1595,6 +1602,7 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
+        automatic: send.automatic,
         trackApproving: true,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,

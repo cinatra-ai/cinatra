@@ -1019,6 +1019,7 @@ function assertAttemptGenerationEdge(
 const CONTROL_META_KEYS = [
   "dispatch",
   "humanWaitGate",
+  "quietWait",
   "pauseFence",
   "pauseEndMark",
   "pauseTaskId",
@@ -1055,6 +1056,8 @@ export async function transitionRunStatus(
         producedReviewPark?: string | null;
         /** Flags the ONE genuine human-wait `→pending_input` (stop-run-hitl, #1058) so it notifies; every other `pending_input` reason leaves it unset. Not a DB column — only feeds the run-wait-notifier classification below. (The archive program's durable in-attempt marker is edge-derived on `→pending_approval` inside the CAS — cinatra#1938 — and deliberately independent of this flag: the #1058 wait fires pre-dispatch from `queued`, so it is parked, not in-flight.) */
         humanWaitGate?: boolean;
+        /** An automatic read reconciles the wait after the send. */
+        quietWait?: boolean;
         /** REQUIRED on queued→running (cinatra#1937): per-dispatch bookkeeping stamped atomically with the CAS. The primitive below throws without it. */
         dispatch?: AgentRunDispatchFields;
         /** cinatra#1893 (epic #1883 A5): when present, delegate to transitionRunToCompletedWithDerivationOutbox — terminal CAS + final-output snapshot + derivation-outbox INSERT in ONE transaction (legal ONLY for `to === "completed"`). Absent for every other caller — the historical two-write path is unchanged. */
@@ -1292,7 +1295,7 @@ export async function transitionRunStatus(
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
   if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
-  await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
+  if (!meta?.quietWait) await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
 }
 
 // ---------------------------------------------------------------------------

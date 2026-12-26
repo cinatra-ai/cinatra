@@ -29,11 +29,17 @@ describe("the retry of a step's failed read", () => {
     expect(retryOf([{ id: "z-1", title: "Z" }], { retryValue, selection: "several", minSelected: 2 })).toMatchObject({ ok: true, context: [{ key: "retry", value: retryValue }] });
   });
 
-  // red-first-pin: a list that was read, an empty one included, offers no retry and carries no value
-  it("a list that was read, an empty one included, offers no retry and carries no value", () => {
-    for (const rows of [[], [{ id: "z-1", title: "Z" }]]) {
-      expect(framesFor(rows, { retryValue })).toEqual(framesFor(rows, {}));
-    }
+  // red-first-pin: a list with rows carries no retry value
+  it("a list with rows carries no retry value", () => {
+    const rows = [{ id: "z-1", title: "Z" }];
+    expect(framesFor(rows, { retryValue })).toEqual(framesFor(rows, {}));
+  });
+
+  it("an empty list carries its retry value without drawing a button", () => {
+    const frames = framesFor([], { retryValue });
+    expect(frames[2]).toMatchObject({ updateDataModel: { value: { read: "ok", rows: [], retry: retryValue } } });
+    expect(frames.slice(0, 2)).toEqual(framesFor([], {}).slice(0, 2));
+    expect(retryOf([], { retryValue })).toBeNull();
   });
 
   // red-first-pin: without a retry value a failed read offers none

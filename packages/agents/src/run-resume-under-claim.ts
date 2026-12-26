@@ -47,6 +47,36 @@ export const CHOICE_STEP_UNKNOWN_REFUSAL =
 export const CHOICE_STOP_RESUME_REFUSAL =
   "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
 
+type ChoiceRun = { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+
+async function pausedChoiceSteps(run: ChoiceRun, templateSteps?: unknown) {
+  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
+  if (bound) return (bound.approvalPolicy as { steps?: unknown }).steps;
+  if (templateSteps !== undefined || !run.templateId) return templateSteps;
+  return (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+}
+
+export async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
+  const claim = await import("@cinatra-ai/a2a").then((a2a) => a2a.resolveWayflowGateNodeClaim(run.id, taskId)).catch(() => null);
+  return verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
+}
+
+const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
+
+/** Only an attested, empty list can ask the flow for another read. */
+export async function automaticChoiceNode(run: ChoiceRun, taskId: string, templateSteps: unknown, text: string) {
+  const node = await verifiedPauseNode(run, taskId);
+  if (node === null) return null;
+  const choice = readPausedStepChoice(await pausedChoiceSteps(run, templateSteps), { node });
+  if (!choice || choice.declaration.retryValue !== text) return null;
+  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  if (!gate?.values || !Object.hasOwn(gate.values, choice.declaration.rowsFrom)) return null;
+  const age = Date.now() - Date.parse(gate.materializedAt);
+  if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
+  const rows = gate.values[choice.declaration.rowsFrom];
+  return rows === null || (Array.isArray(rows) && rows.length === 0) ? node : null;
+}
+
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
  * as the text a refusal carries, or null. Shared by every road that answers a
@@ -74,7 +104,7 @@ export const CHOICE_STOP_RESUME_REFUSAL =
  * sentence.
  */
 export async function choiceAnswerRefusalForPause(input: {
-  run: { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+  run: ChoiceRun;
   taskId: string;
   /** The text the road sends into the flow. */
   resumeText: string;
@@ -86,18 +116,12 @@ export async function choiceAnswerRefusalForPause(input: {
   afterStop?: boolean;
 }): Promise<string | null> {
   const { run, taskId, resumeText, values } = input;
-  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
-  const steps = bound
-    ? (bound.approvalPolicy as { steps?: unknown }).steps
-    : input.templateSteps !== undefined || !run.templateId
-      ? input.templateSteps
-      : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+  const steps = await pausedChoiceSteps(run, input.templateSteps);
   const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
   if (!declaresAChoice) return null;
   const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
-  const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
-  const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
+  const node = await verifiedPauseNode(run, taskId);
   const recordedStep = gate?.values?.stepNumber;
   if (node === null && typeof recordedStep !== "number") {
     if (gate?.values && isContextSelectorInterruptPayload(gate.values)) return null;

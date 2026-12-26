@@ -35,8 +35,6 @@ vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: createClient }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../execution", () => ({ handleWayflowTaskState }));
 
-// The module is loaded before each test, so that before the fix every test fails on its absence.
-// red-first-expect: Cannot find module
 let sweep: typeof import("../run-dead-sender-sweep");
 
 const RUN = { id: "run-1", orgId: "org-1", templateId: "tpl-1", status: "running", a2aTaskId: "task-1", a2aContextId: "ctx-1" };
@@ -123,6 +121,20 @@ describe("cinatra#5983 the runtime's answer about the run's task", () => {
 });
 
 describe("cinatra#5983 one dead send", () => {
+  it("clears the wait left by a dead automatic read without a failure notice", async () => {
+    const { setRunWaitNotifier } = await import("../run-wait-notifier");
+    const leave = vi.fn();
+    const failure = vi.fn();
+    setRunWaitNotifier({ onEnterHumanWait: vi.fn(), onLeaveHumanWait: leave, onHumanWaitFailed: failure });
+    try {
+      expect(await sweep.endDeadSend(CANDIDATE, AUTH, { askRuntime: async () => ({ kind: "unknown" }) })).toBe("failed");
+      expect(leave).toHaveBeenCalledExactlyOnceWith({ runId: RUN.id });
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      setRunWaitNotifier(null);
+    }
+  });
+
   it("a final state goes to the ordinary handler as the runtime sent it, under the sweep's token", async () => {
     const task = { id: "task-1", contextId: "ctx-1", status: { state: "completed" }, history: [] };
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

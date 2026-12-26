@@ -4,6 +4,7 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { AgentRunRecord } from "./agent-run-record";
 import { db } from "./db";
 import { deadSendPredicate, settlePauseSend, takeOverDeadSend } from "./run-pause-claim";
+import { dispatchRunWaitTransition } from "./run-wait-notifier";
 import { agentRuns } from "./schema";
 import { readAgentRunById, readAgentTemplateById, transitionRunStatus } from "./store";
 import { createWayflowFetch, resolveWayflowUrl } from "./wayflow-url";
@@ -206,6 +207,7 @@ export async function endDeadSend(
   }
   // The handling's status edge cleared the sweep's token (seam rule 1); a handling that moved nothing gives it back.
   await settlePauseSend({ runId: run.id, orgId: candidate.orgId, token: taken.token }, authority);
+  await dispatchRunWaitTransition({ runId: run.id, from: "pending_approval", to: "running", humanWaitGate: false });
   console.warn(`[dead-sender-sweep] run=${run.id}: its sender was dead; ${outcome === "handed-final" ? "the runtime's final state was handled" : `ended as failed (${answer.kind})`}`);
   return outcome;
 }

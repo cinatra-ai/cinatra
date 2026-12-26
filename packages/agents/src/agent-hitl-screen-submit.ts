@@ -56,7 +56,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { approveReviewTaskInternal } from "./review-task-actions";
-import { isAlreadyResolvedError } from "./hitl-gate-submit";
+import { hasChoiceAutoRead, isAlreadyResolvedError, type AutomaticReadRefusal } from "./hitl-gate-submit";
 import { readAgentRunById, type AgentRunRecord } from "./store";
 import {
   agentHitlScreenStateForRun,
@@ -72,6 +72,7 @@ export const AGENT_HITL_SUBMIT_REFUSAL =
   "This question could not be answered from here.";
 
 export type AgentHitlScreenSubmitOutcome =
+  | AutomaticReadRefusal
   | { ok: true }
   | { ok: false; error: string };
 
@@ -160,18 +161,19 @@ export async function submitAgentHitlScreenForActor(input: {
   bindRun?: (run: AgentRunRecord) => boolean;
 }): Promise<AgentHitlScreenSubmitOutcome> {
   const { runId, reviewTaskId, actorId, who } = input;
-  if (!runId || !reviewTaskId || !actorId) return REFUSED;
+  const refused: AgentHitlScreenSubmitOutcome = hasChoiceAutoRead(input.values) ? { ok: false, automaticReadRefused: true } : REFUSED;
+  if (!runId || !reviewTaskId || !actorId) return refused;
 
   // THE ACCESS DOOR FIRST. Same door the read uses, same actor.
   const run = await readAgentRunById(runId, who.actor, who.roleHints).catch(() => null);
-  if (!run) return REFUSED;
+  if (!run) return refused;
 
   // THE ENTRY'S OWN BINDING, on the row we just read, before anything else.
-  if (input.bindRun && !input.bindRun(run)) return REFUSED;
+  if (input.bindRun && !input.bindRun(run)) return refused;
 
   // THE GATE MUST BE THIS RUN'S GATE — the review task AND the field.
   const gate = await resolveAgentHitlSubmitGate(run, reviewTaskId, input.fieldName);
-  if (!gate) return REFUSED;
+  if (!gate) return refused;
 
   try {
     await approveReviewTaskInternal(
@@ -188,6 +190,7 @@ export async function submitAgentHitlScreenForActor(input: {
       who.roleHints,
     );
   } catch (error) {
+    if ("automaticReadRefused" in refused) return refused;
     const message = error instanceof Error ? error.message : String(error);
     // The gate was answered while this reader was typing — on the run page, in
     // the composer, in another tab. The question IS answered, so the screen

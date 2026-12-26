@@ -167,7 +167,11 @@ import { handleWayflowTaskState } from "../execution";
 import { approveReviewTask } from "../hitl-actions";
 import { captureHitlPromptForContinue } from "../agent-run-hitl-prompts";
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";
-import { CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
+import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
+import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import { dispatchRunWaitTransition, setRunWaitNotifier } from "../run-wait-notifier";
+import { choiceRetryPayload, CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import type { AgentRunRecord } from "../store";
 
@@ -433,5 +437,265 @@ describe("cinatra#6050: a run whose list read fails", () => {
     await settle();
     expect(world.sent).toEqual([JSON.stringify({ selected: [{ id: RETRY, title: "Odd" }] })]);
     expect(steps.reads).toBe(1);
+  });
+});
+
+describe("cinatra#7457: reading an empty list again", () => {
+  const empty = caseOf("empty").pauses[1]!;
+  const rows = caseOf("rows").pauses[1]!;
+  const failed = caseOf("rows").pauses[0]!;
+  const automatic = () => ({ ...choiceRetryPayload(RETRY), choiceAutoRead: true });
+  const task = "wayflow-task-1";
+  const age = (id = task) => Object.assign(world.gates[id]!, { materializedAt: new Date(Date.now() - 30_000).toISOString() });
+
+  beforeEach(async () => {
+    vi.doMock("@/lib/artifacts/run-artifact-materializer", () => ({ materializeRunArtifacts: async () => [] }));
+    vi.doMock("../run-produced-review-hold", () => ({ holdRunForProducedReview: async () => ({ held: false, reason: "no-review" }) }));
+    vi.spyOn(await import("../run-send-fence"), "writeFencedHitlGateArtifact").mockImplementation(async (gate) => {
+      world.gates[gate.reviewTaskId] = Object.assign({}, gate, { materializedAt: new Date().toISOString() });
+    });
+    vi.spyOn(await import("../agent-hitl-screen-actions"), "getAgentHitlScreenStateAction").mockImplementation(async () => ({
+      state: "asking", runId: RUN, screenRef: null,
+      gate: {
+        reviewTaskId: `wayflow-${world.run.a2aTaskId}`, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+        inputSchema: { type: "object", properties: {} }, currentValues: { stepNumber: 1 }, fieldName: null,
+      },
+    }));
+  });
+  afterEach(() => {
+    vi.doUnmock("@/lib/artifacts/run-artifact-materializer");
+    vi.doUnmock("../run-produced-review-hold");
+    vi.restoreAllMocks();
+    setRunWaitNotifier(null);
+  });
+
+  async function pause(pauses: Case["pauses"], declared = true) {
+    const doc = structuredClone(fixture.flow);
+    if (!declared) delete doc.$referenced_components.pick_quill!.metadata!.cinatra!.choice!.retryValue;
+    const compiled = await compile(doc);
+    if (!compiled.ok) throw new Error(compiled.error);
+    world.policy = compiled.value.approvalPolicy;
+    const flow = serveFlow(doc, pauses);
+    await handleWayflowTaskState({
+      authority: { orgId: "org-1", can: () => true }, runId: RUN,
+      run: { ...world.run } as unknown as AgentRunRecord, fromStatus: "running", task: flow.read() as never,
+    });
+    Object.assign(world.gates[task]!, { materializedAt: new Date().toISOString() });
+    expect(world.run.status).toBe("pending_approval");
+  }
+
+  function open(chat = false) {
+    const panel = <AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />;
+    return render(chat ? (
+      <LifecycleCardSurfaceProvider host="chat_thread">
+        <AgentHitlScreenCard runId={RUN} wireRef="quills" />
+        {panel}
+      </LifecycleCardSurfaceProvider>
+    ) : panel);
+  }
+
+  it.each(["chat", "run page"])("reload in the %s reads the new quill and sends the pick", async (host) => {
+    const pauses = [empty];
+    await pause(pauses);
+    const page = open(host === "chat");
+    await waitFor(() => expect(region()?.textContent).toContain("No quill yet."));
+    await settle();
+    expect(world.sent).toEqual([]);
+    page.unmount();
+    pauses.push(rows);
+    age();
+    open(host === "chat");
+    await waitFor(() => expect(region()?.textContent).toContain("Swan"));
+    if (host === "chat") expect(region()?.closest('[data-lifecycle-card="agent_hitl_screen"]')).toBeTruthy();
+    expect(isChoiceRetryRecord(vi.mocked(captureHitlPromptForContinue).mock.calls[0]![0].submittedValues ?? null)).toBe(true);
+    const branch = world.answer!;
+    world.answer = (text) => {
+      const next = branch(text) as { id: string };
+      return next.id === "task-done" ? { ...next, status: { state: "completed" } } : next;
+    };
+    fireEvent.click(region()!.querySelectorAll('[role="radio"]')[1]!);
+    await waitFor(() => expect(button("Continue")?.disabled).toBe(false));
+    fireEvent.click(button("Continue")!);
+    await waitFor(() => expect(world.run.status).toBe("completed"));
+    expect(world.sent).toEqual([RETRY, JSON.stringify({ selected: [{ id: "q-2", title: "Swan" }] })]);
+  });
+
+  it("a fresh empty pause waits for a return after thirty seconds", async () => {
+    await pause([{ candidates: [] }, empty, rows]);
+    age();
+    open();
+    await waitFor(() => expect(world.run.a2aTaskId).toBe("task-2"));
+    await settle();
+    fireEvent.focus(window);
+    await settle();
+    expect(world.sent).toEqual([RETRY]);
+    expect(region()?.textContent).toContain("No quill yet.");
+    age("wayflow-task-2");
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(region()?.textContent).toContain("Swan"));
+    expect(world.sent).toEqual([RETRY, RETRY]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("ignores focus during a send and after unmount, and leaves a failed request quiet", async () => {
+    await pause([empty, rows]);
+    age();
+    let fail!: (reason: Error) => void;
+    const pending = new Promise<void>((_, reject) => { fail = reject; });
+    const send = vi.spyOn(await import("../actions"), "approveReviewTask")
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new Error("still offline"));
+    const page = open();
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    fireEvent.focus(window);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(send).toHaveBeenCalledTimes(1);
+    fail(new Error("offline"));
+    await settle();
+    expect(region()?.textContent).toContain("No quill yet.");
+    expect(toast.error).not.toHaveBeenCalled();
+    fireEvent.focus(window);
+    await settle();
+    expect(send).toHaveBeenCalledTimes(2);
+    page.unmount();
+    fireEvent.focus(window);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("two tabs sharing a pause get one read and a quiet refusal", async () => {
+    await pause([empty, rows]);
+    age();
+    const results = await Promise.all([approveReviewTask(task, automatic()), approveReviewTask(task, automatic())]);
+    expect(world.sent).toEqual([RETRY]);
+    expect(results).toContainEqual({ ok: false, automaticReadRefused: true });
+    expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reader without approval rights leaves the empty gate open", async () => {
+    await pause([empty, rows]);
+    age();
+    const access = vi.spyOn(await import("../auth-policy"), "enforceRunAccess").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("view only"));
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    vi.spyOn(await import("../actions"), "approveReviewTask").mockImplementationOnce((id, values) =>
+      approveReviewTaskInternal(id, "viewer", values, undefined, null, { actorType: "human", source: "ui", userId: "viewer" }));
+    open();
+    await waitFor(() => expect(access.mock.calls.map((call) => call[2])).toEqual(["execute", "approveHitl"]));
+    await settle();
+    expect(region()?.textContent).toContain("No quill yet.");
+    expect(world.sent).toEqual([]);
+    expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("neither a filled list nor one without retry asks on mount or focus, even a direct automatic answer is refused", async () => {
+    for (const first of [rows, empty]) {
+      await pause([first, rows], first === rows);
+      age();
+      const page = open();
+      await waitFor(() => expect(region()?.textContent).toContain(first === rows ? "Swan" : "No quill yet."));
+      fireEvent.focus(window);
+      await settle();
+      expect(world.sent).toEqual([]);
+      expect(await approveReviewTask(task, automatic())).toEqual({ ok: false, automaticReadRefused: true });
+      page.unmount();
+      world.stream = [];
+      world.run.status = "running";
+    }
+  });
+
+  it("an automatic read that returns no list draws the failed read with Try again", async () => {
+    await pause([empty, failed, rows]);
+    age();
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    expect(world.sent).toEqual([RETRY]);
+    await pressTryAgain();
+    await waitFor(() => expect(region()?.textContent).toContain("Swan"));
+    expect(world.sent).toEqual([RETRY, RETRY]);
+  });
+
+  it("rejects a missing node claim, a different text and a fresh record before taking the pause", async () => {
+    await pause([empty, rows]);
+    const { claimPause } = await import("../run-pause-claim");
+    expect(await approveReviewTask(task, automatic())).toEqual({ ok: false, automaticReadRefused: true });
+    age();
+    expect(await approveReviewTask(task, { ...automatic(), userResponse: "other" })).toEqual({ ok: false, automaticReadRefused: true });
+    world.claims = {};
+    expect(await approveReviewTask(task, automatic())).toEqual({ ok: false, automaticReadRefused: true });
+    expect(claimPause).not.toHaveBeenCalled();
+    expect(world.sent).toEqual([]);
+  });
+
+  it("keeps a read or removed notification intact until Try again leaves and enters", async () => {
+    await pause([empty, empty, failed, rows]);
+    const changes: string[] = [];
+    let row: { unread: boolean } | null = { unread: false };
+    setRunWaitNotifier({
+      onEnterHumanWait() { changes.push("enter"); row = { unread: true }; },
+      onLeaveHumanWait() { changes.push("leave"); row = null; },
+    });
+    const transition = vi.mocked((await import("../store")).transitionRunStatus);
+    const move = transition.getMockImplementation()!;
+    await transition.withImplementation(async (id, from, to, meta, authority) => {
+      await move(id, from, to, meta, authority);
+      if (!(meta as { quietWait?: boolean })?.quietWait) {
+        await dispatchRunWaitTransition({ runId: id, from, to, humanWaitGate: false });
+      }
+    }, async () => {
+      for (const id of [task, "wayflow-task-2"]) {
+        const original = row;
+        age(id);
+        expect(await approveReviewTask(id, automatic())).toEqual({ ok: true });
+        expect(changes).toEqual([]);
+        expect(row).toBe(original);
+        row = null;
+      }
+      expect(await approveReviewTask("wayflow-task-3", choiceRetryPayload(RETRY))).toEqual({ ok: true });
+      expect(changes).toEqual(["leave", "enter"]);
+      expect(row).toEqual({ unread: true });
+    });
+  });
+
+  it("announces the next step when the flow waits at another node", async () => {
+    await pause([empty]);
+    age();
+    const enter = vi.fn();
+    const leave = vi.fn();
+    setRunWaitNotifier({ onEnterHumanWait: enter, onLeaveHumanWait: leave });
+    const node = "pick_ink";
+    const sig = createHmac("sha256", KEY).update(`g1\n${CTX}\ntask-2\n${node}`).digest("hex");
+    world.answer = () => ({
+      id: "task-2", contextId: CTX, status: { state: "input-required", message: { parts: [] } },
+      history: [{
+        role: "agent", parts: [{ kind: "text", text: "{}" }],
+        metadata: { cinatra_gate_node: { node, attestation: `g1:${sig}` } },
+      }],
+    });
+    expect(await approveReviewTask(task, automatic())).toEqual({ ok: true });
+    expect(enter).toHaveBeenCalledExactlyOnceWith({ runId: RUN, reason: "pending_approval" });
+    expect(leave).toHaveBeenCalledExactlyOnceWith({ runId: RUN });
+    expect(leave).toHaveBeenCalledBefore(enter);
+  });
+
+  it.each(["completed", "failed", "stopped", "running"])("clears the old wait when a send ends with the run %s", async (status) => {
+    await pause([empty]);
+    age();
+    const leave = vi.fn();
+    const failure = vi.fn();
+    setRunWaitNotifier({ onEnterHumanWait: vi.fn(), onLeaveHumanWait: leave, onHumanWaitFailed: failure });
+    if (status === "completed" || status === "failed") {
+      world.answer = () => ({ id: "task-done", contextId: CTX, status: { state: status, message: { parts: [] } }, history: [] });
+      expect(await approveReviewTask(task, automatic())).toEqual({ ok: true });
+    } else {
+      world.answer = () => {
+        world.run.status = status;
+        throw new Error("reply lost");
+      };
+      expect(await approveReviewTask(task, automatic()).catch(() => null)).toEqual({ ok: false, automaticReadRefused: true });
+    }
+    expect(world.run.status).toBe(status);
+    expect(leave).toHaveBeenCalledExactlyOnceWith({ runId: RUN });
+    expect(failure).not.toHaveBeenCalled();
   });
 });

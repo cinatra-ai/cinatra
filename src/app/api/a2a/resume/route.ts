@@ -5,6 +5,7 @@ import { z } from "zod";
 import { verifyA2AAccessToken } from "@/lib/a2a-auth";
 import { corsHeaders } from "@/lib/a2a-cors";
 import { approveReviewTaskInternal } from "@cinatra-ai/agents";
+import { hasChoiceAutoRead } from "@cinatra-ai/agents/hitl-gate-submit";
 import { AuthzError } from "@/lib/authz/errors";
 import {
   primitiveActorFromVerifiedA2A,
@@ -123,6 +124,9 @@ export async function POST(req: Request): Promise<Response> {
       headers: { "Content-Type": "application/json", ...cors },
     });
   } catch (err) {
+    if (hasChoiceAutoRead(values)) {
+      return Response.json({ ok: false, automaticReadRefused: true }, { headers: cors });
+    }
     // Run-access denial -> map AuthzError to the route's contract without
     // leaking run existence: a hidden run stays 404 "not found"-shaped; a
     // forbidden run is 403.

@@ -704,6 +704,7 @@ function HitlApprovalCard({
   onApproved,
   onApproveRejected,
   onApprovalSubmitted,
+  onAutomaticRead,
   onSetupAnswerAccepted,
   embedMode = false,
   surfaces,
@@ -724,6 +725,7 @@ function HitlApprovalCard({
   /** Called after the approval API call succeeds. Receives the submitted payload,
    *  the schema, and the xRenderer so the stepper can immediately populate the
    *  replay map without waiting for a DB refetch. */
+  onAutomaticRead?: () => void;
   onApprovalSubmitted?: (values: Record<string, unknown>, schema: Record<string, unknown> | undefined, xRenderer: string) => void;
   /** cinatra#3532 (fix leg 3) — a staged setup answer this gate ACCEPTED, named
    *  by the gate's own identity. The panel holds it while it re-reads the run,
@@ -1204,6 +1206,11 @@ function HitlApprovalCard({
   // Continue, and its answer goes through the same approval as the Continue.
   const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
   const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (send.automatic) {
+      const outcome = await approveReviewTask(interruptContext.reviewTaskId, send.payload).catch(() => null);
+      if (outcome?.ok) onAutomaticRead?.();
+      return;
+    }
     if (!(await checkRunName())) return;
     onApproved?.();
     setIsApproving(true);
@@ -2861,7 +2868,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // transitions (i.e. user just submitted a HITL gate; the new row landed in
   // agent_run_hitl_prompts). This keeps same-session UX fresh without an
   // in-memory ref overlay.
-  const prevInterruptRef = useRef<unknown>(null);
+  const prevInterruptRef = useRef<typeof effectiveInterruptContext>(null);
   useEffect(() => {
     const prev = prevInterruptRef.current;
     prevInterruptRef.current = effectiveInterruptContext;
@@ -3458,6 +3465,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         isFirstStep={isFirstHitlStep}
         templateId={templateId}
         templateName={templateName}
+        onAutomaticRead={() => {
+          if (prevInterruptRef.current?.reviewTaskId === effectiveInterruptContext.reviewTaskId) setAwaitingNextStep(true);
+          if (!embedMode) router.refresh();
+        }}
         onApproved={() => setAwaitingNextStep(true)}
         onApproveRejected={() => setAwaitingNextStep(false)}
         onSetupAnswerAccepted={(gateKey, answer) => {

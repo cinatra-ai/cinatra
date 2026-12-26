@@ -82,7 +82,7 @@ export type ChoiceGateInput = {
   /** A failed read shows the host's own message; no caller text is drawn. */
   errorText?: never;
   retryAction?: ChoiceAction;
-  /** The value the retry is answered with (cinatra#6050); read only with a retry action. */
+  /** The answer for an empty list or a failed read with a retry action. */
   retryValue?: string | undefined;
   submitAction: ChoiceAction;
 };
@@ -159,7 +159,7 @@ function actionButton(
  * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
  * with no picker (no rows, or a failed read) only `{ selection, read, rows: [] }`:
  * the step's selection stays so the host words its waiting pill for one pick or
- * several, and it is not a requirement (cinatra#5785). A failed read whose retry
+ * several, and it is not a requirement (cinatra#5785). An empty or failed read whose retry
  * has a value also holds it, under `retry` (cinatra#6050).
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
@@ -169,7 +169,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     { id: "question", component: "Text", text: input.question },
   ];
   const rootChildren = ["question"];
-  const retryValue = input.read === "failed" && input.retryAction ? input.retryValue : undefined;
+  const retryValue = !drawsPicker && (input.read === "ok" || input.retryAction) ? input.retryValue : undefined;
 
   if (input.read === "failed") {
     components.push({ id: "error", component: "Text", text: CHOICE_FAILED_READ_TEXT });

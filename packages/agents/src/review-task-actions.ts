@@ -1,5 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { CHOICE_AUTO_READ_KEY, CHOICE_RETRY_ANSWER_KEY, choiceRetryPayload, hasChoiceAutoRead } from "./orchestrator-gate-predicate";
+import { dispatchRunWaitTransition } from "./run-wait-notifier";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
@@ -32,6 +34,8 @@ import {
 } from "./store";
 import { claimPause, keepSenderAlive, type SenderAliveKeeper } from "./run-pause-claim";
 import {
+  automaticChoiceNode,
+  verifiedPauseNode,
   choiceAnswerRefusalForPause,
   DECISION_REFUSAL_PREFIX,
   decisionAnswerRefusalForPause,
@@ -268,6 +272,17 @@ function assertSetupValuesSatisfyDeclaredMinLength(
 }
 
 
+async function reconcileChoiceWait(runId: string, previousNode: string) {
+  const run = await readAgentRunById(runId);
+  if (run?.status === "pending_approval" && run.a2aTaskId) {
+    if (await verifiedPauseNode(run, run.a2aTaskId) === previousNode) return;
+  }
+  await dispatchRunWaitTransition({ runId, from: "pending_approval", to: "running", humanWaitGate: false });
+  if (run?.status === "pending_approval" || run?.status === "pending_input") {
+    await dispatchRunWaitTransition({ runId, from: "running", to: run.status, humanWaitGate: run.status === "pending_input" });
+  }
+}
+
 export async function approveReviewTaskInternal(
   reviewTaskId: string,
   actorId: string,
@@ -362,6 +377,7 @@ export async function approveReviewTaskInternal(
     // enqueue. A null run throws a 404-shaped AuthzError so a caller-class
     // principal cannot probe foreign setup-<runId> ids via the error text.
     await enforceResumeAccess(run);
+    if (hasChoiceAutoRead(values)) throw new GateNotPendingError({ runId, currentStatus: run?.status ?? "unknown", message: "No list to read" });
     if (!run) {
       throw new Error(`[approveReviewTaskInternal] run ${runId} not found (setup path)`);
     }
@@ -1003,6 +1019,17 @@ export async function approveReviewTaskInternal(
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
 
+    let automaticNode: string | null = null;
+    if (hasChoiceAutoRead(values)) {
+      const text = values.userResponse;
+      const refused = new GateNotPendingError({ runId: run.id, currentStatus: run.status, message: "No list to read" });
+      if (values[CHOICE_AUTO_READ_KEY] !== true || typeof text !== "string" || values[CHOICE_RETRY_ANSWER_KEY] !== text) throw refused;
+      automaticNode = await automaticChoiceNode(run, taskId, template.approvalPolicy?.steps, text);
+      if (!automaticNode) throw refused;
+      // Only the ordinary retry goes into the answer and its record.
+      values = choiceRetryPayload(text);
+    }
+    const quiet = automaticNode ? { quietWait: true } : {};
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
@@ -1183,7 +1210,7 @@ export async function approveReviewTaskInternal(
           run.id,
           "pending_approval",
           "running",
-          { pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, onLegStarted: (n) => { leg = n; } },
+          { ...quiet, pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, onLegStarted: (n) => { leg = n; } },
           resumeAuthority,
         );
       } catch (e) {
@@ -1228,7 +1255,7 @@ export async function approveReviewTaskInternal(
           settled = true;
           keeper?.stop();
           try {
-            await transitionRunStatus(run.id, "running", "pending_approval", { pauseTaskId: taskId }, resumeAuthority);
+            await transitionRunStatus(run.id, "running", "pending_approval", { ...quiet, pauseTaskId: taskId }, resumeAuthority);
           } catch (backError) {
             // A failed database write arrives wrapped ("Failed query: <SQL> params:
             // <values>", the values carrying the run's and its organization's ids)
@@ -1295,7 +1322,7 @@ export async function approveReviewTaskInternal(
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,
-        resumed: { leg, previousLegEnded: claim.previousLegEnded },
+        resumed: { ...quiet, leg, previousLegEnded: claim.previousLegEnded },
         onDispatch: () => { dispatchStarted = true; },
       });
 
@@ -1335,6 +1362,10 @@ export async function approveReviewTaskInternal(
       const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, { sendFailed: true });
       if (settleFailure === null) throw e;
       throw new Error(`${e instanceof Error ? e.message : String(e)}; ${settleFailure}`, { cause: e });
+    } finally {
+      if (automaticNode && fencedAt) {
+        await reconcileChoiceWait(run.id, automaticNode).catch((error) => console.warn("Could not reconcile the list wait", error));
+      }
     }
   }
 

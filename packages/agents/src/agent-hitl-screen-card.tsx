@@ -106,6 +106,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useInsertionEffect,
   useMemo,
   useRef,
@@ -137,7 +138,7 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
-import { choiceRetryPayload } from "./orchestrator-gate-predicate";
+import { CHOICE_AUTO_READ_KEY, choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
@@ -1338,7 +1339,7 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void, automatic = false) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
@@ -1353,7 +1354,7 @@ export function AgentHitlScreenCard({
         schema: gate.inputSchema,
         payload: handedOver,
       });
-      setSubmitting(true);
+      if (!automatic) setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
       // cinatra#4011). Inside a conversation this card owns the question
       // and its Continue, so the panel learns of the answer only here. It is
@@ -1364,12 +1365,13 @@ export function AgentHitlScreenCard({
       // press is ONE ATTEMPT: below, it settles only itself, so a second press
       // of the same question (a double press, a card that moved and was pressed
       // again) can never erase the other's answer.
-      const attempt =
+      const announce = () =>
         answeredRegister?.announceAnswered(runId, {
           reviewTaskId: gate.reviewTaskId,
           xRenderer: gate.xRenderer,
           fieldName: gate.fieldName,
         }) ?? null;
+      const attempt = automatic ? null : announce();
       let landed: boolean;
       // ACCEPTED, as opposed to LANDED (cinatra#4375): only this submit's own
       // accepted answer. On the cookie door "already resolved" and "no longer
@@ -1404,7 +1406,7 @@ export function AgentHitlScreenCard({
           landed = outcome.ok || outcome.blocked === "no-longer-pending";
           accepted = outcome.ok === true;
         } catch (error) {
-          if (error instanceof GateAnswerMissingError) toast.error(error.message);
+          if (!automatic && error instanceof GateAnswerMissingError) toast.error(error.message);
           // "already resolved" is the expected race (a double press, the same
           // gate answered on another surface). Every other failure leaves the
           // screen exactly as it was, with the answer still in hand.
@@ -1419,9 +1421,10 @@ export function AgentHitlScreenCard({
       // returns to the question. An accepted answer keeps it, and the panel
       // holds its working slot until the server resumes, exactly as after its
       // own Continue.
-      if (accepted) answeredRegister?.acceptAnswered(attempt);
+      if (automatic && (!accepted || !isGateOnScreen(gateKey))) return;
+      if (accepted) answeredRegister?.acceptAnswered(automatic ? announce() : attempt);
       else answeredRegister?.withdrawAnswered(attempt);
-      setSubmitting(false);
+      if (!automatic) setSubmitting(false);
       // WHAT WAS TYPED SURVIVES A REFUSAL and is cleared by a landing. A
       // refusal leaves the screen exactly as it was, with the answer in hand.
       if (landed) clearBufferOf(gateKey);
@@ -1437,7 +1440,7 @@ export function AgentHitlScreenCard({
       // outcome of one request.
       setReloadToken((n) => n + 1);
     },
-    [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf],
+    [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf, isGateOnScreen],
   );
 
   const onContinue = useCallback(
@@ -1550,7 +1553,7 @@ export function AgentHitlScreenCard({
           gate={gate}
           submitting={submitting}
           presentation={hitlFieldPresentationFor(host)}
-          onSend={(send) => submit(send.payload, undefined)}
+          onSend={(send) => submit(send.payload, undefined, undefined, send.automatic)}
         />
       );
     }
@@ -1694,16 +1697,21 @@ export type GateSurfaceGate = {
 /** The surface a paused step is drawn as; a form carries the step's form it was built from. */
 export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
 
-/** The field names the latest whole data model of a surface's frames states, or null. */
-function formSurfaceNames(frames: unknown): unknown {
+function latestSurfaceModel(frames: unknown) {
   if (!Array.isArray(frames)) return null;
-  let names: unknown = null;
+  let data: Record<string, unknown> | null = null;
   for (const frame of frames as unknown[]) {
     const message = (frame as { message?: { updateDataModel?: { path?: unknown; value?: unknown } } } | null)?.message;
     const model = message?.updateDataModel;
-    if (model && (model.path === undefined || model.path === "/")) names = (model.value as { names?: unknown } | null)?.names ?? null;
+    if (model && (model.path === undefined || model.path === "/")) data = model.value as Record<string, unknown> | null;
   }
-  return names;
+  return data;
+}
+
+function emptyChoiceRetry(surface: GateSurface): string | null {
+  const data = surface.kind === "choice" ? latestSurfaceModel(surface.frames) : null;
+  return data?.read === "ok" && Array.isArray(data.rows) && data.rows.length === 0 &&
+    typeof data.retry === "string" && data.retry.length > 0 ? data.retry : null;
 }
 
 /**
@@ -1717,7 +1725,7 @@ function decisionFormOf(gate: GateSurfaceGate, frames: unknown): FormStep | null
   if (schema === undefined) return null;
   const step = readSchemaFieldGateForm({ schema, values: gate.values ?? gate.currentValues ?? {}, reviewTaskId: gate.reviewTaskId });
   if (step === null || !step.fields.some((f) => f.kind === "decision")) return null;
-  const names = formSurfaceNames(frames);
+  const names = latestSurfaceModel(frames)?.names;
   const same = Array.isArray(names) && names.length === step.fields.length && step.fields.every((f, i) => names[i] === f.name);
   return same ? step : null;
 }
@@ -1746,7 +1754,7 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = { automatic?: boolean; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1848,6 +1856,33 @@ export function GateSurfaceMount({
 }) {
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
+  const retry = emptyChoiceRetry(surface);
+  const reading = useRef(false);
+  const readAgain = useEffectEvent(async () => {
+    if (retry === null || submitting || blocked || reading.current) return;
+    reading.current = true;
+    try {
+      await onSend({
+        automatic: true,
+        payload: { ...choiceRetryPayload(retry), [CHOICE_AUTO_READ_KEY]: true },
+        clearAttachmentsOnSuccess: false,
+      });
+    } finally {
+      reading.current = false;
+    }
+  });
+  useEffect(() => {
+    if (retry === null) return;
+    const focus = () => void readAgain();
+    const visible = () => { if (document.visibilityState === "visible") focus(); };
+    focus();
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [gateKey, retry]);
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}
