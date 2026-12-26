@@ -10,7 +10,7 @@ import { sanitizePackageNameToToolName } from "@cinatra-ai/agents";
 /**
  * One hitlScreen entry with schema.
  *
- * `id` is the namespaced x-renderer ID (e.g. "@cinatra-ai/email-delivery-agent:send-confirmation").
+ * `id` is the namespaced x-renderer ID (e.g. "@scope/agent:local-id").
  * `schema` is the JSON Schema describing the input the HITL renderer expects;
  * defaults to `{}` when no schema is declared (legacy agents and code-based modules).
  */

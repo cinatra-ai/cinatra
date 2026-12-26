@@ -1,7 +1,6 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, sixth
- * stage: the run, run trigger, run message and run-scoped email tools of the agents
- * package).
+ * stage: the run, run trigger and run message tools of the agents package).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the registration
@@ -59,11 +58,8 @@ const TRIGGERS = {
   agent_run_trigger_set: writes("Set an agent run's trigger", "destructiveHint", "openWorldHint"),
   agent_run_trigger_delete: writes("Delete an agent run's trigger", "destructiveHint", "idempotentHint", "openWorldHint"),
 };
-const EMAIL = {
-  email_outreach_recipients_update: writes("Save reviewed recipients", "destructiveHint", "idempotentHint"),
-};
 
-describe("the markings of core's agent run, trigger and run-scoped email tools", () => {
+describe("the markings of core's agent run and trigger tools", () => {
   const seen = new Map<string, Config>();
   beforeAll(async () => {
     await registerAgentBuilderPrimitives({ registerTool: (name: string, config: Config) => void seen.set(name, config) } as never);
@@ -79,13 +75,9 @@ describe("the markings of core's agent run, trigger and run-scoped email tools",
     expect(declared(TRIGGERS)).toStrictEqual(TRIGGERS);
   });
 
-  it("the run-scoped email tool; saving reviewed recipients reaches no outside system", () => {
-    expect(declared(EMAIL)).toStrictEqual(EMAIL);
-  });
-
   it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
-    const names = Object.keys({ ...RUNS, ...TRIGGERS, ...EMAIL });
-    expect(names).toHaveLength(15);
+    const names = Object.keys({ ...RUNS, ...TRIGGERS });
+    expect(names).toHaveLength(14);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const name of names) {
       const config = seen.get(name);
