@@ -884,7 +884,16 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
-describe.skipIf(!hasDb)("guarded chat saves", () => {
+vi.mock("@/lib/agents-store", () => ({
+  readAgentsForSkillMatching: async () => [{
+    id: "review", packageId: "@test/review", identifier: "review",
+    humanReadableName: "Review", description: "Review drafts", content: "Review the draft.",
+  }],
+  readAgentSkillMatches: async () => ({ matches: [] }),
+  getAssignedSkillIdsForAgent: async () => ["custom:personal-skills:review-base"],
+}));
+
+describe.skipIf(!hasDb)("guarded personal skill saves", () => {
   let storePath: string;
   let db: Database;
   const cleanup = new Client({ connectionString: dbUrl });
@@ -923,6 +932,155 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     };
     return { first, save, readCatalog };
   }
+
+  const grants = ["team:t1", "project:p1", "org:o1", "workspace"] as const;
+  type Grant = typeof grants[number];
+  const refusal = "This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.";
+
+  async function share(id: string, grant: Grant, duringSave: boolean) {
+    const { writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    const apply = async () => {
+      expect(await writeSkillAccessPolicy(id, {
+        ...skillPackages.OWNER_ONLY_SKILL_ACCESS.accessPolicy,
+        runListVisibility: ["owner", grant],
+      })).toEqual({ ok: true });
+    };
+    distill.mockClear();
+    if (!duringSave) return apply();
+    distill.mockImplementationOnce(async () => {
+      await apply();
+      return { text: JSON.stringify({ content: "Discard this draft." }) };
+    });
+  }
+
+  async function unshare(id: string) {
+    const { writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    expect(await writeSkillAccessPolicy(id, skillPackages.OWNER_ONLY_SKILL_ACCESS.accessPolicy)).toEqual({ ok: true });
+  }
+
+  function owned(userId: string) {
+    return db.readSkillCatalogFromDatabase().skills.filter((skill) => skill.ownerUserId === userId);
+  }
+
+  function checkPrivateSave(userId: string, first: { id: string; content: string }, id: string, text: string) {
+    const skills = owned(userId);
+    expect(skills).toHaveLength(2);
+    expect(skills.find((skill) => skill.id === first.id)?.content).toBe(first.content);
+    expect(id).not.toBe(first.id);
+    expect(skills.find((skill) => skill.id === id)).toMatchObject({
+      level: "personal", scope: userId, ...skillPackages.OWNER_ONLY_SKILL_ACCESS,
+      content: expect.stringContaining(text),
+    });
+  }
+
+  const cases = [
+    ...grants.map((grant) => ({ grant, duringSave: false })),
+    { grant: "workspace" as const, duringSave: true },
+  ];
+
+  it.each(cases)("saves chat instructions beside a skill shared with $grant (during save $duringSave)", async ({ grant, duringSave }) => {
+    const userId = `chat-${grant}-${duringSave}`;
+    const { first, save } = await createChatSkill(userId);
+    await share(first.id, grant, duringSave);
+    const next = await save("Use metric units.", "two");
+    if (!next) throw new Error("Chat instruction was not saved");
+    expect(next.id).toBe(`${first.id}-2`);
+    expect(distill).toHaveBeenCalledTimes(duringSave ? 2 : 1);
+    expect(distill.mock.calls.at(-1)?.[0].user).not.toContain(first.content);
+    checkPrivateSave(userId, first, next.id, "Use metric units.");
+    expect((await save("Use headings.", "three"))?.id).toBe(next.id);
+    expect(distill.mock.calls.at(-1)?.[0].user).toContain(next.content);
+    checkPrivateSave(userId, first, next.id, "Use headings.");
+    // Private again, the first skill was saved before the second: the second is amended.
+    await unshare(first.id);
+    expect((await save("Use lists.", "four"))?.id).toBe(next.id);
+    checkPrivateSave(userId, first, next.id, "Use lists.");
+  }, 120_000);
+
+  describe("review answers and explicit updates", () => {
+    beforeAll(async () => {
+      const { upsertSkill } = await import("../../../../packages/skills/src/skills-store");
+      await upsertSkill({
+        type: "personal", packageName: "Custom Skills", skillId: "custom:personal-skills:review-base",
+        ownerUserId: "base-owner", name: "Review base", content: "Check wording.",
+      });
+    }, 120_000);
+
+    async function reviewWriter(userId: string) {
+      const { createOrUpdateCustomSkillForAgent, listCustomSkillsForCurrentUserAndAgent } =
+        await import("../../../../packages/skills/src/personal-skills");
+      const { FIXT_ADMIN } = await import("../../authz/__tests__/fixtures");
+      const agentId = "@test/review";
+      const save = async (prompt: string, toolId?: string) => {
+        const existing = await listCustomSkillsForCurrentUserAndAgent(agentId, userId);
+        return createOrUpdateCustomSkillForAgent({
+          agentId, userId, actor: { ...FIXT_ADMIN, principalId: userId },
+          skillName: `Review ${userId}`,
+          promptEntries: [{ id: "answer", kind: "initial", prompt, savedAt: new Date().toISOString() }],
+          ...(toolId ? { existingSkillId: toolId } : {
+            automaticSave: true, updatePageSkill: true, existingSkillId: existing[0]?.id,
+          }),
+        });
+      };
+      const first = await save("Use short sentences.");
+      expect(owned(userId)[0]).toMatchObject(skillPackages.OWNER_ONLY_SKILL_ACCESS);
+      return { first, save };
+    }
+
+    it.each(cases)("saves answers beside a skill shared with $grant (during save $duringSave)", async ({ grant, duringSave }) => {
+      const userId = `review-${grant}-${duringSave}`;
+      const { first, save } = await reviewWriter(userId);
+      await share(first.id, grant, duringSave);
+      const next = await save("Use metric units.");
+      expect(distill).toHaveBeenCalledTimes(duringSave ? 2 : 1);
+      expect(distill.mock.calls.at(-1)?.[0].user).not.toContain(first.content);
+      checkPrivateSave(userId, first, next.id, "Use metric units.");
+      expect((await save("Use headings.")).id).toBe(next.id);
+      expect(distill.mock.calls.at(-1)?.[0].user).toContain(next.content);
+      checkPrivateSave(userId, first, next.id, "Use headings.");
+      await unshare(first.id);
+      expect((await save("Use lists.")).id).toBe(next.id);
+      checkPrivateSave(userId, first, next.id, "Use lists.");
+    }, 120_000);
+
+    it.each(["automatic", "explicit"])("stops retrying an %s save after two concurrent edits", async (mode) => {
+      const userId = `edited-${mode}`;
+      const { first, save } = await reviewWriter(userId);
+      const { upsertCustomSkill } = await import("../../../../packages/skills/src/skills-store");
+      distill.mockClear();
+      for (const content of ["First edit.", "Second edit."]) {
+        distill.mockImplementationOnce(async () => {
+          await upsertCustomSkill({
+            skillId: first.id, ownerUserId: userId, agentId: "@test/review", name: first.name, content,
+          });
+          return { text: JSON.stringify({ content: "Discard this draft." }) };
+        });
+      }
+      if (mode === "automatic") {
+        const next = await save("Use headings.");
+        expect(distill).toHaveBeenCalledTimes(3);
+        checkPrivateSave(userId, { id: first.id, content: "Second edit." }, next.id, "Use headings.");
+      } else {
+        await expect(save("Use headings.", first.id)).rejects.toEqual(
+          new Error("The skill changed while it was being written, so it was not changed."),
+        );
+        expect(distill).toHaveBeenCalledTimes(2);
+        expect(owned(userId)).toEqual([expect.objectContaining({ id: first.id, content: "Second edit." })]);
+      }
+    }, 120_000);
+
+    it.each(cases)("refuses an explicit update when shared with $grant (during save $duringSave)", async ({ grant, duringSave }) => {
+      const userId = `tool-${grant}-${duringSave}`;
+      const { first, save } = await reviewWriter(userId);
+      await share(first.id, grant, duringSave);
+      const before = owned(userId);
+      await expect(save("Use metric units.", first.id)).rejects.toEqual(new Error(refusal));
+      expect(distill).toHaveBeenCalledTimes(duringSave ? 1 : 0);
+      expect(owned(userId)).toEqual(duringSave
+        ? [expect.objectContaining({ id: first.id, content: first.content, level: "workspace" })]
+        : before);
+    }, 120_000);
+  });
 
   it("a guarded chat save leaves a concurrent edit and unsynced catalog rows intact", async () => {
     const { first, save, readCatalog } = await createChatSkill("chat-owner");

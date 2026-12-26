@@ -4,9 +4,7 @@
  *
  * Unlike the run-autosave entry (createOrUpdateCustomSkillForAgent), this
  * entry must have NO installed-agent requirement and NO matched-skills
- * requirement — it targets ONE deterministic standalone personal skill per
- * user (the graceful-standalone design; the (user, agent)-scoped arm is
- * deferred to the #1037 assistant→agent target mapping).
+ * requirement. It saves to the first private or unused chat skill id.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -53,7 +51,7 @@ const {
     })),
     upsertSkillMock: vi.fn<(input: ChatWrite) => Promise<ChatRow>>(),
     runSkillGuardMock: vi.fn(async () => undefined),
-    readSnapshotMock: vi.fn(async () => ({ skills: row ? [{ ...row }] : [], skillPackages: packages })),
+    readSnapshotMock: vi.fn(async () => ({ skills: row ? [{ ...row }, ...additional] : additional, skillPackages: packages })),
   };
 });
 
@@ -107,6 +105,7 @@ const original: ChatRow = {
 };
 const sharedPackage = { id: original.packageId, accessPolicy: { runListVisibility: ["workspace"] } };
 let row: ChatRow | undefined;
+let additional: ChatRow[];
 let packages: typeof sharedPackage[];
 let coOwners: Array<{ userId: string }>;
 
@@ -132,28 +131,32 @@ beforeEach(() => {
     connection: { apiKey: "sk-test" },
   });
   row = undefined;
+  additional = [];
   packages = [];
   coOwners = [];
   upsertSkillMock.mockImplementation(async (input) => {
+    const current = input.skillId === original.id ? row : additional.find((skill) => skill.id === input.skillId);
     const guard = await input.guardWrite?.();
     if (guard) {
       const values = guard.at(-1)?.values ?? [];
       expect(values[0]).toBe(input.skillId);
       const changed = values.length === 1
-        ? !!row
-        : !row || row.name !== values[3] || row.content !== values[4] || row.description !== values[5] ||
-          row.accessPolicy?.runListVisibility.some((grant) => grant !== "owner");
+        ? !!current
+        : !current || current.name !== values[3] || current.content !== values[4] || current.description !== values[5] ||
+          current.accessPolicy?.runListVisibility.some((grant) => grant !== "owner");
       if (changed) throw new Error("cinatra.private_skill_changed");
     }
     const access = input.ownerOnly ? { accessPolicy: { runListVisibility: ["owner"] } } : {};
-    row = {
-      ...original, ...row, ...access,
+    const saved = {
+      ...original, ...current, ...access,
       id: input.skillId,
       name: input.name,
       description: input.description,
       content: input.content,
     };
-    return row;
+    if (input.skillId === original.id) row = saved;
+    else additional = [...additional.filter((skill) => skill.id !== input.skillId), saved];
+    return saved;
   });
 });
 
@@ -215,37 +218,42 @@ describe("createOrUpdateChatCaptureSkill", () => {
 
   const outcome = () => save().catch((error: unknown) => error);
 
-  async function expectSkipped() {
+  async function expectSavedBeside() {
     const before = structuredClone(row);
-    expect(await outcome()).toBeNull();
+    expect(await save()).toMatchObject({
+      id: `${original.id}-2`,
+      content: expect.stringContaining("Always answer in German."),
+      accessPolicy: { runListVisibility: ["owner"] },
+    });
     expect(row).toEqual(before);
-    expect(runResolvedDeterministicLlmTaskMock).not.toHaveBeenCalled();
-    expect(upsertSkillMock).not.toHaveBeenCalled();
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.not.stringContaining(original.content) }),
+    );
   }
 
   it.each(["team:t1", "project:p1", "org:o1", "workspace"])(
     "leaves a skill shared with %s untouched", async (grant) => {
       row = { ...original, accessPolicy: { runListVisibility: ["owner", grant] } };
-      await expectSkipped();
+      await expectSavedBeside();
     },
   );
 
-  it("skips an inherited package grant", async () => {
+  it("saves beside a skill with an inherited package grant", async () => {
     row = { ...original };
     packages = [sharedPackage];
-    await expectSkipped();
+    await expectSavedBeside();
   });
 
-  it("skips a co-owned skill", async () => {
+  it("saves beside a co-owned skill", async () => {
     row = { ...original };
     coOwners = [{ userId: "user-2" }];
-    await expectSkipped();
+    await expectSavedBeside();
   });
 
   it.each([{ ownerUserId: "someone-else" }, { level: "team" }, { scope: "t1" }])(
-    "skips a row with %o", async (change) => {
+    "saves beside a row with %o", async (change) => {
       row = { ...original, ...change };
-      await expectSkipped();
+      await expectSavedBeside();
     },
   );
 
@@ -258,8 +266,27 @@ describe("createOrUpdateChatCaptureSkill", () => {
 
   const shared = { ...original, accessPolicy: { runListVisibility: ["workspace"] } };
 
+  it("amends the third skill when the first two are shared", async () => {
+    row = shared;
+    additional = [{ ...shared, id: `${original.id}-2` }];
+    const first = await save();
+    expect(first?.id).toBe(`${original.id}-3`);
+    expect((await save())?.id).toBe(first?.id);
+    expect(additional).toHaveLength(2);
+  });
+
+  it("saves beside a skill shared during distillation", async () => {
+    row = original;
+    changeDuringDistillation(shared);
+    expect(await save()).toMatchObject({
+      id: `${original.id}-2`,
+      content: expect.stringContaining("Always answer in German."),
+    });
+    expect(row).toEqual(shared);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
-    ["shared", shared],
     ["content edited", { ...original, content: "Manually edited rule." }],
     ["description edited", { ...original, description: "Manually edited description" }],
     ["created", { ...original, content: "Concurrent creation." }],
@@ -268,9 +295,21 @@ describe("createOrUpdateChatCaptureSkill", () => {
     changeDuringDistillation({ ...next });
     expect(await outcome()).toBeNull();
     expect(row).toEqual(next);
-    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(2);
     expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after the second chat skill is shared during distillation", async () => {
+    row = original;
+    changeDuringDistillation(shared);
+    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      additional = [{ ...shared, id: `${original.id}-2` }];
+      return { text: JSON.stringify({ content: "Stale draft" }), rawBody: null };
+    });
+    expect(await save()).toBeNull();
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(2);
+    expect(upsertSkillMock).toHaveBeenCalledTimes(2);
   });
 
   it("stops even if the skill becomes private again immediately after refusal", async () => {
@@ -283,7 +322,7 @@ describe("createOrUpdateChatCaptureSkill", () => {
     }));
     expect(await outcome()).toBeNull();
     expect(row).toEqual(original);
-    expect(readSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(readSnapshotMock).toHaveBeenCalledTimes(2);
     expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
   });

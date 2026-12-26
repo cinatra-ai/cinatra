@@ -1411,7 +1411,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
+  createdBy?: string | null; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1453,7 +1453,7 @@ export async function upsertCustomSkill(input: {
     description: input.description,
     content: input.content,
     basedOnSkillId: input.basedOnSkillId,
-    basedOnSkillIds: input.basedOnSkillIds, guardWrite: input.guardWrite,
+    basedOnSkillIds: input.basedOnSkillIds, ownerOnly: input.ownerOnly, guardWrite: input.guardWrite,
   }));
 
   // Write the ownership-scoped assignment row.

@@ -124,7 +124,9 @@ describe("runSkillAutosaveOnRunCompletion userId threading", () => {
 
     await runSkillAutosaveOnRunCompletion("run-with-runby");
 
-    expect(skillsMock.createOrUpdateCustomSkillForAgent).toHaveBeenCalled();
+    expect(skillsMock.createOrUpdateCustomSkillForAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ automaticSave: true, existingSkillId: "sk-existing" }),
+    );
     const arg = skillsMock.createOrUpdateCustomSkillForAgent.mock.calls[0]?.[0] as
       | {
           userId?: string;
