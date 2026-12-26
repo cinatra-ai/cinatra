@@ -1,19 +1,14 @@
-import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 /**
- * cinatra#7093: every way of installing an agent leaves it without a stored access setting, and
- * such an agent is started by the scope chosen at the install, while its runs stay with the
- * person who started them.
- *
- * Real: the two writers every install goes through (the registry, repository and upload installs
- * write through installAgentFromPackage; the import and the development loader through
- * importAgentTemplateCore), the rule of the install scope and the rule of run access. Doubles:
- * the registry, the disk and the store. All people are made up.
+ * cinatra#7093: exercise both template writers without an explicit access policy.
+ * Apply the store's scope rule to each captured create input, then check who
+ * can start the agent and which members can access a run without co-owners.
  */
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 
 let extractDir = "";
 const PKG = "@example/agent-7093";
@@ -164,7 +159,12 @@ vi.mock("../materialize-agent-package", () => ({
   withInstallLock: async (_pkg: string, fn: () => Promise<unknown>) => fn(),
   withGlobalExtensionLifecycleLock: async (fn: () => Promise<unknown>) => fn(),
 }));
-vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => ({ ok: true }) }));
+vi.mock("../wayflow-reload-client", () => ({
+  triggerWayflowReload: async () => ({
+    ok: true,
+    report: { agents: 1, added: [PKG.slice(1)], changed: [], removed: [], failed: [] },
+  }),
+}));
 
 import { installAgentFromPackage } from "../install-from-package";
 import { importAgentTemplateCore } from "../import-agent-core";
@@ -203,17 +203,14 @@ const startsWith = (row: Record<string, unknown>) =>
     ).allowed;
   });
 
-/**
- * What the people do with a run that `starter` started: the starter has every step of it, and
- * the answer lists what anybody else reaches.
- */
+/** Check that the starter can perform every operation and list any allowed for other members. */
 async function othersOnARun(row: Record<string, unknown>, starter: string): Promise<string[]> {
   const reached: string[] = [];
   const effectivePolicy = resolveEffectivePolicy(null, { agentAuthPolicy: (row.agentAuthPolicy ?? null) as never });
   expect(effectivePolicy).toEqual(DEFAULT_AGENT_AUTH_POLICY);
   for (const id of Object.keys(PEOPLE)) {
     const p = PEOPLE[id]!;
-    for (const op of ["list", "read", "execute", "approveHitl", "respondToHitl", "cancel"] as const) {
+    for (const op of ["list", "read", "execute", "approveHitl", "respondToHitl", "editOutput", "cancel", "share"] as const) {
       const asked = enforceRunAccess(
         { id: "run", runBy: starter, orgId: ORG, effectivePolicy, coOwnerUserIds: [] },
         { actorType: "human", source: "ui", userId: id, platformRole: "member" },
@@ -221,7 +218,7 @@ async function othersOnARun(row: Record<string, unknown>, starter: string): Prom
         { platformRole: "member", orgRole: "member", actorOrganizationId: p.org, teamIds: p.teams, projectGrants: grants(p) },
       );
       if (id === starter) {
-        await expect(asked).resolves.not.toThrow();
+        await expect(asked, `${starter}: ${op}`).resolves.toBeUndefined();
         continue;
       }
       try {
@@ -242,15 +239,19 @@ async function installed(ownerLevel: string, ownerId: string): Promise<Record<st
   return withDeterminateInstallScope(createTemplate.mock.calls[0]![0] as never) as Record<string, unknown>;
 }
 
-/** The row an import without a setting and the development loader write. */
-async function imported(): Promise<Record<string, unknown>> {
+async function expectOrganizationImport(options: NonNullable<Parameters<typeof importAgentTemplateCore>[2]>) {
   const zip = createZipBuffer([
     { name: "cinatra/oas.json", content: JSON.stringify({ agentspec_version: "26.1.0", component_type: "Flow", name: "Agent", metadata: { cinatra: { packageName: PKG } } }) },
     { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
     { name: "package.json", content: JSON.stringify({ name: PKG, version: "1.0.0", license: "Apache-2.0", cinatra: { type: "flow" } }) },
   ]).toString("base64");
-  await importAgentTemplateCore(zip, undefined, { redirect: false, status: "published", orgId: ORG, creatorId: "installer" });
-  return withDeterminateInstallScope(createTemplate.mock.calls[0]![0] as never) as Record<string, unknown>;
+  await importAgentTemplateCore(zip, undefined, options);
+  const input = createTemplate.mock.calls[0]![0];
+  expect(input).toMatchObject({ orgId: ORG });
+  const row = withDeterminateInstallScope(input as never) as Record<string, unknown>;
+  expect({ level: row.ownerLevel, id: row.ownerId, setting: row.agentAuthPolicy ?? null }).toEqual({ level: "organization", id: ORG, setting: null });
+  expect(startsWith(row)).toEqual(EVERYBODY_IN_THE_ORGANIZATION);
+  expect(await othersOnARun(row, "member")).toEqual([]);
 }
 
 const EVERYBODY_IN_THE_ORGANIZATION = ["installer", "teammate", "project member", "member"];
@@ -270,10 +271,22 @@ describe("an installed agent stores no access setting, and its install scope dec
     expect(await othersOnARun(row, who[0]!)).toEqual([]);
   });
 
-  it("an import without a setting and the development loader give the organization scope", async () => {
-    const row = await imported();
-    expect({ level: row.ownerLevel, id: row.ownerId, setting: row.agentAuthPolicy ?? null }).toEqual({ level: "organization", id: ORG, setting: null });
-    expect(startsWith(row)).toEqual(EVERYBODY_IN_THE_ORGANIZATION);
-    expect(await othersOnARun(row, "member")).toEqual([]);
+  it("derives organization scope from the claimant on an authenticated import", async () => {
+    await expectOrganizationImport({
+      redirect: false,
+      creatorId: "installer",
+      claimantOrgId: ORG,
+      requireRuntimeMount: true,
+    });
+  });
+
+  it("uses the explicit organization supplied by the development loader", async () => {
+    await expectOrganizationImport({
+      redirect: false,
+      status: "published",
+      orgId: ORG,
+      licenseAcknowledged: false,
+      lifecycleDeclarationAuthoritative: true,
+    });
   });
 });
