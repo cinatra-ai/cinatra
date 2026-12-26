@@ -54,7 +54,7 @@ vi.mock("@/lib/mcp-server", async () => {
       [OTHER_OUTWARD, entry(OTHER_OUTWARD, { subject: null })],
       [PLAIN, entry(PLAIN, null)],
       ...["agent_run_resume", "approvals_decide", "agent_creation_request_decide", "permissions_members_invite"]
-        .map((n) => [n, entry(n, null)] as [string, unknown]),
+        .map((n) => [n, entry(n, { subject: null })] as [string, unknown]),
     ]),
   };
 });
