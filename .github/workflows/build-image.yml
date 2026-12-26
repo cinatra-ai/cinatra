@@ -5850,18 +5850,24 @@ jobs:
   # today, its VITEST_MAX_WORKERS "1" included (the tier configs declare
   # `fileParallelism: false`, which a larger worker cap overrides). Its URLs
   # name no server this job starts.
+  # The job runs in two matrix shards beside each other: each takes every
+  # second member of each sorted list, with service containers of its own. The
+  # job after it keeps the old check name and fails unless both succeeded.
   presence-degraded-root-integration-suites:
-    name: Presence-degraded root integration suites (required-only universe)
+    name: Presence-degraded root integration suites, shard ${{ matrix.shard }} of 2 (required-only universe)
     needs: detect
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
-    # 45 = the measured worst setup phase of the required-only jobs (20, clone,
-    # prune, install and map regeneration included) + 1 for the Better Auth
-    # schema pass + 19 for the 16 tiers (an estimate, not yet measured here:
-    # about 35 s each with start-up, doubled for a loaded pool, pass 2 included)
-    # + 10 for the 11 single test files and the run-seam store schema (the same
-    # estimate) + the margin (5).
-    timeout-minutes: 55
+    # 50 = the measured worst setup phase of the required-only jobs (20, clone,
+    # prune, install and map regeneration included) + this shard's suites (25)
+    # + the margin (5). The single job took 28 minutes overall, including 17.2
+    # for the tiers and 6.0 for the single files. Alternating members puts about
+    # 12.1 minutes at most on either shard, doubled for a loaded pool.
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:18
@@ -5966,7 +5972,7 @@ jobs:
         run: node scripts/ci/required-only-root-suite.mjs --check --suite root-integration
 
       - name: Root integration tiers with only the required extensions (listed files must still fail)
-        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration --shard ${{ matrix.shard }}/2
 
       # The root integration test files that "Extension-anchor lifecycle DB
       # tests" runs one by one (cinatra#5528), each as `vitest run <file>` with
@@ -5981,7 +5987,25 @@ jobs:
         run: node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files
 
       - name: Root integration test files with only the required extensions (listed files must still fail)
-        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files --shard ${{ matrix.shard }}/2
+
+  presence-degraded-root-integration-suites-verdict:
+    name: Presence-degraded root integration suites (required-only universe)
+    needs: [detect, presence-degraded-root-integration-suites]
+    if: ${{ always() && needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Gate - both root integration shards must have succeeded
+        run: |
+          fail=0
+          for pair in "detect=${{ needs.detect.result }}" "shards=${{ needs['presence-degraded-root-integration-suites'].result }}"; do
+            case "$pair" in *"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;; esac
+          done
+          [ "$fail" = 0 ] && echo "both root integration shards green"
+          exit "$fail"
 
   # Publish a GitHub Release for a semver v* tag with auto-generated notes
   # (merged PRs / commits since the previous tag). A SEPARATE job (least

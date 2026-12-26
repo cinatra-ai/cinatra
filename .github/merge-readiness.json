@@ -18,6 +18,11 @@
       "context": "merge-readiness / merge-readiness",
       "workflow": ".github/workflows/merge-readiness.yml",
       "reason": "self: the merge-readiness context itself — the job never waits on itself"
+    },
+    {
+      "context": "Presence-degraded root integration suites, shard ${{ matrix.shard }} of 2 (required-only universe)",
+      "workflow": ".github/workflows/build-image.yml",
+      "reason": "dynamic-name: the job name is a ${{ }} expression (a matrix leg), so the check-run name is not knowable statically"
     }
   ],
   "expected": [
@@ -685,7 +690,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 55
+      "timeoutMinutes": 5
     },
     {
       "context": "Presence-degraded root unit suite (required-only universe)",
