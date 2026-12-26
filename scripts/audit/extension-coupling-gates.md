@@ -1207,11 +1207,20 @@ as `@cinatra-ai/host:objects-integration`.
   the type, external id and name of an outside system's record, not authored
   content.
 - *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; the provider's
-  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.
+
+The same rule refuses a text the connector writes into the organization's
+knowledge graph through that provider, in the same packages and files.
+
+- *Which positions.* A call written as `<value>.addGraphitiEpisodeForObject(...)`
+  or `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the
+  value is not `this` or `super`. Such a call is never recorded.
+- *Next stage.* The name in quotes, and the method cast, assigned or
+  destructured.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
