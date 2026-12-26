@@ -1,5 +1,5 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
+import { openFiledAnswer, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
 import "server-only";
 
@@ -1283,14 +1283,56 @@ function toPersonalDelta(
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
-): Promise<{ refused: Response; stepToolPolicy?: undefined } | { refused: null; stepToolPolicy: StepToolReading | undefined }> {
+): Promise<{ refused: Response; stepToolPolicy?: undefined } |
+  { refused: null; stepToolPolicy: StepToolReading | undefined }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
+  let source: string;
+  let stepToolPolicy: StepToolReading | undefined;
   try {
-    return { refused: null, stepToolPolicy: readTrustedOptionalStepToolLimit((await readCurrentRunStepToolPolicy(run.id,
-      run.orgId!, verifiedExecutedSource)).source, verifiedExecutedSource.stepId) };
+    ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
+    stepToolPolicy = readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId);
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
+  }
+  return { refused: null, stepToolPolicy };
+}
+
+type FiledAnswer = { source: string; invocation: string };
+
+async function openFiledAnswerAtEntry(
+  run: { id: string; orgId?: string | null },
+  verifiedExecutedSource: VerifiedExecutedRunSource,
+): Promise<{ refused: Response; filed?: undefined } | { refused: null; filed?: FiledAnswer }> {
+  let source: string;
+  try {
+    ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
+  } catch {
+    return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
+  }
+  try {
+    const { executionAttemptId, stepId } = verifiedExecutedSource;
+    const invocation = await openFiledAnswer({ source, runId: run.id, executionAttemptId, stepId });
+    return { refused: null, ...(invocation === null ? {} : { filed: { source, invocation } }) };
+  } catch {
+    return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
+  }
+}
+
+// cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
+// record that cannot be written does not fail this step: the filing step then finds none and is refused.
+async function recordFiledAnswer(
+  run: { id: string } | null,
+  verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
+  filed: FiledAnswer | undefined,
+  answer: unknown,
+): Promise<void> {
+  if (!run || !verifiedExecutedSource || !filed || answer === undefined) return;
+  try {
+    const { executionAttemptId, stepId } = verifiedExecutedSource;
+    await rememberFiledAnswer({ ...filed, runId: run.id, executionAttemptId, stepId, answer });
+  } catch {
+    console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
   }
 }
 
@@ -1533,6 +1575,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }) ?? undefined)
       : undefined;
 
+  let filed: FiledAnswer | undefined;
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
   // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
   // takes a claim below must name it (cinatra#6042).
@@ -1562,6 +1605,12 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } catch {
       return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
     }
+
+    // cinatra#6472: the last opening owns the record. Open once before any further wait,
+    // or a slow older call can erase a newer answer when it resumes.
+    const opened = await openFiledAnswerAtEntry(runFromToken, verifiedExecutedSource);
+    if (opened.refused) return opened.refused;
+    filed = opened.filed;
   } else if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
       req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
     // A decision is signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
@@ -1755,7 +1804,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         mediaCallerLabel,
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
-      return NextResponse.json({ text: nativeUrlText });
+      const answer = { text: nativeUrlText };
+      await recordFiledAnswer(runFromToken, verifiedExecutedSource, filed, answer);
+      return NextResponse.json(answer);
     }
 
     // File branch — fetch + stream-count + upload + transcribe.
@@ -1889,7 +1940,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
-      return NextResponse.json({ text: fileText });
+      const answer = { text: fileText };
+      await recordFiledAnswer(runFromToken, verifiedExecutedSource, filed, answer);
+      return NextResponse.json(answer);
     } finally {
       if (adapter.deleteFile) {
         adapter
@@ -2716,20 +2769,19 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     );
     if (declaredFailure) return NextResponse.json(declaredFailure, { status: 422 });
 
+    let answer: unknown;
     try {
       const parsed = JSON.parse(text);
-      return NextResponse.json(
-        skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
-          ? { ...parsed, skillSelection }
-          : skillSelection
-            ? { output: parsed, skillSelection }
-            : parsed,
-      );
+      answer = skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? { ...parsed, skillSelection }
+        : skillSelection
+          ? { output: parsed, skillSelection }
+          : parsed;
     } catch {
-      return NextResponse.json(
-        skillSelection ? { output: text, skillSelection } : { output: text },
-      );
+      answer = skillSelection ? { output: text, skillSelection } : { output: text };
     }
+    await recordFiledAnswer(runForPorts, verifiedExecutedSource, filed, answer);
+    return NextResponse.json(answer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
