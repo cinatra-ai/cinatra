@@ -59,6 +59,7 @@ import {
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
+import { widgetStreamSitePathProblems } from "./lib/widget-stream-site-paths.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
@@ -514,6 +515,8 @@ export function resolveExecutionEnvironmentClaim(kind, cin) {
 //   - `auth`             — `{ tokenConfigKey, instancesConfigKey,
 //                          requiredInstanceFields }` driving the generic
 //                          origin-allowlist + bearer-token validation
+//   - `connectCallback`  — optional site path and query for the connect answer
+//   - `remoteChatPath`   — optional path to chat on the connected site
 // The package must also ship `src/widget-chat-tool.ts` exporting exactly one
 // `create*WidgetChatTool()` factory; the generator records the factory name next
 // to a literal dynamic-import loader (Turbopack-safe), exactly like the
@@ -529,6 +532,7 @@ export function validateWidgetStreamDeclaration(pkgName, ws) {
   const errors = [];
   const at = `${pkgName} cinatra.widgetStream`;
   if (!isObj(ws)) return [`${at}: must be an object`];
+  for (const problem of widgetStreamSitePathProblems(ws)) errors.push(`${at}.${problem}`);
   if (typeof ws.agentSlug !== "string" || !WIDGET_AGENT_SLUG_RE.test(ws.agentSlug)) {
     errors.push(`${at}.agentSlug: must be a kebab-case slug`);
   }
@@ -1469,6 +1473,8 @@ export async function buildManifest() {
         subjectNoun: ws.subjectNoun,
         skillCapability: ws.skillCapability,
         relayAgentPackage: ws.relayAgentPackage,
+        ...(Object.hasOwn(ws, "connectCallback") ? { connectCallback: ws.connectCallback } : {}),
+        ...(Object.hasOwn(ws, "remoteChatPath") ? { remoteChatPath: ws.remoteChatPath } : {}),
         contextFields: ws.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
         auth: {
           tokenConfigKey: ws.auth.tokenConfigKey,
@@ -2235,6 +2241,8 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
         subjectNoun: w.subjectNoun,
         skillCapability: w.skillCapability,
         relayAgentPackage: w.relayAgentPackage,
+        connectCallback: w.connectCallback,
+        remoteChatPath: w.remoteChatPath,
         contextFields: w.contextFields,
         auth: w.auth,
       };
@@ -2365,6 +2373,8 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `  subjectNoun: string;\n` +
     `  skillCapability: string;\n` +
     `  relayAgentPackage?: string;\n` +
+    `  connectCallback?: { path: string; query?: Record<string, string> };\n` +
+    `  remoteChatPath?: string;\n` +
     `  contextFields: GeneratedWidgetStreamContextField[];\n` +
     `  auth: GeneratedWidgetStreamAuth;\n` +
     `};\n\n` +

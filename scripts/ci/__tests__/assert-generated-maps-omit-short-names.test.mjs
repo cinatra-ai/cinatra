@@ -23,6 +23,7 @@ const GENERATOR = "scripts/extensions/generate-extension-manifest.mjs";
 // Copied when the generator imports it; a missing file is then an error of the copy, never skipped.
 const CONNECTION_FIELDS = "scripts/extensions/lib/connector-connection-fields.mjs";
 const DECLARED_LOGO = "scripts/extensions/lib/declared-logo.mjs";
+const SITE_PATHS = "scripts/extensions/lib/widget-stream-site-paths.mjs";
 const generatorSource = readFileSync(path.join(REPO_ROOT, GENERATOR), "utf8");
 const COPIED = [
   "scripts/ci/assert-generated-maps-omit.mjs",
@@ -34,6 +35,7 @@ const COPIED = [
   "scripts/extensions/lib/conformance-rules.mjs",
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),
   ...(generatorSource.includes(path.basename(DECLARED_LOGO)) ? [DECLARED_LOGO] : []),
+  ...(generatorSource.includes(path.basename(SITE_PATHS)) ? [SITE_PATHS] : []),
   "scripts/extensions/build-client-renderer-bundle.mjs",
   "scripts/audit/connector-access-config-gate.mjs",
   "packages/connectors-catalog/src/descriptors.mjs",
