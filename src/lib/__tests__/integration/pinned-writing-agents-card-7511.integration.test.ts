@@ -1,0 +1,454 @@
+/**
+ * cinatra#7511 check 2A. A pinned writer (publishing step, named outward tool,
+ * or its own artifact review plus a required outward connector) must publish
+ * through a named step tool. Do not allow stops the run and delivers nothing.
+ * Allow on a fresh run must deliver once for each outward call tested.
+ *
+ * Real Postgres, pinned flow binding, signed gate, decision and decline,
+ * MCP runtime boundary and passthrough route. createSemanticArtifact stores
+ * the revision. We seed the approved review and step inputs. Allow uses the decision store and sets
+ * the run running again because approvePublishDecision sends a live resume.
+ * Neither the flow runtime nor a model runs. We judge neither the arguments
+ * a model writes nor the status of a changed post. Only pinned versions.
+ *
+ * Stand-ins in this file:
+ * - expireRunStream skips Redis stream expiry after a terminal transition.
+ * - The root database stub keeps its helpers but uses the real Postgres URL and schema.
+ * - loadConnectorMcpModules wraps registration to observe each tool's owner.
+ * - A recording server observes registerTool calls during capability discovery.
+ * - Delivery recorders replace external connector calls in the MCP runtime.
+ * - buildHostSelfPrimitiveHandlers returns the same recorders for passthrough calls.
+ */
+import { createHmac, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { Readable } from "node:stream";
+import { Client } from "pg";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-server/capability-plan";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { CONDITIONS } from "../helpers/served-connector-tool-statements";
+import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
+import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
+
+const url = process.env.SUPABASE_DB_URL ?? "";
+const enabled = !!url && !isPlaceholderDbUrl(url);
+const schema = "cinatra_test_card_" + randomUUID().replaceAll("-", "");
+const priorSchema = process.env.SUPABASE_SCHEMA;
+const orgId = "org-" + randomUUID();
+const userId = "person-" + randomUUID();
+const bridgeToken = randomUUID();
+const key = randomUUID();
+const mac = (message: string) => createHmac("sha256", key).update(message).digest("hex");
+let admin: Client;
+let root: string;
+let pool: typeof import("../../../../packages/agents/src/db").agentBuilderPool;
+const calls: string[] = [];
+const configs = new Map<string, unknown>();
+const writers = new Set<string>();
+const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
+
+vi.mock("@cinatra-ai/a2a", async (original) => ({
+  ...await original<object>(), expireRunStream: async () => undefined,
+}));
+vi.mock("@/lib/database", async (original) => {
+  const { getPostgresConnectionString, postgresSchema } = await import("@/lib/postgres-config");
+  // Vitest checks `in` before reading a mocked export. Let absent names read as undefined.
+  return new Proxy({ __proto__: null, ...await original<object>(), getPostgresConnectionString, postgresSchema }, {
+    has: () => true,
+  });
+});
+vi.mock("@/lib/connector-mcp-registration.server", async (original) => {
+  const real = await original<typeof import("@/lib/connector-mcp-registration.server")>();
+  return { ...real, loadConnectorMcpModules: async (options?: Parameters<typeof real.loadConnectorMcpModules>[0]) =>
+    (await real.loadConnectorMcpModules(options)).map((module, i) => ({
+      async registerCapabilities(server: Parameters<typeof module.registerCapabilities>[0]) {
+        boot.owner = boot.owners[i];
+        try { return await module.registerCapabilities(server); }
+        finally { boot.owner = undefined; }
+      },
+    })) };
+});
+
+type Handler = (input: unknown, extra: object) => Promise<{ isError?: boolean; content: unknown }>;
+let tools: Record<string, { handler: Handler }>;
+let runtime: Awaited<ReturnType<typeof import("../../../../packages/mcp-server/src/runtime-server").createMcpRuntimeServer>>;
+
+async function register(repo: string, absent: string[], outward: Set<string>) {
+  const source = readFileSync(join(repo, "src/instrumentation.node.ts"), "utf8");
+  for (const [, spec] of source.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec!);
+  const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+  expect((await loadStaticBundleExtensions()).filter(r => r.status === "failed" && !absent.includes(r.packageName))).toEqual([]);
+  const { GENERATED_CONNECTOR_MCP_MODULES, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
+  const { isDegradedExtensionLoad } = await import("@/lib/extension-load-guard");
+  const records = Object.values(STATIC_EXTENSION_MANIFEST);
+  const connectors = new Set(records.filter(r => r.kind === "connector").map(r => r.packageName));
+  for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
+    const matches = records.filter(r => r.hasMcpModule && r.sourceDir && posix.basename(r.sourceDir) === slug);
+    expect(matches, slug).toHaveLength(1);
+    const owner = matches[0]!.packageName;
+    if (isDegradedExtensionLoad(await entry.load())) {
+      if (absent.includes(owner)) continue;
+      throw new Error(`Cannot load ${owner}`);
+    }
+    boot.owners.push(owner);
+  }
+
+  const host = await import("@/lib/mcp-server");
+  // Let the host settle module vs registry precedence under every actor condition.
+  const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
+  const { resolveExtensionActorSummary } = await import("@/lib/extension-host-actor");
+  const { mapMembershipRoleToOrgRole } = await import("@cinatra-ai/mcp-server/auth-plugins");
+  for (const { actor, label } of CONDITIONS) {
+    const capture = (name: string, config: unknown) => {
+      const stamp = readPrimitiveProvenance(config);
+      const owner = stamp.kind === "resolved" && stamp.provenance.dispatchTarget?.kind !== "host"
+        ? stamp.provenance.ownerPackage : boot.owner;
+      if ((!owner || !connectors.has(owner)) && !outward.has(name)) return;
+      const writes = readOutwardStatement(config).statement === "acts-outward";
+      if (writes && owner && connectors.has(owner)) writers.add(owner);
+      if (writes) outward.add(name);
+      if (writes || !configs.has(name)) configs.set(name, config);
+    };
+    const context = actor && {
+      userId: actor.userId, orgId: actor.organizationId,
+      orgRole: mapMembershipRoleToOrgRole(actor.orgRole),
+    };
+    await mcpRequestContextStorage.run(context ?? {}, async () => {
+      expect(await resolveExtensionActorSummary(), label).toEqual(context && {
+        userId: context.userId, organizationId: context.orgId, orgRole: context.orgRole ?? null,
+      });
+      await host.registerAllCapabilities(new Proxy({}, {
+        get: (_, prop) => prop === "registerTool" ? capture : prop === "then" ? undefined : () => undefined,
+      }) as never);
+    });
+  }
+
+  const { createSelfPrimitiveRecordingServer } = await import("@/lib/extension-mcp-registry");
+  const handlers: Parameters<typeof createSelfPrimitiveRecordingServer>[0] = new Map();
+  const self = createSelfPrimitiveRecordingServer(handlers);
+  const { createMcpRuntimeServer } = await import("../../../../packages/mcp-server/src/runtime-server");
+  runtime = await createMcpRuntimeServer({
+    name: "card-test", version: "1.0.0",
+    registerCapabilities(server) {
+      for (const [name, config] of configs) {
+        const deliver = async () => {
+          calls.push(name);
+          return { content: [{ type: "text", text: "received" }], structuredContent: { ok: true } };
+        };
+        for (const target of [server, self]) {
+          (target.registerTool as (...args: unknown[]) => unknown)(name, config, deliver);
+        }
+      }
+    },
+  });
+  tools = (runtime as unknown as { _registeredTools: typeof tools })._registeredTools;
+  vi.spyOn(host, "buildHostSelfPrimitiveHandlers").mockResolvedValue(handlers);
+}
+
+beforeAll(async () => {
+  if (!enabled) return;
+  root = mkdtempSync(join(tmpdir(), "card-7511-"));
+  vi.stubEnv("SUPABASE_SCHEMA", schema);
+  vi.stubEnv("CINATRA_BRIDGE_TOKEN", bridgeToken);
+  vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
+  vi.stubEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
+  admin = new Client({ connectionString: url });
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(admin, buildCreateStoreSchemaQueries(schema), { additionalHeads: ["DO $$ "] });
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+  await admin.query('INSERT INTO public.organization (id, name, slug, "createdAt") VALUES ($1,$1,$1,now())', [orgId]);
+  await admin.query('INSERT INTO public."user" (id, name, email, "emailVerified") VALUES ($1,$1,$2,true)',
+    [userId, `${userId}@example.test`]);
+  await admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+    VALUES ($1,$2,$3,'owner',now())`, [randomUUID(), orgId, userId]);
+  pool = (await import("../../../../packages/agents/src/db")).agentBuilderPool;
+  (await import("../../../../packages/agents/src/artifact-review-gate-seam")).bindArtifactReviewGateSeam();
+}, 120_000);
+
+afterAll(async () => {
+  if (!enabled) return;
+  try {
+    await runtime?.close();
+  } finally {
+    vi.restoreAllMocks();
+    try {
+      await endPublishDecisionSuite({ pool, admin, priorSchema,
+        dropSchemaSql: `DROP SCHEMA IF EXISTS "${schema}" CASCADE;
+          DELETE FROM public.organization WHERE id = '${orgId}';
+          DELETE FROM public."user" WHERE id = '${userId}'` });
+    } finally {
+      vi.unstubAllEnvs();
+      if (root) rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+async function writableTextForm() {
+  const { ensureArtifactTypesRegistered } = await import("@/lib/artifacts/ensure-artifact-registry");
+  const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+  const { classifyArtifactTypeOwnership } = await import("@cinatra-ai/objects/namespace");
+  const { isArtifactExtensionWriteAllowed } = await import("@/lib/artifacts/artifact-extension-access");
+  const { mimeAcceptedByAccepts } = await import("@/lib/artifacts/upload-artifact-type-map");
+  ensureArtifactTypesRegistered();
+  for (const def of objectTypeRegistry.listArtifacts()) {
+    const accepts = def.isArtifact?.accepts?.file?.mimeTypes;
+    if (!accepts) continue;
+    const declaredMime = ["text/plain", "text/markdown"].find(mime => mimeAcceptedByAccepts(accepts, mime));
+    if (!declaredMime) continue;
+    const ownership = classifyArtifactTypeOwnership(def.type, {
+      isArtifactWritable: id => !!objectTypeRegistry.resolve(id)?.isArtifact,
+      packageHasRegisteredTypes: pkg => objectTypeRegistry.getTypesForPackage(pkg).length > 0,
+    });
+    if (ownership.owned && await isArtifactExtensionWriteAllowed(ownership.definer, orgId)) {
+      return { objectType: def.type, declaredMime };
+    }
+  }
+  throw new Error("No registered artifact type permits a text write for the test organization");
+}
+
+async function reviewedItem(runId: string) {
+  const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
+  const { artifactId, representationRevisionId } = await createSemanticArtifact({
+    ...await writableTextForm(),
+    orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
+    title: "Reviewed item", originKind: "agent_generated", skipFallbackClassification: true,
+    stream: Readable.from([Buffer.from(`Reviewed words ${runId}`)]),
+  });
+  const item = { artifactId, representationRevisionId };
+  const { emitArtifactReviewGate } = await import("../../../../packages/agents/src/artifact-review-gate-store");
+  const { gateId } = await emitArtifactReviewGate({ orgId, runId, reviewTaskId: randomUUID(), runGeneration: 0, targets: [item] });
+  await admin.query(`UPDATE "${schema}".artifact_review_gates SET status='resolved', disposition='approve',
+    fingerprint=$2, resolved_by=$3, resolved_at=now() WHERE id=$1`, [gateId, mac(gateId), userId]);
+  return item;
+}
+
+type Step = {
+  component_type?: string;
+  inputs?: { title: string; type?: string }[];
+  metadata?: { cinatra?: { publishes?: boolean } };
+  data?: { input?: unknown } | string;
+};
+type Call = { stepId: string; kind: "model" | "passthrough"; tool: string; reason?: string };
+type Trial = Call & { nodeId: string; gate: Step; step: Step; templateId: string; flow: object; rows: PublishRowsMap };
+type Values = Record<string, unknown>;
+
+function inputs(t: Trial, item: Awaited<ReturnType<typeof reviewedItem>>) {
+  const declaration = readOutwardStatement(configs.get(t.tool)).declaration;
+  const values: Values = {};
+  for (const input of t.gate.inputs ?? []) {
+    values[input.title] = input.type === "array" ? [] : input.type === "object" ? {} :
+      input.type === "integer" || input.type === "number" ? 7 : input.type === "boolean" ? true : "7";
+  }
+  for (const row of t.rows[t.nodeId] ?? []) {
+    if (row.kind === "artifacts") values[row.input] = [item];
+    else if (row.kind === "list") {
+      const record = Object.fromEntries(row.columns.map(c => [c.field, "example@example.test"]));
+      for (const source of Object.values(declaration?.bind?.fromRow ?? {})) {
+        if (source.input === row.input && source.key) record[source.key] = item.artifactId;
+      }
+      values[row.input] = [record];
+    } else values[row.input] ??= "example@example.test";
+  }
+  const subject = declaration?.subject;
+  const args = subject && subject !== "malformed"
+    ? { [subject.artifactId]: item.artifactId, [subject.representationRevisionId]: item.representationRevisionId }
+    : {};
+  return { values, args };
+}
+
+// Render only the substitutions admitted for deterministic step arguments.
+function render(value: unknown, values: Values): unknown {
+  if (Array.isArray(value)) return value.map(v => render(v, values));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, render(v, values)]));
+  if (typeof value !== "string") return value;
+  return value.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(\|\s*tojson\s*)?\}\}/g,
+    (_, name, json) => json ? JSON.stringify(values[name]) : String(values[name]));
+}
+
+type Proof = Pick<import("../../../../packages/agents/src/agent-run-serde").RunStepToolPolicy,
+  "sourceSha256" | "executedSourceSha256" | "declarationSourceSha256"> &
+  { contextId: string; stepId: string; executionAttemptId: string };
+
+async function passthrough(t: Trial, proof: Proof, runId: string, decision: string, values: Values) {
+  const { POST } = await import("@/app/api/agents/passthrough/route");
+  const { contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256 } = proof;
+  const signed = [contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256].join("\n");
+  const expiry = Math.floor(Date.now() / 1000) + 300;
+  const s2 = mac(`s2\n${signed}\n${expiry}`);
+  const data = typeof t.step.data === "string" ? JSON.parse(t.step.data) : t.step.data;
+  return POST(new Request("http://localhost:3000/api/agents/passthrough", {
+    method: "POST",
+    headers: {
+      "x-cinatra-bridge-token": bridgeToken,
+      "content-type": "application/json", "x-cinatra-a2a-context-id": contextId,
+      "x-cinatra-step-node": stepId, "x-cinatra-step-attestation": `s2:${expiry}:${s2}`,
+      "x-cinatra-execution-attempt": executionAttemptId, "x-cinatra-raw-source": sourceSha256,
+      "x-cinatra-executed-source": executedSourceSha256, "x-cinatra-declaration-source": declarationSourceSha256,
+      "x-cinatra-publish-decision": decision,
+      "x-cinatra-publish-decision-attestation": `s3:${expiry}:${mac(`s3\n${signed}\n${decision}\n${s2}\n${expiry}`)}`,
+    },
+    body: JSON.stringify({ agent_run_id: runId, tool: t.tool, input: render(data?.input ?? {}, values) }),
+  }));
+}
+
+async function exercise(t: Trial, allow: boolean) {
+  calls.length = 0;
+  const runId = randomUUID(), executionAttemptId = randomUUID(), contextId = randomUUID();
+  await admin.query(`INSERT INTO "${schema}".agent_runs
+    (id,template_id,org_id,status,input_params,run_by,execution_attempt_id,a2a_context_id,execution_deadline_at,dispatch_publish_rows)
+    VALUES ($1,$2,$3,'running','{}',$4,$5,$6,now()+interval '1 hour',$7)`,
+    [runId, t.templateId, orgId, userId, executionAttemptId, contextId, JSON.stringify(t.rows)]);
+  const { sessionAuthorityFromResolvedRole } = await import("@/lib/org-write/authority");
+  const authority = sessionAuthorityFromResolvedRole(orgId, "org_owner");
+  const serde = await import("../../../../packages/agents/src/agent-run-serde");
+  const policy = serde.createRunStepToolPolicy({ contextId, rawSource: JSON.stringify(t.flow) });
+  await serde.bindRunStepToolPolicy({ orgId, runId, executionAttemptId, authority, policy });
+  const { sourceSha256, executedSourceSha256, declarationSourceSha256 } = policy;
+  const proof = { sourceSha256, executedSourceSha256, declarationSourceSha256, contextId, stepId: t.stepId, executionAttemptId };
+  // Keep the frame minted while live, so a stopped run faces a valid pre-stop caller.
+  const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
+  const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId, orgId, executionAttemptId });
+  expect(orgWriteAuthority).toBeDefined();
+  const { values, args } = inputs(t, await reviewedItem(runId));
+  const actions = await import("../../../../packages/agents/src/publish-decision-actions");
+  const { readAgentRunById } = await import("../../../../packages/agents/src/store");
+  const run = await readAgentRunById(runId);
+  if (!run) throw new Error("Missing seeded run");
+  const taskId = randomUUID(), node = actions.PUBLISH_GATE_NODE_PREFIX + t.nodeId;
+  expect(await actions.holdRunAtPublishGate({
+    run, authority, fromStatus: "running",
+    claim: { node, attestation: `g1:${mac(`g1\n${contextId}\n${taskId}\n${node}`)}` },
+    task: { id: taskId, contextId, history: [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify(values) }] }] },
+  })).toBe(true);
+  const status = async () => (await readAgentRunById(runId))?.status;
+  expect(await status()).toBe("pending_approval");
+  const open = await admin.query(`SELECT id,node_id FROM "${schema}".agent_run_publish_decisions
+    WHERE run_id=$1 AND status='parked'`, [runId]);
+  expect(open.rows).toEqual([{ id: expect.any(String), node_id: t.nodeId }]);
+  const decisionId: string = open.rows[0].id;
+  if (allow) {
+    const { decide } = await import("../../../../packages/agents/src/publish-decision-store");
+    expect((await decide(decisionId, { from: "parked", to: "released", actor: userId, releaseBasis: "own_review" })).outcome).toBe("won");
+    await admin.query(`UPDATE "${schema}".agent_runs SET status='running' WHERE id=$1 AND status='pending_approval'`, [runId]);
+  } else {
+    expect(await actions.declinePublishDecision({
+      runId, decisionId, actorContext: { actorType: "human", source: "ui", userId, orgId },
+      roleHints: { orgRole: "org_owner", actorOrganizationId: orgId, platformRole: "member" },
+    })).toEqual({ ok: true, runStopped: true });
+  }
+  expect(await status()).toBe(allow ? "running" : "stopped");
+  expect(calls).toEqual([]);
+  if (t.kind === "model") {
+    const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
+    const result = await mcpRequestContextStorage.run({
+      orgId, runId, userId, platformRole: "platform_admin", orgRole: "org_owner", orgWriteAuthority,
+      verifiedStepId: t.stepId, verifiedExecutedSource: proof, verifiedPublishDecisionId: decisionId,
+    }, () => tools[t.tool]!.handler(args, {}));
+    expect(result.isError === true, JSON.stringify(result.content)).toBe(!allow);
+  } else {
+    const response = await passthrough(t, proof, runId, decisionId, values);
+    expect(response.status, await response.text()).toBe(allow ? 200 : 403);
+  }
+  expect(calls).toEqual(allow ? [t.tool] : []);
+  if (!allow) expect(await status()).toBe("stopped");
+}
+
+type Pack = { cinatra: { dependencies?: { kind: string; requirement: string; packageName: string }[] } };
+type Agent = {
+  name: string;
+  flow: Record<string, unknown> & {
+    nodes?: { $component_ref: string }[];
+    $referenced_components?: Record<string, Step>;
+  };
+  pkg: Pack;
+};
+
+it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow and delivers once on Allow", async () => {
+  const { forEachPinnedAgentFlow, readOutwardSet, REPO_ROOT } =
+    await import("../../../../scripts/audit/outward-tool-publishing-step-gate.mjs");
+  const { namedTools } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
+  const product = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+  const { readArtifactReviewTargetsInput } = await import("../../../../packages/agents/src/artifact-binding");
+  const { collectPublishingSteps, collectPublishRows } = await import("../../../../packages/agents/src/oas-compiler");
+  const agents: Agent[] = [];
+  const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: Agent["flow"], pkg: Pack) => {
+    agents.push({ name, flow, pkg });
+  });
+  if (notRead.length) console.info("Absent development packs", notRead.join(", "));
+  const outward: Set<string> = readOutwardSet(REPO_ROOT);
+  await register(REPO_ROOT, notRead, outward);
+
+  const failures: string[] = [];
+  let found = 0;
+  for (const { name, flow, pkg } of agents) {
+    const reasons = new Set<string>();
+    const steps = new Map<string, Step>();
+    const refs = flow.$referenced_components ?? {};
+    const review = flow.nodes?.some(entry => {
+      const step = refs[entry.$component_ref];
+      return step?.component_type === "InputMessageNode" && readArtifactReviewTargetsInput(step) !== undefined;
+    });
+    product.forEachRunStep(flow, ({ node, id, path }) => {
+      const step = node as Step;
+      if (id) steps.set(id, step);
+      const meta = step.metadata?.cinatra;
+      if (meta?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
+    });
+    const named: Call[] = namedTools(product, flow).tools;
+    for (const call of named) {
+      if (outward.has(call.tool)) reasons.add(`${call.stepId} names outward tool ${call.tool}`);
+    }
+    for (const dep of pkg.cinatra.dependencies ?? []) {
+      if (review && dep.kind === "connector" && dep.requirement === "required" && writers.has(dep.packageName)) {
+        reasons.add(`reviews artifacts and requires outward connector ${dep.packageName}`);
+      }
+    }
+    if (!reasons.size) continue;
+    found++;
+    console.info(name, [...reasons].join(", "));
+    try {
+      const publishing = collectPublishingSteps(flow);
+      if (!publishing.ok) throw new Error(publishing.error);
+      expect(publishing.steps, `${name} needs a publishing step`).not.toHaveLength(0);
+      const compiled = collectPublishRows(flow, publishing.steps);
+      if (!compiled.ok) throw new Error(compiled.error);
+      // The lifecycle boot can already have seeded the package's unique template.
+      const template = await admin.query(`INSERT INTO "${schema}".agent_templates
+        (id,name,package_name,source_nl,compiled_plan,input_schema,output_schema,approval_policy,org_id,publishing_steps,publish_rows)
+        VALUES ($1,$2,$2,'','[]','{}','{}','{}',$3,$4,$5)
+        ON CONFLICT (package_name) WHERE package_name IS NOT NULL DO UPDATE SET
+          publishing_steps=excluded.publishing_steps, publish_rows=excluded.publish_rows
+        RETURNING id`,
+        [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
+      const templateId: string = template.rows[0].id;
+      for (const nodeId of publishing.steps) {
+        const listed = named.filter(call => {
+          const parent = product.findPublishingAncestor(flow, call.stepId);
+          return !call.reason && parent.kind === "resolved" && parent.nodeId === nodeId;
+        });
+        if (!listed.length) failures.push(`${name} ${nodeId} names no tool`);
+        for (const call of listed) {
+          if (!outward.has(call.tool)) continue;
+          for (const allow of [false, true]) {
+            const label = [name, nodeId, call.stepId, call.tool, allow ? "Allow" : "Do not allow"].join(" ");
+            try {
+              await exercise({ ...call, nodeId, gate: refs[nodeId]!, step: steps.get(call.stepId)!,
+                templateId, flow, rows: compiled.rows }, allow);
+            } catch (error) {
+              failures.push(`${label} — ${String(error)}`);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      failures.push(`${name} — ${String(error)}`);
+    }
+  }
+  if (!notRead.length) expect(found, "No pinned writers found").toBeGreaterThan(0);
+  expect(failures).toEqual([]);
+}, 300_000);
