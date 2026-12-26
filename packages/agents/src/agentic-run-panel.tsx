@@ -503,11 +503,15 @@ function ThreadRow({ message }: { message: SerializedAgentRunMessage }) {
   const containerClass = isTool
     ? "rounded-control border border-line bg-surface-muted px-4 py-3"
     : isFinal
-      ? "rounded-card border border-line bg-surface-strong px-4 py-3"
+      ? "rounded-xl border border-line bg-surface-strong px-4 py-3"
       : "rounded-control border border-line bg-surface px-4 py-3";
 
   return (
-    <div className={containerClass} data-run-transcript-row={message.messageType}>
+    <div
+      className={containerClass}
+      data-corner={isFinal ? "box" : undefined}
+      data-run-transcript-row={message.messageType}
+    >
       <div
         data-run-transcript-label=""
         className={

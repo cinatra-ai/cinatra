@@ -149,7 +149,7 @@ export function MarketplaceDetailHeader({
         data-slot="marketplace-detail-hero"
         data-accent={accent}
         data-has-banner={banner ? "true" : "false"}
-        className="relative mt-4 flex min-h-[150px] flex-col justify-between gap-6 overflow-hidden rounded-card border border-line p-6"
+        data-corner="box" className="relative mt-4 flex min-h-[150px] flex-col justify-between gap-6 overflow-hidden rounded-xl border border-line p-6"
         // The accent colour is always the ground: the panel itself when there
         // is no banner, and the placeholder/scrim base behind a banner image
         // while it loads (graceful fallback — a failed/slow image never leaves a

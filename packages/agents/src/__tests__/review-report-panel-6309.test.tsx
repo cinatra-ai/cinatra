@@ -46,7 +46,7 @@ describe("ReviewReportPanel", () => {
       <ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />,
     );
     for (const [name, status, tint] of [
-      ["Warnings", "warning", "3"],
+      ["Warnings", "warning", "2"],
       ["Suggestions", "info", "3"],
     ] as const) {
       const alert = screen.getByRole("group", { name });

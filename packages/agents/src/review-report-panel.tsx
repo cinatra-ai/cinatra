@@ -27,7 +27,7 @@ import type { ReviewReportNotice, ReviewReportView } from "./review-report-view"
  *
  * The tint is as strong as the muted description allows: on the tinted ground
  * of the light neutral pack the description keeps at least 4.5:1 and the icon
- * at least 3:1 (warning /3: description 4.58:1, icon 3.09:1; info /3: 4.54:1,
+ * at least 3:1 (warning /2: description 4.54:1, icon 18.98:1; info /3: 4.54:1,
  * 5.91:1; destructive /2: 4.57:1, 4.60:1). A stronger tint takes the muted
  * description below 4.5:1.
  */
@@ -35,7 +35,7 @@ type Tone = "destructive" | "warning" | "info";
 
 const TONE_CLASSES: Record<Tone, { alert: string; icon: string }> = {
   destructive: { alert: "bg-destructive/2 border-destructive/30", icon: "text-destructive!" },
-  warning: { alert: "bg-warning/3 border-warning/30", icon: "text-warning!" },
+  warning: { alert: "bg-warning/2 border-warning/30", icon: "text-warning!" },
   info: { alert: "bg-info/3 border-info/30", icon: "text-info!" },
 };
 

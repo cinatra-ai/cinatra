@@ -134,7 +134,7 @@ export async function SetupAnthropicProviderStep({ keyReopened }: { keyReopened?
               Continue action independently refuses to write anything without
               the literal consent input while the workspace opt-in does not
               already stand. */}
-          <label className="mt-4 flex items-start gap-3 rounded-card border border-line p-4 text-sm">
+          <label data-corner="box" className="mt-4 flex items-start gap-3 rounded-xl border border-line p-4 text-sm">
             <Checkbox
               name={ANTHROPIC_SETUP_CONSENT_FIELD}
               required={consentRequired}

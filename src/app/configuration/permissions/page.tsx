@@ -394,7 +394,7 @@ function PermissionChips({
           right.state === "granted"
             ? "border-success/30 bg-success/10 text-success"
             : right.state === "partial"
-              ? "border-warning/35 bg-warning/10 text-warning-foreground"
+              ? "border-warning/35 bg-warning/10 text-foreground"
               : "border-destructive/20 bg-destructive/5 text-destructive/60";
         return (
           <Tooltip key={right.key}>

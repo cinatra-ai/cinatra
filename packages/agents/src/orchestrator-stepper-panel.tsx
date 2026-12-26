@@ -3675,7 +3675,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   let rightColumn: ReactNode;
   if (devActiveChild) {
     rightColumn = (
-      <div className="flex flex-col gap-3 rounded-card border border-warning/30 bg-warning/10 p-3 text-warning">
+      <div className="flex flex-col gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-3 text-warning">
         <div className="flex items-center justify-between text-xs font-medium">
           <span>
             Dev preview · <span className="font-semibold">{devActiveChild.label}</span>
@@ -3717,7 +3717,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (devLoading) {
     rightColumn = (
-      <div className="flex items-center gap-3 rounded-card border border-warning/30 bg-warning/10 p-6 text-warning">
+      <div className="flex items-center gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-6 text-warning">
         <LoadingSpinner className="h-5 w-5" />
         <span className="text-sm">Starting dev preview…</span>
       </div>
