@@ -233,6 +233,7 @@
   --indigo-ink-foreground: #ffffff;
   --brand-navy: #15213a;
   --logo-tile: #ffffff;
+  --logo-tile-foreground: var(--brand-navy);
   --accent-foreground: var(--foreground);
   /* The seven extension accents (cinatra#5613). An extension card and a
      user avatar draw with one of them. Each accent has three roles: the
@@ -421,6 +422,7 @@
   --indigo-ink-foreground: #ffffff;
   --brand-navy: #15213a;
   --logo-tile: #ffffff;
+  --logo-tile-foreground: var(--brand-navy);
   /* Brand chrome, the same in both modes (cinatra#5160 owns the gold). */
   --brand-mustard: #9c7434;
   /* The mid stripe is drawn by no utility in the product (see --stripe-light
@@ -557,6 +559,7 @@
   --indigo-ink-foreground: var(--primary-foreground);
   --brand-navy: oklch(0.145 0 0);
   --logo-tile: oklch(1 0 0);
+  --logo-tile-foreground: oklch(0.556 0 0);
   /* The seven extension accents (cinatra#5613). The default pack holds one
      action colour and no categorical colour, so all seven read one grey set:
      the ground is `muted` and the ink on it is `muted-foreground`, the pair
@@ -684,6 +687,7 @@
   --indigo-ink-foreground: var(--primary-foreground);
   --brand-navy: oklch(0.145 0 0);
   --logo-tile: oklch(1 0 0);
+  --logo-tile-foreground: oklch(0.556 0 0);
   /* The seven extension accents: the grey set, as in light mode. */
   --extension-accent-red: var(--muted);
   --extension-accent-red-foreground: var(--muted-foreground);

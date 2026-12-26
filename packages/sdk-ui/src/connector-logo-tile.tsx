@@ -1,4 +1,6 @@
 import * as React from "react";
+import { ConnectorLogoPicture } from "./connector-logo-picture";
+import { ExtensionNameLetter } from "./extension-name-letter";
 
 /**
  * ConnectorLogoTile — the white tile a connector's declared logo sits on
@@ -7,10 +9,12 @@ import * as React from "react";
  * ONE element drawn by every surface that shows a declared logo: the
  * /connectors card and the AI provider step of setup. The tile is white in
  * every palette (`bg-logo-tile`), so a logo declared in a fixed black stays
- * visible in dark mode, and it carries the navy ink (`text-brand-navy`) so a
- * `currentColor` mark stays legible on the white. The declared mark is drawn
- * contained at the 20px glyph size and is decoration beside the connector's
- * name (`alt=""`, `aria-hidden`).
+ * visible in dark mode. The declared mark is a picture: it is drawn as the
+ * connector gives it (the tile's text colour does not reach into an `<img>`),
+ * contained at the 20px glyph size, and is decoration beside the connector's
+ * name (`alt=""`, `aria-hidden`). The letter of a tile without a logo has its
+ * own ink (`text-logo-tile-foreground`); the tile's navy ink (`text-brand-navy`)
+ * is that of a mark a caller passes as `children`.
  *
  * The component takes the logo and nothing that names a connector. A caller
  * that has no declared logo may pass its own fallback mark as `children`.
@@ -28,12 +32,18 @@ const TILE_CLASS = {
   step: "flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-logo-tile text-brand-navy",
 } as const;
 
-// The letter of a tile without a logo (spec app-extensions §I): the display
-// face, italic, 800, at 26/56 of the tile, the ratio of the spec's avatar tile.
-const LETTER_CLASS = {
-  card: "font-display text-[19px] font-extrabold italic leading-none",
-  step: "font-display text-[15px] font-extrabold italic leading-none",
-} as const;
+/** The letter as a connector tile draws it; also the bracketed mark of a paired tile. */
+export function ConnectorLogoLetter({
+  name,
+  size = "card",
+  fallback,
+}: {
+  name: string;
+  size?: keyof typeof TILE_CLASS;
+  fallback?: React.ReactNode;
+}) {
+  return <ExtensionNameLetter name={name} tile={size} fallback={fallback} />;
+}
 
 export interface ConnectorLogoTileProps extends Omit<React.HTMLAttributes<HTMLElement>, "className"> {
   /** The declared logo (the sanitised inline data URI the manifest holds). */
@@ -41,9 +51,9 @@ export interface ConnectorLogoTileProps extends Omit<React.HTMLAttributes<HTMLEl
   size?: keyof typeof TILE_CLASS;
   /** The root element: `span` inside phrasing content (a button), else `div`. */
   as?: "div" | "span";
-  /** Drawn in place of the logo when none is declared. */
+  /** Drawn in place of the letter when there is no usable logo. */
   children?: React.ReactNode;
-  /** With no logo and no `children`, the tile shows the first letter of this name. */
+  /** With no usable logo and no `children`, the tile shows the first letter of this name. */
   name?: string;
 }
 
@@ -55,20 +65,12 @@ export function ConnectorLogoTile({
   name,
   ...rest
 }: ConnectorLogoTileProps) {
-  const letter = name?.match(/\p{L}/u)?.[0].toUpperCase();
   return (
     <Tag data-slot="connector-logo-tile" className={TILE_CLASS[size]} {...rest}>
-      {logo ? (
-        // cinatra#1482: `object-contain` makes the aspect-ratio contract
-        // EXPLICIT rather than relying on the asset's own viewBox /
-        // preserveAspectRatio — a self-declared logo comes from the extension
-        // author, so a non-square mark must be letterboxed in the 20px box,
-        // never stretched to fill it (`fill` is the CSS initial value).
-        // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
-        <img src={logo} alt="" aria-hidden="true" className="size-5 object-contain" />
-      ) : (
-        (children ?? (letter ? <span className={LETTER_CLASS[size]}>{letter}</span> : null))
-      )}
+      <ConnectorLogoPicture
+        src={logo}
+        fallback={children ?? <ConnectorLogoLetter name={name ?? ""} size={size} />}
+      />
     </Tag>
   );
 }

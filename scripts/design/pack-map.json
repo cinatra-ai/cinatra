@@ -371,6 +371,11 @@
       "kind": "mapped",
       "from": "logo-tile"
     },
+    "--logo-tile-foreground": {
+      "kind": "derived",
+      "value": "oklch(0.556 0 0)",
+      "rule": "the letter on the white logo tile is the muted ink of the light mode in both modes, since the tile stays white"
+    },
     "--extension-accent-red": {
       "kind": "derived",
       "value": "var(--muted)",
