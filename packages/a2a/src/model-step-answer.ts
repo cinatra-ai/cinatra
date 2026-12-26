@@ -1,0 +1,102 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { Redis } from "ioredis";
+
+// cinatra#6472 — what a model step answered, as digests by output name.
+// Match the bridge's run-context client (src/lib/agent-run-context-durable.ts).
+// ioredis 5.11.1 schedules connect, then arms the command timer before socket
+// creation and queueing. It runs through the ready check, queue and EVAL.
+// socketTimeout destroys a silent socket so the client can reconnect.
+//
+// A timeout rejects the caller. The command can still arrive later. A late
+// fill needs its own opening to be last. A late open can clear a newer
+// answer, in which case a reader finds none.
+export const MODEL_STEP_ANSWER_LIMIT_MS = 1_500;
+const ANSWER_TTL_S = 7 * 24 * 3600;
+const ANSWER_DIGEST = /^[0-9a-f]{64}$/;
+
+let client: Redis | undefined;
+
+async function withStore<T>(command: (redis: Redis) => Promise<T>): Promise<T> {
+  try {
+    if (!client) {
+      client = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:6379", {
+        lazyConnect: true,
+        commandTimeout: MODEL_STEP_ANSWER_LIMIT_MS,
+        connectTimeout: MODEL_STEP_ANSWER_LIMIT_MS,
+        socketTimeout: MODEL_STEP_ANSWER_LIMIT_MS,
+        maxRetriesPerRequest: 1,
+      });
+      // Report failures to callers once, without logging each reconnect.
+      client.on("error", () => {});
+    }
+    return await command(client);
+  } catch {
+    // Constructor and transport errors may include connection details.
+    throw new Error("Model step answer store unavailable");
+  }
+}
+
+/** Test teardown, including when the store is silent. */
+export function __disconnectModelStepAnswer(): void {
+  client?.disconnect();
+  client = undefined;
+}
+
+function modelStepAnswerKey(contextId: string, executionAttemptId: string, stepId: string): string {
+  return `cinatra:wayflow:model-step-answer:${JSON.stringify([contextId, executionAttemptId, stepId])}`;
+}
+
+const openRecordOf = (invocation: string): string => JSON.stringify({ open: invocation });
+
+/** Replace any previous answer and return the invocation that can fill this record. */
+export async function openModelStepAnswer(contextId: string, executionAttemptId: string, stepId: string): Promise<string> {
+  if (!contextId || !executionAttemptId || !stepId) throw new Error("a model step's answer record needs its context, attempt and step");
+  const invocation = randomUUID();
+  const key = modelStepAnswerKey(contextId, executionAttemptId, stepId);
+  await withStore((redis) => redis.set(key, openRecordOf(invocation), "EX", ANSWER_TTL_S));
+  return invocation;
+}
+
+const FILL_MODEL_STEP_ANSWER_LUA = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+`;
+
+/** Fill once, while this invocation's opening is still current. */
+export async function rememberModelStepAnswer(
+  contextId: string,
+  executionAttemptId: string,
+  stepId: string,
+  invocation: string,
+  digests: Readonly<Record<string, string>>,
+): Promise<boolean> {
+  if (!contextId || !executionAttemptId || !stepId || !invocation) return false;
+  const key = modelStepAnswerKey(contextId, executionAttemptId, stepId);
+  const filled = await withStore((redis) =>
+    redis.eval(FILL_MODEL_STEP_ANSWER_LUA, 1, key, openRecordOf(invocation), JSON.stringify(digests), ANSWER_TTL_S),
+  );
+  return filled === 1;
+}
+
+/** Open, absent, expired or malformed records read as null. */
+export async function readModelStepAnswer(
+  contextId: string,
+  executionAttemptId: string,
+  stepId: string,
+): Promise<ReadonlyMap<string, string> | null> {
+  if (!contextId || !executionAttemptId || !stepId) return null;
+  const raw = await withStore((redis) => redis.get(modelStepAnswerKey(contextId, executionAttemptId, stepId)));
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed);
+    if (!entries.every(([, digest]) => typeof digest === "string" && ANSWER_DIGEST.test(digest))) return null;
+    return new Map(entries as Array<[string, string]>);
+  } catch {
+    return null;
+  }
+}
