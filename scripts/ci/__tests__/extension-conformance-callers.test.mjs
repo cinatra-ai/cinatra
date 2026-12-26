@@ -824,6 +824,28 @@ const note = 'rule: "a.in-a-string"'; // rule: "a.in-a-comment"
     expect(without.reason).toContain(moved);
   });
 
+  it("follows relative imports through the package at a pin and fails on a missing or broken dependency", () => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const source = "packages/extensions/check/src";
+    const leaf = `${source}/leaf.mjs`;
+    const files = {
+      [rulesFile]: `export * from "../../../${source}/entry.mjs";`,
+      [checkFile]: "export {};",
+      [`${source}/entry.mjs`]: 'import "./leaf.mjs";',
+    };
+    const atPin = () => read({ repoRoot: REPO_ROOT, sha: "pin", run: (_, [, ref]) => {
+      const file = ref.slice("pin:".length);
+      if (!(file in files)) throw new Error(file);
+      return files[file];
+    } });
+    expect(atPin()).toMatchObject({ ok: false, reason: expect.stringContaining(leaf) });
+    files[leaf] = "export {";
+    expect(atPin()).toMatchObject({ ok: false, reason: expect.stringContaining(leaf) });
+    files[leaf] = 'export * from "./entry.mjs"; push({ rule: "a.leaf" });';
+    expect([...atPin().names]).toEqual(["a.leaf"]);
+  });
+
   it.each([
     ["a re-export in double quotes", (s) => `export * from "${s}";\n`],
     ["a re-export in single quotes", (s) => `export * from '${s}';\n`],

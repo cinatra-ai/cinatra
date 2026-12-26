@@ -1346,20 +1346,21 @@ export function ruleNamesIn(text) {
 /**
  * The shared rules at a commit of core (or "HEAD": the files of the checkout), from `run` (git) in
  * `repoRoot`: `{ ok: true, names }`, or `{ ok: false, reason }` when a file cannot be read or parsed
- * there or the files name no rule. The package rules file is read when a shared rule file names it,
- * read from that file's syntax tree. The caller of this function has the commit in the checkout already
+ * there or the files name no rule. Follow relative references into and within the package source
+ * folder, once per file. The caller of this function has the commit in the checkout already
  * (readCommitTime fetches it).
  */
 export function readSharedRules({ repoRoot, sha, run = gitStrict }) {
   const names = new Set();
   const where = sha === "HEAD" ? "core's checkout" : `the pinned commit ${String(sha).slice(0, 12)} of core`;
-  const files = [...SHARED_RULE_FILES];
+  const files = new Set(SHARED_RULE_FILES);
+  const source = path.posix.dirname(PACKAGE_RULES_FILE) + "/";
   for (const file of files) {
     try {
       const text = sha === "HEAD" ? fs.readFileSync(path.join(repoRoot, file), "utf8") : run(repoRoot, ["show", `${sha}:${file}`]);
       for (const name of ruleNamesIn(text)) names.add(name);
       const named = moduleSpecifiers(file, text).filter((s) => s.startsWith(".")).map((s) => path.posix.join(path.posix.dirname(file), s));
-      if (named.includes(PACKAGE_RULES_FILE) && !files.includes(PACKAGE_RULES_FILE)) files.push(PACKAGE_RULES_FILE);
+      for (const next of named) if (next.startsWith(source)) files.add(next);
     } catch (e) {
       return { ok: false, reason: `the shared rules (${file}) cannot be read at ${where} (${saidBy(e)})` };
     }

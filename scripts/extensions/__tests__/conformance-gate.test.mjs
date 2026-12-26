@@ -2186,10 +2186,10 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
   });
 });
 
-// cinatra#5331: the UI imports role rule needs the TypeScript parser. Both
+// cinatra#5331: the rules that read code need the TypeScript parser. Both
 // workflows that run the checker install it at the version core's own install
-// resolves; without it an agent, a skill or a workflow fails closed (exit 2)
-// and a connector never loads it.
+// resolves; without it a package of any kind with a source file fails closed
+// (exit 2): the import rules read every kind.
 describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
   const fixture = (kind) =>
@@ -2220,10 +2220,10 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
     expect(run.status, run.stderr).toBe(1);
     expect(JSON.parse(run.stdout).blocking.filter((f) => f.rule === "roles.ui-import-in-agent-skill-or-workflow").map((f) => f.file)).toEqual(["src/view.tsx"]);
   });
-  // red-first-pin: a connector runs without the parser package
-  it("a connector runs without the parser package", () => {
+  it("a connector with a source file fails closed without the parser package too", () => {
     const run = sparseRun("connector", false);
-    expect(run.status, run.stderr).not.toBe(2);
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toMatch(/cannot load the TypeScript parser \(the package "typescript": MODULE_NOT_FOUND\).*fails closed/);
   });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
