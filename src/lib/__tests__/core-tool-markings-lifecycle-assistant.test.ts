@@ -92,7 +92,8 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
       assistant_thread_list: reads("List assistant threads"),
       assistant_thread_get: writes("Read an assistant thread", "destructiveHint", "idempotentHint"),
       chat_mentions_poll: reads("List pending mentions"),
-      chat_mention_reply: undefined, // still on the recorded list of the markings check
+      // Overwrites the thread; two calls at the same moment can both add the reply, so not idempotent.
+      chat_mention_reply: writes("Reply to a mention", "destructiveHint"),
     });
   });
 

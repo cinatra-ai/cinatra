@@ -20,18 +20,19 @@
  * after the boot loader activated the pinned extensions, every `registerTool` call of
  * each connector MCP module of the generated manifest (built and read once for each
  * condition of the host's trusted actor resolver: no actor, a signed-in user without an
- * organisation, a signed-in user in an organisation), and core's registrations in the
- * host's MCP registration pass. Each registration is handed here as
+ * organisation, a signed-in user in an organisation), core's registrations in the
+ * host's MCP registration pass, the tool of each published agent and the built-ins the
+ * runtime server registers after the pass. Each registration is handed here as
  * `{ owner, name, config }`; `readMarkings` reads `config.annotations`. No word list and
  * no per-extension data in core.
  *
  * STATED LIMITS. The markings are read, never what the tool does: a tool that declares
  * `readOnlyHint: true` and writes passes (a deliberate false declaration; the review of
  * the connector covers it). Not read: the tools of an extension version other than the
- * pinned one, of external MCP toolboxes and of published agents; the reserved built-ins
- * the runtime server registers after the pass; the primitive handler maps, which carry
- * no registration. A name that core and an extension both register is judged as the
- * extension's.
+ * pinned one and of external MCP toolboxes; the primitive handler maps, which carry no
+ * registration. A published agent's tool is read with made-up published agents: its
+ * registration is the same for each agent. A name that core and an extension both
+ * register is judged as the extension's.
  *
  * THE LIST. `scripts/audit/tool-markings-gate.recorded.json`: `unmarked`, each
  * `{ item, issue }` sorted by item, item `<package>: <tool>` (core's own tools under the
@@ -52,7 +53,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { compareFloorWithBase, isPermitReason, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, isPermitReason, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "tool-markings";
 export const ISSUE = "cinatra#6423";
@@ -230,11 +231,10 @@ export function readList(repoRoot = REPO_ROOT) {
 export function compareListWithBase({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: readList(repoRoot), parse: parseList, grown: listGrowth, repoRoot, env });
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
-    const notOnBase = (path) => {
-      const read = readFileAtBase(repoRoot, guard.ref, path);
-      return !read.ok && read.reason.includes("is not on the base");
-    };
-    if (notOnBase(GATE_REL) && notOnBase(LIST_REL)) {
+    // Only a base whose tree lists neither file is the change that introduces the
+    // check; a file that is listed and cannot be read is not.
+    const absent = (path, shape) => readBaseFloor(repoRoot, guard.ref, path, shape).absent === true;
+    if (absent(GATE_REL, "object") && absent(LIST_REL, { arrayAt: "unmarked" })) {
       return { ok: true, lines: [`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${LIST_REL} (the change that introduces the check); the list is not compared on this run.`] };
     }
   }

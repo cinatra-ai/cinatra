@@ -44,6 +44,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       messageId: z.string().describe("The user message id that @mentioned you (from chat_mentions_poll)."),
       message: z.string().describe("Your reply text."),
     }),
+    annotations: { title: "Reply to a mention", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
 };
 

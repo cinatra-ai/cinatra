@@ -23,6 +23,10 @@
 //   3. Core's own tools: the host's MCP registration pass (`registerAllCapabilities`) runs
 //      against a recording server; a registration whose name no extension road above
 //      registered is core's, owned by the root package.
+//   4. Core's two forms the pass does not give a recording server: the tool of each published
+//      agent (`registerPublishedAgentTools`, read with two made-up published agents in place
+//      of the instance's store) and the built-ins the runtime server registers after the pass
+//      (read from the built server's own registrations).
 // Each registration's `annotations` is read by the rule's `readMarkings`. A pack pinned only
 // for development that is not on disk (the tree pruned to the required extensions) is not
 // read; a pack of the required lock that is not on disk fails.
@@ -44,6 +48,19 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
 }));
+
+// The published agents of an instance live in its database: two made-up ones stand for
+// them, so the registration each published agent gets is read.
+vi.mock("../../../packages/agents/src/store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readPublishedAgentTemplates: async () => [
+    { id: "made-up-1", packageName: "@example-org/first-agent", name: "First made-up agent", description: null, packageVersion: "1.0.0", origin: null },
+    { id: "made-up-2", packageName: "@example-org/second-agent", name: "", description: "A made-up agent without a name.", packageVersion: "1.0.0", origin: null },
+  ],
+}));
+
+const PUBLISHED_AGENT_TOOLS = ["example-org_first-agent", "example-org_second-agent"];
+const BUILTIN_TOOLS = ["system_screen_lookup"];
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -70,7 +87,7 @@ type Gate = {
   listGrowth: (base: MarkingsList, head: MarkingsList) => string[];
   judge: (reading: readonly ReadTool[], list: MarkingsList, notRead?: readonly string[]) => Judgement;
   readList: (repoRoot?: string) => MarkingsList;
-  compareListWithBase: (o?: { repoRoot?: string }) => { ok: boolean; lines: string[] };
+  compareListWithBase: (o?: { repoRoot?: string; env?: Record<string, string> }) => { ok: boolean; lines: string[] };
 };
 
 /** The rule, loaded inside each test, so a tree without it fails the test (and names the module). */
@@ -183,6 +200,24 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
       tools.push({ owner: CORE_OWNER, name, config });
     }),
   );
+
+  const { registerPublishedAgentTools } = await import("../../../packages/agents/src/mcp/agent-tools-registry");
+  await registerPublishedAgentTools(
+    recordingServer(gate.snapshotMarkings, (name, config) => {
+      core += 1;
+      tools.push({ owner: CORE_OWNER, name, config });
+    }),
+    { getLiveAgentPackageNames: async () => null },
+  );
+
+  // A runtime server built without any registration holds its built-ins only.
+  const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
+  const server = await createMcpRuntimeServer({ name: "tool-markings-reading", version: "0.0.0", toolPolicyMode: "unrestricted" });
+  const builtins = (server as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
+  for (const [name, config] of Object.entries(builtins)) {
+    core += 1;
+    tools.push({ owner: CORE_OWNER, name, config });
+  }
   return { tools, core };
 }
 
@@ -209,6 +244,28 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     console.log(result.lines.join("\n"));
     expect(result.ok, result.lines.join("\n")).toBe(true);
   }, 300_000);
+
+  it("reads the tool of each published agent and the runtime server's built-ins, and every one declares the five markings", async () => {
+    const gate = await loadGate();
+    const r = await reading();
+    for (const name of [...PUBLISHED_AGENT_TOOLS, ...BUILTIN_TOOLS]) {
+      const registrations = r.tools.filter((t) => t.owner === CORE_OWNER && t.name === name);
+      expect(registrations.length, `${name} is read`).toBeGreaterThan(0);
+      for (const t of registrations) expect(gate.readMarkings(t.config).missing, name).toEqual([]);
+    }
+    // The values: a published agent's tool starts a run of the agent, whose steps can
+    // change stored data and call other systems; the screen lookup only reads.
+    const declared = (name: string) => (r.tools.find((t) => t.name === name)?.config as { annotations?: unknown } | undefined)?.annotations;
+    const agentRun = (title: string) => ({ title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+    expect(declared("example-org_first-agent")).toStrictEqual(agentRun("First made-up agent"));
+    expect(declared("example-org_second-agent")).toStrictEqual(agentRun("example-org_second-agent"));
+    expect(declared("system_screen_lookup")).toStrictEqual({ title: "Screen lookup", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  }, 300_000);
+
+  it("the recorded list holds no tool of core", async () => {
+    const gate = await loadGate();
+    expect(gate.readList(REPO_ROOT).items.filter((i) => i.startsWith(`${CORE_OWNER}: `))).toEqual([]);
+  });
 
   it("the recorded list does not grow against the base branch", async () => {
     const gate = await loadGate();
@@ -273,6 +330,40 @@ describe("the rule on made-up tools", () => {
     expect(listed.ok).toBe(false);
     expect(listed.fresh).toEqual([]);
     expect(listed.readsAndWrites).toEqual([`${PKG}: example_org_both`]);
+  });
+
+  it("takes only a base that lists neither the check nor its list as their introduction", async () => {
+    const gate = await loadGate();
+    const root = mkdtempSync(path.join(tmpdir(), "markings-list-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "pipe" });
+    const files = ["scripts/audit/tool-markings-gate.mjs", "scripts/audit/tool-markings-gate.recorded.json"];
+    const write_ = (items: string[]) => {
+      mkdirSync(path.join(root, "scripts", "audit"), { recursive: true });
+      writeFileSync(path.join(root, files[0]), "// the check\n");
+      writeFileSync(path.join(root, files[1]), JSON.stringify({ unmarked: items.map((item) => ({ item, issue: "cinatra#6471" })) }));
+    };
+    const compare = () => gate.compareListWithBase({ repoRoot: root, env: { TOOL_MARKINGS_BASE: "HEAD" } });
+    try {
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "before the check");
+      write_(["@a/b: t1"]);
+      expect(compare().ok, "the change that introduces the check").toBe(true);
+      git("add", "-A");
+      git("commit", "-q", "-m", "the check");
+      write_(["@a/b: t1", "@a/b: t2"]);
+      expect(compare().ok).toBe(false);
+      // The base's tree holds both files but their content cannot be read: that is no first introduction.
+      write_(["@a/b: t1"]);
+      for (const file of files) {
+        const blob = String(git("rev-parse", `HEAD:${file}`)).trim();
+        rmSync(path.join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+      }
+      const unreadable = compare();
+      expect(unreadable.ok, unreadable.lines.join("\n")).toBe(false);
+      expect(unreadable.lines.join("\n")).toContain("cannot be compared with the base");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reads a made-up extension's markings in the host registry, so a ctx.mcp.registerTool registration keeps its annotations", async () => {

@@ -520,6 +520,14 @@ export async function createMcpRuntimeServer(input: {
         screen_id: z.string().optional(),
         module: z.string().optional(),
       }),
+      // It reads the screens registered on this server and stores nothing.
+      annotations: {
+        title: "Screen lookup",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     (async (lookupInput: { screen_id?: string; module?: string }) => {
       const entries = [...screenRegistry.values()];
