@@ -131,12 +131,11 @@ export async function createMcpRuntimeServer(input: {
    * that re-checks `mcpRequestContextStorage.delegatedRestricted` at call
    * time. "unrestricted" (default) registers everything as before.
    *
-   * "delegated-widget" (S5-W1 §4.1) applies the CLOSED, KIND-KEYED
-   * `public_site_widget` allowlist instead: only the bound kind's
-   * `*_content_editor_run` primitive registers (`widgetDelegationKind` names
-   * the kind). This is STRICTLY narrower than delegated-chat and enforces the
-   * G9 knd↔primitive binding at the boundary — a wordpress widget token can
-   * never see/call `drupal_content_editor_run`, and vice versa.
+   * "delegated-widget" (S5-W1 §4.1) applies the CLOSED `public_site_widget`
+   * allowlist instead: only the host's own primitives that policy lists
+   * register, and only for a known kind (`widgetDelegationKind` names the
+   * kind). No connector tool registers for a widget token of any kind (G9,
+   * cinatra#4515).
    */
   toolPolicyMode?: "unrestricted" | "delegated-chat" | "delegated-widget";
   /**
@@ -291,9 +290,9 @@ export async function createMcpRuntimeServer(input: {
       // widens it, and its decision still reads only (kind, name).
       if (!widgetKind) return "widget_kind_unresolved";
       // The name AS REGISTERED, never the normalized one: the widget allowlist
-      // is deliberately case-SENSITIVE (a `WordPress_Content_Editor_Run` is a
+      // is deliberately case-SENSITIVE (a `Schedule_Proposal_Render` is a
       // DIFFERENT primitive and must be denied, not case-folded into the
-      // editor), so handing it a lower-cased name would widen it.
+      // listed one), so handing it a lower-cased name would widen it.
       return isDelegatedWidgetMcpToolAllowed(widgetKind, planned.registeredName)
         ? null
         : "widget_policy_denied";

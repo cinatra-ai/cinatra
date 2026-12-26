@@ -626,7 +626,7 @@ export async function buildLlmMcpServerToolForChat(
  * calls this instead of `...ForChat` so the hosted-MCP relay carries the widget
  * OBO token: the MCP transport verifies it to a `delegation: "public_site_widget"`
  * actor → the CLOSED, kind-keyed `delegated-widget` tool policy applies (only the
- * bound kind's `*_content_editor_run`), the write authorizes AS THE END USER
+ * host's own primitives it lists), a call authorizes AS THE END USER
  * against the pinned instance, and platform-admin is floored to `member`. No
  * privilege widening vs. the OLD relay.
  *

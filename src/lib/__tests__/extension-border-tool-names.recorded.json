@@ -26,7 +26,6 @@
     { "file": "packages/mcp-server/src/capability-plan.ts", "name": "linkedin_accounts_list", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "packages/mcp-server/src/capability-plan.ts", "name": "wordpress_site_tool_call", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "packages/mcp-server/src/capability-plan.ts", "name": "wordpress_site_tools_list", "issue": "cinatra#5365", "reading": "property-name" },
-    { "file": "packages/mcp-server/src/delegated-widget-tool-policy.ts", "name": "drupal_content_editor_run", "issue": "cinatra#4515" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "apollo_administration_get", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "apollo_administration_logging", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "apollo_people_search", "issue": "cinatra#5365", "reading": "property-name" },

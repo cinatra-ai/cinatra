@@ -853,11 +853,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (object keys) (occurrence 2)",
-      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (union type)",
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },
