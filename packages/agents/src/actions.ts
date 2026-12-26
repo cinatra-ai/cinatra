@@ -37,7 +37,7 @@ import type { ResourceForAccessCheck } from "@/lib/authz/enforce-resource-access
 // alongside so the reject-path probe carries a CONCRETE policy — a null policy
 // makes `enforceRunAccess` skip the policy gate entirely, and the kernel's
 // `member` role grants run.resume/run.approveHitl to every same-org member.
-import { enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
+import { agentStartRefusalSentence, enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
 // Install-target authorization gates — SHARED with the extension marketplace
 // install action (packages/extensions/src/actions.ts). Moved verbatim to
 // ./install-target-authz so the two paths enforce one rule grid.
@@ -49,6 +49,7 @@ import {
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { approveReviewTaskInternal } from "./review-task-actions";
+import { withInstallLock } from "./materialize-agent-package";
 // cinatra#1061: close the agent-catalog removal-path gate bypass. The gate
 // re-applies the dispatcher's system-extension + dependency-closure refusals
 // before the direct agent_templates delete; the classifier maps the thrown
@@ -913,50 +914,104 @@ export async function uninstallRegistryPackage(input: {
     });
   }
 
-  const existing = await readAgentTemplateByPackageName(parsed.packageName);
-  if (!existing || existing.id !== parsed.templateId) {
-    // Emit a `denied` audit event on the templateId-mismatch 404 path. Without
-    // this, a directed enumeration attack against the templateId parameter is
-    // invisible to ops because the canDo gate above already passed.
-    void logAuditEvent({
-      organizationId: orgId,
-      actorPrincipalId: session.user.id,
-      actorPrincipalType: "human",
-      authSource: "ui",
-      resourceType: "registry_package",
-      resourceId: parsed.packageName,
-      operation: "uninstall",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-      metadata: {
-        reason: existing ? "templateId_mismatch" : "template_not_found",
-        templateId: parsed.templateId,
-        actualTemplateId: existing?.id ?? null,
-      },
-    });
-    throw new AuthzError({
-      statusCode: 404,
-      reason: "hidden",
-      message: "Template not found",
-    });
+  async function readAuthorizedTemplate() {
+    const existing = await readAgentTemplateByPackageName(parsed.packageName);
+    if (!existing || existing.id !== parsed.templateId) {
+      // Audit possible template id enumeration even when the actor passed the coarse check.
+      void logAuditEvent({
+        organizationId: orgId,
+        actorPrincipalId: session.user.id,
+        actorPrincipalType: "human",
+        authSource: "ui",
+        resourceType: "registry_package",
+        resourceId: parsed.packageName,
+        operation: "uninstall",
+        decision: "denied",
+        policyVersion: POLICY_VERSION,
+        metadata: {
+          reason: existing ? "templateId_mismatch" : "template_not_found",
+          templateId: parsed.templateId,
+          actualTemplateId: existing?.id ?? null,
+        },
+      });
+      throw new AuthzError({
+        statusCode: 404,
+        reason: "hidden",
+        message: "Template not found",
+      });
+    }
+
+    // Check against the row's own org: an org_admin of org A must not uninstall a
+    // template of org B by passing its package name and id. Rows without an org use
+    // the actor's active org.
+    const uninstallRef: ResourceRef = {
+      resourceType: "registry",
+      resourceId: existing.id,
+      organizationId: existing.orgId ?? orgId,
+    };
+    if (!canDo(session, "registry.uninstall", uninstallRef, opts)) {
+      void logAuditEvent({
+        organizationId: orgId,
+        actorPrincipalId: session.user.id,
+        actorPrincipalType: "human",
+        authSource: "ui",
+        resourceType: "registry_package",
+        resourceId: parsed.packageName,
+        operation: "uninstall",
+        decision: "denied",
+        policyVersion: POLICY_VERSION,
+        metadata: {
+          reason: "cross_org",
+          templateId: parsed.templateId,
+          templateOrgId: existing.orgId ?? null,
+        },
+      });
+      // Hide the existence of templates in other organizations.
+      throw new AuthzError({
+        statusCode: 404,
+        reason: "hidden",
+        message: "Template not found",
+      });
+    }
+    return existing;
   }
 
-  // Pass 2: re-check canDo with an explicit ResourceRef scoped to the row's
-  // owning org. The kernel's cross-org guard fires here for any actor whose
-  // organizationId differs from the row's organizationId and who is not a
-  // platform_admin. Without this, an org_admin of org A could uninstall a
-  // template owned by org B by passing the foreign packageName + matching
-  // templateId.
-  //
-  // Rows without orgId fall back to the actor's active org so the predicate
-  // evaluates like the sentinel-ref behavior. Tenant-attributed rows enforce
-  // the cross-org guard.
-  const uninstallRef: ResourceRef = {
-    resourceType: "registry",
-    resourceId: existing.id,
-    organizationId: existing.orgId ?? orgId,
-  };
-  if (!canDo(session, "registry.uninstall", uninstallRef, opts)) {
+  await readAuthorizedTemplate(); // an early refusal; the read under the lock decides
+  return withInstallLock(parsed.packageName, async () => {
+    const existing = await readAuthorizedTemplate();
+
+    // Return gate refusals because Next.js masks thrown server-action errors.
+    try {
+      await assertAgentTemplateRemovable(parsed.packageName);
+    } catch (err) {
+      const failure = classifyRemovalFailure(err);
+      console.error(
+        "[registry-uninstall] refused for %s (reason=%s):",
+        parsed.packageName,
+        failure.reason,
+        err instanceof Error ? (err.stack ?? err.message) : String(err),
+      );
+      void logAuditEvent({
+        organizationId: orgId,
+        actorPrincipalId: session.user.id,
+        actorPrincipalType: "human",
+        authSource: "ui",
+        resourceType: "registry_package",
+        resourceId: parsed.packageName,
+        operation: "uninstall",
+        decision: "denied",
+        policyVersion: POLICY_VERSION,
+        metadata: {
+          reason: `removal_gate:${failure.reason}`,
+          templateId: existing.id,
+          templateOrgId: existing.orgId ?? null,
+        },
+      });
+      return failure;
+    }
+
+    const deleted = await deleteAgentTemplate(existing.id);
+
     void logAuditEvent({
       organizationId: orgId,
       actorPrincipalId: session.user.id,
@@ -965,82 +1020,17 @@ export async function uninstallRegistryPackage(input: {
       resourceType: "registry_package",
       resourceId: parsed.packageName,
       operation: "uninstall",
-      decision: "denied",
+      decision: "allowed",
       policyVersion: POLICY_VERSION,
       metadata: {
-        reason: "cross_org",
-        templateId: parsed.templateId,
+        templateId: existing.id,
         templateOrgId: existing.orgId ?? null,
+        deleted,
       },
     });
-    // Surface as 404 (not 403) so the response is indistinguishable from
-    // "template does not exist" — same hidden-existence semantics as the
-    // mismatch path above.
-    throw new AuthzError({
-      statusCode: 404,
-      reason: "hidden",
-      message: "Template not found",
-    });
-  }
 
-  // cinatra#1061: close the removal-path gate bypass. This direct
-  // agent_templates delete never went through the extension dispatcher, so it
-  // skipped BOTH the #1036 system-extension protection AND the dependency-closure
-  // gate. Re-apply them here — AFTER authorization (a failed authz check must
-  // keep its hidden-existence 404, so those THROW above), BEFORE the delete.
-  // RETURN the classified refusal instead of throwing: a thrown server-action
-  // error is masked by Next.js in production, so the dependents/system message
-  // would never reach the user (the exact bug #1061 fixes). The raw detail stays
-  // operator-side (logs); a `denied` audit row records the refusal.
-  try {
-    await assertAgentTemplateRemovable(parsed.packageName);
-  } catch (err) {
-    const failure = classifyRemovalFailure(err);
-    console.error(
-      "[registry-uninstall] refused for %s (reason=%s):",
-      parsed.packageName,
-      failure.reason,
-      err instanceof Error ? (err.stack ?? err.message) : String(err),
-    );
-    void logAuditEvent({
-      organizationId: orgId,
-      actorPrincipalId: session.user.id,
-      actorPrincipalType: "human",
-      authSource: "ui",
-      resourceType: "registry_package",
-      resourceId: parsed.packageName,
-      operation: "uninstall",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-      metadata: {
-        reason: `removal_gate:${failure.reason}`,
-        templateId: parsed.templateId,
-        templateOrgId: existing.orgId ?? null,
-      },
-    });
-    return failure;
-  }
-
-  const deleted = await deleteAgentTemplate(parsed.templateId);
-
-  void logAuditEvent({
-    organizationId: orgId,
-    actorPrincipalId: session.user.id,
-    actorPrincipalType: "human",
-    authSource: "ui",
-    resourceType: "registry_package",
-    resourceId: parsed.packageName,
-    operation: "uninstall",
-    decision: "allowed",
-    policyVersion: POLICY_VERSION,
-    metadata: {
-      templateId: parsed.templateId,
-      templateOrgId: existing.orgId ?? null,
-      deleted,
-    },
+    redirect("/configuration/extensions");
   });
-
-  redirect("/configuration/extensions");
 }
 
 // forkRegistryEntry — server action
@@ -1129,7 +1119,12 @@ export async function runFromRegistry(
 
   // cinatra#1940 P3 (Decision 2): the creation perimeter is now guarded
   // (capability run.execute) — mint the member session authority for it.
-  const authority = await verifySessionAuthority(userId, orgId);
+  // The person reads a refusal's own sentence, not the diagnostic.
+  const asRead = (err: unknown): never => {
+    const refusal = agentStartRefusalSentence(err);
+    throw refusal ? new Error(refusal, { cause: err }) : err;
+  };
+  const authority = await verifySessionAuthority(userId, orgId).catch(asRead);
 
   // Pin entry.versionId (not the latest version).
   //
@@ -1167,7 +1162,7 @@ export async function runFromRegistry(
     },
     authority,
     dispatch: { kind: "enqueue", options: { jobId: runId } },
-  });
+  }).catch(asRead);
 
   redirect("/agents");
 }
@@ -1479,6 +1474,7 @@ export async function createAgentRunForLaunchFrame(input: {
   const answer = await launchAgentRun({
     producer: "chat_or_widget_dispatch",
     frame: later ? null : input.frame,
+    caller: input.frame,
     ...(later
       ? {
           authority: await resolveRunCreationAuthority(input.create.orgId, {

@@ -68,7 +68,7 @@
 import "server-only";
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import {
   createInProcessPrimitiveTransport,
@@ -423,6 +423,7 @@ export function registerNamedAgentStartPrimitive(server: McpRuntimeToolServer): 
       title: NAMED_AGENT_START_PRIMITIVE,
       description: NAMED_AGENT_START_TOOL_DESCRIPTION,
       inputSchema,
+      annotations: { title: "Start an agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
     },
     (async (input: unknown) => handleNamedAgentStart(input)) as never,
   );

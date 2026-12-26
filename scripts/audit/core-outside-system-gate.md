@@ -2,11 +2,12 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Two rules:
+Three rules apply.
 
-- the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 3): core writes no fixed outside URL
+- The dependency rule keeps vendor SDKs out of core.
+- The host rule (`fixed-outside-host-in-call`, stage 3) prevents writing a fixed outside URL
   into a network call.
+- The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
 
 ## The dependency rule
 
@@ -21,8 +22,8 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
+| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. |
 
 The recorded dependencies today:
 
@@ -63,7 +64,8 @@ not match the source text with regular expressions.
 - **Files.** `.ts`, `.tsx`, `.mts`, `.js` and `.mjs` under `src/**` and `packages/*/src/**`.
   Not read: test files, `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, `test(s)`,
   `mock(s)` and `fixture(s)` folders, declarations, `src/lib/generated/**`, and a file whose
-  first statement is the `"use client"` directive (browser code). Since stage 3, a route,
+  leading sequence of string-literal expression statements includes `"use client"`.
+  Since stage 3, a route,
   page or other framework entry file under `src/app` (`route`, `page`, `layout`, `template`,
   `loading`, `error`, `global-error`, `not-found`, `default`, as `.ts`, `.tsx`, `.js` or
   `.jsx`) is read whatever its folder is called (`dist` included); only a `__tests__`,
@@ -139,19 +141,99 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 - a const re-exported, or imported by a package name;
 - deliberate evasion.
 
+## Connected system addresses (`connected-address-path`)
+
+The rule scans host files except client files and first-party endpoint files.
+The listed names are `instanceUrl`, `serverUrl` and `siteUrl`.
+
+- **Text** is a string literal or a template without substitutions.
+- **Address** is an identifier with a listed name, a property read with a listed
+  name, or a call of `replace`, `replaceAll`, `trim` or `trimEnd` on an address.
+  Property and method reads use dot notation or brackets containing text.
+
+Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
+non-null assertions) around an expression do not change it.
+The examples assume core serves only `/api/a2a`.
+
+| Position | What the rule reads | Refused | Accepted |
+|---|---|---|---|
+| A | In an untagged template with no text before its first substitution, read what follows if that substitution is an address. | `` `${instanceUrl}/kites/view` `` | `` `${instanceUrl}/api/a2a` `` |
+| B | If the first operand on a `+` chain’s left spine is an address, read later text, split untagged templates into text and substitutions, and count each other operand as one expression. | `serverUrl + "/kites/" + id` | `serverUrl + "/api/" + "a2a"` |
+| C | In `new URL(first, address)` with identifier `URL`, read a text, an untagged template or a left-spine `+` chain starting with text and continuing as in B. | `new URL("/kites/" + id, siteUrl)` | `new URL("/api/./a2a", siteUrl)` |
+
+Every template is checked independently against A, even at the start of an excluded chain.
+B checks each left spine once. In A–C, an expression after a slash contributes
+one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
+
+The URL class normalizes the pathname. A and B require a leading `/` and append
+the prefix to `http://core.invalid`. C resolves against `http://core.invalid/`
+and keeps only same-origin results. A–C require a first nonempty segment that
+does not start with the marker.
+
+Skip paths matched by a `src/app` page or route file in the host scan list (`.ts`, `.tsx`, `.js`,
+`.jsx`), client pages included. Ignore empty path segments, route groups and parallel slots. Static
+segments must match exactly and cannot match a segment containing `${}`.
+Dynamic segments match one segment, catch-alls require at least one remaining
+segment and optional catch-alls allow none.
+
+The record key is file, name and pathname. The name comes from
+`enclosingName`, which falls back to `(module)`. A new finding or
+a stale record fails the gate.
+
+### Limit
+
+The check treats a page or route file inside a Next.js private folder (a folder
+whose name starts with an underscore) as a served route. This can exempt a path
+that core does not serve.
+
+### Not read, next stage
+
+- Tagged templates.
+- A `+` chain beginning with a template with substitutions, in any position.
+- The operands of a right-side addition as part of the outer path.
+- The contents of substitutions after the address in A, or in path templates in B and C.
+- `new globalThis.URL` or any constructor expression other than the identifier
+  `URL`, and any first argument outside C's forms.
+- Text values of object literal properties, an object written directly into a constant included.
+- Indirect values reached through variables, parameters, returns, lists,
+  fallbacks or parsed URLs.
+- Pathname and origin comparisons.
+- Address field names outside the three listed above.
+
+These paths remain in core. This stage does not find them.
+
+| File | Function or constant | Path |
+|---|---|---|
+| `src/lib/assistant-remote-target.ts` | `buildRemoteChatHref` | `/wp-admin/` |
+| `src/lib/blog/wordpress.ts` | `buildWordPressAdminEditUrl` | `/wp-admin/post.php` |
+| `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | `/wp-admin/admin-post.php` |
+| `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | the Drupal CMS callback path |
+| `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
+| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
+| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
+| `src/lib/external-mcp-registry.ts` | `normalizeTwentyInstanceUrl` | `/mcp` |
+| `src/lib/external-mcp-registry.ts` | `probeTwentyKey` | `/rest/companies` |
+| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpEndpoint` | `/wp-json` |
+| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpFallbackEndpoint` | `/index.php` |
+
 ## Base guard
 
-Both recorded lists only shrink against the base branch. A new recorded entry fails.
+All three recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
 
 1. `CORE_OUTSIDE_SYSTEM_BASE`;
-2. else the pull request's base branch. If the checkout does not have it, the guard fetches
-   it one commit deep;
-3. else (a push, a merge group or a local run) there is no base, and nothing is compared.
+2. else, on a merge group, the commit the group is built on, from the event file;
+3. else the pull request's base branch;
+4. else (a push or a local run) there is no base, and nothing is compared.
+
+If the checkout does not have the base of 2 or 3, the guard fetches it one commit deep.
 
 Special cases:
+
+- A base without `connected-address-path` allows its initial entries. The
+  head must always have that array, even when empty.
 
 - If the base holds neither the script nor the list, this is the change that introduces
   the check, and nothing is compared.
@@ -188,7 +270,7 @@ file, is added in the pull request that needs it, and the reviewer sees it there
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest, and every host finding
+node scripts/audit/core-outside-system-gate.mjs --census   # dependencies, hosts and paths
 ```
 
 Tests:

@@ -1,0 +1,22 @@
+{
+  "approved": {
+    "approved": true,
+    "review": {
+      "envelopeVersion": 1, "decision": "approved", "reviewTaskId": "vellith-review", "comment": null,
+      "targets": [{"artifactId": "vellith-note-a", "representationRevisionId": "vellith-rev-a2"}]
+    }
+  },
+  "rejected": {
+    "review": {
+      "envelopeVersion": 1, "decision": "rejected", "reviewTaskId": "vellith-review", "comment": null,
+      "targets": [{"artifactId": "vellith-note-a", "representationRevisionId": "vellith-rev-a2"}]
+    }
+  },
+  "other": {
+    "approved": true,
+    "review": {
+      "envelopeVersion": 1, "decision": "approved", "reviewTaskId": "vellith-review", "comment": null,
+      "targets": [{"artifactId": "vellith-note-b", "representationRevisionId": "vellith-rev-b1"}]
+    }
+  }
+}
