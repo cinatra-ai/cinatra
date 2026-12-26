@@ -83,7 +83,7 @@ agents/**/.cinatra-published.json
 # --- Dev-app clones (synced by `cinatra setup`; source of truth = companion repos) ---
 /dev/
 
-# --- Extensions (root-level clone target for @cinatra-ai/* + vendored bundles; nothing here is tracked) ---
+# --- Extensions (root-level clone target for @cinatra-ai/*; nothing here is tracked) ---
 /extensions/
 
 # --- Playwright / e2e artifacts ---

@@ -71,10 +71,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "extension-import-ban.baseline.json");
 
-// No whole-extension EXEMPT: anthropic-connector is decoupled to SDK-only like
-// every other connector (the "permanent in-tree exemption" was meant for the
-// VENDORED `extensions/anthropics/skills` bundle, not the connector). The set is
-// kept (empty) so the gate machinery is unchanged.
+// No whole extension is exempt from the import gate.
 const EXEMPT = new Set([]);
 
 // Documented EDGE-level carve-outs tolerated under the (now unconditional)

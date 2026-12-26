@@ -1883,9 +1883,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
    *
    * - GitHub backend: omit → defaults to packageId (`github:owner/repo`),
    *   preserving the established `github:owner/repo:slug` consumer ref shape.
-   * - Verdaccio backend: pass the bare `<scope>/<pkg>` (e.g.
-   *   `@anthropics/skills`) so the catalog ID matches the consumer ref
-   *   (e.g. author-agent's SKILL.md references `@anthropics/skills:skill-creator`)
+   * - Verdaccio backend: pass the bare `<scope>/<pkg>` so the catalog ID matches the consumer ref
    *   without leaking the internal `verdaccio:` row-id prefix.
    *
    * The `packageId` itself remains the row identifier in skill_packages so

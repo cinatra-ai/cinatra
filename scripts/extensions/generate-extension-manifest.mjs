@@ -1179,7 +1179,7 @@ export async function buildManifest() {
   if (inv.undeclaredExtensionDirs.length > 0) {
     const n = inv.undeclaredExtensionDirs.length;
     console.log(
-      `[extension-manifest] note: ${n} on-disk extension director${n === 1 ? "y is" : "ies are"} NOT declared in root package.json (cinatra.devExtensions / .extensions / .systemExtensions / .vendoredSkillBundles) — skipped as stale clone-back leftovers, they contribute nothing to the generated maps. Delete them to silence this note:`,
+      `[extension-manifest] note: ${n} on-disk extension director${n === 1 ? "y is" : "ies are"} NOT declared in root package.json (cinatra.devExtensions / .extensions / .systemExtensions) — skipped as stale clone-back leftovers, they contribute nothing to the generated maps. Delete them to silence this note:`,
     );
     for (const e of inv.undeclaredExtensionDirs) {
       console.log(`  - ${e.packageName} (${e.dir})`);
