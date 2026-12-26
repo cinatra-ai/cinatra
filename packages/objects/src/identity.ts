@@ -5,7 +5,12 @@ import { objectTypeRegistry } from "./registry";
 /**
  * Layered identity resolution:
  *
- * 1. external_id field on the data object (strongest — explicit external key)
+ * 1. external_id field on the data object (strongest — explicit external key).
+ *    When the data also names where the id comes from (`external_source`, and
+ *    `external_workspace` when that source has workspaces), the identity is all
+ *    three: the same id in another source, or in another workspace of the same
+ *    source, is another record. The three are opaque and compared exactly as
+ *    given, because an id may differ from another one only by its case.
  * 2. identityKey function on the type definition (canonical field extraction)
  * 3. Returns null if neither is available (caller falls through to insert-new)
  *
@@ -18,6 +23,14 @@ export function resolveIdentity(type: string, data: unknown): string | null {
   if (dataObj && typeof dataObj === "object") {
     const externalId = dataObj["external_id"] ?? dataObj["externalId"];
     if (typeof externalId === "string" && externalId.trim() !== "") {
+      const source = dataObj["external_source"];
+      if (typeof source === "string" && source.trim() !== "") {
+        const value = dataObj["external_workspace"];
+        const workspace = typeof value === "string" && value.trim() !== "" ? value : null;
+        return createHash("sha256")
+          .update(JSON.stringify([type, source, workspace, externalId]))
+          .digest("base64url");
+      }
       return hashIdentity(type, `external:${externalId.trim()}`);
     }
   }
