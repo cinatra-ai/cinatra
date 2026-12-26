@@ -172,7 +172,6 @@ describe("cinatra#6472: the author agent's proposal is filed without a publish c
     expect(h.generic).toBe(0);
   });
 
-  // red-first-pin: files only the draft the author step handed over as its text output
   it("files only the draft the author step handed over as its text output", async () => {
     await rememberFiledAnswer({ source: FLOW, runId: "run-1", executionAttemptId: "attempt-1", stepId: "author",
       invocation: (await asked())!, answer: { text: DRAFT } });
