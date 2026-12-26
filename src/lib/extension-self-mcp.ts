@@ -81,7 +81,8 @@ type CapturedHostPrimitive = {
 //
 // A Promise so concurrent first-callers share one build; the
 // `{ generation, promise }` pairing lets a concurrent caller that started a
-// build for an OLD generation be superseded.
+// build for an OLD generation be superseded. A build that FAILS is not kept: the
+// callers that waited for it get its error, and the next caller builds again.
 let cached: { generation: number; promise: Promise<Map<string, CapturedHostPrimitive>> } | null =
   null;
 
@@ -93,8 +94,18 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
       promise: import("@/lib/mcp-server").then((m) => m.buildHostSelfPrimitiveHandlers()),
     };
   }
-  const startedAt = cached.generation;
-  const handlers = await cached.promise;
+  const build = cached;
+  const startedAt = build.generation;
+  let handlers: Map<string, CapturedHostPrimitive>;
+  try {
+    handlers = await build.promise;
+  } catch (error) {
+    // Only this build is dropped, never a newer one that another caller started.
+    if (cached === build) cached = null;
+    // It read an older generation: its failure says nothing about the current one.
+    if (getActivationGeneration() !== startedAt) return getHandlers();
+    throw error;
+  }
   // Re-check after the await: a transition during the build may have bumped the
   // generation, so the resolved map is stale. Rebuild against the current
   // generation rather than returning the stale map (closes the in-flight window).
