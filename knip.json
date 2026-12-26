@@ -33,6 +33,19 @@
         "src/**/__tests__/__mocks__/**/*.ts"
       ]
     },
+    "packages/agent-ui-protocol": {
+      "entry": [
+        "src/index.{ts,tsx,mjs,mts}",
+        "src/conformance-entry.ts"
+      ]
+    },
+    "packages/execution-plane": {
+      "entry": [
+        "src/index.{ts,tsx,mjs,mts}",
+        "src/__tests__/e2e/support/kill-broker-harness.ts",
+        "src/service/__tests__/audit-spool-kill-child.ts"
+      ]
+    },
     "packages/cli": {
       "entry": [
         "src/index.{ts,tsx,mjs,mts}",

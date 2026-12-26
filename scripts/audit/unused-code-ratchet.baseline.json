@@ -1037,11 +1037,6 @@
     ],
     [
       "files",
-      "packages/agent-ui-protocol/src/conformance-entry.ts",
-      "conformance-entry.ts"
-    ],
-    [
-      "files",
       "packages/agents/src/blog-post-repair-producer.ts",
       "blog-post-repair-producer.ts"
     ],
@@ -1079,16 +1074,6 @@
       "files",
       "packages/dashboards/src/store/index.ts",
       "index.ts"
-    ],
-    [
-      "files",
-      "packages/execution-plane/src/__tests__/e2e/support/kill-broker-harness.ts",
-      "kill-broker-harness.ts"
-    ],
-    [
-      "files",
-      "packages/execution-plane/src/service/__tests__/audit-spool-kill-child.ts",
-      "audit-spool-kill-child.ts"
     ],
     [
       "files",
@@ -1284,11 +1269,6 @@
       "optionalPeerDependencies",
       "packages/sdk-extensions/package.json",
       "zod"
-    ],
-    [
-      "types",
-      "packages/agent-ui-protocol/src/conformance.ts",
-      "streamEntry.EventLogEntry"
     ],
     [
       "types",
