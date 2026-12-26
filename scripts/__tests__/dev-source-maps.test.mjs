@@ -195,7 +195,10 @@ describe("dev-server.mjs, run for real with a stub next", () => {
     };
     // Whatever the ambient shell carries, each case states its own inputs.
     delete childEnv[DEV_SOURCE_MAPS_ENV_VAR];
-    delete childEnv.PORT;
+    // The listen address is another switch with its own test (dev-listen.test.mjs).
+    // Opened to the network, the launcher adds neither an argument nor a node option.
+    childEnv.CINATRA_DEV_LISTEN = "network";
+    childEnv.PORT = "0"; // always free, so a server on 3000 does not decide the case
     delete childEnv.COMPOSE_PROJECT_NAME;
     Object.assign(childEnv, env);
     const result = spawnSync(process.execPath, [launcher, ...args], {

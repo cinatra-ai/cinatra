@@ -114,6 +114,25 @@ the launcher with your own options, for example
 `NODE_OPTIONS='--disable-warning=DEP0169 --max-old-space-size=12288' node scripts/dev-server.mjs`.
 Stopping the server (`pnpm dev:stop`) gives all of its memory back.
 
+### Which addresses the development server listens on
+
+`pnpm dev` listens on this computer only (`127.0.0.1`). Other computers cannot
+reach it.
+
+- **`CINATRA_DEV_LISTEN=network`** opens it to every network interface. Set it in
+  the shell or in `.env.local`. Unset or empty keeps the default; any other value
+  stops `pnpm dev` with an error that names the variable. `pnpm dev -H <address>`
+  listens on one address of your choice. An SSH tunnel or a proxy on the same
+  computer needs neither.
+- **The port** is `PORT`, or 3000. When another program listens there, `pnpm dev`
+  stops and says so. It does not move to the next port by itself.
+- **Containers** call the application at `http://host.docker.internal:<port>`.
+  Docker Desktop carries that name to the loopback address. On Linux the launcher
+  opens a relay on the address of Docker's default bridge, for containers of this
+  computer only. Start Docker before `pnpm dev`. With rootless Docker, a daemon
+  that sets its own `host-gateway-ip`, or a network with a bridge name of its
+  own, use `CINATRA_DEV_LISTEN=network`.
+
 ### Verifying the toolchain
 
 ```bash
