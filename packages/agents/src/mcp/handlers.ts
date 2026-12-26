@@ -2086,11 +2086,11 @@ async function handleAgentBuilderRunStop(
     // Thread co-owners into the explicit gate so the
     // co-owner branch of enforceRunAccess fires consistently with the read
     // gate inside readAgentRunById. Whether co-owners can stop a run is
-    // governed by the COOWNER_OPS set in auth-policy.ts ("execute" is IN —
+    // governed by the COOWNER_OPS set in auth-policy.ts ("cancel" is IN —
     // co-owner stop matches the existing behavior; if a future change narrows
-    // COOWNER_OPS to drop "execute", this call site will respect that).
-    // explicit execute-tier check before terminal-state shortcut.
-    await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
+    // COOWNER_OPS to drop "cancel", this call site will respect that).
+    // explicit cancel-tier check before terminal-state shortcut.
+    await enforceRunAccess(await withRunAccess(run), actor, "cancel", roles);
     if (["stopped", "completed", "failed"].includes(run.status)) {
       return { runId, status: run.status, message: `Run already in terminal state: ${run.status}` };
     }
@@ -2173,13 +2173,13 @@ async function handleAgentBuilderRunsStop(
       candidates = await readStoppableRunIdsByTemplate(templateId!);
     }
 
-    // One check for both inputs: each run's execute access decides (cinatra#6971).
+    // One check for both inputs: each run's cancel access decides (cinatra#6971).
     const allowedIds: string[] = [];
     for (const rid of candidates) {
       try {
         const run = await readAgentRunById(rid, actor, roles);
         if (!run) continue;
-        await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
+        await enforceRunAccess(await withRunAccess(run), actor, "cancel", roles);
         allowedIds.push(rid);
       } catch (rowErr) {
         if (rowErr instanceof AuthzError) {

@@ -14,6 +14,11 @@ const store = vi.hoisted(() => ({
   })),
 }));
 vi.mock("../store", () => store);
+const stopRunRespectingPauseClaim = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("../run-resume-under-claim", async (original) => ({
+  ...(await original<typeof import("../run-resume-under-claim")>()),
+  stopRunRespectingPauseClaim,
+}));
 const select = vi.hoisted(() => vi.fn());
 vi.mock("../db", () => ({ db: { select }, agentBuilderPool: { end: vi.fn() } }));
 const audit = vi.hoisted(() => vi.fn(async (_event: AuditEventInput) => undefined));
@@ -64,6 +69,8 @@ const team = {
   },
 };
 const teamMember = { teamIds: ["t1"] };
+const readResume = { tokenScopes: ["run.read", "run.resume"] };
+const readCancel = { tokenScopes: ["run.read", "run.cancel"] };
 const zero = { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
 const one = { ...zero, stopped: 1, total: 1 };
 
@@ -76,7 +83,12 @@ function seed(...runs: (typeof own | typeof team)[]) {
 }
 
 async function stop(
-  roles: { teamIds?: string[]; orgRole?: "org_admin" | "member"; platformRole?: "platform_admin" | "member" } = {},
+  roles: {
+    teamIds?: string[];
+    orgRole?: "org_admin" | "member";
+    platformRole?: "platform_admin" | "member";
+    tokenScopes?: string[];
+  } = {},
   input: { templateId?: string; runIds?: string[] } = { templateId },
 ) {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
@@ -86,7 +98,14 @@ async function stop(
   });
 }
 
-describe("agent_runs_stop follows each run's execute access", { timeout: 30000 }, () => {
+async function stopOne(scopes: { tokenScopes: string[] }) {
+  const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+  return createAgentBuilderPrimitiveHandlers().agent_run_stop({
+    primitiveName: "agent_run_stop", actor: { ...member, ...scopes }, input: { runId: own.id }, mode: "deterministic",
+  });
+}
+
+describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     store.readAgentTemplateById.mockResolvedValue({ id: templateId, orgId, agentAuthPolicy: null });
@@ -128,6 +147,32 @@ describe("agent_runs_stop follows each run's execute access", { timeout: 30000 }
     seed(own);
     expect(await stop()).toEqual(one);
     expect(store.readStoppableRunIdsByTemplate).toHaveBeenCalledWith(templateId);
+    expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([own.id], authority);
+  });
+
+  it.each(["templateId", "runIds"])("by %s, read and resume scopes deny each stop for the owner", async (selection) => {
+    const second = { ...own, id: "own-2" };
+    seed(own, second);
+    const input = selection === "templateId" ? { templateId } : { runIds: [own.id, second.id] };
+    expect(await stop(readResume, input)).toEqual(zero);
+    expect(store.bulkStopAgentRuns).not.toHaveBeenCalled();
+    const denied = audit.mock.calls.filter(([event]) => event.decision === "denied");
+    expect(denied.map(([event]) => event)).toMatchObject([
+      { operation: "stop", resourceId: own.id, deniedCooldown: "record_every" },
+      { operation: "stop", resourceId: second.id, deniedCooldown: "record_every" },
+    ]);
+  });
+
+  // red-first-pin: the owner stops a run by templateId with read and cancel scopes
+  it("the owner stops a run by templateId with read and cancel scopes", async () => {
+    seed(own);
+    expect(await stop(readCancel, { templateId })).toEqual(one);
+    expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([own.id], authority);
+  });
+
+  it("the owner stops a run by runIds with read and cancel scopes", async () => {
+    seed(own);
+    expect(await stop(readCancel, { runIds: [own.id] })).toEqual(one);
     expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([own.id], authority);
   });
 
@@ -216,5 +261,24 @@ describe("agent_runs_stop follows each run's execute access", { timeout: 30000 }
     expect(await stop()).toEqual(missing);
     expect(await stop()).toEqual(missing);
     expect(store.readStoppableRunIdsByTemplate).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent_run_stop checks cancel access", { timeout: 30000 }, () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    seed(own);
+  });
+
+  it("denies the owner with read and resume scopes", async () => {
+    expect(await stopOne(readResume)).toEqual({ error: "Run access denied." });
+    expect(stopRunRespectingPauseClaim).not.toHaveBeenCalled();
+  });
+
+  it("stops the owner's run with read and cancel scopes", async () => {
+    expect(await stopOne(readCancel)).toMatchObject({ runId: own.id, status: "stopped" });
+    expect(stopRunRespectingPauseClaim).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: own.id, fromStatus: "running", authority }),
+    );
   });
 });
