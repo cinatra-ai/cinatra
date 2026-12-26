@@ -55,6 +55,11 @@ export default defineConfig({
         root,
         "packages/registries/src/version-compare.ts",
       ),
+      // The same for the update read model (the marketplace sweep's deps import it).
+      "@cinatra-ai/registries/src/update-read-model": path.join(
+        root,
+        "packages/registries/src/update-read-model.ts",
+      ),
       "@cinatra-ai/registries": path.join(root, "packages/registries/src/index.ts"),
       // `@modelcontextprotocol/server` is the published npm package (exact
       // `2.0.0`; cinatra#2218 L1 retired the vendored copy). Its dist
@@ -128,7 +133,7 @@ export default defineConfig({
       // loadVerdaccioConfigAsync with the host-app's identity reader +
       // decryptor; the stub re-exports loadVerdaccioConfigAsync directly so
       // tests that mock @cinatra-ai/registries automatically intercept the
-      // wrapper path too. publishToRegistry tests rely on this cascade.
+      // wrapper path too.
       "@/lib/verdaccio-config": path.join(
         __dirname,
         "src/__tests__/__mocks__/verdaccio-config.ts",
@@ -298,6 +303,14 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/server.ts",
       ),
+      "@cinatra-ai/agent-ui-protocol/choice-translator": path.join(
+        root,
+        "packages/agent-ui-protocol/src/a2ui-choice-translator.ts",
+      ),
+      "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(
+        root,
+        "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
+      ),
       "@cinatra-ai/agent-ui-protocol": path.join(
         root,
         "packages/agent-ui-protocol/src/index.ts",
@@ -313,9 +326,9 @@ export default defineConfig({
       // Use the src DIRECTORY (not index.ts) so FLAT subpath imports resolve via
       // vite's natural extension resolution — same pattern + reason as
       // @cinatra-ai/objects / @cinatra-ai/skills above. Flat subpaths such as
-      // `@cinatra-ai/llm/openai-model-capabilities` (reachable from host chains
+      // `@cinatra-ai/llm/actor-context` (reachable from host chains
       // pulled into agents integration tests) need this: the index.ts file-form
-      // made such a subpath resolve to `…/src/index.ts/openai-model-capabilities`
+      // made such a subpath resolve to `…/src/index.ts/actor-context`
       // → ENOTDIR, breaking every agents integration test.
       "@cinatra-ai/llm": path.join(
         root,

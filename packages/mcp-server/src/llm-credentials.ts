@@ -29,7 +29,6 @@ type LlmMcpProviderCredentials = {
   clientSecret: string;
   clientName: string;
   scope: string;
-  blockedToolPatterns: string[];
 };
 
 type LlmMcpAccessSettings = {
@@ -237,7 +236,14 @@ export function getLlmMcpCredentials(provider: string): LlmMcpProviderCredential
   if (!providerConfig?.clientId || !providerConfig?.clientSecret) {
     return null;
   }
-  return providerConfig;
+  // A record written before this field set was narrowed may carry extra keys
+  // (an old `blockedToolPatterns` list). Return only the fields used.
+  return {
+    clientId: providerConfig.clientId,
+    clientSecret: providerConfig.clientSecret,
+    clientName: providerConfig.clientName,
+    scope: providerConfig.scope,
+  };
 }
 
 /**
@@ -269,28 +275,25 @@ export function getLlmMcpAccessStatus(): {
   return { publicUrl, providers };
 }
 
-export const LLM_BLOCKED_TOOL_PATTERNS = [
-  "permissions_",  // org admin operations — role changes, member removal
-  "_system_",      // system-level internals
-  "_jobs_",        // background job runners
-  "process_due",   // scheduled follow-up processors
-  "apollo_jobs_",  // Apollo background jobs
-];
-
 /**
  * Write or clear LLM MCP credentials for a single provider.
  * Pass null to remove the provider entry.
  */
 export function writeLlmMcpCredentials(
   provider: string,
-  creds: { clientId: string; clientSecret: string; clientName: string; scope: string; blockedToolPatterns: string[] } | null,
+  creds: LlmMcpProviderCredentials | null,
 ) {
   const existing = readConnectorConfigFromDatabase<LlmMcpAccessSettings>(LLM_MCP_SETTINGS_KEY, {});
   const providers = { ...(existing?.providers ?? {}) };
   if (creds === null) {
     delete providers[provider];
   } else {
-    providers[provider] = { ...creds };
+    providers[provider] = {
+      clientId: creds.clientId,
+      clientSecret: creds.clientSecret,
+      clientName: creds.clientName,
+      scope: creds.scope,
+    };
   }
   writeConnectorConfigToDatabase(LLM_MCP_SETTINGS_KEY, { providers, updatedAt: new Date().toISOString() });
 }

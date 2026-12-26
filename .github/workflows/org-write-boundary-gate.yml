@@ -22,6 +22,11 @@ name: Org-Write Boundary Gate
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  # The merge queue runs this required check on the candidate commit it built.
+  # Without the trigger the context never reports on a queue entry and the
+  # entry waits for it forever. On merge_group the `changes` job forces
+  # org_write true (no changed-file set), so the gate runs for real there.
+  merge_group:
   push:
     branches: [main]
 
@@ -40,6 +45,10 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 
 jobs:

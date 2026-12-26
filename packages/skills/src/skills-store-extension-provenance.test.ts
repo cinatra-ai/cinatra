@@ -156,6 +156,21 @@ describe("cinatra#2398 — extension-registered catalog rows", () => {
     expect(personal.source?.origin).toBe("custom");
     expect(isGloballyVisibleCatalogRow(personal)).toBe(false);
   });
+
+  // cinatra#5375: the package that a first personal skill creates describes
+  // personal skills, and names no extension family.
+  it("describes the personal package it creates without naming an extension family", async () => {
+    await upsertSkill({
+      type: "personal",
+      packageName: "Custom Skills",
+      name: "my skill",
+      content: "body",
+      ownerUserId: "user-1",
+      agentId: "agent-1",
+    });
+    const pkg = db.catalog.skillPackages.find((p) => p.packageId === "custom:personal-skills");
+    expect(pkg?.description).toBe("Personal skills saved by users.");
+  });
 });
 
 describe("cinatra#2398 — the rebuild preserves extension-registered rows", () => {

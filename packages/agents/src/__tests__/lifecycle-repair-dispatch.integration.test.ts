@@ -643,7 +643,7 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
     expect(row!.status).toBe("escalated");
     expect(
       dispatchStore.dispatchEscalationReason({ status: row!.status, changeSummary: row!.change_summary }),
-    ).toContain("no longer a verified member");
+    ).toContain("its requester lost access");
     const runs = await pool(`SELECT id FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`, [
       dispatchStore.repairRunId(cr.repairId),
     ]);

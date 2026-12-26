@@ -1,0 +1,2523 @@
+/* Cinatra Design: the retro stylesheet (cinatra#5902, decision B).
+ *
+ * The component files under `src/components/ui` are the stock shadcn files of
+ * the style Rhea. They draw the default theme. This file draws the retro
+ * shapes on the same components, and only where the retro pack is set.
+ *
+ * Five kinds of rules:
+ *
+ * The PACK rule sets values on the retro root and draws nothing. It holds
+ * custom properties that the theme reads: the radius scale of the retro pack.
+ * The structure of the pack (the etched divider, the banded table, the
+ * kicker) is a key of the token source (`--divider-style`, `--table-band`,
+ * `--kicker-display`, cinatra#5875) that a style query reads.
+ * It is the one rule that names no slot.
+ *
+ * A REMAP rule gives the retro value of one stock class. It matches the slot
+ * together with that class, in the utilities layer, at the specificity of one
+ * class (`:where()` holds the rest at zero). It comes after the Tailwind
+ * utilities, so it wins against the stock class. A state utility
+ * (`focus-visible:`, `aria-invalid:`, `disabled:`) has a higher specificity
+ * and still wins. A call site that sets its own class removes the stock class
+ * (tailwind-merge), so the rule does not match and the call site wins.
+ *
+ * Limit of a REMAP rule: a call site that sets the same class as the stock
+ * class keeps that class, so the rule still matches. A component whose call
+ * sites do that (the label: `text-sm`) cannot take a REMAP rule for that class.
+ *
+ * An ADDITIVE rule gives what retro has and stock does not. It sits in the
+ * base layer, below every utility: a class that a call site sets wins against
+ * it. The components layer is not the place: the host stylesheet declares no
+ * layer order, its components layer starts after the utilities layer, and so
+ * a rule there wins against every utility.
+ *
+ * A STATE rule gives the retro value of a mode or a state where the stock
+ * component holds no class of its own. Retro held a variant class there
+ * (`dark:bg-input-fill/30`, `disabled:bg-input-fill/50`). The rule names no
+ * stock class, so it also holds when a call site replaces the stock ground.
+ * Its specificity is one step below that of the old variant class: it comes
+ * after the utilities and wins against a plain class of the call site, as the
+ * old variant class did, and a variant class of the call site (`dark:bg-muted`)
+ * wins against it.
+ *
+ * A HOST rule came from the host stylesheet, where it named the retro pack
+ * (cinatra#5875). It sits outside every layer, at the end of this file, as it
+ * did there: it wins against each utility, also a utility that a call site
+ * sets. It names the retro pack first, then the element: a slot, an element
+ * of the page (a heading, a field) or a class of the host (the sidebar
+ * brand). The legacy class `.cinatra` (the light frame of the review island)
+ * keeps its place in the light-mode list. No other stylesheet of the
+ * application names a pack in a selector, except the token blocks
+ * (`scan-theme-names` holds that).
+ *
+ * `scripts/design/__tests__/retro-stylesheet.test.mjs` holds the form of the
+ * rules; the pictures of `/design-fixtures` hold the result.
+ */
+
+@layer base {
+  /* The radius scale of the retro pack. The theme holds two terms for each
+     step, and this value selects the retro term: fixed offsets from
+     `--radius` up to xl, the fixed Tailwind steps above xl. Without it the
+     theme gives the stock shadcn scale. */
+  [data-theme="retro"] {
+    --retro-radius-scale: 1;
+  }
+  /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
+     wide tracking. A class that a call site sets wins against each value. */
+  [data-theme="retro"] [data-slot="table-head"] {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    --tw-tracking: 0.18em;
+    letter-spacing: 0.18em;
+  }
+  /* Toolbar: a control has the muted ink at rest, and the count is in the
+     mono face. */
+  [data-theme="retro"] [data-slot="toolbar-button"] {
+    color: var(--muted-foreground);
+  }
+  [data-theme="retro"] [data-slot="toolbar-count"] {
+    font-family: var(--font-mono);
+  }
+  /* Status pill: the retro pill is in the display face. Its icons have the
+     heavier strokes of the retro drawing, and two of them are filled. */
+  [data-theme="retro"] [data-slot="status-pill"] {
+    font-family: var(--font-display);
+  }
+  [data-theme="retro"] [data-slot="status-pill"] > svg {
+    stroke-width: 2.4;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="approved"] > svg {
+    stroke-width: 3.2;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="needs-review"] > svg {
+    stroke-width: 2.2;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="declined"] > svg {
+    stroke-width: 2.8;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="failed"] > svg {
+    stroke-width: 3;
+  }
+  [data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"], [data-status="hold"]) > svg {
+    fill: currentColor;
+    stroke: none;
+  }
+  /* Paginated table: the caption below the rows is mono in the retro pack.
+     The paginated table is a composite of the stock table and the stock
+     pagination; its caption holds stock classes only. */
+  [data-theme="retro"] [data-slot="table-pagination"] {
+    font-family: var(--font-mono);
+  }
+  /* Field label as a choice card (a label that holds a field): the retro
+     card shows the checked state with a tint of the primary colour on its
+     ground and its border. The REMAP rules of the stock state classes give
+     back to these values. */
+  [data-theme="retro"] [data-slot="field-label"]:has([data-checked]) {
+    background-color: color-mix(in oklab, var(--primary) 5%, transparent);
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="field-label"]:has([data-checked]):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    border-color: color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+  /* Checkbox: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="checkbox"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* Radio button: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="radio-group-item"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* The dot of the retro radio button is the circle icon of the old drawing:
+     a filled circle, then its stroke, each in the primary colour. */
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::before,
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--primary);
+    mask-size: 100% 100%;
+  }
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::before {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' /%3E%3C/svg%3E");
+  }
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E");
+  }
+  /* Avatar: the initials are in the display font, italic, at weight 800. */
+  [data-theme="retro"] [data-slot="avatar-fallback"] {
+    font-family: var(--font-display);
+    font-style: italic;
+    --tw-font-weight: var(--font-weight-extrabold);
+    font-weight: var(--font-weight-extrabold);
+  }
+  /* Alert: the parts start at the top. The title is one line with a tight
+     tracking. The text has a line height of 1.55 and is in the column after
+     the icon, and a paragraph after a paragraph has a small space above it.
+     Without an icon the first column has no width, and the title and the
+     text are in the second column. */
+  [data-theme="retro"] [data-slot="alert"] {
+    align-items: start;
+  }
+  [data-theme="retro"] [data-slot="alert-title"] {
+    display: -webkit-box;
+    min-height: calc(var(--spacing) * 4);
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    --tw-tracking: var(--tracking-tight);
+    letter-spacing: var(--tracking-tight);
+  }
+  [data-theme="retro"] [data-slot="alert-description"] {
+    --tw-leading: 1.55;
+  }
+  [data-theme="retro"] [data-slot="alert"]:not(:has(> svg)) {
+    grid-template-columns: 0 1fr;
+  }
+  [data-theme="retro"] [data-slot="alert"] > [data-slot="alert-title"],
+  [data-theme="retro"] [data-slot="alert"] > [data-slot="alert-description"] {
+    grid-column-start: 2;
+  }
+  [data-theme="retro"] [data-slot="alert-description"] > p + p {
+    margin-top: calc(var(--spacing) * 1.5);
+  }
+  /* Switch: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="switch"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* Breadcrumb: the retro chevron is at half opacity. */
+  [data-theme="retro"] [data-slot="breadcrumb-separator"] {
+    opacity: 0.5;
+  }
+  /* Input, textarea: the soft shadow of a retro field (the `shadow-xs` value
+     of the Tailwind theme), the regular weight. */
+  [data-theme="retro"] [data-slot="input"],
+  [data-theme="retro"] [data-slot="textarea"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* The input of an input group is the same component under the slot
+     `input-group-control`; the group draws its ground, border and shadow. */
+  [data-theme="retro"] [data-slot="input"],
+  [data-theme="retro"] [data-slot="input-group-control"]:is(input) {
+    font-weight: 400;
+  }
+  [data-theme="retro"] [data-slot="input"]::selection,
+  [data-theme="retro"] [data-slot="input-group-control"]:is(input)::selection {
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  /* Button: the display face. The class `group/button` marks each element
+     that takes the button classes, with or without the button slot. */
+  [data-theme="retro"] .group\/button {
+    font-family: var(--font-display);
+  }
+
+  /* Pagination link: the mono face on the page ground; the ground of a
+     control in dark mode. The link of the current page has the page ground
+     as its text colour. */
+  [data-theme="retro"] [data-slot="pagination-link"] {
+    font-family: var(--font-mono);
+    background-color: var(--background);
+  }
+  [data-theme="retro"] [data-slot="pagination-link"]:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="pagination-link"][data-active="true"] {
+    color: var(--background);
+  }
+
+  /* Tooltip: the soft shadow under the dark ground. In dark mode it is the
+     strong shadow of the dark palette. */
+  [data-theme="retro"] [data-slot="tooltip-content"] {
+    box-shadow: 0 4px 8px -2px color-mix(in srgb, var(--foreground) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="tooltip-content"]:is(.dark *, [data-mode="dark"] *) {
+    box-shadow: var(--cinatra-shadow-strong);
+  }
+
+  /* Toggle group: the 7px corner of the group. A class of a call site wins. */
+  [data-theme="retro"] [data-slot="toggle-group"] {
+    border-radius: 7px;
+  }
+
+  /* Accordion: the hairline between the items, and the corner of the
+     trigger (its focus ring follows it). */
+  [data-theme="retro"] [data-slot="accordion-item"] {
+    border-color: var(--line);
+  }
+  [data-theme="retro"] [data-slot="accordion-trigger"] {
+    border-radius: var(--radius-lg);
+  }
+  /* The chevron turns over 200ms (the stock file swaps two icons). */
+  [data-theme="retro"] [data-slot="accordion-trigger-icon"] {
+    transition-property: transform, translate, scale, rotate;
+    transition-timing-function: var(--default-transition-timing-function);
+    transition-duration: 200ms;
+  }
+
+  /* Popover: the hairline border of the panel. */
+  [data-theme="retro"] [data-slot="popover-content"] {
+    border: 1px solid var(--line);
+  }
+
+  /* Scroll area: the bar fades in when it shows and out when it goes (the
+     enter and exit animation of the theme, 150ms). */
+  [data-theme="retro"] [data-slot="scroll-area-scrollbar"][data-state="visible"] {
+    --tw-enter-opacity: 0;
+    animation: enter 0.15s ease;
+  }
+  [data-theme="retro"] [data-slot="scroll-area-scrollbar"][data-state="hidden"] {
+    --tw-exit-opacity: 0;
+    animation: exit 0.15s ease;
+  }
+
+  /* Sheet: the gap and the hairline of the panel, and the etched divider
+     under its header. */
+  [data-theme="retro"] [data-slot="sheet-content"] {
+    gap: calc(var(--spacing) * 4);
+    border-color: var(--line);
+  }
+  [data-theme="retro"] [data-slot="sheet-header"]::after {
+    content: "";
+    display: block;
+    height: 7px;
+    margin-top: 1rem;
+    background:
+      linear-gradient(to bottom,
+        var(--line-strong) 0,
+        var(--line-strong) 1px,
+        transparent 1px,
+        transparent 6px,
+        var(--line-strong) 6px,
+        var(--line-strong) 7px);
+  }
+
+  /* Dropdown menu: the hairline border of the panel and the medium weight
+     of a label. */
+  [data-theme="retro"] [data-slot="dropdown-menu-content"] {
+    border: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="dropdown-menu-label"] {
+    font-weight: var(--font-weight-medium);
+  }
+
+  /* Select: the soft shadow and the regular weight of a retro field, the
+     faint chevron, and the border of the list. */
+  [data-theme="retro"] [data-slot="select-trigger"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+    font-weight: 400;
+  }
+  [data-theme="retro"] [data-slot="select-trigger"] > svg {
+    opacity: 0.5;
+  }
+  [data-theme="retro"] [data-slot="select-content"] {
+    border: 1px solid var(--border);
+  }
+  /* The list has its padding once, around all groups, and a muted check. */
+  [data-theme="retro"] [data-slot="select-content"] > div:is([data-position]) {
+    padding: calc(var(--spacing) * 1);
+  }
+  [data-theme="retro"] [data-slot="select-item"] > span:is([class*="absolute right-2"]) {
+    color: var(--muted-foreground);
+  }
+
+  /* Combobox: the list is the retro list of a select, with a border on the
+     panel. The check of the chosen row has the action colour. */
+  [data-theme="retro"] [data-slot="combobox-content"] {
+    border: 1px solid var(--border);
+  }
+  [data-theme="retro"] [data-slot="combobox-item"] > span:is([class*="absolute right-2"]) {
+    color: var(--primary);
+  }
+
+  /* Calendar: a day and the trigger of a date picker have the body face, not
+     the display face of a button. The head of a weekday is a mono kicker.
+     Today has a ring of the action colour; a chosen day has no ring. */
+  [data-theme="retro"] [data-slot="calendar"] .group\/button,
+  [data-theme="retro"] [data-slot="date-picker-trigger"]:is(button) {
+    font-family: var(--font-sans);
+  }
+  [data-theme="retro"] [data-slot="calendar"] th {
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+  }
+  [data-theme="retro"] [data-slot="calendar"] td:is([data-today="true"]):not([data-selected="true"]) {
+    box-shadow: inset 0 0 0 1px var(--primary);
+  }
+
+  /* Tabs: the retro tabs are underline tabs. The list has a hairline under
+     it and a wide gap; a tab is set in the display font. */
+  [data-theme="retro"] [data-slot="tabs-list"] {
+    gap: calc(var(--spacing) * 4);
+    border-bottom: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="tabs-trigger"] {
+    font-family: var(--font-display);
+  }
+
+  /* Native select: retro keeps the arrow of the system, so the stock chevron
+     does not show. */
+  [data-theme="retro"] [data-slot="native-select-icon"] {
+    display: none;
+  }
+
+  /* Input OTP: the mono digit and the soft shadow of a retro field, the
+     space on each side of the separator and the faint ink of its dash. */
+  [data-theme="retro"] [data-slot="input-otp-slot"] {
+    font-family: var(--font-mono);
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  [data-theme="retro"] [data-slot="input-otp-separator"] {
+    margin-inline: calc(var(--spacing) * 2);
+    color: color-mix(in oklab, var(--foreground) 40%, transparent);
+  }
+
+  /* Sidebar: the 56px rail. The stock file sets the width of the rail in the
+     style attribute of the wrapper, and only an important declaration wins
+     against a style attribute. */
+  [data-theme="retro"] [data-slot="sidebar-wrapper"] {
+    --sidebar-width-icon: 3.5rem !important;
+  }
+  /* Sidebar group label: the uppercase kicker, with the padding of the
+     drawing (8px above, 4px below). */
+  [data-theme="retro"] [data-slot="sidebar-group-label"] {
+    padding-top: calc(var(--spacing) * 2);
+    padding-bottom: calc(var(--spacing) * 1);
+    text-transform: uppercase;
+    letter-spacing: var(--kicker-tracking);
+  }
+
+  /* Command: the heading of a group is a kicker in the mono face. */
+  [data-theme="retro"] [data-slot="command-group"] [cmdk-group-heading] {
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: var(--kicker-tracking);
+  }
+  /* Dialog: the hairline border of the panel, the centred header on a narrow
+     screen, the etched divider under the header, and the close button: a
+     small mark at 70% strength. */
+  [data-theme="retro"] [data-slot="dialog-content"] {
+    border: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="dialog-header"] {
+    text-align: center;
+  }
+  [data-theme="retro"] [data-slot="dialog-header"]::after {
+    content: "";
+    display: block;
+    height: 7px;
+    margin-top: 1rem;
+    background:
+      linear-gradient(to bottom,
+        var(--line-strong) 0,
+        var(--line-strong) 1px,
+        transparent 1px,
+        transparent 6px,
+        var(--line-strong) 6px,
+        var(--line-strong) 7px);
+  }
+  @media (width >= 40rem) {
+    [data-theme="retro"] [data-slot="dialog-header"] {
+      text-align: start;
+    }
+  }
+  [data-theme="retro"] [data-slot="dialog-close"].group\/button {
+    opacity: 0.7;
+  }
+  /* Alert dialog: the hairline border of the panel and the etched divider
+     under the header. */
+  [data-theme="retro"] [data-slot="alert-dialog-content"] {
+    border: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="alert-dialog-header"]::after {
+    content: "";
+    display: block;
+    height: 7px;
+    margin-top: 1rem;
+    background:
+      linear-gradient(to bottom,
+        var(--line-strong) 0,
+        var(--line-strong) 1px,
+        transparent 1px,
+        transparent 6px,
+        var(--line-strong) 6px,
+        var(--line-strong) 7px);
+  }
+  /* Toast (sonner). The stock toaster has no slot: the attributes of the toast
+     library are the key. The library paints from its own stylesheet, which it
+     adds at run time outside every layer, and the stock toaster sets four
+     values inline. A rule in a layer wins against both only with
+     `!important`, so each declaration here has it.
+     The default toast: its border is the ink of its text, and its corner is
+     8px in each mode. */
+  [data-theme="retro"] [data-sonner-toaster] {
+    --normal-border: var(--line-strong) !important;
+    --border-radius: 8px !important;
+  }
+
+  /* A toast with a type: the border and the text have the status colour, on
+     the popover ground. */
+  [data-theme="retro"] [data-sonner-toast][data-type="success"] {
+    border-color: var(--success) !important;
+    color: var(--success) !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast][data-type="info"] {
+    border-color: var(--info) !important;
+    color: var(--info) !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast][data-type="warning"] {
+    border-color: var(--warning) !important;
+    color: var(--warning) !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast][data-type="error"] {
+    border-color: var(--destructive) !important;
+    color: var(--destructive) !important;
+  }
+
+  /* The description has the colour of the toast, not the grey of the library. */
+  [data-theme="retro"] [data-sonner-toast] [data-description] {
+    color: inherit !important;
+  }
+
+  /* The close control of a toast with a type has the status colour too. Its
+     border has the library colour while the pointer is on it. */
+  [data-theme="retro"] [data-sonner-toast]:is([data-type="success"], [data-type="info"], [data-type="warning"], [data-type="error"]) [data-close-button] {
+    color: inherit !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast]:is([data-type="success"], [data-type="info"], [data-type="warning"], [data-type="error"]) [data-close-button]:not(:hover) {
+    border-color: currentColor !important;
+  }
+
+  /* Spinner: the primary stroke. */
+  [data-theme="retro"] [data-slot="spinner"] {
+    color: var(--primary);
+  }
+
+  /* Card footer: the band with a top rule on the muted ground, with the card
+     spacing above and below. */
+  [data-theme="retro"] [data-slot="card-footer"] {
+    border-top-style: solid;
+    border-top-width: 1px;
+    background-color: color-mix(in oklab, var(--muted) 50%, transparent);
+    padding-block: var(--card-spacing);
+  }
+
+  /* Empty state, icon: the dashed circle. */
+  [data-theme="retro"] [data-slot="empty-icon"][data-variant="icon"] {
+    border-style: dashed;
+    border-width: 2px;
+    border-color: var(--line-strong);
+  }
+
+  /* Toggle: the muted text at rest, the primary text when it is pressed. The
+     class `group/toggle` marks a toggle and each item of a toggle group. */
+  [data-theme="retro"] .group\/toggle {
+    color: var(--muted-foreground);
+  }
+  [data-theme="retro"] .group\/toggle:is([aria-pressed="true"], [data-state="on"]) {
+    color: var(--primary);
+  }
+}
+
+@layer utilities {
+  /* Skeleton: a 4px corner. */
+  :where([data-theme="retro"] [data-slot="skeleton"]).rounded-2xl {
+    border-radius: 4px;
+  }
+
+  /* Select: the 7px corner of the trigger. The rule comes before the rules
+     for a custom corner of a call site, which win. */
+  :where([data-theme="retro"] [data-slot="select-trigger"]).rounded-2xl {
+    border-radius: 7px;
+  }
+
+  /* Input, textarea: a 7px corner, a visible border, the raised ground. */
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Textarea: retro keeps the browser's resize handle. */
+  :where([data-theme="retro"] [data-slot="textarea"]).resize-none {
+    resize: both;
+  }
+
+  /* Button: the retro corner. The small sizes have their own corner, and the
+     large corner again inside a button group. */
+  :where([data-theme="retro"] .group\/button).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], .h-6:not([data-size]), .size-6:not([data-size]))).rounded-2xl {
+    border-radius: min(var(--radius-md), 10px);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="sm"], [data-size="icon-sm"], .h-7:not([data-size]), .size-7:not([data-size]))).rounded-2xl {
+    border-radius: min(var(--radius-md), 12px);
+  }
+  /* A corner class of the design scale that a call site gives a field or a
+     small button holds its value. (A button of the default size keeps the
+     corner of the button, as before.) The key names the class as an
+     attribute value: some tests read each `.rounded` selector as a rule of
+     its own. */
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-control"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-control"])).rounded-2xl {
+    border-radius: var(--radius-control);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-panel"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-panel"])).rounded-2xl {
+    border-radius: var(--radius-panel);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-card"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-card"])).rounded-2xl {
+    border-radius: var(--radius-card);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-chip"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-chip"])).rounded-2xl {
+    border-radius: var(--radius-chip);
+  }
+  :where([data-theme="retro"] [data-slot="button-group"] .group\/button).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  /* An invalid button keeps the ring of its fault. */
+  :where([data-theme="retro"] .group\/button).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Button, default variant: the strong stroke; only a link fades on hover. */
+  :where([data-theme="retro"] .group\/button:is([data-variant="default"], .bg-primary:not([data-variant]))).border-transparent {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] .group\/button:not(a)).hover\:bg-primary\/80:hover {
+    background-color: var(--primary);
+  }
+
+  /* Button, outline variant in dark mode: the control border and fill. */
+  :where([data-theme="retro"] .group\/button).border-border:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] .group\/button).dark\:bg-transparent:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] .group\/button).dark\:hover\:bg-input\/30:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+
+  /* Button, secondary variant: the hover fade. An open trigger keeps its
+     ground. */
+  :where([data-theme="retro"] .group\/button).hover\:bg-\[color-mix\(in_oklch\,var\(--secondary\)\,var\(--foreground\)_5\%\)\]:hover:not([aria-expanded="true"]) {
+    background-color: color-mix(in oklab, var(--secondary) 80%, transparent);
+  }
+
+  /* Button sizes: the retro padding, with and without an icon. */
+  :where([data-theme="retro"] .group\/button:is([data-size="default"], [data-size="sm"], .h-8:not([data-size]), .h-7:not([data-size]))).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="lg"], .h-9:not([data-size]))).px-4 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="xs"], .h-6:not([data-size]))).px-2\.5 {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-end\]\:pr-2\.5:has([data-icon="inline-end"]) {
+    padding-right: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-end\]\:pr-2:has([data-icon="inline-end"]) {
+    padding-right: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-end\]\:pr-3:has([data-icon="inline-end"]) {
+    padding-right: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-start\]\:pl-2\.5:has([data-icon="inline-start"]) {
+    padding-left: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-start\]\:pl-2:has([data-icon="inline-start"]) {
+    padding-left: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-start\]\:pl-3:has([data-icon="inline-start"]) {
+    padding-left: calc(var(--spacing) * 2);
+  }
+
+  /* Button, small size: the smaller text and icon. */
+  :where([data-theme="retro"] .group\/button:is([data-size="sm"], .h-7:not([data-size]))).text-sm {
+    font-size: 0.8rem;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="sm"], .h-7:not([data-size]))).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
+    width: calc(var(--spacing) * 3.5);
+    height: calc(var(--spacing) * 3.5);
+  }
+
+  /* Toggle: a 7px corner, the transition of each property, the stronger
+     focus ring. An invalid toggle keeps the ring of its fault. */
+  :where([data-theme="retro"] .group\/toggle).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] .group\/toggle).transition-colors {
+    transition-property: all;
+  }
+  :where([data-theme="retro"] .group\/toggle).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Toggle, pressed: the primary tint and the primary text, above a text
+     colour of the call site and on hover too. A colour that a call site
+     states for the pressed state itself holds on hover. An item of a single choice
+     group has the state but not `aria-pressed`. */
+  :where([data-theme="retro"] .group\/toggle).aria-pressed\:bg-muted[aria-pressed="true"] {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).data-\[state\=on\]\:bg-muted[data-state="on"] {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] .group\/toggle:is([aria-pressed="true"], [data-state="on"]):not([class*="data-[state=on]:text-"])).hover\:text-foreground:hover {
+    color: var(--primary);
+  }
+
+  /* Toggle, small size: the smaller text and icon. */
+  :where([data-theme="retro"] .group\/toggle:is([data-size="sm"], .h-7:not([data-size]))).text-sm {
+    font-size: 0.8rem;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] .group\/toggle:is([data-size="sm"], .h-7:not([data-size]))).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
+    width: calc(var(--spacing) * 3.5);
+    height: calc(var(--spacing) * 3.5);
+  }
+
+  /* Card: the smaller spacing, no shadow, the stronger ring. Each part of the
+     card reads the spacing from the card. The retro corner is a rule of the
+     host stylesheet, which a call site class does not change. */
+  :where([data-theme="retro"] [data-slot="card"]).\[--card-spacing\:--spacing\(5\)\] {
+    --card-spacing: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="card"]).data-\[size\=sm\]\:\[--card-spacing\:--spacing\(4\)\][data-size="sm"] {
+    --card-spacing: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="card"]).shadow-sm {
+    --tw-shadow: 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="card"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="card-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 1);
+  }
+  /* Card title: the tight line of the stock text size. */
+  :where([data-theme="retro"] [data-slot="card-title"]).text-base {
+    line-height: var(--tw-leading, var(--leading-snug));
+  }
+
+  /* Empty state: the retro corner and the smaller padding. A call site that
+     sets the padding of one axis (`py-12`) keeps it. */
+  :where([data-theme="retro"] [data-slot="empty"]).rounded-3xl {
+    border-radius: var(--radius-xl);
+  }
+  :where([data-theme="retro"] [data-slot="empty"]:not([class*=" px-"])).p-12 {
+    padding-inline: calc(var(--spacing) * 6);
+  }
+  :where([data-theme="retro"] [data-slot="empty"]:not([class*=" py-"])).p-12 {
+    padding-block: calc(var(--spacing) * 6);
+  }
+  /* Empty state, icon: a circle with no ground. */
+  :where([data-theme="retro"] [data-slot="empty-icon"]).rounded-xl {
+    border-radius: calc(infinity * 1px);
+  }
+  :where([data-theme="retro"] [data-slot="empty-icon"]).bg-muted {
+    background-color: transparent;
+  }
+  /* Empty state: the 14px headline over the 12px helper, the tighter content. */
+  :where([data-theme="retro"] [data-slot="empty-title"]).text-lg {
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--text-sm--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="empty-description"]).text-sm\/relaxed {
+    font-size: var(--text-xs);
+  }
+  :where([data-theme="retro"] [data-slot="empty-content"]).gap-4 {
+    gap: calc(var(--spacing) * 2.5);
+  }
+
+  /* Breadcrumb: the retro trail is 13px with the gap 2 at each width, the gap
+     in an item is 1, the current page is semibold and the chevron is 12px.
+     The list takes its line height from its parent, as it did. */
+  :where([data-theme="retro"] [data-slot="breadcrumb-list"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-list"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-item"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-page"]).font-normal {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-separator"]).\[\&\>svg\]\:size-3\.5 > svg {
+    width: calc(var(--spacing) * 3);
+    height: calc(var(--spacing) * 3);
+  }
+
+  /* Table. The retro head cell is bold on the muted ink. Many call sites set
+     `font-medium` or `text-foreground` on a head cell themselves, and
+     tailwind-merge then moves that class to the end of the list. So each of
+     the two rules matches a stock run of classes only (the class with its
+     left or its right neighbour): a class that a call site sets keeps its
+     stock value, as it did. */
+  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="align-middle font-medium"], [class*="font-medium whitespace-nowrap"], [class*="font-medium text-foreground ["])).font-medium {
+    --tw-font-weight: var(--font-weight-bold);
+    font-weight: var(--font-weight-bold);
+  }
+  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="whitespace-nowrap text-foreground"], [class*="text-foreground [&"])).text-foreground {
+    color: var(--muted-foreground);
+  }
+  /* The rows of the header hold the strong line. The even rows of the body
+     hold the flat band: one step off the page, in each mode. Each rule ends
+     at the rows, as the stock class of its slot does, and has the
+     specificity of the retro class that it replaces. The band reads the
+     structure key of the token source (`--table-band: banded`, cinatra#5875)
+     through a style query; the default pack holds `flat` and draws the stock
+     body with no band. */
+  :where([data-theme="retro"] [data-slot="table-header"]).\[\&_tr\]\:border-b tr {
+    border-color: var(--line-strong);
+  }
+  @container style(--table-band: banded) {
+    :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0 tr:nth-child(even) {
+      background-color: var(--surface-muted);
+    }
+    :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0:is(.dark *, [data-mode="dark"] *) tr:nth-child(even) {
+      background-color: var(--surface);
+    }
+  }
+
+  /* Label. The retro label is one type step smaller and semibold. Call sites
+     set a text size or a weight on a label themselves, so each rule matches a
+     stock run of classes only, as the rules of the table head do. The run of
+     the size holds the right neighbour only: call sites write `gap-2 text-sm`
+     themselves, and no call site writes `text-sm leading-none`. A form label
+     passes its classes on to the label, so it takes the same rules. */
+  :where([data-theme="retro"] [data-slot="label"]:is([class*="text-sm leading-none"])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="label"]:is([class*="leading-none font-medium"], [class*="font-medium select-none"])).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="form-label"]:is([class*="text-sm leading-none"])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="form-label"]:is([class*="leading-none font-medium"], [class*="font-medium select-none"])).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  /* A field label sets its own gap and leading, so the stock runs of the
+     label are not in its class list. No call site sets a class on a field
+     label, and the call site test holds that. A field title has the slot
+     name of the field label in the stock file, but it is not a label
+     element: it keeps the stock text. */
+  :where([data-theme="retro"] [data-slot="field-label"]:is(label)).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]:is(label)).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  /* Field. The retro field is tighter than the stock one: each gap and the
+     margin of the legend are one step smaller, and the description is at
+     11px. No call site sets one of these stock classes. */
+  :where([data-theme="retro"] [data-slot="field-set"]).gap-6 {
+    gap: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="field-legend"]).mb-3 {
+    margin-bottom: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-group"]).gap-6 {
+    gap: calc(var(--spacing) * 5);
+  }
+  :where([data-theme="retro"] [data-slot="field"]).gap-3 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="field-content"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-description"]).text-sm {
+    font-size: 11px;
+  }
+  /* Paginated table: the retro caption is at 11px, with the line height of
+     the text around it. */
+  :where([data-theme="retro"] [data-slot="table-pagination"]).text-xs {
+    font-size: 11px;
+    line-height: var(--tw-leading, inherit);
+  }
+  /* Form: the helper line and the error line are at 11px, as the description
+     of the field is. The stock line height belongs to the stock size, so the
+     retro line keeps the normal one. No call site sets this stock class. */
+  :where([data-theme="retro"] [data-slot="form-description"]).text-sm {
+    font-size: 11px;
+    line-height: var(--tw-leading, var(--leading-normal));
+  }
+  :where([data-theme="retro"] [data-slot="form-message"]).text-sm {
+    font-size: 11px;
+    line-height: var(--tw-leading, var(--leading-normal));
+  }
+  /* The choice card. The retro card has the large corner and a tighter
+     field. The retro pack does not draw the stock states (the ground of the
+     checked card, the hover ground, the focus border and ring): each of those
+     classes gives back to the layer below, which holds the retro values of
+     the checked card. The stock class reads the checked state of a Radix
+     part too (`data-state="checked"`); the retro card reads the attribute
+     `data-checked` only, as it did. */
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:rounded-2xl:has(> [data-slot="field"]) {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).\*\:data-\[slot\=field\]\:p-4 > [data-slot="field"] {
+    padding: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-data-checked\:bg-input\/30:has([data-state="checked"], [data-checked]:not([data-checked="false"])) {
+    background-color: revert-layer;
+  }
+  /* The stock description balances its lines in a field that holds a
+     horizontal part. The retro description does not. */
+  :where([data-theme="retro"] [data-slot="field-description"]).group-has-data-horizontal\/field\:text-balance:is(:where(.group\/field):has([data-orientation="horizontal"]) *) {
+    text-wrap: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:not-has-\[\:disabled\,\[data-disabled\]\]\:hover\:bg-input\/40:has(> [data-slot="field"]):not(:has(:is(:disabled, [data-disabled]))):hover {
+    background-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:border-ring:has(> [data-slot="field"]):has(:focus-visible) {
+    border-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:ring-3:has(> [data-slot="field"]):has(:focus-visible) {
+    box-shadow: revert-layer;
+  }
+
+  /* Checkbox. The retro box is an inline block with the 4px corner, the
+     input border, and the muted ground (the input fill in dark). The border
+     and the ground hold while the box is not checked: the checked box takes
+     the stock classes, which have the same specificity. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).flex {
+    display: inline-block;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).rounded-\[5px\] {
+    border-radius: 4px;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).border-transparent:where(:not([data-state="checked"])) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).bg-input\/90:where(:not([data-state="checked"])) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).bg-input\/90:where(:not([data-state="checked"])):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  /* The focus ring of the retro box is at half strength. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* An invalid retro box shows the ring on focus only, and holds the full
+     destructive border in dark. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not([aria-checked="true"]) {
+    border-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"][aria-checked="true"] {
+    border-color: var(--primary);
+  }
+  /* The stock box dims in a field that holds a disabled control. The retro
+     box dims only when it is disabled itself. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-disabled\/field\:opacity-50:is(:where(.group\/field):has(:disabled) *):not(:disabled) {
+    opacity: 1;
+  }
+  /* In a choice card the stock box gives its focus ring to the card. The
+     retro card has no focus ring, so the retro box keeps its own ring and
+     border. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Switch. The retro track is 18px high with a 1px border that does not
+     show, on the muted ground (the input fill in dark). The thumb has no
+     shadow and travels to the 1px border. */
+  :where([data-theme="retro"] [data-slot="switch"]).border-2 {
+    border-width: 1px;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-\[size\=default\]\:h-5[data-size="default"] {
+    height: 1.125rem;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-checked\:border-primary:where([data-state="checked"]) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-unchecked\:bg-input\/90:where([data-state="unchecked"]) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-unchecked\:bg-input\/90:where([data-state="unchecked"]):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="switch-thumb"]).shadow-sm {
+    --tw-shadow: 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch-thumb"]).data-checked\:translate-x-\[calc\(100\%-4px\)\]:where([data-state="checked"]) {
+    --tw-translate-x: calc(100% - 2px);
+    translate: var(--tw-translate-x) var(--tw-translate-y);
+  }
+  /* The focus ring of the retro switch is at half strength. */
+  :where([data-theme="retro"] [data-slot="switch"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* The retro switch has no invalid state: each stock class of that state
+     gives the value of the plain switch. */
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:border-destructive[aria-invalid="true"]:not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:border-destructive[aria-invalid="true"]:focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:ring-destructive\/20[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:ring-destructive\/40:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* In a choice card the retro switch keeps its own focus ring and border. */
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-checked\:border-primary:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="checked"]):not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-checked\:border-primary:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-unchecked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="unchecked"]):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Radio group. The retro group has no stated width. The retro button has
+     the input border on the muted ground (the input fill in dark) in each
+     state, and a dot in the primary colour when it is on. */
+  :where([data-theme="retro"] [data-slot="radio-group"]).w-full {
+    width: auto;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).flex {
+    display: inline-block;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).bg-input\/90 {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).bg-input\/90:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-indicator"] > span).dark\:size-2\.5:is(.dark *, [data-mode="dark"] *) {
+    width: calc(var(--spacing) * 2);
+    height: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-indicator"] > span).bg-primary-foreground {
+    background-color: transparent;
+  }
+  /* The label after a retro radio button that is off duty stays at full
+     strength: the old radio button was no peer of its label. */
+  :where([data-theme="retro"] [data-slot="label"], [data-theme="retro"] [data-slot="field-label"]).peer-disabled\:opacity-50:is(:where([data-slot="radio-group-item"]):disabled ~ *) {
+    opacity: 1;
+  }
+  :where([data-theme="retro"] [data-slot="label"], [data-theme="retro"] [data-slot="field-label"]).peer-disabled\:cursor-not-allowed:is(:where([data-slot="radio-group-item"]):disabled ~ *) {
+    cursor: default;
+  }
+  /* The focus ring of the retro radio button is at half strength, and it
+     shows on focus only. In dark the invalid border is at full strength. */
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  /* In a choice card the retro radio button keeps its own focus ring and border. */
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not(:focus-visible) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Input group: the corner, the border and the ground of the retro input,
+     the transition of each colour, the focus ring at half strength. */
+  :where([data-theme="retro"] [data-slot="input-group"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).transition-\[color\,box-shadow\] {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to;
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  /* In an input group the sizes `sm` and `icon-sm` are the default button.
+     They take the corner, the text and the icon of the default size, not
+     those of the small button. */
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="sm"], [data-size="icon-sm"])).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="sm"])).text-sm {
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--text-sm--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="sm"])).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
+    width: calc(var(--spacing) * 4);
+    height: calc(var(--spacing) * 4);
+  }
+  /* A small button in a retro input group has a corner 3px below the radius. */
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="xs"], [data-size="icon-xs"])).rounded-xl {
+    border-radius: calc(var(--radius) - 3px);
+  }
+  /* The focus ring. The rule states both conditions of the stock class, so
+     that it has the strength of the stock class. */
+  :where([data-theme="retro"] [data-slot="input-group"]).has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:\[\&\:not\(\:has\(\[popover\]_\[data-slot\=input-group-control\]\:focus-visible\)\)\]\:ring-ring\/30:has([data-slot="input-group-control"]:focus-visible):not(:has([popover] [data-slot="input-group-control"]:focus-visible)) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Avatar: 36px with an 8px corner. The image, the initials and the hairline
+     take the corner of the avatar. A call site that sets a height, a width
+     or a corner keeps its value. */
+  :where([data-theme="retro"] [data-slot="avatar"]:is([class*="relative flex size-8"]):not([class*=" h-"], [class*=" w-"])).size-8 {
+    width: calc(var(--spacing) * 9);
+    height: calc(var(--spacing) * 9);
+  }
+  :where([data-theme="retro"] [data-slot="avatar"]:is([class*="rounded-full select-none"])).rounded-full {
+    border-radius: 8px;
+  }
+  :where([data-theme="retro"] [data-slot="avatar"]).after\:rounded-full::after {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-image"]:is([class*="rounded-full object-cover"])).rounded-full {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-fallback"]:is([class*="rounded-full bg-muted"])).rounded-full {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-group-count"]).size-8 {
+    width: calc(var(--spacing) * 9);
+    height: calc(var(--spacing) * 9);
+  }
+
+  /* Alert: the large corner, no gap between the columns, a 16px column and a
+     12px gap for the icon, the text in the direction of the page. */
+  :where([data-theme="retro"] [data-slot="alert"]:not([class*="rounded-panel"])).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).gap-0\.5 {
+    column-gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).text-left {
+    text-align: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).has-\[\>svg\]\:grid-cols-\[auto_1fr\]:has(> svg) {
+    grid-template-columns: calc(var(--spacing) * 4) 1fr;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).has-\[\>svg\]\:gap-x-2\.5:has(> svg) {
+    column-gap: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).\*\:\[svg\]\:row-span-2 > svg {
+    grid-row: auto;
+  }
+  /* The destructive alert of the retro pack has a tinted ground and border. */
+  :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive)).bg-card {
+    background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive):not([class*=" border-"])).border {
+    border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
+  }
+  /* A link in a retro alert has no line of its own (a link with its own class
+     keeps that class), and the text wraps as before. */
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline a:not([class*="underline"]) {
+    text-decoration-line: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline-offset-3 a:not([class*="underline-offset"]) {
+    text-underline-offset: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:hover\:text-foreground a:not([class*="hover"]):hover {
+    color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]).text-balance {
+    text-wrap: pretty;
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]).\[\&_p\:not\(\:last-child\)\]\:mb-4 p:not(:last-child) {
+    margin-bottom: 0;
+  }
+
+  /* Pagination. The links are close together and have a 13px text. A link
+     to another page is the retro outline button: the border and the ground
+     of a control. The link of the current page is filled with the text
+     colour and has the strong stroke. On hover it takes the faded primary
+     colour of a retro link button, as the old link did. */
+  :where([data-theme="retro"] [data-slot="pagination-content"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).border-transparent {
+    border-color: var(--border);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).border-transparent:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).dark\:hover\:bg-muted\/50:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).border-border {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).border-border:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).bg-background {
+    background-color: var(--foreground);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:bg-transparent:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--foreground);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:bg-muted:hover {
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:hover\:bg-input\/30:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:text-foreground:hover {
+    color: var(--background);
+  }
+
+  /* Badge: the retro pill corner. A call site that sets the chip corner
+     keeps it. */
+  :where([data-theme="retro"] [data-slot="badge"]:not([class*="rounded-chip"])).rounded-2xl {
+    border-radius: var(--radius-4xl);
+  }
+
+  /* Status pill: the retro pill on the classes of the stock badge. The
+     geometry first: no fixed height, the full corner, the wider padding and
+     gap, the 11.5px size in semibold, and the 10px icon. */
+  :where([data-theme="retro"] [data-slot="status-pill"]).h-5 {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).rounded-2xl {
+    border-radius: var(--radius-4xl);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).px-2 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).gap-1 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).text-xs {
+    font-size: 11.5px;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).\[\&\>svg\]\:size-3\! > svg {
+    width: calc(var(--spacing) * 2.5) !important;
+    height: calc(var(--spacing) * 2.5) !important;
+  }
+  :where([data-theme="retro"] [data-slot="status-pill-dot"]).size-1\.5 {
+    width: 7px;
+    height: 7px;
+  }
+  /* The colours of each state: a tint of the status colour, its border and
+     its ink. The states at rest keep the muted ink of the component. */
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).bg-primary {
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).text-primary-foreground {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="approved"])).bg-secondary {
+    border-color: color-mix(in oklab, var(--success) 30%, transparent);
+    background-color: color-mix(in oklab, var(--success) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="approved"])).text-secondary-foreground {
+    color: var(--success);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="hold"])).border-border {
+    border-color: color-mix(in oklab, var(--warning) 42%, transparent);
+    background-color: color-mix(in oklab, var(--warning) 16%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="hold"])).text-foreground {
+    color: var(--mustard-ink);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="needs-review"])).border-border {
+    border-color: color-mix(in oklab, var(--warning) 40%, transparent);
+    background-color: color-mix(in oklab, var(--warning) 15%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="needs-review"])).text-foreground {
+    color: var(--warning);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="scheduled"])).border-border {
+    border-color: color-mix(in oklab, var(--success) 30%, transparent);
+    background-color: color-mix(in oklab, var(--success) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="scheduled"])).text-foreground {
+    color: var(--success);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="queued"])).border-border {
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+    background-color: color-mix(in oklab, var(--primary) 8%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="queued"])).text-foreground {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="idle"], [data-status="archived"], [data-status="withdrawn"], [data-status="reset"])).border-border {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="failed"], [data-status="declined"])).bg-destructive\/10 {
+    border-color: var(--destructive);
+    background-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="failed"], [data-status="declined"])).dark\:bg-destructive\/20:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="failed"], [data-status="declined"])).text-destructive {
+    color: var(--destructive-foreground);
+  }
+  /* The dot of the hold pill is the mustard, not the mustard ink of its label. */
+  :where([data-theme="retro"] [data-slot="status-pill-dot"]:is([data-status="hold"] *)).bg-current {
+    background-color: var(--warning);
+  }
+
+  /* Tooltip: the 6px corner and the retro padding. */
+  :where([data-theme="retro"] [data-slot="tooltip-content"]).rounded-xl {
+    border-radius: 6px;
+  }
+  :where([data-theme="retro"] [data-slot="tooltip-content"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+
+  /* Toggle group: the segmented control has the 7px corner on the group and
+     on the outer edge of its first and its last segment. A small segment is
+     32px high, so the group with its hairline is 34px. */
+  :where([data-theme="retro"] [data-slot="toggle-group"]).data-\[spacing\=0\]\:data-\[variant\=outline\]\:rounded-2xl[data-spacing="0"][data-variant="outline"] {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-horizontal\/toggle-group\:data-\[spacing\=0\]\:first\:rounded-l-2xl:is(:where(.group\/toggle-group[data-orientation="horizontal"]) *)[data-spacing="0"]:first-child {
+    border-top-left-radius: 7px;
+    border-bottom-left-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-horizontal\/toggle-group\:data-\[spacing\=0\]\:last\:rounded-r-2xl:is(:where(.group\/toggle-group[data-orientation="horizontal"]) *)[data-spacing="0"]:last-child {
+    border-top-right-radius: 7px;
+    border-bottom-right-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-vertical\/toggle-group\:data-\[spacing\=0\]\:first\:rounded-t-2xl:is(:where(.group\/toggle-group[data-orientation="vertical"]) *)[data-spacing="0"]:first-child {
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-vertical\/toggle-group\:data-\[spacing\=0\]\:last\:rounded-b-2xl:is(:where(.group\/toggle-group[data-orientation="vertical"]) *)[data-spacing="0"]:last-child {
+    border-bottom-right-radius: 7px;
+    border-bottom-left-radius: 7px;
+  }
+  :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
+    height: calc(var(--spacing) * 8);
+  }
+
+  /* Alert dialog: the scrim at half strength with no blur, the panel on the
+     page ground with the retro corner, the smaller shadow and the retro
+     width, the header with full-width rows and the title of the retro drawing, and a description
+     with the plain wrap and no line under a link. */
+  :where([data-theme="retro"] [data-slot="alert-dialog-overlay"]).bg-black\/30 {
+    background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-overlay"]).supports-backdrop-filter\:backdrop-blur-sm {
+    --tw-backdrop-blur: initial;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).gap-6 {
+    gap: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).rounded-\[min\(var\(--radius-4xl\)\,24px\)\] {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).bg-popover {
+    background-color: var(--background);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).text-popover-foreground {
+    color: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).shadow-xl {
+    --tw-shadow: var(--shadow-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).ring-1 {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).duration-100 {
+    transition-duration: 200ms;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).data-\[size\=default\]\:max-w-xs[data-size="default"] {
+    max-width: calc(100% - 2rem);
+  }
+  @media (width >= 40rem) {
+    :where([data-theme="retro"] [data-slot="alert-dialog-content"]).data-\[size\=default\]\:sm\:max-w-md[data-size="default"] {
+      max-width: var(--container-lg);
+    }
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-header"]).place-items-center {
+    place-items: stretch;
+  }
+  @media (width >= 40rem) {
+    :where([data-theme="retro"] [data-slot="alert-dialog-header"]).sm\:group-data-\[size\=default\]\/alert-dialog-content\:place-items-start:is(:where(.group\/alert-dialog-content)[data-size="default"] *) {
+      place-items: stretch;
+    }
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-title"]).font-medium {
+    font-weight: 600;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).text-balance {
+    text-wrap: wrap;
+  }
+  @media (width >= 48rem) {
+    :where([data-theme="retro"] [data-slot="alert-dialog-description"]).md\:text-pretty {
+      text-wrap: wrap;
+    }
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).\*\:\[a\]\:underline a {
+    text-decoration-line: none;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).\*\:\[a\]\:hover\:text-foreground a:hover {
+    color: inherit;
+  }
+  /* Dialog: the scrim at half strength with no blur, the panel on the page
+     ground with the 8px corner and the smaller shadow, the header and the
+     title of the retro drawing, a link of the description with no line, and
+     the close button with no box of its own. */
+  :where([data-theme="retro"] [data-slot="dialog-overlay"]).bg-black\/30 {
+    background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-overlay"]).supports-backdrop-filter\:backdrop-blur-sm {
+    --tw-backdrop-blur: initial;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).gap-6 {
+    gap: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).rounded-\[min\(var\(--radius-4xl\)\,24px\)\] {
+    border-radius: 8px;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).bg-popover {
+    background-color: var(--background);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).text-sm {
+    font-size: inherit;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).text-popover-foreground {
+    color: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).shadow-xl {
+    --tw-shadow: var(--shadow-lg);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).ring-1 {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).duration-100 {
+    transition-duration: 150ms;
+  }
+  @media (width >= 40rem) {
+    :where([data-theme="retro"] [data-slot="dialog-content"]).sm\:max-w-md {
+      max-width: var(--container-lg);
+    }
+  }
+  :where([data-theme="retro"] [data-slot="dialog-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-title"]).text-base {
+    font-size: var(--text-lg);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-title"]).font-medium {
+    font-weight: 600;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-description"]).\*\:\[a\]\:underline a {
+    text-decoration-line: none;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-description"]).\*\:\[a\]\:hover\:text-foreground a:hover {
+    color: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).size-7 {
+    width: auto;
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).rounded-2xl {
+    border-radius: var(--radius-xs);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).bg-secondary {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).transition-all {
+    transition-property: opacity;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).hover\:bg-muted:hover {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).dark\:hover\:bg-muted\/50:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).active\:not-aria-\[haspopup\]\:translate-y-px:active:not([aria-haspopup]) {
+    --tw-translate-y: 0px;
+  }
+  /* Command: the retro corner of the menu and of its dialog, the search
+     field with the weak border and ground, the heading of a group at kicker
+     size, the separator from edge to edge, the retro corner of a row and the
+     tint of the active row. */
+  :where([data-theme="retro"] [data-slot="command"]).rounded-3xl {
+    border-radius: var(--radius-xl);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).rounded-3xl\! {
+    border-radius: var(--radius-xl) !important;
+  }
+  :where([data-theme="retro"] [data-slot="command-input-wrapper"] [data-slot="input-group"]).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="command-input-wrapper"] [data-slot="input-group"]).border-transparent {
+    border-color: color-mix(in oklab, var(--input) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="command-input-wrapper"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="command-group"]).\*\*\:\[\[cmdk-group-heading\]\]\:text-xs [cmdk-group-heading] {
+    font-size: 10px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="command-group"]).\*\*\:\[\[cmdk-group-heading\]\]\:font-medium [cmdk-group-heading] {
+    font-weight: 700;
+  }
+  :where([data-theme="retro"] [data-slot="command-separator"]).my-1 {
+    margin-block: 0;
+    margin-inline: calc(var(--spacing) * -1);
+  }
+  :where([data-theme="retro"] [data-slot="command-separator"]).bg-border\/50 {
+    background-color: var(--border);
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).rounded-xl {
+    border-radius: var(--radius-sm);
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).in-data-\[slot\=dialog-content\]\:rounded-2xl:where([data-slot="dialog-content"] *) {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).data-selected\:bg-muted:is([data-selected]:not([data-selected="false"])) {
+    background-color: color-mix(in oklab, var(--primary) 8%, transparent);
+  }
+  /* Sidebar: the retro radius scale holds in the header and in the content
+     (the stock file sets a larger base radius there), and the groups and the
+     rows have no gap. */
+  :where([data-theme="retro"] [data-slot="sidebar-header"]).\[--radius\:var\(--radius-xl\)\] {
+    --radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-content"]).\[--radius\:var\(--radius-xl\)\] {
+    --radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-content"]).gap-2 {
+    gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu"]).gap-0\.5 {
+    gap: 0;
+  }
+  /* Sidebar group label: 10px, semibold, the small corner, a 2px focus ring. */
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).text-xs {
+    font-size: 10px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).font-medium {
+    font-weight: 600;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  /* Sidebar row: the small corner, 8px of padding on each side with and
+     without an icon, text that can wrap, the 150ms transition and a 2px
+     focus ring. */
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).has-\[\>svg\:first-child\]\:pl-2\.5:has(> svg:first-child) {
+    padding-left: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).has-\[\>svg\:last-child\]\:pr-2\.5:has(> svg:last-child) {
+    padding-right: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).whitespace-nowrap {
+    white-space: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  /* Sidebar, the row of a sub menu: the small corner, 8px of padding, a 2px
+     focus ring. */
+  :where([data-theme="retro"] [data-slot="sidebar-menu-sub-button"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-sub-button"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-sub-button"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  /* Sidebar, the action of a group and of a row, the badge and the
+     placeholder of a row: the small corner; a 2px focus ring on an action. */
+  :where([data-theme="retro"] [data-slot="sidebar-group-action"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-action"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-badge"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-skeleton"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-action"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-action"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+
+  /* Input OTP: the retro slot is 40px by 44px on the raised ground, with an
+     18px digit, a 7px corner at each end of a group, a ring at half strength
+     and a 20px caret. */
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).size-8 {
+    width: calc(var(--spacing) * 10);
+    height: calc(var(--spacing) * 11);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).text-sm {
+    font-size: 18px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).first\:rounded-l-2xl:first-child {
+    border-top-left-radius: 7px;
+    border-bottom-left-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).last\:rounded-r-2xl:last-child {
+    border-top-right-radius: 7px;
+    border-bottom-right-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).data-\[active\=true\]\:ring-ring\/30[data-active="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"] > div > div).h-4 {
+    height: calc(var(--spacing) * 5);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-group"]).rounded-2xl {
+    border-radius: 7px;
+  }
+
+  /* Native select: the retro field of the forms (the control corner, the line
+     border, the surface ground, the wider padding, no stated height) with the
+     arrow of the system. The class of a call site is on the wrapper, so each
+     rule matches the stock class alone. */
+  :where([data-theme="retro"] [data-slot="native-select"]).rounded-2xl {
+    border-radius: var(--radius-control);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).border-transparent {
+    border-color: var(--line);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).bg-input\/50 {
+    background-color: var(--surface);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).h-8 {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).py-1 {
+    padding-block: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).pr-8 {
+    padding-right: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).pl-2\.5 {
+    padding-left: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).appearance-none {
+    appearance: auto;
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Tabs: underline tabs from the stock pill tabs. The list has no ground,
+     no padding and no corner; a tab has no ground and no border, the muted
+     ink, and a 2px line under it that is primary when the tab is active. */
+  :where([data-theme="retro"] [data-slot="tabs-list"]).bg-muted {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).rounded-2xl {
+    border-radius: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).p-\[3px\] {
+    padding: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).justify-center {
+    justify-content: flex-start;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).group-data-horizontal\/tabs\:h-8:is(:where(.group\/tabs):where([data-orientation="horizontal"]) *) {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).flex-1 {
+    flex: none;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).h-\[calc\(100\%-1px\)\] {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).rounded-2xl {
+    border-radius: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).px-1\.5 {
+    padding-inline: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).py-0\.5 {
+    padding-block: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).text-foreground\/60 {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).transition-all {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).data-active\:bg-background:where([data-state="active"]) {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).data-active\:text-foreground:where([data-state="active"]) {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).dark\:data-active\:bg-input\/30:is(.dark *, [data-mode="dark"] *):where([data-state="active"]) {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).dark\:data-active\:text-foreground:is(.dark *, [data-mode="dark"] *):where([data-state="active"]) {
+    color: var(--primary);
+  }
+  /* The active tab keeps its ink on hover. */
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).data-active\:text-foreground:where([data-state="active"]):hover {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).dark\:data-active\:text-foreground:is(.dark *, [data-mode="dark"] *):where([data-state="active"]):hover {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).focus-visible\:ring-\[3px\]:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).focus-visible\:ring-ring\/50:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 40%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).focus-visible\:outline-1:focus-visible {
+    outline-style: none;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).after\:opacity-0::after {
+    opacity: 1;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).after\:bg-foreground::after {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).after\:bg-foreground:where([data-state="active"])::after {
+    background-color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).group-data-horizontal\/tabs\:after\:bottom-\[-5px\]:is(:where(.group\/tabs):where([data-orientation="horizontal"]) *)::after {
+    bottom: -1px;
+  }
+  /* A call site that states its own text size keeps it. */
+  :where([data-theme="retro"] [data-slot="tabs-content"]:is([class*="flex-1 text-sm outline-none"])).text-sm {
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  /* Select: the trigger is a retro field (7px corner, visible border, raised
+     ground, compact padding); the list is a retro panel with compact items. */
+  /* A call site that states its own border or padding keeps it. */
+  :where([data-theme="retro"] [data-slot="select-trigger"]:is([class*="border border-transparent"])).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]:is([class*="px-3 py-2"])).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).py-2 {
+    padding-block: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).rounded-2xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).ring-1 {
+    --tw-ring-shadow: 0 0 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).min-w-36 {
+    min-width: 8rem;
+  }
+  :where([data-theme="retro"] [data-slot="select-item"] > span:is([class*="absolute right-2 flex size-4"])).size-4 {
+    width: calc(var(--spacing) * 3.5);
+    height: calc(var(--spacing) * 3.5);
+  }
+  /* An icon of a focused item stays muted. The stock item gives each
+     descendant the accent text colour on focus, also the shapes inside an
+     icon, which draw with their own text colour. */
+  :where([data-theme="retro"] [data-slot="select-item"]).not-data-\[variant\=destructive\]\:focus\:\*\*\:text-accent-foreground:not([data-variant="destructive"]):focus :is(svg:not([class*="text-"]), svg:not([class*="text-"]) *) {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="select-group"]).p-1 {
+    padding: 0;
+  }
+  :where([data-theme="retro"] [data-slot="select-label"]).py-1 {
+    padding-block: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="select-item"]).rounded-xl {
+    border-radius: var(--radius-sm);
+  }
+  :where([data-theme="retro"] [data-slot="select-item"]).min-h-7 {
+    min-height: auto;
+  }
+
+  /* Dropdown menu: the retro panel (corner, ring, shadow), the compact
+     item, the label and the full separator line. */
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"], [data-theme="retro"] [data-slot="dropdown-menu-sub-content"]).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"], [data-theme="retro"] [data-slot="dropdown-menu-sub-content"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  /* A call site that states its own gap keeps it. */
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-radio-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"])).gap-2 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).py-1\.5 {
+    padding-block: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"]).pl-2 {
+    padding-left: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-label"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-separator"]).bg-border\/50 {
+    background-color: var(--border);
+  }
+
+  /* Sheet: the light scrim, the shadow of the panel, the close button in the
+     corner with no ground, and the padding of the header and the footer. */
+  :where([data-theme="retro"] [data-slot="sheet-overlay"]).bg-black\/30 {
+    background-color: color-mix(in oklab, var(--color-black) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-overlay"]).supports-backdrop-filter\:backdrop-blur-sm {
+    --tw-backdrop-blur: blur(var(--blur-xs));
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"]).shadow-xl {
+    --tw-shadow: var(--shadow-lg);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).top-4 {
+    top: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).right-4 {
+    right: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).bg-secondary {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="sheet-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-header"]).p-6 {
+    padding: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-footer"]).p-6 {
+    padding: calc(var(--spacing) * 4);
+  }
+
+  /* Scroll area: the 6px overlay track on both axes, with no padding and no
+     border, and the opacity in its transition. */
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).p-px {
+    padding: 0;
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-horizontal\:h-2\.5:where([data-orientation="horizontal"]) {
+    height: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-vertical\:w-2\.5:where([data-orientation="vertical"]) {
+    width: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-horizontal\:border-t:where([data-orientation="horizontal"]) {
+    border-top-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-vertical\:border-l:where([data-orientation="vertical"]) {
+    border-left-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).transition-colors {
+    transition-property: opacity, color;
+  }
+
+  /* Popover: the retro panel (corner, padding, gap, shadow, ring) and the
+     retro type of its header. */
+  :where([data-theme="retro"] [data-slot="popover-content"]).rounded-3xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).p-4 {
+    padding: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).gap-4 {
+    gap: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="popover-header"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="popover-title"]).text-base {
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  /* Accordion: no frame around the list and no ground under an open item;
+     the retro paddings of the trigger and of the content. The border rule
+     matches the stock run of classes, so a border of a call site holds. A
+     padding class of a call site for one axis holds too. */
+  :where([data-theme="retro"] [data-slot="accordion"]).overflow-hidden {
+    overflow: visible;
+  }
+  :where([data-theme="retro"] [data-slot="accordion"]).rounded-2xl {
+    border-radius: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion"]:is([class*="rounded-2xl border"])).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-item"]).data-open\:bg-muted\/50:where([data-state="open"]) {
+    background-color: transparent;
+  }
+  /* One chevron: in an open row the down icon stays and turns over, and the
+     up icon of the stock file stays away. */
+  :where([data-theme="retro"] [data-slot="accordion-trigger-icon"]).group-aria-expanded\/accordion-trigger\:hidden:is(:where(.group\/accordion-trigger)[aria-expanded="true"] *) {
+    display: block;
+    rotate: 180deg;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger-icon"]).group-aria-expanded\/accordion-trigger\:inline:is(:where(.group\/accordion-trigger)[aria-expanded="true"] *) {
+    display: none;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger"]).gap-6 {
+    gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger"]:not([class*=" px-"])).p-4 {
+    padding-inline: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger"]:not([class*=" py-"])).p-4 {
+    padding-block: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="accordion-content"]).px-4 {
+    padding-inline: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-content"] > div).pb-4 {
+    padding-bottom: calc(var(--spacing) * 2.5);
+  }
+
+  /* Toolbar: the retro toolbar is a ground with no border. It is 48px high,
+     and its controls sit 7px from its edge. */
+  :where([data-theme="retro"] [data-slot="toolbar"]).min-h-10 {
+    min-height: calc(var(--spacing) * 12);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).rounded-lg {
+    border-radius: var(--radius-chip);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).bg-background {
+    background-color: var(--toolbar);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).p-1 {
+    padding: 7px;
+  }
+  /* Child toolbar: each level is lower, and its ground is nearer to the page
+     ground. */
+  :where([data-theme="retro"] [data-slot="toolbar-child"]).rounded-lg {
+    border-radius: var(--radius-chip);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="2"])).min-h-9 {
+    min-height: 42px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="2"])).bg-background {
+    background-color: var(--toolbar-l2);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="2"])).p-1 {
+    padding: 6px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="3"])).min-h-9 {
+    min-height: calc(var(--spacing) * 10);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="3"])).bg-background {
+    background-color: var(--toolbar-l3);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="3"])).p-1 {
+    padding: 5px;
+  }
+  /* Toolbar separator: 7px from each neighbour, the strong line at a fifth
+     in light mode and the line in dark mode. */
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).mx-2 {
+    margin-inline: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border {
+    background-color: color-mix(in oklab, var(--line-strong) 20%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--line);
+  }
+  /* Toolbar button: 34px high (30px in a child toolbar) with a 7px corner
+     and 12.5px text on the line height of the face. Hover and the selected
+     state change the ground only: the ink stays. */
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).h-8 {
+    height: 34px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).h-7 {
+    height: 30px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).px-3 {
+    padding-inline: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).gap-1 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).text-sm {
+    font-size: 12.5px;
+    line-height: normal;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).hover\:bg-muted:hover {
+    background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).dark\:hover\:bg-muted\/50:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).hover\:text-foreground:hover {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).bg-secondary {
+    background-color: color-mix(in oklab, var(--primary) 14%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).text-secondary-foreground {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).hover\:bg-\[color-mix\(in_oklch\,var\(--secondary\)\,var\(--foreground\)_5\%\)\]:hover:not([aria-expanded="true"]) {
+    background-color: color-mix(in oklab, var(--primary) 14%, transparent);
+  }
+  /* Toolbar search: the one light field of the toolbar. It has no border,
+     the height of a toolbar control and 12.5px text. */
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).border-transparent {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).h-8 {
+    height: 34px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).h-7 {
+    height: 30px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group-control"]).text-base {
+    font-size: 12.5px;
+    line-height: normal;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group-control"]).md\:text-sm {
+    font-size: 12.5px;
+    line-height: normal;
+  }
+  /* Toolbar count: a small mono figure on a faint ground; the count of the
+     selected control takes the primary colour. */
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).rounded-2xl {
+    border-radius: 4px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).h-5 {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).py-0\.5 {
+    padding-block: 1px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).text-xs {
+    font-size: 10px;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).bg-secondary {
+    background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).text-secondary-foreground {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).bg-primary {
+    background-color: color-mix(in oklab, var(--primary) 15%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).text-primary-foreground {
+    color: var(--primary);
+  }
+
+  /* Combobox: the retro panel and the compact row of a select. The
+     highlighted row has the tint of an active command row, and its check
+     keeps the action colour (the stock row gives each descendant the accent text
+     colour). */
+  :where([data-theme="retro"] [data-slot="combobox-content"]).rounded-2xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-content"]).ring-1 {
+    --tw-ring-shadow: 0 0 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).rounded-xl {
+    border-radius: var(--radius-sm);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).data-highlighted\:bg-accent:is([data-highlighted]) {
+    background-color: color-mix(in oklab, var(--primary) 8%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).not-data-\[variant\=destructive\]\:data-highlighted\:\*\*\:text-accent-foreground:not([data-variant="destructive"]):is([data-highlighted]) :is(svg:not([class*="text-"]), svg:not([class*="text-"]) *) {
+    color: var(--primary);
+  }
+
+  /* Calendar: the retro day is a small round cell with small text. The head
+     of a weekday has the size of a kicker. Today has no ground (it has a
+     ring), and the chosen day is semibold. The library draws the cells of
+     the grid without a slot, so a rule names the cell (`td`, `th`). */
+  :where([data-theme="retro"] [data-slot="calendar"]).\[--cell-radius\:var\(--radius-2xl\)\] {
+    --cell-radius: calc(infinity * 1px);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"]).\[--cell-size\:--spacing\(8\)\] {
+    --cell-size: calc(var(--spacing) * 7);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] .group\/button:is([data-day])).rounded-2xl {
+    border-radius: var(--cell-radius);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] .group\/button:is([data-day])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] .group\/button:is([data-day])).font-normal:is([data-selected-single="true"]) {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] th).text-\[0\.8rem\] {
+    font-size: 10px;
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] td:is([data-today="true"])).bg-muted {
+    background-color: transparent;
+  }
+
+  /* STATE rules. They come after each REMAP rule. */
+
+  /* Card with a footer: the footer band closes the card. */
+  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"])) {
+    padding-bottom: 0;
+  }
+  /* Title of a small card: the small text. */
+  :where([data-theme="retro"]) [data-slot="card-title"]:where([data-slot="card"][data-size="sm"] *) {
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--leading-snug));
+  }
+
+  /* Select: the ground of the trigger in dark mode, at rest and on hover. */
+  :where([data-theme="retro"]) [data-slot="select-trigger"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) [data-slot="select-trigger"]:hover:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+
+  /* Input, textarea: the ground in dark mode and of a disabled field. */
+  :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):where(:disabled) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+  :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):disabled:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+
+  /* Input group: the ground in dark mode, and the ground and the strength
+     of a group that holds a disabled control. */
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:has(:disabled)) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+    opacity: 0.5;
+  }
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:has(:disabled)):where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+
+  /* Accordion, the trigger with the focus: the ring colour on its border and
+     the 3px ring. The stock trigger has no focus style. */
+  :where([data-theme="retro"]) [data-slot="accordion-trigger"]:focus-visible:where(button) {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* Button, outline variant in dark mode: the control border, at rest, on
+     hover and with the focus. It holds against a border colour that a call
+     site states for hover or focus. The class `dark:bg-transparent` marks
+     the variant; a call site that states its own dark ground takes that
+     class away, so the variant attribute marks it too. */
+  :where([data-theme="retro"]) .group\/button:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"]) .group\/button:hover:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
+  }
+  /* Pagination, the link of the current page in dark mode: the strong line
+     holds on hover. */
+  :where([data-theme="retro"]) [data-slot="pagination-link"]:hover:where([data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--line-strong);
+  }
+  /* Pagination, the link of the current page in dark mode: the focus border
+     is the ring colour, as on a filled button. */
+  :where([data-theme="retro"]) [data-slot="pagination-link"]:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--ring);
+  }
+  /* Input OTP: the ground of a slot in dark mode. */
+  :where([data-theme="retro"]) [data-slot="input-otp-slot"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  /* Dialog, the close button with the pointer on it: full strength. */
+  :where([data-theme="retro"]) [data-slot="dialog-close"]:hover:where(.group\/button) {
+    opacity: 1;
+  }
+  /* The table lays the page ground under its rows in dark mode: the band of
+     the even rows is the surface colour there, and a table on a surface
+     card keeps its band. */
+  :where([data-theme="retro"]) [data-slot="table"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: var(--background);
+  }
+  /* Toolbar search: the light ground holds in dark mode. */
+  :where([data-theme="retro"]) [data-slot="input-group"]:where([data-slot="toolbar-search"] *):where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: var(--surface-strong);
+  }
+}
+
+/* =====================================================================
+   HOST rules (cinatra#5875). They came from the host stylesheet
+   (`src/app/globals.css`), where they named the retro pack. They sit outside
+   every layer, as they did there: such a rule wins against each utility,
+   whatever its specificity. The host loads this file before its own rules,
+   and no rule of the host matches the same element and property at the same
+   specificity, so the cascade gives the same result as before.
+   ===================================================================== */
+
+/* Heading face, light mode. h1 is not in the list: the h1 class of the page
+   header holds the page title type (Archivo italic 800 28px), and this rule
+   would win against it. h2 and h3 take the heading role of the pack
+   (`font-heading`, Archivo: `--font-display`, which reads the face that
+   fonts.css sets per pack, cinatra#5875). */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
+  font-family: var(--font-display);
+}
+
+/* Outline button (a button or an asChild link), light mode: a white ground
+   in place of the page ground (cinatra#5927). */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
+  background: var(--surface-strong);
+}
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
+  background: var(--surface-muted);
+}
+
+/* Controls, light mode: the white surface, no inner highlight. An input or a
+   textarea in an input group is not in the list: the group draws one surface
+   across the addon and the field. The host gives the same ground to the
+   select in each pack. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
+  background: var(--surface-strong);
+  box-shadow: none;
+}
+
+/* Sidebar header, light mode: the mark and the wordmark in the logo ink. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
+  color: var(--logo-color);
+}
+
+/* Sidebar brand wordmark, light mode: the heading role of the pack
+   (`--font-display`, cinatra#5875). */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+
+/* The top highlight of a control. The input group draws it, so the addon and
+   the field read as one cell, and the field in the group does not draw it on
+   the border of the group. Dark mode drops it through the token
+   (`--control-highlight: none`). The host gives it to the select in each
+   pack. */
+:where([data-theme="retro"]) input:not([data-slot="input-group-control"]),
+:where([data-theme="retro"]) textarea:not([data-slot="input-group-control"]) {
+  box-shadow: var(--control-highlight);
+}
+:where([data-theme="retro"]) [data-slot="input-group"] {
+  box-shadow: var(--control-highlight);
+}
+
+/* Sidebar rail: the rail collapses and expands on a click and does not drag,
+   so the retro pack shows the pointer cursor. The stock file shows resize
+   cursors, and its classes win against each rule in a layer. */
+[data-theme="retro"] [data-slot="sidebar-rail"] {
+  cursor: pointer;
+}
+
+/* Card corner: two steps above the radius base, inside the band of 10px to
+   12px of the drawing in each palette (12px, 10px and 12px under the three
+   `--radius` declarations). The stock step `xl` gives 14px in dark mode. The
+   card clips its children, so the header, the footer and an edge image take
+   the same corner. A call site that sets its own corner class does not win
+   against this rule. card-drawing-conformance.test.tsx holds the recipe. */
+[data-theme="retro"] [data-slot="card"] {
+  border-radius: calc(var(--radius) + 2px);
+}
+
+[data-theme="retro"] [data-slot="card"] [data-slot="card-header"],
+[data-theme="retro"] [data-slot="card"] > img:first-child {
+  border-top-left-radius: calc(var(--radius) + 2px);
+  border-top-right-radius: calc(var(--radius) + 2px);
+}
+
+[data-theme="retro"] [data-slot="card"] [data-slot="card-footer"],
+[data-theme="retro"] [data-slot="card"] > img:last-child {
+  border-bottom-left-radius: calc(var(--radius) + 2px);
+  border-bottom-right-radius: calc(var(--radius) + 2px);
+}
+
+/* Table cell padding: 10px, the floor of the band of 10px to 14px of the
+   drawing. The stock cell pads 8px (`p-2`), the stock head 8px on the sides
+   (`px-2`). The rule matches only a cell that still holds the stock padding
+   class and no directional padding class of its own (each arm at a token
+   boundary, so the stock `[&:has([role=checkbox])]:pr-0` is not read as one).
+   A call site that pads its own cells keeps its padding. The head takes the
+   same arms as the body, so a head and the body cell under it share one
+   column edge; it names no `px-` arm, because the stock head holds `px-2`.
+   A padding class behind a variant (`md:px-6`) is not seen: no call site
+   uses one. table-drawing-conformance.test.tsx holds the recipe. */
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:not(
+    [class^="px-"], [class*=" px-"],
+    [class^="py-"], [class*=" py-"],
+    [class^="pt-"], [class*=" pt-"],
+    [class^="pr-"], [class*=" pr-"],
+    [class^="pb-"], [class*=" pb-"],
+    [class^="pl-"], [class*=" pl-"],
+    [class^="ps-"], [class*=" ps-"],
+    [class^="pe-"], [class*=" pe-"]
+  ) {
+  padding: 10px;
+}
+
+/* The checkbox column keeps the stock exception: a cell that holds a
+   checkbox has no trailing padding. This rule wins against the utility that
+   states it, so it states it again. */
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:has([role="checkbox"]) {
+  padding-right: 0;
+}
+
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:not(
+    [class^="p-"], [class*=" p-"],
+    [class^="py-"], [class*=" py-"],
+    [class^="pt-"], [class*=" pt-"],
+    [class^="pr-"], [class*=" pr-"],
+    [class^="pb-"], [class*=" pb-"],
+    [class^="pl-"], [class*=" pl-"],
+    [class^="ps-"], [class*=" ps-"],
+    [class^="pe-"], [class*=" pe-"]
+  ) {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* The checkbox column of the head keeps the stock exception too, so the head
+   and the body cell under it share one edge. */
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
+  padding-right: 0;
+}
+
+/* Badge line border: the neutral chip (`secondary`, on the surface-muted
+   ground) gets the hairline of the drawing. The stock badge holds the 1px
+   border box on each variant (`border border-transparent`), so this is a
+   colour and not a reflow. The rule matches only a chip that still holds
+   `border-transparent`: a call site that sets its own border colour removes
+   that class (tailwind-merge), and keeps its colour.
+   badge-drawing-conformance.test.tsx holds the recipe. */
+[data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
+  border-color: var(--line);
+}
+
+/* The tile of an extension card without a logo (cinatra#4517): the letter takes
+   the type of the avatar, at 21px. The component holds the type of the default
+   pack in utilities, so this rule sits outside the layers. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: var(--font-weight-extrabold);
+  font-size: 21px;
+}
+
+/* The message field of a conversation (cinatra#7076): the 8px corner, the
+   strong edge, the raised ground and the shadow. The component
+   (`PromptField`, its `primary` form) holds the field of the default pack in
+   utilities, so these rules sit outside the layers. The focus is on the field
+   and each control in it, and it draws no ring. */
+:where([data-theme="retro"]) [data-slot="prompt-field-primary"] {
+  border-color: var(--line-strong);
+  border-radius: var(--r-chip);
+  background-color: var(--surface-strong);
+  box-shadow: var(--shadow-sm);
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-primary"]:focus-within {
+  border-color: var(--border);
+  box-shadow: var(--shadow-md);
+}
+
+/* A box that is not a card (a row, a table frame, a banner) keeps its own
+   14px corner in the default theme. The retro theme gives it the corner of
+   the retro card, as before. */
+[data-theme="retro"] [data-corner="box"] {
+  border-radius: var(--radius-card);
+}

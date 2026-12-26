@@ -68,6 +68,7 @@ export function LicenseWarningDialog({
         <AlertDialogFooter>
           <AlertDialogCancel onClick={onCancel}>{CANCEL_LABEL}</AlertDialogCancel>
           <AlertDialogAction
+            variant="destructive"
             data-testid="license-acknowledge-btn"
             onClick={onAcknowledge}
           >

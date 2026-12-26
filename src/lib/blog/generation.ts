@@ -22,11 +22,7 @@ import {
   getDefaultBlogPostWordPressDraftState,
   readBlogPostsProjectById,
 } from "./store";
-import { projectLinkedinMemberPostDraft } from "./member-post-draft-projection";
 import { publishBlogPostDraftToWordPress } from "./wordpress";
-import { getActorContext } from "@cinatra-ai/llm/actor-context";
-import { createBlogContentPrimitiveHandlers } from "./mcp/handlers";
-import { createInProcessPrimitiveTransport } from "@cinatra-ai/mcp-client";
 // The LinkedIn transport call routes through @cinatra-ai/social-media-connector.
 // The asset-blog `blog_post_publish_linkedin_*` primitives remain compatibility
 // wrappers: only the actual provider/transport call routes through the facade;
@@ -133,7 +129,7 @@ export async function startWordPressDraftCreation(input: {
   // Idempotent no-op: if a prior WordPress draft already exists
   // for this {projectId,postId,wordpressInstanceId}, do NOT enqueue a new job.
   // Surface a succeeded envelope carrying the prior draft's refs so the
-  // publish-agent's `blog_project_get` poll resolves on the existing state.
+  // publish-agent's poll of the project state resolves on the existing state.
   const existingDraft = post.wordpressDrafts?.find(
     (d) => d.wordpressInstanceId === input.wordpressInstanceId && d.status !== "deleted",
   );
@@ -209,8 +205,7 @@ export async function runWordPressDraftCreationJob(
     throwIfAborted(controller.signal);
 
     // Resolve body bytes via the post-body-artifact reader before handing off
-    // to the WordPress converter / publisher. The converter primitive's input
-    // schema still takes `content: string`.
+    // to the WordPress publisher.
     const postBodyBytes =
       post.postArtifactId && post.postRepresentationRevisionId
         ? await readBlogPostBodyArtifactBytes({
@@ -220,35 +215,16 @@ export async function runWordPressDraftCreationJob(
         : null;
     const resolvedPostBody = postBodyBytes?.body ?? "";
 
-    // Check the MCP server for a site-specific content converter registered for
-    // this WordPress instance. If one is found the converter runs and its output
-    // (possibly pre-rendered HTML) replaces the raw markdown content before the
-    // standard publish pipeline processes it.
-    const blogTransport = createInProcessPrimitiveTransport(createBlogContentPrimitiveHandlers());
-    const conversionResponse = await blogTransport.invoke({
-      primitiveName: "blog_wordpress_content_convert",
-      input: {
-        wordpressInstanceId: input.wordpressInstanceId,
-        title: post.title,
-        excerpt: post.excerpt,
-        content: resolvedPostBody,
-      },
-      actor: { actorType: "system", source: "worker" },
-      mode: "system",
-    });
-
-    const convertedPost =
-      conversionResponse.ok && (conversionResponse.output as { converted?: boolean } | undefined)?.converted
-        ? (conversionResponse.output as { title: string; excerpt: string; content: string; contentIsHtml: boolean })
-        : { title: post.title, excerpt: post.excerpt, content: resolvedPostBody, contentIsHtml: false };
-
+    // The post goes out as it is stored: the markdown body, not HTML. This is
+    // what the removed content-convert tool always returned, since no
+    // converter was ever registered (cinatra#4862).
     const published = await publishBlogPostDraftToWordPress({
       wordpressInstanceId: input.wordpressInstanceId,
       companyUrl: project.companyUrl,
-      postTitle: convertedPost.title,
-      postExcerpt: convertedPost.excerpt,
-      blogPostContent: convertedPost.content,
-      contentIsHtml: convertedPost.contentIsHtml,
+      postTitle: post.title,
+      postExcerpt: post.excerpt,
+      blogPostContent: resolvedPostBody,
+      contentIsHtml: false,
       imageArtifactId: post.imageArtifactId,
       imageRepresentationRevisionId: post.imageRepresentationRevisionId,
       // cinatra#2022 — thread the job id into the invoker's audit rows for
@@ -429,113 +405,7 @@ export async function deleteWordPressDraft(input: {
   });
 }
 
-export async function publishLinkedInDraft(input: {
-  projectId: string;
-  postId: string;
-  draftId: string;
-}) {
-  const project = await readBlogPostsProjectById(input.projectId);
-  if (!project) {
-    throw new Error("Blog posts project not found.");
-  }
-
-  if (project.linkedinDraftGeneration.status === "running") {
-    if (project.linkedinDraftGeneration.jobId && (await isBackgroundJobActive(project.linkedinDraftGeneration.jobId))) {
-      return project.linkedinDraftGeneration;
-    }
-    await updateBlogPostLinkedInDraftGenerationState(project.id, getDefaultBlogPostLinkedInDraftState());
-  }
-
-  const post = project.posts.find((entry) => entry.id === input.postId);
-  const draft = post?.linkedinDrafts?.find((entry) => entry.id === input.draftId);
-  if (!post || !draft) {
-    throw new Error("LinkedIn draft not found.");
-  }
-
-  const hasPublishedWordPressDraft = (post.wordpressDrafts ?? []).some((entry) => entry.status === "publish" && entry.publicUrl);
-  if (!hasPublishedWordPressDraft) {
-    throw new Error("Publish the blog post on WordPress before publishing on LinkedIn.");
-  }
-
-  const alreadyPublishedLinkedInDraft = (post.linkedinDrafts ?? []).some((entry) => entry.status === "published");
-  if (alreadyPublishedLinkedInDraft) {
-    throw new Error("A LinkedIn post has already been published for this blog post.");
-  }
-
-  // Publish-prep call-site (cinatra#1457): materialize the durable typed
-  // `@cinatra-ai/linkedin:post-draft` row that the draftable-lock-gate +
-  // publication ledger govern. This is the actor-scoped stage (invoked via the
-  // blog_* MCP handler), so the org the writer requires resolves from the actor
-  // frame. Best-effort/visible: a member-only projection whose absence/failure
-  // surfaces durably but NEVER blocks the publish (the real transport routes
-  // through the social-media-connector, a different extension). See
-  // ./member-post-draft-projection.
-  try {
-    const linkedinCopy =
-      draft.contentArtifactId && draft.contentRepresentationRevisionId
-        ? await readBlogPostBodyArtifactBytes({
-            artifactId: draft.contentArtifactId,
-            representationRevisionId: draft.contentRepresentationRevisionId,
-          })
-        : null;
-    const projection = await projectLinkedinMemberPostDraft({
-      projectId: project.id,
-      postId: post.id,
-      draftId: draft.id,
-      orgId: getActorContext()?.organizationId ?? null,
-      userId: draft.linkedinUserId ?? null,
-      destinationType: draft.destinationType,
-      accountId: draft.linkedinAccountId,
-      destinationId: draft.destinationId,
-      content: linkedinCopy?.body ?? "",
-    });
-    if (projection.status === "degraded") {
-      // Surface the degraded state durably (survives the later success state) —
-      // no silent skip. The writer's actionable "install/activate
-      // linkedin-connector" message rides through.
-      await createNotification({
-        title: "LinkedIn draft not recorded as a typed artifact",
-        body: `The LinkedIn post is still publishing, but it was not saved as a managed draft: ${projection.message}`,
-        kind: "warning",
-      });
-    }
-  } catch (projectionErr) {
-    // Best-effort: a projection (or its notification) failure must never abort
-    // the publish. The typed row is a derived projection; the publish is the
-    // critical path.
-    console.warn(
-      "[blog:publishLinkedInDraft] typed linkedin:post-draft projection failed (publish unaffected):",
-      projectionErr instanceof Error ? projectionErr.message : String(projectionErr),
-    );
-  }
-
-  const jobId = await enqueueBackgroundJob(BACKGROUND_JOB_NAMES.BLOG_POST_LINKEDIN_DRAFT_PUBLISH, {
-    projectId: project.id,
-    postId: post.id,
-    draftId: draft.id,
-  });
-
-  const runningState = {
-    status: "running" as const,
-    message: "Preparing the LinkedIn post for publishing.",
-    updatedAt: new Date().toISOString(),
-    jobId,
-    operation: "publish" as const,
-    postId: post.id,
-    postTitle: post.title,
-    linkedinAccountId: draft.linkedinAccountId,
-    linkedinAccountName: draft.linkedinAccountName,
-    linkedinUserId: draft.linkedinUserId,
-    destinationType: draft.destinationType,
-    destinationId: draft.destinationId,
-    destinationName: draft.destinationName,
-    linkedinPostUrl: undefined,
-  };
-  await updateBlogPostLinkedInDraftGenerationState(project.id, runningState);
-
-  return runningState;
-}
-
+// Runs a publish job queued by an older version. Nothing queues one any more.
 export async function runLinkedInDraftPublishJob(input: { projectId: string; postId: string; draftId: string }, _jobId: string) {
   const project = await readBlogPostsProjectById(input.projectId);
   if (!project) {
@@ -591,7 +461,6 @@ export async function runLinkedInDraftPublishJob(input: { projectId: string; pos
         content: draftContentBytes?.body ?? "",
       },
       {
-        connectorId: "linkedin",
         userId: draft.linkedinUserId,
       },
     );

@@ -377,6 +377,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // `sessionAuthorityFromResolvedRole(run.orgId, role)`, as review-task-actions does) and on the
       // expiry (the resume-delivery loop's system dispatch authority, handed in). It mints no system authority.
       "packages/agents/src/publish-decision-actions.ts",
+      // cinatra#5983 — the dead-sender sweep: running -> failed for a dead send whose run names no task (every other
+      // end goes through the ordinary handler in execution.ts), under the sweep's own send fence and the resume-delivery
+      // loop's system dispatch authority, handed in. It mints no authority.
+      "packages/agents/src/run-dead-sender-sweep.ts",
       "src/lib/host-content-editor-dispatch.ts",
       // opaque store.ts / agents-barrel accessors (also on updateAgentRunStatus):
       "src/app/plugins-registry.tsx",
@@ -412,6 +416,26 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
+    // cinatra#5961: the record that a run's latest leg of execution has ended (agent_runs.execution_leg_ended_at), an
+    // UPDATE of ONE run row guarded by `guardedRunWrite` with run.execute, org-scoped and bound to the leg number. Its
+    // callers: the leg handler in execution.ts (the first dispatch and, cinatra#6074, three resume roads, after the
+    // handler returned on a final answer), and, cinatra#5995, the review-gate resume delivery, which records the end
+    // only after its intent was marked done under its own lease (the answer taken exactly once). No other module may
+    // write it, so the allowlist is those two files. Not re-exported through store.ts or the agents barrel.
+    module: "packages/agents/src/run-transition.ts",
+    exportName: "recordExecutionLegEnded",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (input.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [
+      "packages/agents/src/execution.ts",
+      // cinatra#5995: the review-gate resume delivery records the end of its leg after its intent is marked done.
+      "packages/agents/src/artifact-review-resume-delivery.ts",
+    ],
+  },
+  {
     // The HITL setup-resume CAS (cinatra#1939 wave 2 §7.1): the setup-{runId}
     // approval's inputParams merge + pending_approval->queued flip, run inside
     // the org-write kernel guard. A dispatch edge (pending_approval->queued is
@@ -434,10 +458,16 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   //   the modules that import that writer: the four resume roads take the claim
   //   (the MCP resume in run-resume-under-claim.ts, the review page's Continue,
   //   the resume delivery worker, and Publish in publish-decision-actions.ts,
-  //   cinatra#4150); only the delivery worker fences in place; the release and the
-  //   settle are reached through run-resume-under-claim.ts, whose two shared steps
-  //   the first three roads call, and from Publish, which gives back and settles
-  //   its own claim.
+  //   cinatra#4150); the release and the settle are reached through
+  //   run-resume-under-claim.ts, whose two shared steps the first three roads
+  //   call, and from Publish, which gives back and settles its own claim. The
+  //   delivery worker also gives its own claim back itself (cinatra#3745): its
+  //   fence is the run's pending_approval -> running edge, and when that edge is
+  //   refused before any send (a run parked on its produced output's review, a
+  //   lost intent lease, a lost compare-and-set) the worker releases the
+  //   `claimed` lease it still holds. No road fences in place since then, so
+  //   fencePauseInPlace has no production caller and is banned outright (an
+  //   empty allowlist, the total-ban form of the dead write exports below).
   {
     module: "packages/agents/src/run-pause-claim.ts",
     exportName: "claimPause",
@@ -461,7 +491,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["agent_runs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: ["packages/agents/src/artifact-review-resume-delivery.ts"],
+    allowedImporters: [],
   },
   {
     module: "packages/agents/src/run-pause-claim.ts",
@@ -473,6 +503,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     importBanned: true,
     allowedImporters: [
       "packages/agents/src/run-resume-under-claim.ts",
+      "packages/agents/src/artifact-review-resume-delivery.ts",
       "packages/agents/src/publish-decision-actions.ts",
     ],
   },
@@ -487,7 +518,42 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [
       "packages/agents/src/run-resume-under-claim.ts",
       "packages/agents/src/publish-decision-actions.ts",
+      "packages/agents/src/run-dead-sender-sweep.ts",
     ],
+  },
+  {
+    // cinatra#5983: the keeper of a send's alive time. Each write is ONE
+    // guarded UPDATE of pause_send_alive_at on ONE run row (run.execute,
+    // org-scoped), only while the caller's token is still in phase
+    // `sending`. The publish card's Allow, the ordinary approve (Continue) and
+    // the resume tool start it.
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "keepSenderAlive",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [
+      "packages/agents/src/publish-decision-actions.ts",
+      "packages/agents/src/review-task-actions.ts",
+      "packages/agents/src/run-resume-under-claim.ts",
+    ],
+  },
+  {
+    // cinatra#5983: the dead-sender sweep takes over ONE dead send: ONE
+    // guarded UPDATE of the claim columns and pause_send_alive_at of ONE run
+    // row (run.execute, org-scoped), only while the run is `running`, still
+    // holds what the sweep read and its alive time is old. Only the sweep
+    // imports it.
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "takeOverDeadSend",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/run-dead-sender-sweep.ts"],
   },
   {
     // The change request's end mark: it writes the claim columns (and heals

@@ -34,13 +34,14 @@
 //   node scripts/audit/skill-canonicality-gate.mjs --strict         # also fail on stale baseline entries
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "skill-canonicality-gate.baseline.json");
+const BASELINE_REL = "scripts/audit/skill-canonicality-gate.baseline.json";
 
 // Scan these directories only. Avoid node_modules / dist / .next / planning docs.
 const SCAN_DIRS = ["packages", "src"];
@@ -227,31 +228,26 @@ function main() {
   // SUBSET of the base-branch baseline — it may only shrink. Without this, a
   // change could add a finding AND regenerate the baseline in the same diff
   // (bypassing the ratchet). Matches extension-import-ban's IMPORT_BAN_BASE.
-  // Absent base ref (introducing change) → no constraint.
+  // No base ref → not compared; a base ref that cannot be read fails closed.
   const baseRef = process.env.SKILL_CANONICALITY_BASE;
   if (baseRef) {
-    let baseBaselineSet;
-    try {
-      const baseRaw = execFileSync(
-        "git",
-        ["show", `${baseRef}:scripts/audit/skill-canonicality-gate.baseline.json`],
-        { encoding: "utf8" },
+    // The merge base when the base moved and the change left the baseline as it was.
+    const ref = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const base = readBaseFloor(REPO_ROOT, ref, BASELINE_REL, { arrayAt: "findings" });
+    if (base.problem !== undefined) {
+      console.error(
+        `[skill-canonicality-gate] FAIL — ${base.problem}. Failing closed — SKILL_CANONICALITY_BASE must ` +
+          `name a commit in the checkout (fetch-depth: 0).`,
       );
-      const baseData = JSON.parse(baseRaw);
-      baseBaselineSet = new Set(
-        Array.isArray(baseData.findings)
-          ? baseData.findings.map(fingerprintFinding)
-          : [],
-      );
-    } catch {
-      // Base ref doesn't have the file → introducing PR; no constraint.
-      baseBaselineSet = null;
+      process.exit(1);
     }
-    if (baseBaselineSet) {
-      const grew = [...baseline].filter((fp) => !baseBaselineSet.has(fp));
+    // absent: the base has no baseline file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const known = new Set(base.value.findings.map(fingerprintFinding));
+      const grew = [...baseline].filter((fp) => !known.has(fp));
       if (grew.length > 0) {
         console.error(
-          `[skill-canonicality-gate] BASELINE GREW vs ${baseRef}. The ` +
+          `[skill-canonicality-gate] BASELINE GREW vs ${ref}. The ` +
             `committed baseline must be a SUBSET of the base-branch baseline ` +
             `(it may only shrink as legacy carve-outs migrate to the new store).`,
         );

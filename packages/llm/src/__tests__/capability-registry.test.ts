@@ -1,29 +1,28 @@
 import { describe, expect, it } from "vitest";
+import { validateLlmAttachmentInput } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import {
-  resolveAttachmentCapability,
-  CAPABILITY_RULES,
+  decideAttachment,
   extensionForIngestibleMime,
   filenameExtensionMatchesMime,
-} from "../attachments/capability-registry";
+} from "../attachments/resolve-attachments";
+import { AVAILABLE_PROVIDERS, lacksOptionalConnector, statedAttachmentInput } from "./helpers/provider-attachment-statements";
 
-// Capability matrix snapshot. Pure +
-// deterministic. Decision A: PDF/image/text broadly ingestible; Office/
-// archive NOT (no extraction path); size + unknown model/provider →
-// structured reason, never a silent yes.
+// Capability matrix snapshot, decided through the attachment rules the provider
+// connectors state (cinatra#5113: core holds no rule of its own), read from the
+// pinned connectors' adapter modules (helpers/provider-attachment-statements).
+// Pure + deterministic. Decision A: PDF/image/text broadly ingestible; Office/
+// archive NOT (no extraction path); size + unknown model → structured reason,
+// never a silent yes.
 
-describe("resolveAttachmentCapability", () => {
+function decide(provider: "openai" | "anthropic" | "gemini", model: string, mime: string, size?: number) {
+  return decideAttachment({ provider, model, mime, size, declared: statedAttachmentInput(provider) });
+}
+
+describe("attachment decisions through the provider connectors' statements", () => {
   it("OpenAI gpt-5 ingests PDF + images → openai_input_file", () => {
-    const pdf = resolveAttachmentCapability({
-      provider: "openai",
-      model: "gpt-5.5",
-      mime: "application/pdf",
-    });
+    const pdf = decide("openai", "gpt-5.5", "application/pdf");
     expect(pdf).toMatchObject({ ingestible: true, nativeKind: "openai_input_file" });
-    const png = resolveAttachmentCapability({
-      provider: "openai",
-      model: "gpt-5.4",
-      mime: "image/png",
-    });
+    const png = decide("openai", "gpt-5.4", "image/png");
     expect(png.ingestible).toBe(true);
   });
 
@@ -35,72 +34,60 @@ describe("resolveAttachmentCapability", () => {
       "text/markdown",
       "text/csv",
     ]) {
-      expect(
-        resolveAttachmentCapability({
-          provider: "anthropic",
-          model: "claude-sonnet-4-6",
-          mime,
-        }).ingestible,
-      ).toBe(true);
+      expect(decide("anthropic", "claude-sonnet-4-6", mime).ingestible).toBe(true);
     }
   });
 
-  it("Gemini ingests audio/video; nativeKind gemini_file_data", () => {
-    const v = resolveAttachmentCapability({
-      provider: "gemini",
-      model: "gemini-3.5-flash",
-      mime: "video/mp4",
-    });
+  it.skipIf(lacksOptionalConnector("gemini"))("Gemini ingests audio/video; nativeKind gemini_file_data", () => {
+    const v = decide("gemini", "gemini-3.5-flash", "video/mp4");
     expect(v).toMatchObject({ ingestible: true, nativeKind: "gemini_file_data" });
   });
 
   it("Office/zip is NEVER natively ingestible (no extraction path)", () => {
-    for (const provider of ["openai", "anthropic", "gemini"] as const) {
-      const d = resolveAttachmentCapability({
+    for (const provider of AVAILABLE_PROVIDERS) {
+      const d = decide(
         provider,
-        model:
-          provider === "openai"
-            ? "gpt-5.5"
-            : provider === "anthropic"
-              ? "claude-sonnet-4-6"
-              : "gemini-3.5-flash",
-        mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      });
+        provider === "openai"
+          ? "gpt-5.5"
+          : provider === "anthropic"
+            ? "claude-sonnet-4-6"
+            : "gemini-3.5-flash",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      );
       expect(d.ingestible).toBe(false);
     }
   });
 
-  it("oversize → structured reason; unknown provider/model → reason (never silent yes)", () => {
-    const big = resolveAttachmentCapability({
-      provider: "openai",
-      model: "gpt-5.5",
-      mime: "application/pdf",
-      size: 999 * 1024 * 1024,
-    });
+  it("oversize → structured reason; unknown model → reason (never silent yes)", () => {
+    const big = decide("openai", "gpt-5.5", "application/pdf", 999 * 1024 * 1024);
     expect(big.ingestible).toBe(false);
     if (!big.ingestible) expect(big.reason).toMatch(/exceeds/);
-    const unknown = resolveAttachmentCapability({
-      provider: "openai",
-      model: "some-future-model",
-      mime: "application/pdf",
-    });
+    const unknown = decide("openai", "some-future-model", "application/pdf");
     expect(unknown.ingestible).toBe(false);
   });
 
-  it("registry is non-empty and every rule has a native kind", () => {
-    expect(CAPABILITY_RULES.length).toBeGreaterThanOrEqual(3);
-    for (const r of CAPABILITY_RULES) {
-      expect(r.nativeKind).toBeTruthy();
-      expect(r.maxBytes).toBeGreaterThan(0);
+  it("every provider statement passes the SDK check and every rule has a native kind", () => {
+    for (const provider of AVAILABLE_PROVIDERS) {
+      const checked = validateLlmAttachmentInput(statedAttachmentInput(provider));
+      expect(checked.ok, provider).toBe(true);
+      if (!checked.ok) continue;
+      expect(checked.value.rules.length).toBeGreaterThanOrEqual(1);
+      for (const r of checked.value.rules) {
+        expect(r.nativeKind).toBeTruthy();
+        expect(r.maxBytes).toBeGreaterThan(0);
+      }
     }
   });
 });
 
-// cinatra#1891 DEFECT-3: OpenAI's `input_file` (context-stuffing) path derives
-// the file FORMAT from the filename extension — an extensionless / unrecognized
-// name is a deterministic 400 even when the bytes ARE a supported format. These
-// helpers are the single authority that turns an ingestible mime into a
-// provider-recognized extension (and recognizes an already-good filename).
+// cinatra#1891 DEFECT-3: a provider may derive the file FORMAT from the filename
+// extension — an extensionless / unrecognized name is a deterministic 400 even
+// when the bytes ARE a supported format. These helpers are the single authority
+// that turns a known media type into a provider-recognized extension (and
+// recognizes an already-good filename).
+// The helpers moved into the attachment decision module with this change; on
+// the code before it that module has no such export:
+// red-first-expect: extensionForIngestibleMime) is not a function
 describe("extensionForIngestibleMime (cinatra#1891 DEFECT-3)", () => {
   it("maps each COMMON_DOC ingestible mime to its canonical extension", () => {
     expect(extensionForIngestibleMime("application/pdf")).toBe(".pdf");
@@ -117,8 +104,8 @@ describe("extensionForIngestibleMime (cinatra#1891 DEFECT-3)", () => {
   });
 
   it("derives an extension for ANY admitted image/* subtype not in the table (peer-review r3: image/gif)", () => {
-    // The capability rule admits image/* by prefix, so a subtype the explicit
-    // table omits must still get an extension (never an extensionless upload).
+    // Stated rules admit image/* by prefix, so a subtype the explicit table
+    // omits must still get an extension (never an extensionless upload).
     expect(extensionForIngestibleMime("image/gif")).toBe(".gif");
     expect(extensionForIngestibleMime("image/svg+xml")).toBe(".svg"); // strip +suffix
     expect(extensionForIngestibleMime("image/bmp")).toBe(".bmp");
@@ -155,11 +142,12 @@ describe("extensionForIngestibleMime (cinatra#1891 DEFECT-3)", () => {
     expect(extensionForIngestibleMime("")).toBeNull();
   });
 
-  // Cross-check against the capability registry's OWN ingestible decision so
-  // this is not a duplicated literal list (peer-review r2): every COMMON_DOC mime the
-  // OpenAI rule ingests must have a canonical extension, and every mime WITH an
-  // extension must be ingestible — the two authorities cannot drift apart.
-  it("the extension map agrees with resolveAttachmentCapability's ingestible set", () => {
+  // Cross-check against a pinned connector's OWN stated decision so this is not
+  // a duplicated literal list (peer-review r2): every COMMON_DOC mime the OpenAI
+  // statement ingests must have a canonical extension, and every mime WITH an
+  // extension must be ingestible — the two cannot drift apart.
+  it("the extension map agrees with the ingestible set the OpenAI connector states", () => {
+    const declared = statedAttachmentInput("openai");
     for (const mime of [
       "application/pdf",
       "text/plain",
@@ -170,10 +158,11 @@ describe("extensionForIngestibleMime (cinatra#1891 DEFECT-3)", () => {
       "image/jpeg",
       "image/webp",
     ]) {
-      const ingestible = resolveAttachmentCapability({
+      const ingestible = decideAttachment({
         provider: "openai",
         model: "gpt-5.5",
         mime,
+        declared,
       }).ingestible;
       const ext = extensionForIngestibleMime(mime);
       // ingestible ⇔ has a canonical extension.

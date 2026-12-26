@@ -37,10 +37,61 @@ describe("vehicleForDeliveryMode", () => {
     expect(vehicleForDeliveryMode("personal_inline")).toBe("inline");
   });
 
+  it("maps the transport-named modes onto the same vehicles (cinatra#5111)", () => {
+    expect(vehicleForDeliveryMode("provider_container")).toBe("container-skills");
+    expect(vehicleForDeliveryMode("hosted_shell")).toBe("tool-mount");
+    expect(vehicleForDeliveryMode("system_prompt_inline")).toBe("inline");
+  });
+
   it("refuses to name a vehicle for a mode this build does not know", () => {
     // Fabricating a transport for an unrecognised mode would put a false claim
     // in an audit record. Null forces the caller into the fail-honest branch.
     expect(vehicleForDeliveryMode("some_future_mode")).toBeNull();
+  });
+});
+
+describe("normalizeDeliveryMode (cinatra#5111)", () => {
+  const load = async () => {
+    const mod = (await import("../skill-delivery-record")) as Record<string, unknown>;
+    expect(typeof mod.normalizeDeliveryMode).toBe("function");
+    return mod.normalizeDeliveryMode as (mode: string) => string;
+  };
+
+  it("maps each legacy vendor-named mode to its transport name", async () => {
+    const normalize = await load();
+    expect(normalize("openai_shell")).toBe("hosted_shell");
+    expect(normalize("gemini_inline")).toBe("system_prompt_inline");
+    expect(normalize("anthropic_container")).toBe("provider_container");
+  });
+
+  it("passes the transport names, personal_inline and an unknown mode through unchanged", async () => {
+    const normalize = await load();
+    for (const mode of [
+      "hosted_shell",
+      "system_prompt_inline",
+      "provider_container",
+      "personal_inline",
+      "some_future_mode",
+      "toString",
+    ]) {
+      expect(normalize(mode)).toBe(mode);
+    }
+    expect(vehicleForDeliveryMode("some_future_mode")).toBeNull();
+  });
+
+  it("records a legacy mode an older adapter returns under its transport name", () => {
+    const rows = buildTurnSkillDeliveryRows({
+      provider: "gemini",
+      requestedSkillIds: ["@cinatra-ai/a"],
+      exposure: [
+        { skillId: "@cinatra-ai/a", deliveryMode: "gemini_inline", invocationAttributable: false },
+      ],
+    });
+    expect(rowFor(rows, "@cinatra-ai/a")).toMatchObject({
+      outcome: "delivered",
+      vehicle: "inline",
+      deliveryMode: "system_prompt_inline",
+    });
   });
 });
 
@@ -223,8 +274,8 @@ describe("vehicle: container-skills (Anthropic)", () => {
       provider: "anthropic",
       requestedSkillIds: ["@cinatra-ai/a", "@cinatra-ai/b"],
       exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "anthropic_container", invocationAttributable: false },
-        { skillId: "@cinatra-ai/b", deliveryMode: "anthropic_container", invocationAttributable: false },
+        { skillId: "@cinatra-ai/a", deliveryMode: "provider_container", invocationAttributable: false },
+        { skillId: "@cinatra-ai/b", deliveryMode: "provider_container", invocationAttributable: false },
       ],
       tools: [
         {
@@ -242,7 +293,7 @@ describe("vehicle: container-skills (Anthropic)", () => {
       outcome: "delivered",
       provider: "anthropic",
       vehicle: "container-skills",
-      deliveryMode: "anthropic_container",
+      deliveryMode: "provider_container",
       invocationAttributable: false,
       providerSkillId: "skill_ant_a",
       skillVersion: "3",
@@ -283,7 +334,7 @@ describe("vehicle: tool-mount (OpenAI)", () => {
       provider: "openai",
       requestedSkillIds: ["@cinatra-ai/a"],
       exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "openai_shell", invocationAttributable: true },
+        { skillId: "@cinatra-ai/a", deliveryMode: "hosted_shell", invocationAttributable: true },
       ],
       tools: [{ type: "function", name: "skill_file_read" } as never],
     });
@@ -294,7 +345,7 @@ describe("vehicle: tool-mount (OpenAI)", () => {
         outcome: "delivered",
         provider: "openai",
         vehicle: "tool-mount",
-        deliveryMode: "openai_shell",
+        deliveryMode: "hosted_shell",
         invocationAttributable: true,
         providerSkillId: null,
         skillVersion: null,

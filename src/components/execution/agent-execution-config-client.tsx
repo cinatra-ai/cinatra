@@ -23,6 +23,7 @@ import { useState, useTransition } from "react";
 import { AlertTriangle, PlusCircle, PowerOff } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -97,13 +98,13 @@ export function AgentExecutionConfigClient({
     <div data-slot="agent-execution-config" className="flex flex-col gap-4">
       {/* Dormancy is STATED, never hidden — the plane is off by default and a
           surface that implied otherwise would be lying about what is running. */}
-      <Alert variant={view.dormancy.dormant ? "warning" : "info"}>
+      <StatusAlert tone={view.dormancy.dormant ? "warning" : "info"}>
         {view.dormancy.dormant ? <PowerOff aria-hidden="true" /> : null}
         <AlertTitle data-slot="execution-dormancy-headline">
           {view.dormancy.headline}
         </AlertTitle>
         <AlertDescription>{view.dormancy.detail}</AlertDescription>
-      </Alert>
+      </StatusAlert>
 
       {view.errors.length > 0 ? (
         <Alert variant="destructive" data-slot="execution-declaration-errors">
@@ -144,8 +145,7 @@ export function AgentExecutionConfigClient({
         </Label>
         <NativeSelect
           id="execution-posture"
-          data-slot="execution-posture"
-          className="h-9 w-full max-w-[280px] rounded-[8px] border border-line bg-surface px-2.5 text-sm text-foreground"
+          className="w-full max-w-[280px]"
           value={posture}
           disabled={!editable || pending}
           onChange={(e) => {
@@ -205,7 +205,6 @@ export function AgentExecutionConfigClient({
               </Label>
               <Textarea
                 id={`execution-env-${manager}`}
-                data-slot={`execution-env-${manager}`}
                 rows={3}
                 spellCheck={false}
                 readOnly={!editable}

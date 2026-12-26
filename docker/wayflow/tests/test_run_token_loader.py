@@ -118,6 +118,15 @@ def _install_patched_step(monkeypatch):
 
 
 def _drive(step, url: str) -> Dict[str, Any]:
+    import agent_loader
+
+    # As the loader records a node written `{{CINATRA_BASE_URL}}<path>`
+    # (cinatra#5686); a url on another host records none.
+    base = "http://host.docker.internal:3000"
+    step.url = url
+    agent_loader._record_written_url(
+        step, "{{CINATRA_BASE_URL}}" + url[len(base):] if url.startswith(base) else None
+    )
     request: Dict[str, Any] = {"url": url}
     asyncio.run(step._execute_request(request))
     return request

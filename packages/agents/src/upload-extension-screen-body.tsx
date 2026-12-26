@@ -24,7 +24,8 @@ import { Button } from "@/components/ui/button";
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 
 import { ImportAgentForm } from "./import-form";
 import {
@@ -69,6 +70,11 @@ export function UploadExtensionScreenBody({
       <PageHeader
         label="Extensions"
         title="Upload Extension"
+        // The smallest title size on a phone, so that the action beside it stays
+        // whole and inside the page.
+        titleContent={
+          <span className="block text-page-title-sm sm:text-page-title-lg">Upload Extension</span>
+        }
         actions={
           <Button asChild variant="outline">
             <Link href="/configuration/marketplace" data-conformance-id="back-to-marketplace">

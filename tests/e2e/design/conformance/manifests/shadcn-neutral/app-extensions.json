@@ -1,0 +1,378 @@
+{
+  "schemaVersion": "1.1.0",
+  "pack": "shadcn-neutral",
+  "spec": "specs/shadcn-neutral/app-extensions.html",
+  "contentHash": "sha256:abd32f8f8d65c205d6ad0d4f6409e5fbc7eaaaa59464788e00d4c6f95142e2e5",
+  "surfaces": [
+    {
+      "id": "extension-listing-grid",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty",
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "extension-listing-card-available",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "install",
+          "outcome": "panel-open"
+        }
+      ],
+      "states": [
+        "kind:connector"
+      ]
+    },
+    {
+      "id": "extension-listing-card-installed",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "kind:skill"
+      ]
+    },
+    {
+      "id": "extension-listing-card-update",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "update",
+          "outcome": "installed-latest"
+        }
+      ],
+      "states": [
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "extension-listing-card-restore",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "restore",
+          "outcome": "installed"
+        }
+      ],
+      "states": [
+        "kind:connector"
+      ]
+    },
+    {
+      "id": "extension-listing-card-installing",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "kind:artifact",
+        "loading"
+      ]
+    },
+    {
+      "id": "extension-listing-card-incompatible",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "extension-install-panel",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "close-panel",
+          "outcome": "card-restored"
+        },
+        {
+          "action": "open-picker",
+          "outcome": "options-listed"
+        },
+        {
+          "action": "cancel-install",
+          "outcome": "card-restored"
+        },
+        {
+          "action": "submit-install",
+          "outcome": "installed"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "extension-detail-modal",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "installed-extensions-filter",
+      "fields": [],
+      "actions": [
+        {
+          "action": "filter-status",
+          "outcome": "filtered"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "installed-extensions-list",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "empty",
+        "error",
+        "loading"
+      ]
+    },
+    {
+      "id": "installed-extensions-status-views",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "agent-card-cannot-run",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "missing-dependency",
+          "source": "dependency.manifest.displayName"
+        },
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "missing-dependency",
+          "source": "dependency.manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "view-requirements",
+          "outcome": "agent-listing-open"
+        }
+      ],
+      "states": [
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "agent-start-refused",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "missing-dependency",
+          "source": "dependency.manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "view-requirements",
+          "outcome": "agent-listing-open"
+        },
+        {
+          "action": "back-to-agents",
+          "outcome": "scope-agents-tab"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "agent-card-accent-hover",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-details",
+          "outcome": "detail-modal-open"
+        }
+      ],
+      "states": [
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "agent-start-needs-connection",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "connector",
+          "source": "connector.manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "back-to-agents",
+          "outcome": "scope-agents-tab"
+        },
+        {
+          "action": "configure",
+          "outcome": "connector-setup"
+        }
+      ],
+      "states": [
+        "error",
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "install-config-needs-callout",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "configure",
+          "outcome": "connector-setup"
+        }
+      ],
+      "states": [
+        "empty",
+        "kind:connector"
+      ]
+    },
+    {
+      "id": "agent-assignment-skills",
+      "fields": [
+        {
+          "field": "scope-label",
+          "source": "scope.label"
+        }
+      ],
+      "actions": [
+        {
+          "action": "search-skills",
+          "outcome": "matching-skills-shown"
+        },
+        {
+          "action": "remove-skill",
+          "outcome": "skill-unassigned"
+        }
+      ],
+      "states": [
+        "kind:agent"
+      ]
+    },
+    {
+      "id": "upload-extension-screen",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        }
+      ],
+      "actions": [
+        {
+          "action": "back-to-marketplace",
+          "outcome": "marketplace-page"
+        }
+      ],
+      "states": []
+    },
+    {
+      "id": "upload-github-form",
+      "fields": [],
+      "actions": [
+        {
+          "action": "resolve-reference",
+          "outcome": "package-resolved"
+        }
+      ],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "upload-resolved-install-panel",
+      "fields": [
+        {
+          "field": "name",
+          "source": "manifest.displayName"
+        },
+        {
+          "field": "version",
+          "source": "manifest.version"
+        }
+      ],
+      "actions": [
+        {
+          "action": "open-picker",
+          "outcome": "options-listed"
+        },
+        {
+          "action": "close-panel",
+          "outcome": "card-restored"
+        },
+        {
+          "action": "submit-install",
+          "outcome": "installed"
+        }
+      ],
+      "states": [
+        "loading"
+      ]
+    }
+  ]
+}

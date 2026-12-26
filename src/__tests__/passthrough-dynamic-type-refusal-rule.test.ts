@@ -56,12 +56,15 @@ describe("cinatra#2960 — the @dynamic/types:* rule on the passthrough save pat
     expect(blog).toEqual([]);
   });
 
+  it("no passthrough declaration names the retired campaign context shaper (cinatra#4513)", () => {
+    const shaperIds = PASSTHROUGH_SHAPER_DECLARATIONS.map((d) => d.shaperId);
+    expect(shaperIds).not.toContain("route:campaigns_context_setup");
+  });
+
   it("no declaration saves under the tombstone or under the blog pipeline's namespace", () => {
-    for (const d of PASSTHROUGH_SHAPER_DECLARATIONS) {
-      for (const type of d.savesTypes) {
-        expect(type.startsWith("@dynamic/types:")).toBe(false);
-        expect(type.startsWith("@cinatra-ai/blog-pipeline:")).toBe(false);
-      }
-    }
+    const refused = PASSTHROUGH_SHAPER_DECLARATIONS.flatMap((d) => d.savesTypes).filter(
+      (type) => type.startsWith("@dynamic/types:") || type.startsWith("@cinatra-ai/blog-pipeline:"),
+    );
+    expect(refused).toEqual([]);
   });
 });

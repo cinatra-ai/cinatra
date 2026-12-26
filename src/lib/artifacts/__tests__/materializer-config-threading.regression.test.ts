@@ -113,6 +113,12 @@ vi.mock("@/lib/register-all-object-types", () => ({
   registerAllObjectTypes: vi.fn(),
 }));
 
+// cinatra#5559: no install row of the package says it was uploaded, so its
+// manifest is read from the registry.
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: async () => [],
+}));
+
 // producer-assertions DB seams
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: runPostgresQueriesSyncMock,

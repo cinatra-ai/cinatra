@@ -18,13 +18,13 @@
 //      `/api/health`, and a 404 for a route that exists is repaired by
 //      invalidating that route's entry.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
-  DEV_ROUTE_TREE_ASK_TIMEOUT_MS,
+  DEV_ROUTE_TREE_BUDGET_MS,
   DEV_ROUTE_TREE_MAX_ATTEMPTS,
   DEV_ROUTE_TREE_PROBE_PATH,
   DEV_ROUTE_TREE_ROUTE_SOURCE,
@@ -248,14 +248,65 @@ describe("the boot entry point starts exactly one boot, and the right one", () =
 });
 
 describe("the ask itself is bounded and asks the right server", () => {
-  it("carries a deadline on every ask, so an answer that never comes cannot hold the boot", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // cinatra#5458: a client that goes away while the runtime is still compiling
+  // the route leaves that route answering 404 for the rest of the process. The
+  // step is bounded in TOTAL, never by cancelling an ask.
+  it("bounds the whole step in wall-clock time, and never cancels an ask to do it", () => {
     const source = readFileSync(
       path.join(REPO_ROOT, "src", "lib", "boot", "dev-route-tree-repair.ts"),
       "utf8",
     );
-    expect(source).toContain("AbortSignal.timeout(DEV_ROUTE_TREE_ASK_TIMEOUT_MS)");
-    expect(DEV_ROUTE_TREE_ASK_TIMEOUT_MS).toBeGreaterThan(0);
-    expect(DEV_ROUTE_TREE_MAX_ATTEMPTS * DEV_ROUTE_TREE_ASK_TIMEOUT_MS).toBeLessThanOrEqual(120_000);
+    expect(source).not.toMatch(/AbortSignal|AbortController|signal:/);
+    expect(DEV_ROUTE_TREE_BUDGET_MS).toBeGreaterThan(0);
+    expect(DEV_ROUTE_TREE_BUDGET_MS).toBeLessThanOrEqual(120_000);
+  });
+
+  it("waits for a slow answer instead of cancelling the ask, and uses that answer", async () => {
+    vi.useFakeTimers();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        setTimeout(() => resolve(new Response(null, { status: 503 })), 5_000);
+      });
+    });
+    const outcome = ensureDevRouteTreeResolves({ env: { PORT: "3126" }, cwd: "/instance", log: () => {} });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(outcome).resolves.toBe("resolved");
+    expect(signals).toEqual([undefined]);
+  });
+
+  it("stops waiting when the budget runs out, leaves the ask pending, and absorbs its late end", async () => {
+    vi.useFakeTimers();
+    let asks = 0;
+    let rejectLate: (err: unknown) => void = () => undefined;
+    const logged: string[] = [];
+    const outcome = ensureDevRouteTreeResolves({
+      fetchStatus: () => {
+        asks += 1;
+        return new Promise<number | null>((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      },
+      invalidate: () => {},
+      env: { PORT: "3126" },
+      cwd: "/instance",
+      log: (message) => logged.push(message),
+    });
+    await vi.advanceTimersByTimeAsync(DEV_ROUTE_TREE_BUDGET_MS);
+    await expect(outcome).resolves.toBe("unresolved");
+    // One ask at a time: nothing new was started while the first was pending.
+    expect(asks).toBe(1);
+    expect(logged.join("\n")).toContain("Booting anyway");
+    // A late rejection of the abandoned ask is absorbed, not thrown unhandled.
+    rejectLate(new Error("late"));
+    await vi.advanceTimersByTimeAsync(0);
   });
 
   it("asks the port the launcher resolved", () => {

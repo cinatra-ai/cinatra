@@ -5,7 +5,7 @@
  * Since slice 2 the generic completer (`completeDispatchedProducerRepairs`)
  * takes every dispatched repair, a captured CMS snapshot's included; the CMS
  * bridge's completer no longer runs. This suite drives a CMS base (an object of
- * the app-owned snapshot type with a `cms_snapshot_targets` row) to a
+ * the app-owned snapshot type) to a
  * dispatched repair, and reads what the generic completer does with the answer
  * it finishes and the two it must not finish:
  *
@@ -132,8 +132,7 @@ async function repairRow(repairId: string) {
   return r.rows[0] as { status: string; successor_gate_id: string | null } | undefined;
 }
 
-/** A captured CMS snapshot (the app-owned type, with its `cms_snapshot_targets`
- * row) driven through auto-gate → typed changes-request → producer repair →
+/** A captured CMS snapshot (the app-owned type) driven through auto-gate → typed changes-request → producer repair →
  * delivery; the repair run then finishes. Returns the dispatched repair. */
 async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repairRunId: string; baseArtifactId: string }> {
   const templateId = `tmpl-${randomUUID()}`;
@@ -155,13 +154,6 @@ async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repai
     ORG,
   ]);
   await outboxStore.emitArtifactProduced(base, dbMod.db);
-  await pool(
-    `INSERT INTO "${q(TEST_SCHEMA)}"."cms_snapshot_targets"
-       (id, artifact_id, snapshot_revision_id, scope_manifest, connector_instance,
-        resource_type, resource_id, base_remote_revision_ref, operation_id)
-     VALUES ($1,$2,$3,'{"paths":[]}'::jsonb,$4,'post',$5,NULL,$6)`,
-    [`cst-${randomUUID()}`, base.artifactId, base.representationRevisionId, `wp-${randomUUID()}`, `post-${randomUUID()}`, `op-${randomUUID()}`],
-  );
 
   await orch.sweepReviewOrchestration({ limit: 50 });
   const baseTaskId = autoReviewTaskId(base.eventId);
@@ -177,7 +169,11 @@ async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repai
   expect(cr.route.kind).toBe("producer_repair");
   expect((await dispatchStore.dispatchPendingProducerRepairs()).dispatched).toBe(1);
   const repairRunId = dispatchStore.repairRunId(cr.repairId);
-  await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='completed' WHERE id=$1`, [repairRunId]);
+  // A finished run has started its first leg (cinatra#5961); no end of the leg is recorded, so its repair stays open.
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='completed', execution_attempt_id=$2, execution_leg=1 WHERE id=$1`,
+    [repairRunId, randomUUID()],
+  );
   return { repairId: cr.repairId, repairRunId, baseArtifactId: base.artifactId };
 }
 
@@ -257,7 +253,7 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
 
-    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 1, failed: 0 });
+    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 1, escalated: 0, failed: 0 });
     expect(await repairRow(ctx.repairId)).toEqual({ status: "dispatched", successor_gate_id: null });
     expect(await revisionsOn(ctx.baseArtifactId)).toBe(0);
   });
@@ -298,7 +294,7 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
 
-    expect(summary).toEqual({ scanned: 1, completed: 1, pending: 0, unresolved: 0, failed: 0 });
+    expect(summary).toEqual({ scanned: 1, completed: 1, pending: 0, unresolved: 0, escalated: 0, failed: 0 });
     const row = (
       await pool(
         `SELECT status, successor_gate_id, successor_artifact_id FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" WHERE id=$1`,

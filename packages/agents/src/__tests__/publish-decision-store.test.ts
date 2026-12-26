@@ -12,6 +12,8 @@ const { calls, answers } = vi.hoisted(() => ({
     where: [] as unknown[],
     limit: [] as number[],
     orderBy: 0,
+    /** The terms of each orderBy, in order. */
+    orderByArgs: [] as unknown[][],
     transactions: 0,
     rollbacks: 0,
     /** Each call by the handle it went through: "db" (the pool) or "tx" (the transaction). */
@@ -70,8 +72,9 @@ vi.mock("../db", () => {
         };
         return {
           limit,
-          orderBy: () => {
+          orderBy: (...terms: unknown[]) => {
             calls.orderBy += 1;
+            calls.orderByArgs.push(terms);
             return { limit };
           },
         };
@@ -107,7 +110,6 @@ vi.mock("../db", () => {
 });
 
 import {
-  PUBLISH_DECISION_DEFAULT_TTL_MS,
   PUBLISH_DECISION_MAX_DUE_PAGE,
   PUBLISH_DECISION_MAX_ID_LENGTH,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
@@ -116,9 +118,10 @@ import {
   PublishDecisionError,
   decide,
   insertParkedDecision,
-  listDueParked,
+  listParkedOfEndedRuns,
   listSettledWithWaitingRun,
   readDecisionForRunNode,
+  readDispatchedPublishRows,
   readLatestDecisionForRun,
   readOpenDecisionForRun,
 } from "../publish-decision-store";
@@ -173,6 +176,7 @@ beforeEach(() => {
   calls.where.length = 0;
   calls.limit.length = 0;
   calls.orderBy = 0;
+  calls.orderByArgs.length = 0;
   calls.transactions = 0;
   calls.rollbacks = 0;
   calls.via.length = 0;
@@ -197,12 +201,18 @@ describe("insertParkedDecision", () => {
     expect(calls.values[0].id).toEqual(expect.any(String));
   });
 
-  it("expires after 24 hours by default, and after the given time when one is given", async () => {
-    expect(PUBLISH_DECISION_DEFAULT_TTL_MS).toBe(24 * 60 * 60 * 1000);
+  // cinatra#6437 (maintainer decision of 2026-12-19): no expiry. The column is NOT NULL and stays for expiry schedules
+  // defined later, so "none" is stored as infinity, and the read answers null for it.
+  it("writes no expiry: the decision waits for a person without end, and reads back with none", async () => {
     await insertParkedDecision(PARK);
-    expect(rendered(calls.values[0].expiresAt).params).toEqual([PUBLISH_DECISION_DEFAULT_TTL_MS]);
-    await insertParkedDecision({ ...PARK, ttlMs: 5 });
-    expect(rendered(calls.values[1].expiresAt).params).toEqual([5]);
+    const expiry = rendered(calls.values[0].expiresAt);
+    expect(expiry.sql).toBe("'infinity'::timestamptz");
+    expect(expiry.params).toEqual([]);
+    answers.insert = async () => [stored({ expiresAt: new Date("infinity") })];
+    expect((await insertParkedDecision(PARK)).decision.expiresAt).toBeNull();
+    // A row written before the change keeps the time its former expiry named; nothing reads it, and it reads as stored.
+    answers.insert = async () => [stored()];
+    expect((await insertParkedDecision(PARK)).decision.expiresAt).toEqual(new Date("2026-11-01T00:00:00Z"));
   });
 
   it("a re-delivered stop answers the existing row, even a settled one", async () => {
@@ -225,10 +235,6 @@ describe("insertParkedDecision", () => {
     ["a missing gate task id", { gateTaskId: undefined }],
     ["an array of surfaced values", { surfacedValues: [] }],
     ["null surfaced values", { surfacedValues: null }],
-    ["a zero expiry", { ttlMs: 0 }],
-    ["a negative expiry", { ttlMs: -1 }],
-    ["a non-finite expiry", { ttlMs: Number.POSITIVE_INFINITY }],
-    ["a NaN expiry", { ttlMs: Number.NaN }],
   ])("refuses %s before any write", async (_label, patch) => {
     const input = { ...PARK, ...patch } as unknown as Parameters<typeof insertParkedDecision>[0];
     expect(await codeOf(insertParkedDecision(input))).toBe("invalid-input");
@@ -303,10 +309,51 @@ describe("decide", () => {
     expect(calls.set[0]).toMatchObject({ decidedBy: "person-1", decisionNote: "not this week" });
   });
 
-  it.each(["expired", "run_ended"] as const)("%s names no person", async (to) => {
-    answers.update = async () => [stored({ status: to })];
-    await decide("d1", { from: "parked", to, actor: null });
-    expect(calls.set[0]).toMatchObject({ status: to, decidedBy: null, decisionNote: null });
+  // A release records the run's pause generation its claim holds, in the same UPDATE that releases the row, so a later
+  // read tells a run still parked at that pause (its resume died before the fence) from one that went on.
+  it("a release records the pause generation in the same UPDATE, and the row reads it back", async () => {
+    answers.update = async () => [stored({ status: "released", decidedBy: "person-1", releasedPauseGeneration: 7 })];
+    const result = await decide("d1", { from: "parked", to: "released", actor: "person-1", pauseGeneration: 7 } as never);
+    expect(calls.set).toHaveLength(1);
+    expect(calls.set[0]).toMatchObject({ status: "released", decidedBy: "person-1", decisionNote: null, releasedPauseGeneration: 7 });
+    expect(result).toMatchObject({ outcome: "won", decision: { releasedPauseGeneration: 7 } });
+    answers.update = async () => [stored({ status: "declined" })];
+    await decide("d1", { from: "parked", to: "declined", actor: "person-1" });
+    expect(calls.set[1]).not.toHaveProperty("releasedPauseGeneration");
+  });
+
+  it("refuses a pause generation on anything but a release, or one that is not a whole number, before any write", async () => {
+    for (const [patch, code] of [
+      [{ to: "declined", actor: "person-1", pauseGeneration: 3 }, "invalid-transition"],
+      [{ to: "run_ended", actor: null, pauseGeneration: 3 }, "invalid-transition"],
+      [{ to: "released", actor: "person-1", pauseGeneration: -1 }, "invalid-input"],
+      [{ to: "released", actor: "person-1", pauseGeneration: 1.5 }, "invalid-input"],
+    ] as const) {
+      expect(await codeOf(decide("d1", { from: "parked", ...patch } as never))).toBe(code);
+    }
+    expect(calls.set).toHaveLength(0);
+  });
+
+  it("a stored released pause generation it cannot read is a malformed row; none reads as null", async () => {
+    answers.update = async () => [stored({ status: "released", releasedPauseGeneration: -4 })];
+    expect(await codeOf(decide("d1", { from: "parked", to: "released", actor: "person-1" }))).toBe("malformed-row");
+    answers.update = async () => [stored({ status: "released" })];
+    expect(await decide("d1", { from: "parked", to: "released", actor: "person-1" })).toMatchObject({
+      outcome: "won", decision: { releasedPauseGeneration: null },
+    });
+  });
+
+  it("run_ended names no person", async () => {
+    answers.update = async () => [stored({ status: "run_ended" })];
+    await decide("d1", { from: "parked", to: "run_ended", actor: null });
+    expect(calls.set[0]).toMatchObject({ status: "run_ended", decidedBy: null, decisionNote: null });
+  });
+
+  // cinatra#6437: no decision expires any more, so nothing may write the status; a row an earlier expiry closed keeps it.
+  it("refuses to write expired, before any write", async () => {
+    const input = { from: "parked", to: "expired", actor: null } as unknown as Parameters<typeof decide>[1];
+    expect(await codeOf(decide("d1", input))).toBe("invalid-transition");
+    expect(calls.set).toHaveLength(0);
   });
 
   it.each(["released", "declined", "expired", "run_ended", "parked"] as const)(
@@ -323,7 +370,7 @@ describe("decide", () => {
 
   it("an unknown id is an error, not a lost answer", async () => {
     answers.update = async () => [];
-    expect(await codeOf(decide("nope", { from: "parked", to: "expired", actor: null }))).toBe("not-found");
+    expect(await codeOf(decide("nope", { from: "parked", to: "run_ended", actor: null }))).toBe("not-found");
   });
 
   it.each([
@@ -332,8 +379,8 @@ describe("decide", () => {
     ["a blank note", { to: "declined", actor: "person-1", note: "  " }, "invalid-input"],
     ["a note that is no text", { to: "declined", actor: "person-1", note: 7 }, "invalid-input"],
     ["a note on a release", { to: "released", actor: "person-1", note: "ok" }, "invalid-transition"],
-    ["a person on an expiry", { to: "expired", actor: "person-1" }, "invalid-transition"],
-    ["a note on an expiry", { to: "expired", actor: null, note: "late" }, "invalid-transition"],
+    ["an expiry, which no decision has any more", { to: "expired", actor: null }, "invalid-transition"],
+    ["a note on a run end", { to: "run_ended", actor: null, note: "late" }, "invalid-transition"],
     ["a person on a run end", { to: "run_ended", actor: "person-1" }, "invalid-transition"],
     ["back to parked", { to: "parked", actor: null }, "invalid-transition"],
     ["an unknown outcome", { to: "approved", actor: "person-1" }, "invalid-transition"],
@@ -345,7 +392,7 @@ describe("decide", () => {
   });
 
   it("refuses a blank id before any write", async () => {
-    expect(await codeOf(decide("", { from: "parked", to: "expired", actor: null }))).toBe("invalid-input");
+    expect(await codeOf(decide("", { from: "parked", to: "run_ended", actor: null }))).toBe("invalid-input");
     expect(calls.set).toHaveLength(0);
   });
 
@@ -353,7 +400,7 @@ describe("decide", () => {
     answers.update = async () => {
       throw new Error("db down");
     };
-    await expect(decide("d1", { from: "parked", to: "expired", actor: null })).rejects.toThrow("db down");
+    await expect(decide("d1", { from: "parked", to: "run_ended", actor: null })).rejects.toThrow("db down");
   });
 
   it("a read error after a lost answer throws", async () => {
@@ -361,7 +408,7 @@ describe("decide", () => {
     answers.select = async () => {
       throw new Error("db down");
     };
-    await expect(decide("d1", { from: "parked", to: "expired", actor: null })).rejects.toThrow("db down");
+    await expect(decide("d1", { from: "parked", to: "run_ended", actor: null })).rejects.toThrow("db down");
   });
 });
 
@@ -381,34 +428,32 @@ describe("the readers", () => {
     expect((await readOpenDecisionForRun("run-1"))?.id).toBe("d1");
   });
 
-  it("listDueParked uses the database clock unless a clock is given", async () => {
+  // cinatra#6437: the sweep's list reads no clock: a decision of a held run is never listed because of its age.
+  it("listParkedOfEndedRuns asks for open decisions whose run is not held or that a newer decision follows, with no clock", async () => {
     answers.select = async () => [stored(), stored({ id: "d2" })];
-    expect((await listDueParked(10)).map((r) => r.id)).toEqual(["d1", "d2"]);
-    expect(rendered(calls.where[0]).sql).toContain("now()");
+    expect((await listParkedOfEndedRuns(10)).map((r) => r.id)).toEqual(["d1", "d2"]);
+    const where = rendered(calls.where[0]);
+    const text = where.sql.replace(/\s+/g, " ");
+    expect(where.params).toEqual(["parked"]);
+    expect(text).toContain("held_run.status in ('pending_approval', 'running')");
+    expect(text).toMatch(/or not not exists \(select 1 from .*"agent_run_publish_decisions" newer/);
+    expect(text).not.toMatch(/expires_at|now\(\)/);
     expect(calls.limit).toEqual([10]);
-    const now = new Date("2026-11-02T00:00:00Z");
-    await listDueParked(PUBLISH_DECISION_MAX_DUE_PAGE, now);
-    const atClock = rendered(calls.where[1]);
-    expect(atClock.sql).not.toContain("now()");
-    expect(atClock.params[0]).toBe("parked");
+    await listParkedOfEndedRuns(PUBLISH_DECISION_MAX_DUE_PAGE);
     expect(calls.limit[1]).toBe(PUBLISH_DECISION_MAX_DUE_PAGE);
   });
 
   it.each([0, -1, 1.5, Number.NaN, PUBLISH_DECISION_MAX_DUE_PAGE + 1])(
-    "listDueParked refuses the limit %s",
+    "listParkedOfEndedRuns refuses the limit %s",
     async (limit) => {
-      expect(await codeOf(listDueParked(limit))).toBe("invalid-input");
+      expect(await codeOf(listParkedOfEndedRuns(limit))).toBe("invalid-input");
     },
   );
-
-  it("listDueParked refuses an invalid clock", async () => {
-    expect(await codeOf(listDueParked(1, new Date("nonsense")))).toBe("invalid-input");
-  });
 
   it.each([
     ["readDecisionForRunNode", () => readDecisionForRunNode("run-1", "publish")],
     ["readOpenDecisionForRun", () => readOpenDecisionForRun("run-1")],
-    ["listDueParked", () => listDueParked(1)],
+    ["listParkedOfEndedRuns", () => listParkedOfEndedRuns(1)],
   ])("%s throws on a read error: an unreadable record never reads as none", async (_label, read) => {
     answers.select = async () => {
       throw new Error("db down");
@@ -425,9 +470,9 @@ describe("the readers", () => {
     answers.select = async () => [stored(patch)];
     expect(await codeOf(readOpenDecisionForRun("run-1"))).toBe("malformed-row");
     expect(await codeOf(readDecisionForRunNode("run-1", "publish"))).toBe("malformed-row");
-    expect(await codeOf(listDueParked(1))).toBe("malformed-row");
+    expect(await codeOf(listParkedOfEndedRuns(1))).toBe("malformed-row");
     answers.update = async () => [];
-    expect(await codeOf(decide("d1", { from: "parked", to: "expired", actor: null }))).toBe("malformed-row");
+    expect(await codeOf(decide("d1", { from: "parked", to: "run_ended", actor: null }))).toBe("malformed-row");
   });
 });
 
@@ -508,7 +553,7 @@ describe("cinatra#4150 SC fold: the paths and the inputs the first reading left 
     const messages = [
       await messageOf(insertParkedDecision({ ...PARK, surfacedValues: { what: SECRET.repeat(PUBLISH_DECISION_MAX_SURFACED_BYTES) } })),
       await messageOf(decide("d1", { from: "parked", to: "released", actor: "person-1", note: NOTE })),
-      await messageOf(decide("d1", { from: "parked", to: "expired", actor: null, note: NOTE })),
+      await messageOf(decide("d1", { from: "parked", to: "run_ended", actor: null, note: NOTE })),
       await messageOf(decide("d1", { from: "parked", to: "declined", actor: "person-1", note: NOTE.repeat(PUBLISH_DECISION_MAX_NOTE_LENGTH) })),
     ];
     answers.select = async () => [stored({ surfacedValues: `{${SECRET}` })];
@@ -663,12 +708,12 @@ describe("cinatra#4150 review fold: surfaced values are plain JSON, errors name 
     messages.push(await messageOf(readOpenDecisionForRun("run-1")));
     answers.select = async () => [stored({ id: ID, surfacedValues: "{nope" })];
     messages.push(await messageOf(readDecisionForRunNode("run-1", "publish")));
-    messages.push(await messageOf(listDueParked(1)));
+    messages.push(await messageOf(listParkedOfEndedRuns(1)));
     answers.update = async () => [stored({ id: ID, surfacedValues: "[]" })];
     messages.push(await messageOf(decide(ID, { from: "parked", to: "released", actor: "person-1" })));
     answers.update = async () => [];
     answers.select = async () => [];
-    messages.push(await messageOf(decide(ID, { from: "parked", to: "expired", actor: null })));
+    messages.push(await messageOf(decide(ID, { from: "parked", to: "run_ended", actor: null })));
     messages.push(await messageOf(decide("d1", { from: "parked", to: "released", actor: ID.repeat(PUBLISH_DECISION_MAX_ID_LENGTH) })));
     expect(messages).toHaveLength(9);
     for (const message of messages) {
@@ -892,10 +937,10 @@ describe("cinatra#4150 PR 3a: the stops a decline or an expiry decided but did n
   });
 });
 
-describe("cinatra#4150 PR 3a, pre-review 3: the expiry's own rules in the store", () => {
+describe("cinatra#4150 PR 3a, pre-review 3: the newest-only rule in the store", () => {
   it("decide with newestOnly wins only while no newer decision of the same run exists, in the same UPDATE", async () => {
-    answers.update = async () => [stored({ status: "expired" })];
-    await decide("d1", { from: "parked", to: "expired", actor: null, newestOnly: true });
+    answers.update = async () => [stored({ status: "run_ended" })];
+    await decide("d1", { from: "parked", to: "run_ended", actor: null, newestOnly: true });
     const where = rendered(calls.where[0]);
     expect(where.params).toEqual(["d1", "parked"]);
     expect(where.sql.replace(/\s+/g, " ")).toMatch(
@@ -904,25 +949,277 @@ describe("cinatra#4150 PR 3a, pre-review 3: the expiry's own rules in the store"
     expect(calls.via).toEqual(["tx.update"]);
   });
 
+  // a card's answer names its row, and the row must belong to the run whose
+  // rights were checked, in the same UPDATE; a row of another run is not found, never a status that run leaks.
+  it("decide with ofRun wins only on a row of that run, in the same UPDATE, and its re-read asks the same", async () => {
+    answers.update = async () => [];
+    answers.select = async () => [];
+    expect(await codeOf(decide("d1", { from: "parked", to: "declined", actor: "person-1", ofRun: "run-1", newestOnly: true } as never))).toBe("not-found");
+    const update = rendered(calls.where[0]);
+    expect(update.params).toEqual(["d1", "parked", "run-1"]);
+    expect(update.sql).toMatch(/"id" = \$1 and .*"status" = \$2 and .*"run_id" = \$3 and not exists/);
+    const reread = rendered(calls.where[1]);
+    expect(reread.params).toEqual(["d1", "run-1"]);
+    expect(calls.via).toEqual(["tx.update", "tx.select"]);
+  });
+
   it("decide without newestOnly asks nothing about other decisions", async () => {
     answers.update = async () => [stored({ status: "run_ended" })];
     await decide("d1", { from: "parked", to: "run_ended", actor: null });
     expect(rendered(calls.where[0]).sql).not.toContain("not exists");
   });
 
-  it("listDueParked reads the next page after the last row it was given, in the same oldest-first order", async () => {
-    await listDueParked(2, undefined, "d2");
+  it("listParkedOfEndedRuns reads the next page after the last row it was given, in id order", async () => {
+    await listParkedOfEndedRuns(2, "d2");
     const where = rendered(calls.where[0]);
     expect(where.params).toEqual(["parked", "d2"]);
-    expect(where.sql.replace(/\s+/g, " ")).toMatch(
-      /\(.*"agent_run_publish_decisions"\."expires_at", .*"agent_run_publish_decisions"\."id"\) > \(select last_row\.expires_at, last_row\.id from .*"agent_run_publish_decisions" last_row where last_row\.id = \$2\)/,
-    );
+    expect(where.sql.replace(/\s+/g, " ")).toMatch(/"agent_run_publish_decisions"\."id" > \$2/);
     expect(calls.orderBy).toBe(1);
     expect(calls.limit).toEqual([2]);
   });
 
-  it("listDueParked refuses an empty last id before any read", async () => {
-    expect(await codeOf(listDueParked(2, undefined, ""))).toBe("invalid-input");
+  it("listParkedOfEndedRuns refuses an empty last id before any read", async () => {
+    expect(await codeOf(listParkedOfEndedRuns(2, ""))).toBe("invalid-input");
     expect(calls.via).toEqual([]);
+  });
+});
+
+describe("the decision keeps the rows its template declared at the park (review finding 2)", () => {
+  const ROWS = [{ label: "Title", input: "title" }, { label: "Where", input: "channel" }];
+
+  it("writes the declared rows as JSON text with the row, and reads them back", async () => {
+    answers.insert = async () => [stored({ declaredRows: JSON.stringify(ROWS) })];
+    const result = await insertParkedDecision({ ...PARK, declaredRows: ROWS });
+    expect(calls.values[0]).toMatchObject({ declaredRows: JSON.stringify(ROWS) });
+    expect(result.decision.declaredRows).toEqual(ROWS);
+  });
+
+  it("no declaration given writes null, and an older row (null) reads as not recorded", async () => {
+    answers.insert = async () => [stored({ declaredRows: null })];
+    const result = await insertParkedDecision(PARK);
+    expect(calls.values[0]).toMatchObject({ declaredRows: null });
+    expect(result.decision.declaredRows).toBeNull();
+    await insertParkedDecision({ ...PARK, declaredRows: null });
+    expect(calls.values[1]).toMatchObject({ declaredRows: null });
+  });
+
+  it("an empty declaration is kept as empty, not as not recorded", async () => {
+    answers.insert = async () => [stored({ declaredRows: "[]" })];
+    const result = await insertParkedDecision({ ...PARK, declaredRows: [] });
+    expect(calls.values[0]).toMatchObject({ declaredRows: "[]" });
+    expect(result.decision.declaredRows).toEqual([]);
+  });
+
+  it("refuses a declaration that is not rows of a label and an input, before any write", async () => {
+    for (const bad of [
+      [{ label: "", input: "title" }],
+      [{ label: "Title" }],
+      [{ label: "Title", input: 3 }],
+      ["Title"],
+      Array.from({ length: 33 }, () => ({ label: "L", input: "i" })),
+      [{ label: "x".repeat(257), input: "title" }],
+    ]) {
+      expect(await codeOf(insertParkedDecision({ ...PARK, declaredRows: bad as never }))).toBe("invalid-input");
+    }
+    expect(calls.values).toHaveLength(0);
+  });
+
+  // cinatra#4738 on main's declared rows: a list or artifacts row the dispatched plan declares is kept with its kind and
+  // columns, never cut down to a text row (which would draw a list as nothing and an artifacts row as nothing).
+  it("keeps a list row's columns and an artifacts row's kind, at the park and through the dispatched plan", async () => {
+    const KINDED = [
+      { label: "Title", input: "title" },
+      { kind: "list", label: "Recipients", input: "people", columns: [{ label: "Name", field: "name" }] },
+      { kind: "artifacts", label: "Proposed page", input: "page" },
+    ];
+    answers.insert = async () => [stored({ declaredRows: JSON.stringify(KINDED) })];
+    const result = await insertParkedDecision({ ...PARK, declaredRows: KINDED as never });
+    expect(calls.values[0]).toMatchObject({ declaredRows: JSON.stringify(KINDED) });
+    expect(result.decision.declaredRows).toEqual(KINDED);
+    answers.select = async () => [{ rows: JSON.stringify({ publish: KINDED }) }];
+    expect(await readDispatchedPublishRows("run-1", "publish")).toEqual(KINDED);
+    // A kind this build cannot read, a list row with no columns and an extra field are refused, never read as text.
+    for (const bad of [
+      [{ kind: "chart", label: "Title", input: "title" }],
+      [{ kind: "list", label: "Recipients", input: "people", columns: [] }],
+      [{ kind: "artifacts", label: "Proposed page", input: "page", targets: [] }],
+    ]) {
+      expect(await codeOf(insertParkedDecision({ ...PARK, declaredRows: bad as never }))).toBe("invalid-input");
+    }
+  });
+
+  it("a stored declaration the module cannot read is a malformed row, never a quiet fallback", async () => {
+    for (const text of ["{nope", '{"label":"Title"}', '[{"label":"Title"}]']) {
+      answers.select = async () => [stored({ declaredRows: text })];
+      expect(await codeOf(readLatestDecisionForRun("run-1"))).toBe("malformed-row");
+    }
+  });
+});
+
+// Rounds 19 and 20 on cinatra#4150. A decision belongs to one attempt of its run: the park stamps the run's
+// reset_generation on it (run_generation), a retry's reset raises the run's generation in its compare-and-set
+// (run-transition.ts), and every run-level read judges the current attempt's rows only (run_generation = the run's
+// generation). The park copies its node's rows from the plan the attempt was dispatched with
+// (agent_runs.dispatch_publish_rows).
+describe("round 20: a decision belongs to one reset generation of its run", () => {
+  // A row with no generation reads as the run's own generation: current, so it holds (round 21: an old node's park).
+  const CURRENT = /coalesce\(coalesce\("agent_run_publish_decisions"\."run_generation", \(select attempt_run\.reset_generation from "[^"]+"\."agent_runs" attempt_run where attempt_run\.id = "agent_run_publish_decisions"\."run_id"\)\) = \(select attempt_run\.reset_generation from "[^"]+"\."agent_runs" attempt_run where attempt_run\.id = "agent_run_publish_decisions"\."run_id"\), false\)/;
+  /** The SQL with the app schema's qualifier dropped (the schema the suite runs under varies). */
+  const unschema = (text: string) => text.replace(/"[^"]+"\.(?="agent_run_publish_decisions")/g, "");
+
+  it("every run-level read asks for the current generation's rows only", async () => {
+    await readLatestDecisionForRun("run-1");
+    await readOpenDecisionForRun("run-1");
+    await readDecisionForRunNode("run-1", "publish");
+    await listSettledWithWaitingRun(50);
+    expect(calls.where).toHaveLength(4);
+    for (const where of calls.where) expect(unschema(rendered(where).sql)).toMatch(CURRENT);
+  });
+
+  it("the hold's read answers the current generation's newest row first, else an earlier one's, in one read", async () => {
+    answers.select = async () => [stored({ status: "run_ended", runGeneration: 0, current: false })];
+    const row = await readLatestDecisionForRun("run-1", { orEarlierAttempt: true });
+    expect(row).toMatchObject({ status: "run_ended", runGeneration: 0, current: false });
+    expect(unschema(rendered(calls.where[0]).sql)).not.toMatch(CURRENT);
+    expect(calls.orderByArgs).toHaveLength(1);
+    expect(unschema(rendered(calls.orderByArgs[0]![0]).sql)).toMatch(new RegExp(`^\\(${CURRENT.source}\\) desc$`));
+    expect(calls.limit).toEqual([1]);
+    answers.select = async () => [stored({ runGeneration: 1, current: true })];
+    expect(await readLatestDecisionForRun("run-1", { orEarlierAttempt: true })).toMatchObject({ runGeneration: 1, current: true });
+  });
+
+  it("a stored row reads its generation; a row older than the column reads null", async () => {
+    answers.select = async () => [stored({ runGeneration: 3, current: true })];
+    expect((await readLatestDecisionForRun("run-1"))?.runGeneration).toBe(3);
+    answers.select = async () => [stored({ current: true })];
+    expect((await readLatestDecisionForRun("run-1"))?.runGeneration).toBeNull();
+  });
+
+  it("the park stamps the run's generation in its own statement, only while the run is held at a gate, else -1", async () => {
+    answers.insert = async () => [stored({ runGeneration: 2 })];
+    const park = await insertParkedDecision(PARK);
+    expect(park).toMatchObject({ inserted: true, current: true });
+    const stamp = rendered(calls.values[0]!.runGeneration);
+    // The read locks the run row FOR KEY SHARE until the park commits: the fence against a consumption (cinatra#3745).
+    expect(stamp.sql).toMatch(/^coalesce\(\(select case when live_run\.status in \('running', 'pending_approval'\) then live_run\.reset_generation end from "[^"]+"\."agent_runs" live_run where live_run\.id = \$1 for key share\), -1\)$/);
+    expect(stamp.params).toEqual(["run-1"]);
+    answers.insert = async () => [stored({ runGeneration: -1 })];
+    expect(await insertParkedDecision(PARK)).toMatchObject({ inserted: true, current: false });
+  });
+
+  it("a stop that already has a row answers whether that row is of the current generation", async () => {
+    answers.insert = async () => [];
+    answers.select = async () => [stored({ runGeneration: 0, current: false })];
+    expect(await insertParkedDecision(PARK)).toMatchObject({ inserted: false, current: false });
+    answers.select = async () => [stored({ runGeneration: 1, current: true })];
+    expect(await insertParkedDecision(PARK)).toMatchObject({ inserted: false, current: true });
+  });
+
+  it("the newest-only answer also requires the current generation, in the same UPDATE", async () => {
+    answers.update = async () => [stored({ status: "run_ended" })];
+    await decide("d1", { from: "parked", to: "run_ended", actor: null, newestOnly: true });
+    expect(unschema(rendered(calls.where[0]).sql)).toMatch(CURRENT);
+    await decide("d1", { from: "parked", to: "run_ended", actor: null });
+    expect(unschema(rendered(calls.where[1]).sql)).not.toMatch(CURRENT);
+  });
+});
+
+describe("round 19: the park copies its node's rows from the dispatched plan", () => {
+  const MAP = JSON.stringify({ publish: [{ label: "Title", input: "title" }], other: [{ label: "X", input: "x" }] });
+
+  it("answers the node's rows of the recorded map, [] for a node it declares none for, and null when none is recorded", async () => {
+    answers.select = async () => [{ rows: MAP }];
+    expect(await readDispatchedPublishRows("run-1", "publish")).toEqual([{ label: "Title", input: "title" }]);
+    expect(rendered(calls.where[0]).params).toEqual(["run-1"]);
+    expect(await readDispatchedPublishRows("run-1", "missing")).toEqual([]);
+    // An own key only: a node id that names an Object.prototype member declares nothing.
+    expect(await readDispatchedPublishRows("run-1", "__proto__")).toEqual([]);
+    expect(await readDispatchedPublishRows("run-1", "toString")).toEqual([]);
+    for (const rows of [null, "not json", "[]", "null"]) {
+      answers.select = async () => [{ rows }];
+      expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
+    }
+    answers.select = async () => [];
+    expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
+    // A node entry this module cannot read is not recorded either.
+    answers.select = async () => [{ rows: JSON.stringify({ publish: [{ label: "" }] }) }];
+    expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
+  });
+
+  it("a read error propagates (the park records nothing for it)", async () => {
+    answers.select = async () => {
+      throw new Error("db down");
+    };
+    await expect(readDispatchedPublishRows("run-1", "publish")).rejects.toThrow("db down");
+  });
+});
+
+// cinatra#5983: the decision keeps the time its first publishing call was started. The claim stamps it only while it is
+// still empty, the end of a call never touches it, and the record a reader gets does not carry it (nothing reads it yet).
+// Its real behaviour over two claims and an end is proven on Postgres in publish-decision-store.integration.test.ts.
+describe("cinatra#5983: the first publishing call's time", () => {
+  it("the claim stamps it in the same UPDATE, only while it is still empty", async () => {
+    const { claimPublishCall } = await import("../publish-decision-store");
+    const { db } = await import("../db");
+    expect(await claimPublishCall("d1", db as never)).toBe(true);
+    const set = calls.set.at(-1)!;
+    expect(set.firstCallAt).toBeDefined();
+    expect(rendered(set.firstCallAt).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."first_call_at", clock_timestamp())`);
+    expect(rendered(set.callsInFlight).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."calls_in_flight", 0) + 1`);
+  });
+
+  // red-first-pin: the end of a call lowers the count and leaves the first call's time alone
+  it("the end of a call lowers the count and leaves the first call's time alone", async () => {
+    const { endPublishCall } = await import("../publish-decision-store");
+    await endPublishCall("d1");
+    const set = calls.set.at(-1)!;
+    expect(Object.keys(set)).toEqual(["callsInFlight"]);
+  });
+
+  it("a decision read back does not carry the first call's time", async () => {
+    answers.select = async () => [stored({ status: "released", firstCallAt: new Date("2026-12-15T10:00:00Z") })];
+    const row = await readDecisionForRunNode("run-1", "publish");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveProperty("firstCallAt");
+  });
+});
+
+// cinatra#6042: the decision a resume names. Only an answer a person gave, for the run's current attempt, that no
+// publishing call has used.
+describe("cinatra#6042: the released decision a resume names", () => {
+  const read = async (row: Record<string, unknown> | null) => {
+    const store = await import("../publish-decision-store");
+    answers.select = async () => (row === null ? [] : [{ id: "d1", callsInFlight: null, firstCallAt: null, ...row }]);
+    return store.readUnusedReleasedDecisionId("run-1");
+  };
+
+  it("is the released decision no publishing call was started under", async () => {
+    expect(await read({ status: "released" })).toBe("d1");
+  });
+
+  it.each([
+    ["no decision in the current attempt", null],
+    ["an open decision", { status: "parked" }],
+    ["a declined decision", { status: "declined" }],
+    ["an expired decision", { status: "expired" }],
+    ["a decision its run ended", { status: "run_ended" }],
+    ["a released decision with a call in flight", { status: "released", callsInFlight: 1, firstCallAt: new Date("2026-12-15T10:00:00Z") }],
+    ["a released decision whose call has ended", { status: "released", callsInFlight: 0, firstCallAt: new Date("2026-12-15T10:00:00Z") }],
+    ["a released decision called before the first call's time was kept", { status: "released", callsInFlight: 0 }],
+  ])("is none for %s", async (_what, row) => {
+    expect(await read(row)).toBeNull();
+  });
+
+  it("reads the rows of the current attempt, newest first, as the call check reads a step's", async () => {
+    answers.select = async () => [];
+    await readDecisionForRunNode("run-1", "publish");
+    const [check, checkOrder] = [rendered(calls.where.at(-1)), calls.orderByArgs.at(-1)!.map((t) => rendered(t).sql)];
+    await read(null);
+    const [mine, myOrder] = [rendered(calls.where.at(-1)), calls.orderByArgs.at(-1)!.map((t) => rendered(t).sql)];
+    expect(myOrder).toEqual(checkOrder);
+    // The same conditions but the step's: the run, and the run's current attempt.
+    expect(mine.params).toEqual(["run-1"]);
+    const attempt = check.sql.slice(check.sql.indexOf("coalesce("));
+    expect(mine.sql).toContain(attempt);
   });
 });

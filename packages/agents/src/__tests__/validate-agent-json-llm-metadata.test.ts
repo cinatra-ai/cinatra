@@ -4,20 +4,54 @@
  *
  * Locks the stable OAS-LLM-00X identifiers:
  *   OAS-LLM-001  Zod-detected structural violation inside metadata.cinatra.llm
- *   OAS-LLM-002  preferredModel not in ALLOWED_MODEL_IDS[preferredProvider]
+ *   OAS-LLM-002  preferredModel not in the preferred provider's activated allowlist
  *   OAS-LLM-003  preferredModel set without preferredProvider
- *   OAS-LLM-004  capabilityRequired:"media_input" without preferredProvider:"gemini"
+ *   (media input) capabilityRequired:"media_input" without a preferredProvider
+ *                whose activated declaration declares media_input
+ *
+ * cinatra#5115: the checks answer from the ACTIVATED declarations; this file
+ * records made-up declarations for all three provider ids first (every
+ * provider connector active). The installation shapes are covered in
+ * validate-agent-json-llm-activated.test.ts.
  *
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/validate-agent-json-llm-metadata.test.ts
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   scanOasForLlmMetadata,
   validateOasAgentJson,
   type ReviewFinding,
 } from "../validate-agent-json";
+import {
+  madeUpLlmProviderDeclaration,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
+
+// A core test: it must pass with only the required extensions present, so it
+// records made-up declarations (made-up package names; no read of the extensions
+// folder or the generated map) with exactly the models the fixtures name:
+// gemini declares media_input and "gemini-3.5-flash", anthropic
+// "claude-sonnet-4-6", openai "gpt-5".
+let clearDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations([
+    {
+      packageName: "@example-org/made-up-openai-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("openai", { native_mcp: "native", models: ["gpt-5"] }),
+    },
+    {
+      packageName: "@example-org/made-up-anthropic-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("anthropic", { native_mcp: "native", models: ["claude-sonnet-4-6"] }),
+    },
+    {
+      packageName: "@example-org/made-up-gemini-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("gemini", { media_input: true, models: ["gemini-3.5-flash"] }),
+    },
+  ]);
+});
+afterAll(() => clearDeclarations());
 
 // ---------------------------------------------------------------------------
 // Minimal valid OAS Flow 26.1.0 fixture. Tests mutate only

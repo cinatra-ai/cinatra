@@ -335,6 +335,16 @@ describe("cinatra#4223 page capture: the shared budget refuses before the captur
     expect(BUDGET_REFUSAL_ERRORS.concurrency_exceeded).toContain("2 page captures in flight");
   });
 
+  it("a filing the in-flight fence refuses answers publish_call_in_flight and releases the lease (cinatra#4762)", async () => {
+    // The fence's database abort, as the writer's transaction raises it.
+    const fenceAbort = Object.assign(new Error('invalid input syntax for type integer: "cinatra_publish_call_in_flight"'), { code: "22P02" });
+    h.createSemanticArtifact.mockRejectedValueOnce(fenceAbort);
+    const b = budget();
+    const outcome = await captureArtifactPage(call, toolDeps(captureSeams([]).deps, b));
+    expect(outcome).toMatchObject({ ok: false, reason: "publish_call_in_flight" });
+    expect(b.released).toBe(1);
+  });
+
   it("releases the lease when the write fails too", async () => {
     h.createSemanticArtifact.mockRejectedValueOnce(new Error("could not serialize access"));
     const b = budget();
@@ -513,6 +523,16 @@ describe("cinatra#4223 page capture: a failed filing answers a fixed sentence, a
     const outcome = await captureArtifactPage(call, deps);
     expect(outcome).toEqual({ ok: false, reason: "write_refused", error: PAGE_CAPTURE_UNEXPECTED_ERROR });
     expect(JSON.stringify(logged.mock.calls)).not.toContain("registry-secret-host");
+  });
+
+  it("asks for the run's own declaration, so an uploaded agent's dispatch can answer (cinatra#5559)", async () => {
+    const loadProducesRefs = vi.fn(async () => []);
+    await captureArtifactPage(call, { ...toolDeps(captureSeams([]).deps), loadProducesRefs });
+    expect(loadProducesRefs).toHaveBeenCalledWith({
+      templateId: call.templateId,
+      packageVersion: call.packageVersion,
+      run: { runId: call.runId, orgId: call.orgId },
+    });
   });
 
   it("the matcher enqueue failing never fails a filed capture", async () => {

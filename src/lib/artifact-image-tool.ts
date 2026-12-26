@@ -23,6 +23,7 @@ import {
 } from "@/lib/artifacts/materialization-ledger";
 import { resolveBoundArtifactTarget } from "@/lib/artifacts/resolve-bound-artifact-type";
 import { mimeAcceptedByAccepts } from "@/lib/artifacts/upload-artifact-type-map";
+import { isPublishCallInFlightAbort } from "@/lib/lifecycle/lifecycle-emit";
 import {
   loadRunImageWriteFacts,
   resolveRunScopeOwnership,
@@ -116,7 +117,9 @@ export type ArtifactImageRefusal =
   /** The write itself was refused (accepts, write-eligibility, the ledger). */
   | "write_refused"
   /** A regeneration named a base another write has already built on. */
-  | "stale_base";
+  | "stale_base"
+  /** cinatra#4762: a publishing call of the run is in flight; temporary, try again once it has ended. */
+  | "publish_call_in_flight";
 
 export type ArtifactImageResult =
   | {
@@ -155,13 +158,19 @@ export type ArtifactImageToolDeps = {
    * produces refs the write is authorized against, and whether a marked review
    * gate that executes after the write `nodeId` makes reviews it. A reviewed
    * first picture takes the intermediate origin, as a reviewed mid-run text
-   * write does — that gate is its review.
+   * write does — that gate is its review. `refused` (cinatra#5559): the run's
+   * agent was uploaded and its installed copy does not allow this write; the
+   * sentence says why.
    */
   loadWriteFacts: (input: {
+    runId: string;
+    orgId: string;
     templateId: string;
     packageVersion: string | null;
     nodeId: string;
-  }) => Promise<{ producesRefs: readonly SemanticArtifactProducesRef[]; reviewed: boolean }>;
+    extension: string;
+    objectTypeId?: string;
+  }) => Promise<{ producesRefs: readonly SemanticArtifactProducesRef[]; reviewed: boolean; refused?: string }>;
   resolveOwnership: (input: {
     templateId: string;
     runId: string;
@@ -303,10 +312,17 @@ export async function generateArtifactImage(
     // resolves to exactly one declared object type.
     // ------------------------------------------------------------------
     const writeFacts = await deps.loadWriteFacts({
+      runId: input.runId,
+      orgId: input.orgId,
       templateId: input.templateId,
       packageVersion: input.packageVersion,
       nodeId: input.nodeId,
+      extension: input.extension,
+      ...(input.objectTypeId !== undefined ? { objectTypeId: input.objectTypeId } : {}),
     });
+    if (writeFacts.refused !== undefined) {
+      return { ok: false, reason: "write_refused", error: `${writeFacts.refused}; no picture was made` };
+    }
     const producesRefs = writeFacts.producesRefs;
     const declared = producesRefs.map((r) => r.extension);
     if (!declared.includes(input.extension)) {
@@ -455,7 +471,10 @@ export async function generateArtifactImage(
       if (!appended.ok) {
         return {
           ok: false,
-          reason: appended.reason === "stale_base" ? "stale_base" : "write_refused",
+          reason:
+            appended.reason === "stale_base" || appended.reason === "publish_call_in_flight"
+              ? appended.reason
+              : "write_refused",
           error: appended.error,
         };
       }
@@ -542,6 +561,11 @@ export async function generateArtifactImage(
       deduped: false,
     };
   } catch (err) {
+    // cinatra#4762: a publishing call of the run is in flight; nothing was
+    // filed, and the same call is taken once it has ended.
+    if (isPublishCallInFlightAbort(err)) {
+      return { ok: false, reason: "publish_call_in_flight", error: "a publishing call of this run is in flight; try again once it has ended" };
+    }
     logFilingFailure("artifact_image_generate", input, err);
     return { ok: false, reason: "write_refused", error: FILING_UNEXPECTED_ERROR };
   }

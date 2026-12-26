@@ -1,3 +1,5 @@
+import path from "node:path";
+import { readFileSync } from "node:fs";
 // @vitest-environment jsdom
 //
 // ScrollArea — the graded checklist for the components drawing's "Scroll area"
@@ -24,6 +26,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
 import { ScrollArea } from "@/components/ui/scroll-area";
+
+// The scroll area is the stock shadcn file (cinatra#5902). The retro
+// stylesheet gives its stock classes the values of the drawing.
+const RETRO_CSS = readFileSync(path.join(process.cwd(), "packages/design/src/retro.css"), "utf8");
+function retroBar(tail: string): string | undefined {
+  const head = `:where([data-theme="retro"] [data-slot="scroll-area-scrollbar"])${tail} {`;
+  const at = RETRO_CSS.indexOf(head);
+  if (at < 0) return undefined;
+  return RETRO_CSS.slice(at + head.length, RETRO_CSS.indexOf("}", at)).replace(/\s+/g, " ").trim();
+}
 
 // jsdom ships no ResizeObserver and no DOMRect measurement; Radix's positioning
 // layer calls both. Stubbing them is a test-ENVIRONMENT shim, not a relaxed
@@ -99,8 +111,8 @@ describe('clause: "no native chrome" / "Replaces the OS scrollbar"', () => {
 
   it("draws the bar on both axes rather than leaving one to the platform", () => {
     const { bar } = renderArea();
-    expect(bar.className).toContain("data-[orientation=vertical]:h-full");
-    expect(bar.className).toContain("data-[orientation=horizontal]:flex-col");
+    expect(bar.className).toContain("data-vertical:h-full");
+    expect(bar.className).toContain("data-horizontal:flex-col");
   });
 });
 
@@ -132,13 +144,15 @@ describe('FIXED IN LEG 2: clause "6px overlay track"', () => {
     // a 6px track lands at 3px; the fix should move the padding with the width
     // and be re-read at the DOM seam rather than assumed from the class.
     const { bar } = renderArea();
-    expect(bar.className).toContain("data-[orientation=vertical]:w-1.5");
+    expect(bar.className).toContain("data-vertical:w-2.5");
+    expect(retroBar('.data-vertical\\:w-2\\.5:where([data-orientation="vertical"])')).toBe("width: calc(var(--spacing) * 1.5);");
   });
 
   it("takes the HORIZONTAL axis to the same 6px, so one clause governs both bars", () => {
     // The clause names one track, not a vertical one. Leg 1 measured both axes
     // at `2.5` (10px) and the fix has to move both or the two bars disagree.
-    expect(renderArea().bar.className).toContain("data-[orientation=horizontal]:h-1.5");
+    expect(renderArea().bar.className).toContain("data-horizontal:h-2.5");
+    expect(retroBar('.data-horizontal\\:h-2\\.5:where([data-orientation="horizontal"])')).toBe("height: calc(var(--spacing) * 1.5);");
   });
 
   it("lets the 6px track hold a 6px thumb rather than a 3px one", () => {
@@ -151,8 +165,12 @@ describe('FIXED IN LEG 2: clause "6px overlay track"', () => {
     // placeholder border come off with the width change and the track the
     // clause names is the bar the eye sees. Read again at the DOM seam.
     const cls = renderArea().bar.className;
-    expect(cls).not.toMatch(/(^|\s)p-px(\s|$)/);
-    expect(cls).not.toContain("data-[orientation=vertical]:border-l-transparent");
+    // The stock bar has 1px of padding and a 1px transparent border. The
+    // retro stylesheet takes both away, so the thumb fills the track.
+    expect(cls).toMatch(/(^|\s)p-px(\s|$)/);
+    expect(retroBar(".p-px")).toBe("padding: 0;");
+    expect(retroBar('.data-vertical\\:border-l:where([data-orientation="vertical"])')).toBe("border-left-width: 0;");
+    expect(retroBar('.data-horizontal\\:border-t:where([data-orientation="horizontal"])')).toBe("border-top-width: 0;");
   });
 });
 
@@ -179,7 +197,8 @@ describe('FIXED IN LEG 2: clause "fades when idle"', () => {
     // states on the boot. This changes behaviour on every scrollable panel in
     // the product, so it wants its own proof round.
     const { bar } = renderArea();
-    expect(bar.className).toMatch(/(^|\s)transition-(opacity|\[opacity)/);
+    expect(bar.className).toContain("transition-colors");
+    expect(retroBar(".transition-colors")).toMatch(/^transition-property: opacity/);
   });
 
   it("EXTENDS the colour transition rather than replacing it", () => {
@@ -190,24 +209,19 @@ describe('FIXED IN LEG 2: clause "fades when idle"', () => {
     // side — the two properties are named together in a single arbitrary
     // transition instead, and this case is what keeps colour in it.
     const cls = renderArea().bar.className;
-    expect(cls).toContain("transition-[opacity,color]");
+    expect(cls).toContain("transition-colors");
+    expect(retroBar(".transition-colors")).toBe("transition-property: opacity, color;");
   });
 
   it("carries the enter and exit animation Radix's idle state actually needs", () => {
-    // WHY AN ANIMATION AND NOT ONLY A TRANSITION. Leg 1's note named
-    // `type="scroll"` as the mechanism, and it is the right one — but with that
-    // type Radix does not merely restyle the bar on idle, it UNMOUNTS it behind
-    // a `Presence`, and `Presence` waits on an `animationend`, never on a
-    // transitionend. A bar carrying only `transition-opacity` would therefore
-    // still vanish in one frame: the clause says "fades", so the fade has to be
-    // an animation the exit can wait for. Both are kept — the transition covers
-    // the states the bar changes in while it is mounted, the animation covers
-    // the enter and the exit.
-    const cls = renderArea().bar.className;
-    expect(cls).toContain("data-[state=visible]:animate-in");
-    expect(cls).toContain("data-[state=visible]:fade-in-0");
-    expect(cls).toContain("data-[state=hidden]:animate-out");
-    expect(cls).toContain("data-[state=hidden]:fade-out-0");
+    // The stock bar has no animation. The retro stylesheet gives each state
+    // of the bar the enter and the exit animation of the theme.
+    const state = (name: string) =>
+      RETRO_CSS.match(
+        new RegExp(`\\[data-theme="retro"\\] \\[data-slot="scroll-area-scrollbar"\\]\\[data-state="${name}"\\] \\{([^}]*)\\}`),
+      )?.[1].replace(/\s+/g, " ").trim();
+    expect(state("visible")).toBe("--tw-enter-opacity: 0; animation: enter 0.15s ease;");
+    expect(state("hidden")).toBe("--tw-exit-opacity: 0; animation: exit 0.15s ease;");
   });
 
   // THE BEHAVIOUR ITSELF is graded on the boot, for the same reason every

@@ -43,10 +43,9 @@
 // and deliberately NEVER binds or mentions the committed tree, whose presence
 // universe may legitimately differ.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
-import { join, relative, dirname, resolve, sep } from "node:path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { join, relative, dirname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
 import { buildInventory, readDeclaredExtensionUniverse, assertDeclarationShapes } from "./inventory.mjs";
 import { GENERATED_MANIFEST_FILES } from "./generated-manifest-files.mjs";
 import { CONNECTOR_DESCRIPTORS } from "../../packages/connectors-catalog/src/descriptors.mjs";
@@ -54,8 +53,17 @@ import {
   validateFieldRendererDeclarations,
   mergeFieldRendererBindings,
   mergeRoleDeclarations,
+  mergeNewAgentReviewDeclarations,
+  resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
+import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
+import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
+import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
+
+// The setup form validator lives in the shared rules (cinatra#3828), so an
+// extension's own repository meets the same verdict as this generator.
+export { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema };
 // Assistant declaration (`cinatra/config.json` `assistant` block) build-time
 // validator (cinatra#1874, Epic #1873 W1). The generator is plain .mjs and
 // cannot import the zod TS parser (packages/sdk-extensions/src/assistant-
@@ -128,6 +136,53 @@ function readCinatraManifest(dir) {
   }
 }
 
+// The RAW `cinatra.consumes` declaration of one manifest, in the manifest's own
+// shape (cinatra#4894): `{ consumes: <raw> }` when the key is present (carried
+// UNVALIDATED, a malformed value included), `{}` when it is absent. The host
+// parses it at call time with the SDK's `parseConsumedPrimitives` — the reader
+// the CI check follows — and refuses a `ctx.mcp.callPrimitive` call of any
+// primitive it does not name (src/lib/extension-declared-consumes.ts).
+export function consumesDeclarationOf(cin) {
+  if (!isObj(cin) || !Object.prototype.hasOwnProperty.call(cin, "consumes")) return {};
+  return { consumes: cin.consumes };
+}
+
+// The generated `package → ConsumesDeclaration` map body (one line per record,
+// every record listed, so a compiled-in pack is never "unknown" to the host).
+export function emitConsumesDeclarations(records) {
+  return records
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.consumesDeclaration ?? {})},`)
+    .join("\n");
+}
+
+// The RAW `cinatra.llmProvider` block of one manifest (cinatra#5115), carried
+// UNVALIDATED (a malformed value included), or `undefined` when the manifest
+// declares none. The host parses it with the SDK's `parseLlmProvider` when the
+// connector registers its LLM provider adapter, and records the declaration of
+// the ACTIVATED connector (src/lib/extension-host-context.ts).
+export function llmProviderDeclarationOf(cin) {
+  if (!isObj(cin) || !Object.prototype.hasOwnProperty.call(cin, "llmProvider")) return undefined;
+  return cin.llmProvider;
+}
+
+// The generated `package → raw cinatra.llmProvider` map body: only the records
+// that declare the block are listed (one line each, in record order).
+export function emitLlmProviderDeclarations(records) {
+  return records
+    .filter((r) => r.llmProviderDeclaration !== undefined)
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.llmProviderDeclaration)},`)
+    .join("\n");
+}
+
+// The generated `package → declared tool prefix and connection fields` map body
+// (cinatra#5317): only the connectors that declare one of the fields are listed.
+export function emitConnectorConnectionDeclarations(records) {
+  return records
+    .filter((r) => r.connectorConnectionDeclaration !== undefined)
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.connectorConnectionDeclaration)},\n`)
+    .join("");
+}
+
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
 export function resolveDisplayName(cin) {
   return typeof cin.displayName === "string" && cin.displayName.trim().length > 0
@@ -147,75 +202,6 @@ export function resolveVendor(cin) {
   const name = typeof v.name === "string" ? v.name.trim() : "";
   if (key.length === 0 || name.length === 0) return null;
   return { key, name };
-}
-
-// PURE SVG sanitizer — given raw SVG text, return a bounded inline data URI
-// or null. Defends the host card surface from a hostile/marketplace logo asset.
-// A logo icon needs only a tiny shape/group/gradient vocabulary, so this FAILS
-// CLOSED via an ALLOWLIST of element + attribute names (rather than a fragile
-// denylist that namespace-prefixes / CSS-escapes can slip past): every tag and
-// attribute name must be in the safe set, no namespaced (`ns:tag`) elements, no
-// backslashes (CSS escapes), no entities (encoding bypass), no doctype/entity/
-// CDATA, and only INTERNAL `url(#id)` references (e.g. a gradient).
-export const MAX_LOGO_BYTES = 16 * 1024;
-const ALLOWED_SVG_TAGS = new Set([
-  "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
-  "defs", "lineargradient", "radialgradient", "stop", "clippath", "mask",
-  "symbol", "title", "desc", "metadata", "text", "tspan",
-]);
-const ALLOWED_SVG_ATTRS = new Set([
-  "id", "class", "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
-  "cx", "cy", "r", "rx", "ry", "fx", "fy", "fr", "d", "points", "transform",
-  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
-  "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
-  "stroke-opacity", "opacity", "clip-path", "clip-rule", "mask", "offset",
-  "stop-color", "stop-opacity", "gradientunits", "gradienttransform", "spreadmethod",
-  "preserveaspectratio", "version", "color", "vector-effect", "shape-rendering",
-  "color-interpolation", "color-interpolation-filters", "role", "aria-hidden",
-  "aria-label", "focusable",
-]);
-export function sanitizeSvgToDataUri(svg) {
-  if (typeof svg !== "string") return null;
-  if (Buffer.byteLength(svg, "utf8") > MAX_LOGO_BYTES) return null;
-  const s = svg.trim();
-  // Bare SVG document (optional XML prolog) — nothing executable before the root.
-  if (!/^(?:<\?xml[^>]*\?>\s*)?<svg[\s>]/i.test(s)) return null;
-  // Reject numeric + non-XML-predefined named entities (entity-encoding bypass),
-  // backslashes (CSS hex escapes like `u\72l(`), and DTD/CDATA constructs.
-  if (/&#/.test(s) || /&(?!(?:amp|lt|gt|quot|apos);)[a-z0-9]+;/i.test(s)) return null;
-  if (/\\/.test(s)) return null;
-  if (/<!doctype|<!entity|<!\[cdata/i.test(s)) return null;
-  // Element allowlist — every (possibly-namespaced) tag name must be safe; a
-  // namespace prefix (`ns:script`) is rejected outright.
-  for (const m of s.matchAll(/<\s*\/?\s*([a-zA-Z_][\w.:-]*)/g)) {
-    const tag = m[1].toLowerCase();
-    if (tag.includes(":") || !ALLOWED_SVG_TAGS.has(tag)) return null;
-  }
-  // Attribute allowlist — every attribute name must be safe; xmlns / xmlns:* and
-  // the xml: namespace are the only permitted namespaced attrs (declarations
-  // only — no xlink:href / data refs).
-  for (const m of s.matchAll(/[\s"'\/]([a-zA-Z_][\w.:-]*)\s*=/g)) {
-    const attr = m[1].toLowerCase();
-    if (attr === "xmlns" || attr.startsWith("xmlns:") || attr === "xml:space") continue;
-    if (!ALLOWED_SVG_ATTRS.has(attr)) return null;
-  }
-  // Attribute VALUES must carry no external-reference vector. xmlns/xmlns:* alone
-  // legitimately hold the SVG namespace URI; every other quoted attribute value
-  // is rejected if it contains a scheme (`://`), an external `url()` (anything
-  // but an internal `url(#id)`), or any CSS function that can fetch a resource
-  // (image-set / cross-fade / image() / element() / paint() / src() / -webkit-*).
-  for (const m of s.matchAll(/([a-zA-Z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    const name = m[1].toLowerCase();
-    if (name === "xmlns" || name.startsWith("xmlns:")) continue;
-    const value = m[2] ?? m[3] ?? "";
-    if (/:\/\//.test(value)) return null;
-    if (/url\(\s*['"]?\s*(?!#)/i.test(value)) return null;
-    if (/(?:image-set|cross-fade|\bimage|\belement|\bpaint|\bsrc)\s*\(/i.test(value)) return null;
-    if (/-webkit-/i.test(value)) return null;
-  }
-  // Belt-and-suspenders: no external url(...) anywhere (only internal url(#id)).
-  if (/url\(\s*['"]?\s*(?!#)/i.test(s)) return null;
-  return `data:image/svg+xml;base64,${Buffer.from(s, "utf8").toString("base64")}`;
 }
 
 /**
@@ -269,91 +255,19 @@ export function validateAgentAssistantDeclaration(dir, packageName) {
   );
 }
 
+export { MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./lib/declared-logo.mjs";
+
 /**
- * Resolve a DECLARED `cinatra.logo` to `{ dataUri, error }` (cinatra#1482).
- *
- * Same resolution + containment + sanitizer rules {@link sanitizeLogoDataUri}
- * has always applied — this form additionally REPORTS WHY a declared logo did
- * not resolve, so the per-connector `cinatra.logo` rollout cannot degrade
- * SILENTLY. The distinction that matters:
- *
- *   - ABSENT (`undefined` / `null`) → `{ dataUri: null, error: null }`. The
- *     documented default: the host falls back through its client icon map →
- *     catalog icon → vendor logo → kind emblem exactly as before. NOT an error.
- *   - DECLARED but unresolvable (wrong extension, missing file, escapes the
- *     package, unreadable, or REJECTED by the SVG sanitizer) →
- *     `{ dataUri: null, error: "<why>" }`. The author asked for a self-describing
- *     logo and would otherwise get the generic fallback with no signal at all;
- *     the generation gate turns that into a loud build failure.
- *
- * @param {string} dir source dir (relative to REPO_ROOT), e.g. `extensions/cinatra-ai/x`
+ * Resolve a DECLARED `cinatra.logo` of a repo-relative source dir to
+ * `{ dataUri, error }` (cinatra#1482). The rules live in
+ * `./lib/declared-logo.mjs`, shared with the reader of an extension that is
+ * installed while the app runs.
+ * @param {string} dir source dir (relative to REPO_ROOT)
  * @param {unknown} logoRel the raw `cinatra.logo` value
  * @returns {{ dataUri: string | null, error: string | null }}
  */
 export function resolveDeclaredLogo(dir, logoRel) {
-  if (logoRel === undefined || logoRel === null) return { dataUri: null, error: null };
-  if (typeof logoRel !== "string" || logoRel.trim().length === 0) {
-    return {
-      dataUri: null,
-      error:
-        `cinatra.logo must be a non-empty package-relative ".svg" path ` +
-        `(got ${typeof logoRel === "string" ? "an empty/blank string" : typeof logoRel})`,
-    };
-  }
-  // NOTE (codex round-1): resolution runs on the RAW value, exactly as before —
-  // `trim()` is used only for the emptiness + ".svg" suffix checks, which is
-  // what the pre-#1482 function did. Trimming the path before `resolve` would
-  // silently START resolving `" ./logo.svg "` (a declaration that used to fail);
-  // that stays a failure, now with a reason instead of a silent null.
-  const rel = logoRel;
-  if (!rel.trim().toLowerCase().endsWith(".svg")) {
-    return {
-      dataUri: null,
-      error: `cinatra.logo "${rel}" is not a ".svg" path — the host inlines a sanitized SVG, no other format is read`,
-    };
-  }
-  const pkgRoot = resolve(join(REPO_ROOT, dir));
-  const abs = resolve(pkgRoot, rel);
-  // Lexical containment first (cheap reject of `../` escapes).
-  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + sep)) {
-    return { dataUri: null, error: `cinatra.logo "${rel}" escapes the package directory` };
-  }
-  let realRoot;
-  let realAbs;
-  try {
-    realRoot = realpathSync(pkgRoot);
-    realAbs = realpathSync(abs); // follows symlinks — then re-check containment
-  } catch {
-    // realpath fails for a missing path AND for an unreadable/permission-denied
-    // one (codex round-2) — say both rather than assert the file is absent.
-    return {
-      dataUri: null,
-      error: `cinatra.logo "${rel}" does not resolve to a readable file inside the package`,
-    };
-  }
-  if (realAbs !== realRoot && !realAbs.startsWith(realRoot + sep)) {
-    return {
-      dataUri: null,
-      error: `cinatra.logo "${rel}" resolves (through a symlink) outside the package directory`,
-    };
-  }
-  let svg;
-  try {
-    svg = readFileSync(realAbs, "utf8");
-  } catch {
-    return { dataUri: null, error: `cinatra.logo "${rel}" could not be read` };
-  }
-  const dataUri = sanitizeSvgToDataUri(svg);
-  if (dataUri === null) {
-    return {
-      dataUri: null,
-      error:
-        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — it must be a bare <svg> document ` +
-        `of at most ${MAX_LOGO_BYTES} bytes using only the allowed element/attribute vocabulary, with no ` +
-        `external reference (no script/style/use/image, no url() outside url(#id), no entities/CDATA/doctype)`,
-    };
-  }
-  return { dataUri, error: null };
+  return resolveDeclaredLogoInPackage(join(REPO_ROOT, dir), logoRel);
 }
 
 // Read + sanitize `cinatra.logo` (a package-relative .svg) into a data URI,
@@ -1146,382 +1060,6 @@ function deriveWebhookLabel(id) {
     .join(" ");
 }
 
-// A plain-JS shape validator that MIRRORS the authoritative TS parser
-// `parseSchemaConfig` (src/lib/extension-schema-config.ts) closely enough to
-// FAIL the manifest generation when a connector declares
-// `cinatra.uiSurface:"schema-config"` with a malformed `cinatra.configSchema`.
-// This is a generation-time gate, not the runtime renderer's validation: the
-// dispatch route still calls the real `parseSchemaConfig` for the fail-closed
-// verdict it renders from. Returns an array of error strings ([] = valid).
-//
-// The .mjs build script cannot import the TS parser, so this duplicates its
-// CORE rules (non-empty fields, known kind, per-kind required keys, key/actionId
-// regex, duplicate-key detection, flat repeatable-list item fields). Kept
-// deliberately conservative — any divergence errs toward REJECTING at
-// generation, which is the safe direction (a connector with a malformed schema
-// never reaches the manifest).
-const SCHEMA_CONFIG_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
-const SCHEMA_CONFIG_FIELD_KINDS = new Set([
-  "text",
-  "secret",
-  "nango-connect",
-  "repeatable-list",
-  "status-probe",
-  "copyable-credential",
-  "named-action",
-  // cinatra#658 (PR-4) extended vocabulary.
-  "select",
-  "record-list",
-  "banner",
-  "advisory",
-  // cinatra#782 field-kind expansion (openai): action-sourced select options,
-  // boolean toggles, numeric inputs, free-form string lists.
-  "dynamic-select-options",
-  "boolean",
-  "number",
-  "free-list",
-]);
-// Exact per-kind key allowlists — mirror src/lib/extension-schema-config.ts so a
-// smuggled executable/HTML carrier key is REJECTED at generation too (fail-closed
-// pure-data invariant). Keep these in lockstep with the TS parser.
-export const SCHEMA_CONFIG_FIELD_KEYS = {
-  text: new Set(["kind", "key", "label", "placeholder", "required", "description"]),
-  secret: new Set(["kind", "key", "label", "required", "description"]),
-  "nango-connect": new Set(["kind", "label", "providerConfigKey", "description"]),
-  "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
-  "status-probe": new Set(["kind", "label", "actionId", "description"]),
-  "copyable-credential": new Set(["kind", "key", "label", "description"]),
-  "named-action": new Set(["kind", "label", "actionId", "confirm", "role", "description"]),
-  select: new Set(["kind", "key", "label", "options", "defaultValue", "description"]),
-  "record-list": new Set([
-    "kind", "label", "listActionId", "deleteActionId", "emptyState", "emptyStateDetail",
-    "itemTitleKey", "itemSubtitleKey", "itemBadges", "description",
-  ]),
-  banner: new Set(["kind", "label", "variants"]),
-  advisory: new Set(["kind", "label", "tone", "probeActionId", "whenReady", "whenNotReady", "description"]),
-  "dynamic-select-options": new Set([
-    "kind", "key", "label", "optionsAction", "defaultValue", "placeholder", "description",
-  ]),
-  boolean: new Set(["kind", "key", "label", "defaultValue", "description"]),
-  number: new Set([
-    "kind", "key", "label", "min", "max", "step", "defaultValue", "placeholder", "required", "description",
-  ]),
-  "free-list": new Set(["kind", "key", "label", "itemLabel", "placeholder", "description"]),
-};
-const SCHEMA_CONFIG_ROOT_KEYS = new Set([
-  "title",
-  "description",
-  "fields",
-  "tabs",
-  // The opt-in hydration read-action declaration (the SDK contract key
-  // CONFIG_HYDRATION_SCHEMA_KEY; parity-pinned against the host parser +
-  // SDK constant by schema-config-root-vocabulary-parity.test.ts).
-  "hydrateAction",
-]);
-const SCHEMA_CONFIG_BADGE_VARIANTS = new Set([
-  "outline", "secondary", "destructive", "success", "warning", "info", "ghost", "muted",
-]);
-const SCHEMA_CONFIG_BANNER_TONES = new Set([
-  "default", "destructive", "warning", "success", "info",
-]);
-function nonEmptyStr(v) {
-  return typeof v === "string" && v.length > 0;
-}
-function finiteNum(v) {
-  return typeof v === "number" && Number.isFinite(v);
-}
-function rejectUnknownConfigKeys(raw, allowed, at, errors) {
-  let ok = true;
-  for (const k of Object.keys(raw)) {
-    if (!allowed.has(k)) {
-      errors.push(`${at}: unexpected key ${JSON.stringify(k)}`);
-      ok = false;
-    }
-  }
-  return ok;
-}
-function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
-  const allowed = SCHEMA_CONFIG_FIELD_KEYS[kind];
-  if (allowed && !rejectUnknownConfigKeys(raw, allowed, at, errors)) {
-    return;
-  }
-  if (!nonEmptyStr(raw.label)) {
-    errors.push(`${at}: missing "label"`);
-    return;
-  }
-  const needsKey =
-    kind === "text" || kind === "secret" || kind === "copyable-credential" ||
-    kind === "repeatable-list" || kind === "select" ||
-    kind === "dynamic-select-options" || kind === "boolean" ||
-    kind === "number" || kind === "free-list";
-  if (needsKey) {
-    if (!nonEmptyStr(raw.key) || !SCHEMA_CONFIG_KEY_RE.test(raw.key)) {
-      errors.push(`${at}: invalid or missing "key"`);
-      return;
-    }
-    if (seenKeys.has(raw.key)) {
-      errors.push(`${at}: duplicate key "${raw.key}"`);
-      return;
-    }
-    seenKeys.add(raw.key);
-  }
-  if (kind === "nango-connect" && !nonEmptyStr(raw.providerConfigKey)) {
-    errors.push(`${at}: nango-connect requires "providerConfigKey"`);
-  }
-  if ((kind === "status-probe" || kind === "named-action") && (!nonEmptyStr(raw.actionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.actionId))) {
-    errors.push(`${at}: ${kind} requires a valid "actionId"`);
-  }
-  if (kind === "repeatable-list") {
-    const items = raw.itemFields;
-    if (!Array.isArray(items) || items.length === 0) {
-      errors.push(`${at}: repeatable-list requires a non-empty "itemFields"`);
-      return;
-    }
-    const itemSeen = new Set();
-    items.forEach((item, j) => {
-      const itemAt = `${at}.itemFields[${j}]`;
-      if (!isObj(item) || (item.kind !== "text" && item.kind !== "secret")) {
-        errors.push(`${itemAt}: must be a flat text or secret field`);
-        return;
-      }
-      validateConfigSchemaField(item.kind, item, itemAt, errors, itemSeen);
-    });
-  }
-  if (kind === "select") {
-    const options = raw.options;
-    if (!Array.isArray(options) || options.length === 0) {
-      errors.push(`${at}: select requires a non-empty "options"`);
-      return;
-    }
-    const seenValues = new Set();
-    options.forEach((opt, j) => {
-      const optAt = `${at}.options[${j}]`;
-      if (!isObj(opt) || !rejectUnknownConfigKeys(opt, new Set(["value", "label", "adminOnly"]), optAt, errors)) {
-        if (isObj(opt)) return;
-        errors.push(`${optAt}: must be an object`);
-        return;
-      }
-      if (!nonEmptyStr(opt.value) || !nonEmptyStr(opt.label)) {
-        errors.push(`${optAt}: requires string "value" and "label"`);
-        return;
-      }
-      if (seenValues.has(opt.value)) {
-        errors.push(`${optAt}: duplicate value ${JSON.stringify(opt.value)}`);
-        return;
-      }
-      seenValues.add(opt.value);
-    });
-    if (nonEmptyStr(raw.defaultValue) && !seenValues.has(raw.defaultValue)) {
-      errors.push(`${at}: defaultValue is not one of "options"`);
-    }
-  }
-  if (kind === "record-list") {
-    if (!nonEmptyStr(raw.listActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.listActionId)) {
-      errors.push(`${at}: record-list requires a valid "listActionId"`);
-    }
-    if (raw.deleteActionId !== undefined && (!nonEmptyStr(raw.deleteActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.deleteActionId))) {
-      errors.push(`${at}: record-list "deleteActionId" must be a valid action id`);
-    }
-    if (!nonEmptyStr(raw.emptyState)) errors.push(`${at}: record-list requires "emptyState"`);
-    // cinatra#3231 — the optional Empty-state detail (helper + action label).
-    // Mirrors the TS parser: object, allowlisted keys, non-empty strings, and
-    // at least one of the two.
-    if (raw.emptyStateDetail !== undefined) {
-      const dAt = `${at}.emptyStateDetail`;
-      const d = raw.emptyStateDetail;
-      if (!isObj(d)) {
-        errors.push(`${dAt}: must be an object`);
-      } else if (rejectUnknownConfigKeys(d, new Set(["helper", "actionLabel"]), dAt, errors)) {
-        if (d.helper !== undefined && !nonEmptyStr(d.helper)) errors.push(`${dAt}: "helper" must be a non-empty string`);
-        if (d.actionLabel !== undefined && !nonEmptyStr(d.actionLabel)) errors.push(`${dAt}: "actionLabel" must be a non-empty string`);
-        if (d.helper === undefined && d.actionLabel === undefined) errors.push(`${dAt}: requires "helper" and/or "actionLabel"`);
-      }
-    }
-    if (!nonEmptyStr(raw.itemTitleKey)) errors.push(`${at}: record-list requires "itemTitleKey"`);
-    const badges = raw.itemBadges;
-    if (!Array.isArray(badges)) {
-      errors.push(`${at}: record-list requires an "itemBadges" array`);
-    } else {
-      badges.forEach((b, j) => {
-        const bAt = `${at}.itemBadges[${j}]`;
-        // cinatra#2368: `showsValue` is the opt-in that makes a badge render the
-        // ROW's own value at `key` instead of the static `label` — mirrors the
-        // authoritative parser in src/lib/extension-schema-config.ts.
-        if (
-          !isObj(b) ||
-          !rejectUnknownConfigKeys(b, new Set(["key", "label", "variant", "showsValue"]), bAt, errors)
-        ) {
-          if (isObj(b)) return;
-          errors.push(`${bAt}: must be an object`);
-          return;
-        }
-        if (!nonEmptyStr(b.key) || !nonEmptyStr(b.label)) errors.push(`${bAt}: requires "key" and "label"`);
-        if (b.showsValue !== undefined && typeof b.showsValue !== "boolean") {
-          errors.push(`${bAt}: "showsValue" must be a boolean`);
-        }
-        if (!nonEmptyStr(b.variant) || !SCHEMA_CONFIG_BADGE_VARIANTS.has(b.variant)) {
-          errors.push(`${bAt}: invalid badge variant ${JSON.stringify(b.variant)}`);
-        }
-      });
-    }
-  }
-  if (kind === "banner") {
-    const variants = raw.variants;
-    if (!Array.isArray(variants) || variants.length === 0) {
-      errors.push(`${at}: banner requires a non-empty "variants"`);
-    } else {
-      const seenNames = new Set();
-      variants.forEach((v, j) => {
-        const vAt = `${at}.variants[${j}]`;
-        if (!isObj(v) || !rejectUnknownConfigKeys(v, new Set(["name", "tone", "message"]), vAt, errors)) {
-          if (isObj(v)) return;
-          errors.push(`${vAt}: must be an object`);
-          return;
-        }
-        if (!nonEmptyStr(v.name) || !SCHEMA_CONFIG_KEY_RE.test(v.name)) {
-          errors.push(`${vAt}: requires a valid "name"`);
-        } else if (seenNames.has(v.name)) {
-          errors.push(`${vAt}: duplicate variant name ${JSON.stringify(v.name)}`);
-        } else {
-          seenNames.add(v.name);
-        }
-        if (!nonEmptyStr(v.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(v.tone)) errors.push(`${vAt}: invalid tone`);
-        if (!nonEmptyStr(v.message)) errors.push(`${vAt}: requires a "message"`);
-      });
-    }
-  }
-  if (kind === "advisory") {
-    if (!nonEmptyStr(raw.probeActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.probeActionId)) {
-      errors.push(`${at}: advisory requires a valid "probeActionId"`);
-    }
-    if (!nonEmptyStr(raw.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(raw.tone)) errors.push(`${at}: advisory requires a valid "tone"`);
-    if (!nonEmptyStr(raw.whenReady) || !nonEmptyStr(raw.whenNotReady)) errors.push(`${at}: advisory requires "whenReady" and "whenNotReady"`);
-  }
-  if (kind === "dynamic-select-options") {
-    if (!nonEmptyStr(raw.optionsAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.optionsAction)) {
-      errors.push(`${at}: dynamic-select-options requires a valid "optionsAction"`);
-    }
-  }
-  if (kind === "boolean") {
-    if (raw.defaultValue !== undefined && typeof raw.defaultValue !== "boolean") {
-      errors.push(`${at}: boolean "defaultValue" must be a boolean`);
-    }
-  }
-  if (kind === "number") {
-    for (const prop of ["min", "max", "step", "defaultValue"]) {
-      if (raw[prop] !== undefined && !finiteNum(raw[prop])) {
-        errors.push(`${at}: number "${prop}" must be a finite number`);
-      }
-    }
-    if (finiteNum(raw.step) && raw.step <= 0) errors.push(`${at}: number "step" must be greater than 0`);
-    if (finiteNum(raw.min) && finiteNum(raw.max) && raw.min > raw.max) {
-      errors.push(`${at}: number "min" must be <= "max"`);
-    }
-    if (
-      finiteNum(raw.defaultValue) &&
-      ((finiteNum(raw.min) && raw.defaultValue < raw.min) || (finiteNum(raw.max) && raw.defaultValue > raw.max))
-    ) {
-      errors.push(`${at}: number "defaultValue" is outside [min, max]`);
-    }
-  }
-  // free-list: only key + label (both already validated above); no extra rules.
-}
-// Exact key allowlist for a tab GROUP (fail-closed, mirrors
-// src/lib/extension-schema-config.ts's TAB_KEY_ALLOWLIST): a tab carries ONLY an
-// `id`, a `label`, and a nested `fields` array — never an executable/HTML carrier
-// key. The reserved Help-last ORDERING is a render-time concern (the runtime
-// parseSchemaConfig sorts the reserved help tab last); the generator emits
-// `configSchema` verbatim, so here it validates STRUCTURE only.
-const SCHEMA_CONFIG_TAB_KEYS = new Set(["id", "label", "fields"]);
-
-// Validate a raw field array into `errors`, threading `seenKeys` so a field key
-// stays unique across the whole surface (the base `fields` AND every tab share
-// one flat submit namespace). Mirrors parseFieldList in
-// src/lib/extension-schema-config.ts. Extracted so the base list and each tab's
-// `fields` run the identical per-field validation.
-function validateConfigSchemaFieldList(rawFields, atPrefix, errors, seenKeys) {
-  rawFields.forEach((field, i) => {
-    const at = `${atPrefix}[${i}]`;
-    if (!isObj(field)) {
-      errors.push(`${at}: must be an object`);
-      return;
-    }
-    if (typeof field.kind !== "string" || !SCHEMA_CONFIG_FIELD_KINDS.has(field.kind)) {
-      errors.push(`${at}: unknown field kind ${JSON.stringify(field.kind)}`);
-      return;
-    }
-    validateConfigSchemaField(field.kind, field, at, errors, seenKeys);
-  });
-}
-
-// Validate the optional `tabs` root key (cinatra#1239). Fail-closed: rejects a
-// non-array, unknown per-tab keys, an invalid/missing `id` or `label`, an empty
-// `fields`, and duplicate tab ids; field keys thread through `seenKeys` so they
-// stay unique across the whole surface. Mirrors parseTabs in
-// src/lib/extension-schema-config.ts (minus the render-time Help-last sort).
-function validateConfigSchemaTabs(raw, errors, seenKeys) {
-  if (!Array.isArray(raw)) {
-    errors.push("configSchema.tabs must be an array");
-    return;
-  }
-  const seenTabIds = new Set();
-  raw.forEach((tab, i) => {
-    const at = `tabs[${i}]`;
-    if (!isObj(tab)) {
-      errors.push(`${at}: must be an object`);
-      return;
-    }
-    // Fail-closed: reject any key outside the tab allowlist FIRST.
-    if (!rejectUnknownConfigKeys(tab, SCHEMA_CONFIG_TAB_KEYS, at, errors)) return;
-    if (!nonEmptyStr(tab.id) || !SCHEMA_CONFIG_KEY_RE.test(tab.id)) {
-      errors.push(`${at}: invalid or missing "id"`);
-      return;
-    }
-    if (seenTabIds.has(tab.id)) {
-      errors.push(`${at}: duplicate tab id ${JSON.stringify(tab.id)}`);
-      return;
-    }
-    seenTabIds.add(tab.id);
-    if (!nonEmptyStr(tab.label)) {
-      errors.push(`${at}: missing "label"`);
-      return;
-    }
-    if (!Array.isArray(tab.fields) || tab.fields.length === 0) {
-      errors.push(`${at}: tab requires a non-empty "fields" array`);
-      return;
-    }
-    validateConfigSchemaFieldList(tab.fields, `${at}.fields`, errors, seenKeys);
-  });
-}
-export function validateConfigSchema(raw) {
-  if (!isObj(raw)) return ["configSchema must be an object"];
-  const errors = [];
-  rejectUnknownConfigKeys(raw, SCHEMA_CONFIG_ROOT_KEYS, "configSchema", errors);
-  if (!Array.isArray(raw.fields) || raw.fields.length === 0) {
-    errors.push("configSchema.fields must be a non-empty array");
-    return errors;
-  }
-  // The opt-in hydration read-action declaration. Fail-closed like the host
-  // parser (parseSchemaConfig): present-but-malformed is a validation error,
-  // never a silent degrade. Same actionId grammar as every other declared
-  // action id; identical error string to the host parser.
-  if (
-    raw.hydrateAction !== undefined &&
-    (!nonEmptyStr(raw.hydrateAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.hydrateAction))
-  ) {
-    errors.push(`configSchema: "hydrateAction" must be a valid actionId string`);
-  }
-  const seenKeys = new Set();
-  validateConfigSchemaFieldList(raw.fields, "fields", errors, seenKeys);
-  // Optional tab groups (cinatra#1239). Validated with the SAME `seenKeys` so a
-  // field key is unique across the base `fields` AND every tab. Absent → the
-  // surface stays flat (back-compat). Mirrors parseSchemaConfig's tabs pass.
-  if (raw.tabs !== undefined) {
-    validateConfigSchemaTabs(raw.tabs, errors, seenKeys);
-  }
-  return errors;
-}
-
 // schema-config vs bundled-react classification. The classifier
 // PREFERS a manifest-declared `cinatra.uiSurface`:
 //   - `"schema-config"` → the connector ships NO React; the host renders its
@@ -1556,83 +1094,6 @@ export function classifyConnectorUiSurfaceErrors(rec, cin = {}) {
   return [];
 }
 
-/**
- * Tolerant JSONC parse for tsconfig.json (line/block comments + trailing commas).
- * Character-scanned so a `//` or `/* *​/` INSIDE a string literal (e.g. a path
- * target) is never mistaken for a comment. Returns the parsed object, or null on
- * malformed input (the caller fails CLOSED — an unparseable tsconfig cannot be
- * treated as declaring any alias).
- */
-let _tscModule; // lazily required (typescript is heavy; the JSONC path is rare)
-/**
- * Parse tsconfig.json TEXT (JSONC — line/block comments + trailing commas) via
- * TypeScript's OWN battle-tested config reader (`ts.parseConfigFileTextToJson`),
- * rather than a hand-rolled scanner (the review rounds kept finding edge cases in a
- * bespoke one: comment-in-string, target-vs-key, unterminated comment/string,
- * `,,` collapse). It correctly strips comments, tolerates a legitimate trailing
- * comma, and REJECTS malformed input (double commas, unterminated
- * comment/string) as an error. FAIL CLOSED: any parse error → null.
- */
-export function parseJsonc(text) {
-  if (!_tscModule) {
-    _tscModule = createRequire(import.meta.url)("typescript");
-  }
-  const { config, error } = _tscModule.parseConfigFileTextToJson("tsconfig.json", text);
-  if (error || !config || typeof config !== "object") return null;
-  return config;
-}
-
-/**
- * HOST-RESOLVABILITY of an agent field-renderer component subpath (cinatra#1625,
- * epic #1620 S8 — M3). Agent renderer packages are DELIBERATELY excluded from the
- * pnpm workspace (`pnpm-workspace.yaml`: `-agent` repos are filesystem-loaded,
- * never workspace-linked into node_modules), so the host bundler has no
- * node_modules edge to them — a package.json `exports` entry alone cannot resolve
- * the generated literal `import("@cinatra-ai/<agent>/…")` at host build. The ONLY
- * thing that makes the bare specifier resolvable is an explicit tsconfig/
- * build-config path alias into `extensions/…` (the same wiring the `-artifact`
- * bases use).
- *
- * SOUND KEY MATCH: require the specifier to be an OWN KEY of
- * `compilerOptions.paths` — NOT merely a substring of the file. A bare
- * `includes()` would false-positive when the specifier text appears as another
- * alias's TARGET or inside a comment, admitting a build-breaking component.
- *
- * TARGET MATCH: the alias must actually point AT the resolved
- * component file. A key present with a bogus target (`["./missing.tsx"]`, `[42]`,
- * `[null]`, `[""]`, or an alias for a DIFFERENT file) does not make THIS import
- * resolvable — so when `expectedTargetPosix` is supplied (the generator always
- * supplies the on-disk resolved path), at least one target string must equal it
- * (modulo a leading `./`). Pure + fs-free (unit-testable).
- *
- * (An exact per-claimant alias is the chosen policy for deterministic,
- * auditable wiring; a per-package single-wildcard alias — `"@cinatra-ai/<pkg>/*"`
- * — could also resolve an agent's subpaths, but exact keys keep the emitted map's
- * provenance one-to-one with the manifest declarations.)
- *
- * @param {string} tsconfigText the raw text of the host tsconfig.json
- * @param {string} specifier    the bare import specifier, e.g.
- *                              `@cinatra-ai/blog-wordpress-publish-agent/renderers/draft-confirm`
- * @param {string|null} [expectedTargetPosix] the repo-relative POSIX path the
- *                              alias MUST point at (e.g.
- *                              `./extensions/cinatra-ai/<agent>/renderers/x.tsx`);
- *                              when null, only key + non-empty string target is required
- * @returns {boolean} true iff `compilerOptions.paths` aliases the exact specifier to the file
- */
-export function agentRendererComponentHostResolvable(tsconfigText, specifier, expectedTargetPosix = null) {
-  const parsed = parseJsonc(tsconfigText);
-  const paths = parsed && parsed.compilerOptions && parsed.compilerOptions.paths;
-  if (!paths || typeof paths !== "object") return false;
-  if (!Object.prototype.hasOwnProperty.call(paths, specifier)) return false;
-  const targets = paths[specifier];
-  if (!Array.isArray(targets)) return false;
-  const stripDot = (t) => (typeof t === "string" ? t.replace(/^\.\//, "") : null);
-  const stringTargets = targets.map(stripDot).filter((t) => t && t.length > 0);
-  if (stringTargets.length === 0) return false; // rejects [], [null], [42], [""]
-  if (expectedTargetPosix == null) return true;
-  return stringTargets.includes(stripDot(expectedTargetPosix));
-}
-
 // The declared-universe reader + the fail-closed declaration-shape check live in
 // inventory.mjs: the partition runs there, BEFORE the deep per-package parse, so
 // the audit gates that call buildInventory() directly get the same scope and the
@@ -1649,9 +1110,13 @@ export { readDeclaredExtensionUniverse, assertDeclarationShapes };
  * So the package's own `exports` entry is REQUIRED and a host-owned tsconfig
  * path alias is NOT an accepted substitute for it — an alias standing in for
  * the packaging is exactly the host-edit-per-extension coupling the item
- * removes. The alias survives only as a RESOLUTION ROAD, for a package the host
- * deliberately does not depend on (the guarded-optional road); a package the
- * host depends on resolves the ordinary way, through node_modules.
+ * removes. The alias survives only as a RESOLUTION ROAD. That road is the
+ * generator's own output (cinatra#5318): every renderer specifier it emits into
+ * GENERATED_ARTIFACT_RENDERERS also gets one alias entry in the generated
+ * src/lib/generated/artifact-renderer-aliases.json, which
+ * scripts/config/generate-build-config.mjs merges into tsconfig.json. So the
+ * root package needs no dependency edge on an artifact pack, and core keeps no
+ * hand-written line per pack.
  *
  * Split out of buildManifest so the rule is directly testable on fixtures.
  */
@@ -1729,6 +1194,13 @@ export async function buildManifest() {
     const uiErrors = classifyConnectorUiSurfaceErrors({ kind: x.kind, packageName: x.name }, cin);
     if (uiErrors.length > 0) {
       throw new Error(`[extension-manifest] invalid schema-config declaration:\n  - ${uiErrors.join("\n  - ")}`);
+    }
+    // FAIL-CLOSED (cinatra#5317): the install road refuses the same value with the
+    // same sentence (one shared rule).
+    const connectorConnectionDeclaration = connectorConnectionDeclarationOf(x.kind, cin);
+    const connectionProblems = connectorConnectionProblems(connectorConnectionDeclaration, x.name);
+    if (connectionProblems.length > 0) {
+      throw new Error(`[extension-manifest] ${x.name}:\n  - ${connectionProblems.join("\n  - ")}`);
     }
     // FAIL-CLOSED (#118): host migrations are a STORE-install capability — the
     // host applies `cinatra.migrationsDir` modules only for trusted-signed
@@ -1824,6 +1296,18 @@ export async function buildManifest() {
       // via `parseExecutionEnvironment` before any environment build. INERT
       // until a bundled agent ships a declaration.
       executionEnvironment: resolveExecutionEnvironmentClaim(x.kind, cin),
+      // RAW `cinatra.consumes` pass-through (cinatra#4894) — emitted as its own
+      // core-side map (GENERATED_EXTENSION_CONSUMES_DECLARATIONS), never on the
+      // SDK record type; the host parses it at call time.
+      consumesDeclaration: consumesDeclarationOf(cin),
+      // RAW `cinatra.llmProvider` pass-through (cinatra#5115) — emitted as its
+      // own core-side map (GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS), never
+      // on the SDK record type; the host parses it when the adapter registers.
+      llmProviderDeclaration: llmProviderDeclarationOf(cin),
+      // The declared tool prefix and connection fields (cinatra#5317), judged
+      // above — emitted as their own core-side map
+      // (GENERATED_CONNECTOR_CONNECTION_DECLARATIONS), never on the SDK record type.
+      connectorConnectionDeclaration,
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -1859,15 +1343,15 @@ export async function buildManifest() {
   const connectorMcpModules = records
     .filter((r) => r.kind === "connector" && r.hasMcpModule)
     .map((r) => {
-      const moduleSource = readFileSync(join(REPO_ROOT, r.sourceDir, "src/mcp/module.ts"), "utf8");
+      const loaded = importedModule(r.sourceDir, "mcp-module", "src/mcp/module.ts");
       const factory = extractFactoryExport(
-        moduleSource,
+        loaded.source,
         MCP_MODULE_FACTORY_RE,
-        `${r.packageName} src/mcp/module.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       if (!factory) {
         throw new Error(
-          `[extension-manifest] ${r.packageName} ships src/mcp/module.ts but exports no create*Module() factory`,
+          `[extension-manifest] ${r.packageName} ships ${loaded.rel} but exports no create*Module() factory`,
         );
       }
       return { slug: r.packageName.split("/")[1], packageName: r.packageName, factory, resolution: r.resolution };
@@ -1883,14 +1367,11 @@ export async function buildManifest() {
       (r) => r.kind === "connector" && fileExists(join(r.sourceDir, "src/mcp/handlers.ts")),
     )
     .map((r) => {
-      const handlersSource = readFileSync(
-        join(REPO_ROOT, r.sourceDir, "src/mcp/handlers.ts"),
-        "utf8",
-      );
+      const loaded = importedModule(r.sourceDir, "mcp-handlers", "src/mcp/handlers.ts");
       const factory = extractFactoryExport(
-        handlersSource,
+        loaded.source,
         PRIMITIVE_HANDLERS_FACTORY_RE,
-        `${r.packageName} src/mcp/handlers.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       return factory
         ? { slug: r.packageName.split("/")[1], packageName: r.packageName, factory, resolution: r.resolution }
@@ -1919,15 +1400,15 @@ export async function buildManifest() {
         return null;
       }
       if (!hasToolboxModule) return null; // registry-resolved external-MCP extension
-      const toolboxSource = readFileSync(join(REPO_ROOT, r.sourceDir, "src/mcp/toolbox.ts"), "utf8");
+      const loaded = importedModule(r.sourceDir, "mcp-toolbox", "src/mcp/toolbox.ts");
       const factory = extractFactoryExport(
-        toolboxSource,
+        loaded.source,
         EXTERNAL_MCP_TOOLBOX_FACTORY_RE,
-        `${r.packageName} src/mcp/toolbox.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       if (!factory) {
         throw new Error(
-          `[extension-manifest] ${r.packageName} ships src/mcp/toolbox.ts but exports no create*ExternalMcpToolbox() factory`,
+          `[extension-manifest] ${r.packageName} ships ${loaded.rel} but exports no create*ExternalMcpToolbox() factory`,
         );
       }
       return { slug: r.packageName.split("/")[1], packageName: r.packageName, factory, resolution: r.resolution };
@@ -1939,10 +1420,10 @@ export async function buildManifest() {
   // (validated fail-closed) and shipping src/widget-chat-tool.ts with exactly one
   // create*WidgetChatTool() factory. Keyed by agentSlug — the host stream route
   // resolves the slug generically; adding a widget extension requires NO host
-  // edit. The `<pkg>/widget-chat-tool` subpath must be resolvable (tsconfig path
-  // alias or package.json exports) or the literal dynamic import would fail at
-  // runtime — asserted here, at generation.
-  const tsconfigText = readFileSync(join(REPO_ROOT, "tsconfig.json"), "utf8");
+  // edit. The `<pkg>/widget-chat-tool` subpath must resolve to a file in the
+  // package (its exports entry or the file itself); the generator then emits its
+  // tsconfig path alias (cinatra#5367), else the literal dynamic import would
+  // fail at runtime — asserted here, at generation.
   const widgetStreamAgents = records
     .filter((r) => r.kind === "connector")
     .map((r) => {
@@ -1961,24 +1442,22 @@ export async function buildManifest() {
         );
       }
       const subpath = `${r.packageName}/widget-chat-tool`;
-      const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"));
-      const hasExportsEntry = isObj(pkgJson.exports) && "./widget-chat-tool" in pkgJson.exports;
-      if (!tsconfigText.includes(JSON.stringify(subpath)) && !hasExportsEntry) {
+      if (resolveExtensionImportTarget(REPO_ROOT, r.sourceDir, "widget-chat-tool") === null) {
         throw new Error(
           `[extension-manifest] ${r.packageName} declares cinatra.widgetStream but "${subpath}" is not ` +
-            `resolvable (no tsconfig.json path alias and no package.json exports["./widget-chat-tool"]) — ` +
+            `resolvable (no package.json exports["./widget-chat-tool"] and no file at that subpath) — ` +
             `the generated literal import would fail at runtime`,
         );
       }
-      const toolSource = readFileSync(join(REPO_ROOT, toolPath), "utf8");
+      const loaded = importedModule(r.sourceDir, "widget-chat-tool", "src/widget-chat-tool.ts");
       const factory = extractFactoryExport(
-        toolSource,
+        loaded.source,
         WIDGET_CHAT_TOOL_FACTORY_RE,
-        `${r.packageName} src/widget-chat-tool.ts`,
+        `${r.packageName} ${loaded.rel}`,
       );
       if (!factory) {
         throw new Error(
-          `[extension-manifest] ${r.packageName} src/widget-chat-tool.ts exports no create*WidgetChatTool() factory`,
+          `[extension-manifest] ${r.packageName} ${loaded.rel} exports no create*WidgetChatTool() factory`,
         );
       }
       return {
@@ -2028,9 +1507,10 @@ export async function buildManifest() {
   // expression is too dynamic" under Turbopack (the default `pnpm dev` path)
   // for EVERY connector, silently skipping all fixtures — the exact regression
   // this map exists to prevent. Keyed by packageName (the host driver holds the
-  // package name from its on-disk discovery). The subpath MUST be resolvable
-  // (tsconfig path alias or package.json exports) or the literal import fails
-  // at runtime — asserted here, at generation.
+  // package name from its on-disk discovery). The subpath MUST resolve to a file
+  // in the package (its exports entry or the file itself; the generator emits
+  // its tsconfig path alias) or the literal import fails at runtime — asserted
+  // here, at generation.
   const devSetupModules = records
     .filter((r) => r.kind === "connector")
     .map((r) => {
@@ -2051,12 +1531,10 @@ export async function buildManifest() {
         );
       }
       const subpath = `${r.packageName}/${sub}`;
-      const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"));
-      const hasExportsEntry = isObj(pkgJson.exports) && `./${sub}` in pkgJson.exports;
-      if (!tsconfigText.includes(JSON.stringify(subpath)) && !hasExportsEntry) {
+      if (resolveExtensionImportTarget(REPO_ROOT, r.sourceDir, sub) === null) {
         throw new Error(
           `[extension-manifest] ${r.packageName} declares cinatra.devSetup but "${subpath}" is not ` +
-            `resolvable (no tsconfig.json path alias and no package.json exports["./${sub}"]) — ` +
+            `resolvable (no package.json exports["./${sub}"] and no file at that subpath) — ` +
             `the generated literal import would fail at runtime`,
         );
       }
@@ -2102,7 +1580,6 @@ export async function buildManifest() {
       }
       const vendor = m[1];
       const slug = m[2];
-      const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"));
       return decl.hooks.map((h) => {
         // The handler subpath must resolve to a real file AND be importable
         // (tsconfig path alias or a package.json exports entry) so the generated
@@ -2122,20 +1599,19 @@ export async function buildManifest() {
         // (tsconfig alias or package exports) or the literal import fails.
         const importSubpath = handlerRel.replace(/\.(ts|tsx)$/, "");
         const specifier = `${r.packageName}/${importSubpath}`;
-        const exportsKey = `./${importSubpath}`;
-        const hasExportsEntry = isObj(pkgJson.exports) && exportsKey in pkgJson.exports;
-        if (!tsconfigText.includes(JSON.stringify(specifier)) && !hasExportsEntry) {
+        if (resolveExtensionImportTarget(REPO_ROOT, r.sourceDir, importSubpath) === null) {
           throw new Error(
             `[extension-manifest] ${r.packageName} cinatra.webhooks hook "${h.id}" subpath "${specifier}" is not ` +
-              `resolvable (no tsconfig.json path alias and no package.json exports["${exportsKey}"]) — ` +
+              `resolvable (no package.json exports["./${importSubpath}"] and no file at that subpath) — ` +
               `the generated literal import would fail at runtime`,
           );
         }
-        // Assert the named factory is actually an exported function.
-        const handlerSource = readFileSync(join(REPO_ROOT, resolved), "utf8");
-        if (!webhookHandlerExportsFactory(handlerSource, h.factory)) {
+        // Assert the named factory is actually an exported function of the
+        // module the import loads.
+        const loaded = importedModule(r.sourceDir, importSubpath, handlerRel);
+        if (!webhookHandlerExportsFactory(loaded.source, h.factory)) {
           throw new Error(
-            `[extension-manifest] ${r.packageName} cinatra.webhooks hook "${h.id}": handler module "${resolved}" ` +
+            `[extension-manifest] ${r.packageName} cinatra.webhooks hook "${h.id}": handler module "${join(r.sourceDir, loaded.rel)}" ` +
               `exports no "${h.factory}" function (declared factory must be an exported function)`,
           );
         }
@@ -2184,7 +1660,6 @@ export async function buildManifest() {
           `[extension-manifest] invalid streams declaration:\n  - ${errors.join("\n  - ")}`,
         );
       }
-      const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"));
       return decl.streams.map((s) => {
         // The handler subpath must resolve to a real file AND be importable
         // (tsconfig path alias or a package.json exports entry) so the generated
@@ -2201,19 +1676,17 @@ export async function buildManifest() {
         }
         const importSubpath = handlerRel.replace(/\.(ts|tsx)$/, "");
         const specifier = `${r.packageName}/${importSubpath}`;
-        const exportsKey = `./${importSubpath}`;
-        const hasExportsEntry = isObj(pkgJson.exports) && exportsKey in pkgJson.exports;
-        if (!tsconfigText.includes(JSON.stringify(specifier)) && !hasExportsEntry) {
+        if (resolveExtensionImportTarget(REPO_ROOT, r.sourceDir, importSubpath) === null) {
           throw new Error(
             `[extension-manifest] ${r.packageName} cinatra.streams "${s.streamSlug}" subpath "${specifier}" is not ` +
-              `resolvable (no tsconfig.json path alias and no package.json exports["${exportsKey}"]) — ` +
+              `resolvable (no package.json exports["./${importSubpath}"] and no file at that subpath) — ` +
               `the generated literal import would fail at runtime`,
           );
         }
-        const handlerSource = readFileSync(join(REPO_ROOT, resolved), "utf8");
-        if (!webhookHandlerExportsFactory(handlerSource, s.factory)) {
+        const loaded = importedModule(r.sourceDir, importSubpath, handlerRel);
+        if (!webhookHandlerExportsFactory(loaded.source, s.factory)) {
           throw new Error(
-            `[extension-manifest] ${r.packageName} cinatra.streams "${s.streamSlug}": handler module "${resolved}" ` +
+            `[extension-manifest] ${r.packageName} cinatra.streams "${s.streamSlug}": handler module "${join(r.sourceDir, loaded.rel)}" ` +
               `exports no "${s.factory}" function (declared factory must be an exported function)`,
           );
         }
@@ -2265,9 +1738,6 @@ export async function buildManifest() {
           `[extension-manifest] invalid cinatra.views declaration:\n  - ${errors.join("\n  - ")}`,
         );
       }
-      const pkgJson = JSON.parse(
-        readFileSync(join(REPO_ROOT, r.sourceDir, "package.json"), "utf8"),
-      );
       return decl.entries.map((e) => {
         const entryRel = e.entry.replace(/^\.\//, "");
         const entryPath = join(r.sourceDir, entryRel);
@@ -2281,12 +1751,10 @@ export async function buildManifest() {
         }
         const importSubpath = entryRel.replace(/\.(ts|tsx)$/, "");
         const specifier = `${r.packageName}/${importSubpath}`;
-        const exportsKey = `./${importSubpath}`;
-        const hasExportsEntry = isObj(pkgJson.exports) && exportsKey in pkgJson.exports;
-        if (!tsconfigText.includes(JSON.stringify(specifier)) && !hasExportsEntry) {
+        if (resolveExtensionImportTarget(REPO_ROOT, r.sourceDir, importSubpath) === null) {
           throw new Error(
             `[extension-manifest] ${r.packageName} cinatra.views "${e.viewType}" subpath "${specifier}" is not ` +
-              `resolvable (no tsconfig.json path alias and no package.json exports["${exportsKey}"]) — ` +
+              `resolvable (no package.json exports["./${importSubpath}"] and no file at that subpath) — ` +
               `the generated literal import would fail at runtime`,
           );
         }
@@ -2357,8 +1825,8 @@ export async function buildManifest() {
   // like the streams collection, and — since item 0.8 of `PLAN: Agents Lifecycle
   // (C)` — under the PACKAGING RULE: the package's own `exports` entry is
   // REQUIRED, and a host path alias is no longer an accepted substitute for it;
-  // an alias may only supply the resolution road for a package the host does not
-  // depend on. See assertArtifactRendererPackaging. A runtime-installed claimant that
+  // the resolution road is the alias this generator emits for the specifier
+  // (artifact-renderer-aliases.json). See assertArtifactRendererPackaging. A runtime-installed claimant that
   // is absent from the build is the host's "requires rebuild" degrade, not a
   // generation error. ARTIFACT_UI_RENDER_SLOTS mirrors ARTIFACT_UI_SLOTS in
   // packages/sdk-extensions/src/artifact-contract.ts (the closed v1 slot enum);
@@ -2402,10 +1870,10 @@ export async function buildManifest() {
           specifier,
           exportsKey,
           hasExportsEntry,
-          hasAliasRoad: tsconfigText.includes(JSON.stringify(specifier)),
-          hasDependencyEdge: Boolean(
-            rootPkg?.dependencies?.[r.packageName] ?? rootPkg?.devDependencies?.[r.packageName],
-          ),
+          // The road is emitted below (aliasTarget -> artifact-renderer-aliases.json),
+          // so it exists for every entry by construction.
+          hasAliasRoad: true,
+          hasDependencyEdge: false,
         });
         const representations = Array.isArray(renderer.representations)
           ? renderer.representations.filter((m) => typeof m === "string")
@@ -2420,6 +1888,7 @@ export async function buildManifest() {
           representations,
           propsApiVersion,
           resolution: r.resolution,
+          aliasTarget: `./${resolved.split(sep).join("/")}`,
         });
       }
       return out;
@@ -2457,6 +1926,7 @@ export async function buildManifest() {
   const bindingErrors = [];
   const allFieldRendererEntries = [];
   const roleDeclarations = [];
+  const newAgentReviewDeclarations = [];
   for (const r of records) {
     const cin = readCinatraManifest(r.sourceDir);
     const { entries, errors } = validateFieldRendererDeclarations(r.packageName, cin.fieldRenderers);
@@ -2464,6 +1934,16 @@ export async function buildManifest() {
     allFieldRendererEntries.push(...entries);
     if (cin.roles !== undefined) {
       roleDeclarations.push({ packageName: r.packageName, roles: cin.roles });
+    }
+    // New-agent review declarations (cinatra#5378): an agent states that it
+    // takes part in the review of a newly created agent. Validated FAIL-CLOSED
+    // below; a package of another kind that carries it fails generation.
+    if (cin.newAgentReview !== undefined) {
+      newAgentReviewDeclarations.push({
+        packageName: r.packageName,
+        kind: cin.kind,
+        newAgentReview: cin.newAgentReview,
+      });
     }
     // objectTypes claims gate (cinatra#1432): a present `kind:"artifact"`
     // extension's manifest claims are validated FAIL-CLOSED at generation —
@@ -2499,6 +1979,18 @@ export async function buildManifest() {
   const { roles: agentRoleBindings, errors: roleErrors } =
     mergeRoleDeclarations(roleDeclarations);
   bindingErrors.push(...mergeErrors, ...roleErrors);
+  const { reviewers: newAgentReviewers, errors: newAgentReviewErrors } =
+    mergeNewAgentReviewDeclarations(newAgentReviewDeclarations);
+  bindingErrors.push(...newAgentReviewErrors);
+  // The type each role's claimant owns (cinatra#4849): host code that needs
+  // the claimant's TYPE reads it here instead of spelling a pack type id. A
+  // claimed type-bearing role that does not resolve to exactly one type is a
+  // generation error (TYPE_BEARING_ROLES in agent-binding-kinds.mjs).
+  const { types: roleArtifactTypes, errors: roleTypeErrors } = resolveRoleArtifactTypes(
+    agentRoleBindings,
+    Object.fromEntries(records.map((r) => [r.packageName, r.artifactObjectTypes ?? []])),
+  );
+  bindingErrors.push(...roleTypeErrors);
 
   // Field-renderer COMPONENT map (cinatra#1625, epic #1620 S8 — M3 spine): the
   // literal-import BUILD table of extension-shipped field-renderer components,
@@ -2538,33 +2030,23 @@ export async function buildManifest() {
     }
     const importSubpath = entryRel.replace(/\.(ts|tsx)$/, "");
     const specifier = `${rec.packageName}/${importSubpath}`;
-    const exportsKey = `./${importSubpath}`;
-    const pkgJson = JSON.parse(
-      readFileSync(join(REPO_ROOT, rec.sourceDir, "package.json"), "utf8"),
-    );
     // HOST-RESOLVABILITY (cinatra#1625, epic #1620 S8 — M3): agent renderer
     // packages are DELIBERATELY excluded from the pnpm workspace
     // (pnpm-workspace.yaml — `-agent` repos are filesystem-loaded, never
-    // workspace-linked into node_modules), so — unlike a workspace connector — a
-    // package.json `exports` entry alone does NOT make the bare specifier
-    // resolvable at host build: the host bundler has no node_modules edge to the
-    // agent package, so the literal `import("@cinatra-ai/<agent>/…")` can only
-    // resolve through an explicit tsconfig/build-config path alias into
-    // `extensions/…` (the same wiring the `-artifact` bases use). REQUIRE the
-    // alias; an `exports` entry MAY also be present (for standalone publishing of
-    // the extracted repo) but cannot substitute for it here.
-    // The alias must point AT this exact resolved file, not merely
-    // exist as a key — `resolved` is the repo-relative on-disk path.
+    // workspace-linked into node_modules), so the literal
+    // `import("@cinatra-ai/<agent>/…")` resolves only through a tsconfig path
+    // alias into `extensions/…`. That alias is this generator's own output
+    // (cinatra#5367: extensionImportPaths in artifact-renderer-aliases.json),
+    // so no hand-written line in core stands behind it. It must point AT this
+    // exact resolved file: a package `exports` entry that names another file
+    // for the same subpath is refused.
     const expectedTargetPosix = "./" + resolved.split(sep).join("/");
-    const hasTsconfigAlias = agentRendererComponentHostResolvable(tsconfigText, specifier, expectedTargetPosix);
-    const hasExportsEntry = isObj(pkgJson.exports) && exportsKey in pkgJson.exports;
-    if (!hasTsconfigAlias) {
+    const aliasTarget = resolveExtensionImportTarget(REPO_ROOT, rec.sourceDir, importSubpath);
+    if (aliasTarget !== expectedTargetPosix) {
       bindingErrors.push(
         `[extension-manifest] ${rec.packageName} cinatra.fieldRenderers component subpath "${specifier}" ` +
-          `(binding ${b.id}) is not host-resolvable: agent renderer packages are workspace-excluded, so a ` +
-          `tsconfig.json path alias into extensions/… (config/build-config.manifest.json) is REQUIRED — a ` +
-          `package.json exports["${exportsKey}"] entry alone ${hasExportsEntry ? "is present but " : "is absent and "}` +
-          `cannot resolve the literal import at host build.`,
+          `(binding ${b.id}) would alias ${aliasTarget ?? "no file"}, not the declared entry ${expectedTargetPosix}: ` +
+          `its package.json exports["./${importSubpath}"] names another file.`,
       );
       continue;
     }
@@ -2610,6 +2092,8 @@ export async function buildManifest() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
+    roleArtifactTypes,
+    newAgentReviewers,
   };
 }
 
@@ -2801,6 +2285,23 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `${body}\n};\n\n` +
     `export const STATIC_EXTENSION_RECORDS: NormalizedExtensionRecord[] =\n` +
     `  Object.values(STATIC_EXTENSION_MANIFEST);\n\n` +
+    `// package → its RAW cinatra.consumes declaration ({ consumes } or {} when\n` +
+    `// absent), cinatra#4894. The host parses it at call time with\n` +
+    `// parseConsumedPrimitives and refuses ctx.mcp.callPrimitive of any primitive\n` +
+    `// it does not name (src/lib/extension-declared-consumes.ts).\n` +
+    `export const GENERATED_EXTENSION_CONSUMES_DECLARATIONS: Record<string, { readonly consumes?: unknown }> = {\n` +
+    `${emitConsumesDeclarations(records)}\n};\n\n` +
+    `// package → its RAW cinatra.llmProvider block (only packages that declare\n` +
+    `// one), cinatra#5115. The host parses it with parseLlmProvider when the\n` +
+    `// package registers its LLM provider adapter and records the declaration of\n` +
+    `// the activated connector (src/lib/extension-host-context.ts).\n` +
+    `export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {\n` +
+    `${emitLlmProviderDeclarations(records)}\n};\n\n` +
+    `// connector → the tool prefix and connection fields its manifest declares\n` +
+    `// (only connectors that declare one), cinatra#5317. Read by\n` +
+    `// src/lib/connector-connection-declaration.ts.\n` +
+    `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
+    `${emitConnectorConnectionDeclarations(records)}};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +
@@ -3188,6 +2689,45 @@ export function emitArtifactKindLabels(records) {
   );
 }
 
+// The short names of the catalogued extensions, by declared kind (cinatra#4519).
+// The short name is the package name after its scope (`@scope/<short>`). Each
+// kind lists its names once, sorted; the kinds are sorted. A record without a
+// declared kind or without a scoped package name carries nothing.
+export function extensionShortNamesByKind(records) {
+  const byKind = new Map();
+  for (const record of records) {
+    const kind = typeof record.kind === "string" ? record.kind.trim() : "";
+    const name = typeof record.packageName === "string" ? record.packageName : "";
+    const slash = name.indexOf("/");
+    if (!kind || !name.startsWith("@") || slash < 2 || slash === name.length - 1) continue;
+    if (!byKind.has(kind)) byKind.set(kind, new Set());
+    byKind.get(kind).add(name.slice(slash + 1));
+  }
+  const sorted = (xs) => [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return sorted(byKind.keys()).map((kind) => ({ kind, shortNames: sorted(byKind.get(kind)) }));
+}
+
+// Import-free pure data with no `server-only` guard, so a plain Node module
+// (the boot path, for example) may import it as well as any bundle.
+export function emitExtensionShortNames(records) {
+  const script = "scripts/extensions/generate-extension-manifest.mjs";
+  const body = extensionShortNamesByKind(records)
+    .map(({ kind, shortNames }) =>
+      `  ${JSON.stringify(kind)}: [\n${shortNames.map((n) => `    ${JSON.stringify(n)},\n`).join("")}  ],`,
+    )
+    .join("\n");
+  return (
+    `// @generated by ${script} — DO NOT EDIT BY HAND.\n` +
+    `// Regenerate: node ${script}\n` +
+    `// The short names of the catalogued extensions (the package name after its\n` +
+    `// scope), by declared kind (cinatra#4519). Import-free pure data with no\n` +
+    `// server-only guard: plain Node modules and every bundle may import it.\n` +
+    `export const GENERATED_EXTENSION_SHORT_NAMES_BY_KIND: Readonly<Record<string, readonly string[]>> = {\n` +
+    (body ? `${body}\n` : "") +
+    `};\n`
+  );
+}
+
 function emitConnectorSetupPages(setupPages, settingsPages, skillsSettingsTabs = []) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const setupBody = setupPages
@@ -3275,6 +2815,169 @@ export function emitArtifactRenderers(artifactRenderers) {
     `export const GENERATED_ARTIFACT_RENDERERS: Record<string, GeneratedArtifactRendererEntry> = {\n` +
     (body.length > 0 ? `${body}\n` : ``) +
     `};\n`
+  );
+}
+
+// The resolution road of every specifier GENERATED_ARTIFACT_RENDERERS imports
+// (cinatra#5318): one tsconfig path alias per specifier, pointing at the entry
+// file inside the materialized package. The build configuration
+// (scripts/config/generate-build-config.mjs) merges these entries into
+// tsconfig.json `compilerOptions.paths`, which Next, Vitest and tsc all read. So
+// an artifact renderer resolves without a root dependency edge on its package
+// and without a hand-written line in core. Sorted by alias; an alias that two
+// entries would map to different files is a generation error.
+export function artifactRendererAliasEntries(artifactRenderers) {
+  const byAlias = new Map();
+  for (const a of artifactRenderers) {
+    if (typeof a.aliasTarget !== "string" || a.aliasTarget.length === 0) {
+      throw new Error(`[extension-manifest] ${a.packageName} renderer ${a.slot} carries no alias target`);
+    }
+    const prior = byAlias.get(a.specifier);
+    if (prior !== undefined && prior !== a.aliasTarget) {
+      throw new Error(
+        `[extension-manifest] renderer specifier "${a.specifier}" would alias two files (${prior}, ${a.aliasTarget})`,
+      );
+    }
+    byAlias.set(a.specifier, a.aliasTarget);
+  }
+  return [...byAlias.entries()]
+    .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+    .map(([alias, target]) => ({ alias, target }));
+}
+
+// The resolution road of every OTHER extension specifier the generated maps
+// import (cinatra#5367): the connector entries, setup and settings pages, MCP
+// modules and handlers, toolboxes, widgets, dev-setup hooks, webhook and stream
+// handlers, chat views and field-renderer components. A connector is a pnpm
+// workspace package but no root dependency links it, and an agent is never in
+// the workspace, so the literal import in src/lib/generated resolves only
+// through a tsconfig path alias. These aliases are generated here, from what
+// the maps import, so core keeps no hand-written alias per extension and a new
+// extension builds without a line in core.
+//
+// The target of `<package>/<subpath>` is the first of: the file the package's
+// own `exports` entry names; the subpath itself as a file in the package
+// (`.ts`, `.tsx`, `/index.ts`, `/index.tsx`); the same under `src/`. A package
+// root without an `exports` entry is `src/index`. Returns the repo-relative
+// `./extensions/...` path, or null when nothing exists on disk. `repoRoot` is a
+// parameter so the rule is testable on a made-up tree.
+//
+// Only a file that loads at run time is a target: the `types` condition and a
+// declaration file (`.d.ts`, `.d.mts`, `.d.cts`) are never one.
+const IMPORT_FILE_SUFFIXES = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"];
+const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/;
+/** The file an `exports` entry names for an import at run time (`import`, then `default`; conditions may nest). */
+function runtimeExportTarget(entry) {
+  if (typeof entry === "string") return entry;
+  if (!isObj(entry)) return undefined;
+  return runtimeExportTarget(entry.import) ?? runtimeExportTarget(entry.default);
+}
+export function resolveExtensionImportTarget(repoRoot, sourceDir, subpath) {
+  if (subpath.startsWith("/") || subpath.split("/").includes("..")) return null;
+  const isFile = (rel) => {
+    try {
+      return statSync(join(repoRoot, sourceDir, rel)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const candidates = [];
+  let pkgJson = null;
+  try {
+    pkgJson = JSON.parse(readFileSync(join(repoRoot, sourceDir, "package.json"), "utf8"));
+  } catch {
+    return null;
+  }
+  const key = subpath === "" ? "." : `./${subpath}`;
+  let entry = isObj(pkgJson.exports) ? pkgJson.exports[key] : key === "." ? pkgJson.exports : undefined;
+  entry = runtimeExportTarget(entry);
+  if (typeof entry === "string" && entry.startsWith("./") && !entry.split("/").includes("..")) {
+    candidates.push(entry.slice(2));
+  }
+  const bases = subpath === "" ? ["src/index"] : [subpath, `src/${subpath}`];
+  for (const base of bases) for (const suffix of IMPORT_FILE_SUFFIXES) candidates.push(`${base}${suffix}`);
+  const found = candidates.find((rel) => !DECLARATION_FILE_RE.test(rel) && isFile(rel));
+  return found === undefined ? null : `./${[...sourceDir.split(sep), ...found.split("/")].filter(Boolean).join("/")}`;
+}
+
+/**
+ * The module a generated import of `<package>/<subpath>` loads: its path inside
+ * the package and its source. A factory check reads THIS file, not the
+ * conventional or declared one, because the package's `exports` may name another
+ * file for the subpath. Without a target it is `conventionalRel`; the alias
+ * emission then refuses the import if a map carries it.
+ */
+function importedModule(sourceDir, subpath, conventionalRel) {
+  const target = resolveExtensionImportTarget(REPO_ROOT, sourceDir, subpath);
+  const rel = target === null ? conventionalRel : relative(sourceDir, target.slice(2)).split(sep).join("/");
+  return { rel, source: readFileSync(join(REPO_ROOT, sourceDir, rel), "utf8") };
+}
+
+const GENERATED_IMPORT_RE = /(?:\bimport\(\s*|\bfrom\s+)"([^"]+)"/g;
+
+/**
+ * The alias entries of every extension specifier the generated files import,
+ * minus the ones `exclude` already holds (the artifact renderers' own entries).
+ * `files` is the generator's `[path, content]` list; only `.ts`/`.tsx` outputs
+ * are read. A specifier of a package with no on-disk target is a generation
+ * error. Sorted by alias; pure apart from reading the extension tree.
+ */
+export function extensionImportAliasEntries(files, records, { repoRoot = REPO_ROOT, exclude = new Set() } = {}) {
+  const byName = new Map(records.map((r) => [r.packageName, r]));
+  const byAlias = new Map();
+  for (const [path, content] of files) {
+    if (!/\.(ts|tsx)$/.test(path)) continue;
+    for (const m of content.matchAll(GENERATED_IMPORT_RE)) {
+      const specifier = m[1];
+      const pkg = /^@[^/]+\/[^/]+/.exec(specifier)?.[0];
+      const rec = pkg === undefined ? undefined : byName.get(pkg);
+      if (rec === undefined || exclude.has(specifier) || byAlias.has(specifier)) continue;
+      const target = resolveExtensionImportTarget(repoRoot, rec.sourceDir, specifier.slice(pkg.length + 1));
+      if (target === null) {
+        throw new Error(
+          `[extension-manifest] the generated import "${specifier}" (${relative(repoRoot, path)}) does not resolve to a file ` +
+            `in ${rec.sourceDir}: no package.json exports entry and no file at that subpath`,
+        );
+      }
+      byAlias.set(specifier, target);
+    }
+  }
+  return [...byAlias.entries()]
+    .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+    .map(([alias, target]) => ({ alias, target }));
+}
+
+const aliasLines = (entries, field) =>
+  entries.length > 0
+    ? `\n${entries.map((e) => `    { "alias": ${JSON.stringify(e.alias)}, "${field}": ${JSON.stringify(e[field])} }`).join(",\n")}\n  `
+    : ``;
+
+/**
+ * An extensionImportPaths line as written: the alias and the file inside its
+ * package. The alias already names the package, and a package `@scope/name`
+ * lives in `extensions/scope/name`, so the directory is not repeated;
+ * scripts/config/generate-build-config.mjs puts it back. A target anywhere else
+ * is refused.
+ */
+function extensionImportPathLine({ alias, target }) {
+  const [, scope, name] = /^@([^/]+)\/([^/]+)/.exec(alias) ?? [];
+  const dir = `./extensions/${scope}/${name}/`;
+  if (scope === undefined || !target.startsWith(dir)) {
+    throw new Error(
+      `[extension-manifest] the import alias "${alias}" targets ${target}, not a file in its package's directory ${dir}`,
+    );
+  }
+  return { alias, file: target.slice(dir.length) };
+}
+
+export function emitArtifactRendererAliases(artifactRenderers, extensionImportPaths = []) {
+  const entries = artifactRendererAliasEntries(artifactRenderers);
+  return (
+    `{\n` +
+    `  "//": "@generated by scripts/extensions/generate-extension-manifest.mjs — DO NOT EDIT BY HAND. tsconfigPaths: the tsconfig path alias of every artifact renderer specifier in src/lib/generated/artifact-renderers.ts. extensionImportPaths: the alias of every other extension specifier the generated maps import, with its file inside the package (@scope/name lives in extensions/scope/name). scripts/config/generate-build-config.mjs merges both into tsconfig.json.",\n` +
+    `  "tsconfigPaths": [${aliasLines(entries, "target")}],\n` +
+    `  "extensionImportPaths": [${aliasLines(extensionImportPaths.map(extensionImportPathLine), "file")}]\n` +
+    `}\n`
   );
 }
 
@@ -3538,7 +3241,12 @@ function emitClient() {
 // and server code (role resolution, a2ui translator wiring). Validated
 // fail-closed at generation by the shared validator
 // (scripts/extensions/agent-binding-kinds.mjs).
-function emitAgentBindings(fieldRendererBindings, roleBindings) {
+export function emitAgentBindings(
+  fieldRendererBindings,
+  roleBindings,
+  roleArtifactTypes = {},
+  newAgentReviewers = [],
+) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const entryLines = fieldRendererBindings
     .map((b) => {
@@ -3557,6 +3265,18 @@ function emitAgentBindings(fieldRendererBindings, roleBindings) {
   const roleLines = Object.entries(roleBindings)
     .map(([role, pkg]) => `  ${JSON.stringify(role)}: ${JSON.stringify(pkg)},`)
     .join("\n");
+  const roleTypeLines = Object.entries(roleArtifactTypes)
+    .map(([role, type]) => `  ${JSON.stringify(role)}: ${JSON.stringify(type)},`)
+    .join("\n");
+  const newAgentReviewerLines = newAgentReviewers
+    .map(
+      (r) =>
+        `  { lane: ${JSON.stringify(r.lane)}, packageName: ${JSON.stringify(r.packageName)}, ` +
+        `skipOneStepFlow: ${r.skipOneStepFlow === true}` +
+        (Array.isArray(r.kinds) ? `, kinds: [${r.kinds.map((k) => JSON.stringify(k)).join(", ")}]` : "") +
+        ` },\n`,
+    )
+    .join("");
   return (
     `${HEADER(script)}\n` +
     `// Agent UI bindings (cinatra#151 Stage 5): which x-renderer ID activates\n` +
@@ -3593,7 +3313,32 @@ function emitAgentBindings(fieldRendererBindings, roleBindings) {
     `// state in reduced universes).\n` +
     `export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {\n` +
     `${roleLines}\n` +
-    `};\n`
+    `};\n\n` +
+    `// The object type each role's claimant OWNS (cinatra#4849): role name ->\n` +
+    `// the one type id namespaced by the claimant's own package. A claimant\n` +
+    `// that owns none or several types has no entry, except that a claimed\n` +
+    `// role core reads a type from fails generation. Host code that needs the\n` +
+    `// claimant's TYPE (the dashboards twin) reads it here through\n` +
+    `// src/lib/extension-roles.ts instead of spelling a pack type id.\n` +
+    `export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {\n` +
+    `${roleTypeLines}\n` +
+    `};\n\n` +
+    `// The agents that review a newly created agent (cinatra#5378): each\n` +
+    `// PRESENT agent package that declares \`cinatra.newAgentReview\`, with\n` +
+    `// its lane id and whether it is skipped for a one-step flow, sorted by\n` +
+    `// lane. Validated fail-closed at generation (one declarer per lane, agent\n` +
+    `// packages only). \`kinds\` (cinatra#6305) is present only when the agent\n` +
+    `// declares the kinds of new package it reviews; absent means "agent" only.\n` +
+    `// Read through packages/agents/src/agent-roles.ts.\n` +
+    `export type GeneratedNewAgentReviewer = {\n` +
+    `  readonly lane: string;\n` +
+    `  readonly packageName: string;\n` +
+    `  readonly skipOneStepFlow: boolean;\n` +
+    `  readonly kinds?: ReadonlyArray<"agent" | "artifact" | "skill">;\n` +
+    `};\n\n` +
+    `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
+    `${newAgentReviewerLines}` +
+    `];\n`
   );
 }
 
@@ -3734,7 +3479,9 @@ const OUT_STREAMS_SERVER = generatedOutPath("streams.server.ts");
 const OUT_STREAM_PATHS = generatedOutPath("stream-public-paths.ts");
 const OUT_GUARDED_TEST = generatedOutPath("guarded-optional-loaders.test.ts");
 const OUT_ARTIFACT_RENDERERS = generatedOutPath("artifact-renderers.ts");
+const OUT_ARTIFACT_RENDERER_ALIASES = generatedOutPath("artifact-renderer-aliases.json");
 const OUT_ARTIFACT_KIND_LABELS = generatedOutPath("artifact-kind-labels.ts");
+const OUT_EXTENSION_SHORT_NAMES = generatedOutPath("extension-short-names.ts");
 const OUT_FIELD_RENDERER_COMPONENTS = generatedOutPath("field-renderer-components.ts");
 const OUT_CHAT_VIEWS = generatedOutPath("chat-views.ts");
 const OUT_AGENT_BINDINGS = generatedOutPath("agent-bindings.ts");
@@ -3771,11 +3518,13 @@ async function main() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
+    roleArtifactTypes,
+    newAgentReviewers,
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
     [OUT_CLIENT, emitClient()],
-    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings)],
+    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
     [OUT_WEBHOOK_PATHS, emitWebhookPublicPaths(webhookHooks)],
@@ -3783,7 +3532,9 @@ async function main() {
     [OUT_STREAMS_SERVER, emitStreamsServer(streamDeclarations)],
     [OUT_STREAM_PATHS, emitStreamPublicPaths(streamDeclarations)],
     [OUT_ARTIFACT_RENDERERS, emitArtifactRenderers(artifactRenderers)],
+    [OUT_ARTIFACT_RENDERER_ALIASES, emitArtifactRendererAliases(artifactRenderers)],
     [OUT_ARTIFACT_KIND_LABELS, emitArtifactKindLabels(records)],
+    [OUT_EXTENSION_SHORT_NAMES, emitExtensionShortNames(records)],
     [OUT_FIELD_RENDERER_COMPONENTS, emitFieldRendererComponents(fieldRendererComponents)],
     [OUT_CHAT_VIEWS, emitChatViews(chatViews)],
     [
@@ -3807,6 +3558,16 @@ async function main() {
       }),
     ],
   ];
+  // The alias file is written once more, now that every map it reads is
+  // emitted: it adds the alias of every other extension specifier those maps
+  // import (cinatra#5367), so config/build-config.manifest.json names none.
+  const aliasFile = files.find(([path]) => path === OUT_ARTIFACT_RENDERER_ALIASES);
+  aliasFile[1] = emitArtifactRendererAliases(
+    artifactRenderers,
+    extensionImportAliasEntries(files, records, {
+      exclude: new Set(artifactRendererAliasEntries(artifactRenderers).map((e) => e.alias)),
+    }),
+  );
 
   if (args.includes("--print")) {
     console.log(JSON.stringify({ count: records.length, connectorSetupPages: connectorSetupPages.length, connectorSettingsPages: connectorSettingsPages.length }, null, 2));

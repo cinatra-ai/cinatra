@@ -179,7 +179,7 @@ describe("a merge queue run keeps HEAD", () => {
     expect(diff.mode).toBe("diff");
     expect(diff.files).toEqual([DOC]);
     expect(calls).toContain(`merge-base ${fixture.mainTip} HEAD`);
-    expect(calls).toContain(`diff --name-only ${fixture.mainTip} HEAD`);
+    expect(calls).toContain(`diff --name-only --no-renames ${fixture.mainTip} HEAD`);
   });
 });
 
@@ -235,6 +235,61 @@ describe("every doubt about the head widens to ALL, with the reason", () => {
     expect(diff.mode).toBe("all");
     expect(diff.files).toEqual([]);
     expect(diff.reason).toMatch(reason);
+  });
+});
+
+// A renamed file is a change at both of its paths (cinatra#6443): git's default
+// diff lists only the new one, so a sample page moved under scripts/ read as a
+// script change and selected nothing.
+describe("a renamed file lists its old and its new path", () => {
+  const PAGE = "src/app/design-fixtures/alpha/page.tsx";
+  const MOVED = "scripts/retired/alpha-page.tsx";
+  let renamed = null;
+  const build = () => {
+    if (renamed) return renamed;
+    const root = mkdtempSync(join(tmpdir(), "design-select-rename-"));
+    const git = (args) =>
+      execFileSync("git", args, { cwd: root, encoding: "utf8", env: FIXTURE_ENV, stdio: ["ignore", "pipe", "pipe"] });
+    const write = (rel, body) => {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), body);
+    };
+    git(["init", "-q", "-b", "main"]);
+    write(PAGE, "export default function Page() {\n  return null;\n}\n");
+    write("docs/guide.md", "a guide\nwith several lines\nso the rename is detected\n");
+    git(["add", PAGE, "docs/guide.md"]);
+    git([...IDENTITY, "commit", "-q", "-m", "base"]);
+    const base = git(["rev-parse", "HEAD"]).trim();
+    git(["checkout", "-q", "-b", "feature"]);
+    mkdirSync(dirname(join(root, MOVED)), { recursive: true });
+    git(["mv", PAGE, MOVED]);
+    git([...IDENTITY, "commit", "-q", "-m", "move the page"]);
+    renamed = { root, git, base };
+    return renamed;
+  };
+  afterAll(() => {
+    if (renamed) rmSync(renamed.root, { recursive: true, force: true });
+  });
+
+  it("in the committed range, and so selects the family that drew the old path", () => {
+    const { git, base } = build();
+    const diff = resolveChangedFiles({ env: { GITHUB_EVENT_NAME: "pull_request", DESIGN_SELECT_DIFF_BASE: base }, git });
+    expect(diff.mode).toBe("diff");
+    expect([...diff.files].sort()).toEqual([MOVED, PAGE]);
+    expect(selectFamilies({ changedFiles: diff.files, families: FAMILIES }).specs).toEqual([
+      "tests/e2e/design/alpha.spec.ts",
+    ]);
+  });
+
+  it("in a staged rename a local dry run reads", () => {
+    const { git, base } = build();
+    git(["mv", "docs/guide.md", "docs/moved-guide.md"]);
+    try {
+      const diff = resolveChangedFiles({ env: { GITHUB_EVENT_NAME: "pull_request", DESIGN_SELECT_DIFF_BASE: base }, git });
+      expect(diff.files).toEqual(expect.arrayContaining(["docs/guide.md", "docs/moved-guide.md"]));
+    } finally {
+      git(["mv", "docs/moved-guide.md", "docs/guide.md"]);
+    }
   });
 });
 

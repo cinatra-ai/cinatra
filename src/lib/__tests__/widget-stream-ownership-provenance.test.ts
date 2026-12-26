@@ -12,11 +12,11 @@
 // fails closed forever (an approved metadata grant alone never mints); this
 // matrix pins that the provenance fallback substitutes for the OWNERSHIP-GRANT
 // arm ONLY (rule P1–P6 + the org+global veto), that the METADATA-grant gate is
-// untouched, and that every factor fails closed. The point-of-use re-asserts
-// (`reassertWidgetStreamGrantBeforeOboRun` / `buildWidgetChatTool`) re-derive the
-// same provenance ownership live, so an ownership revocation after mint bites.
+// untouched, and that every factor fails closed. The point-of-use re-assert
+// (`reassertWidgetStreamGrantBeforeOboRun`) re-derives the same provenance
+// ownership live, so an ownership revocation after mint bites.
 
-import { describe, it, expect, vi, type Mock } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 // Released image: NOTHING baked → the build arm is empty for every slug.
 vi.mock("@/lib/generated/extensions.server", () => ({
@@ -24,7 +24,6 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 
 import {
-  buildWidgetChatTool,
   reassertWidgetStreamGrantBeforeOboRun,
   resolveWidgetStreamAgentUnion,
   type ResolvedWidgetStreamAgent,
@@ -218,15 +217,6 @@ type Harness = {
   wsSigned: Set<string>;
   claims: WidgetStreamMetadataGrantClaim[];
   prov: ProvControls;
-  importModule: Mock<(args: ImportRuntimeModuleArgs) => Promise<unknown>>;
-};
-
-type ImportRuntimeModuleArgs = {
-  storeDir: string;
-  moduleExportKey: string;
-  packageName: string;
-  agentSlug: string;
-  reverifyPinnedIntegrity: () => Promise<boolean>;
 };
 
 function makeHarness(overrides?: {
@@ -248,14 +238,6 @@ function makeHarness(overrides?: {
     wsSigned: overrides?.wsSigned ?? new Set([PKG, RELAY]),
     claims: overrides?.claims ?? [makeClaim(makeCanon())],
     prov,
-    importModule: vi.fn(async (): Promise<unknown> => ({
-      createWordPressWidgetChatTool: () => ({
-        name: "wp_widget_tool",
-        description: "edit the post",
-        parameters: { type: "object" },
-        execute: async () => "ok",
-      }),
-    })),
     deps: undefined as unknown as WidgetStreamRuntimeResolveDeps,
   };
   const installProvenanceDeps: InstallProvenanceDeps = {
@@ -274,7 +256,6 @@ function makeHarness(overrides?: {
     resolveInstallAnchor: async () => anchor(),
     resolveVerifiedStoreDir: async () => ({ storeDir: "/verified/store", digest: DIGEST }),
     readClaimsFromStore: async () => h.claims,
-    importRuntimeModule: (args) => h.importModule(args),
   };
   return h;
 }
@@ -635,31 +616,9 @@ describe("widget-stream session mint — point-of-use re-assert (provenance owne
     expect(await reassertWidgetStreamGrantBeforeOboRun(resolved, h.deps)).toBe(false);
   });
 
-  it("buildWidgetChatTool loads the tool for a live provenance owner (gated importer, not entry.load())", async () => {
-    const h = makeHarness();
-    const resolved = await resolveRuntime(h);
-    const tool = await buildWidgetChatTool(resolved, { href: "https://site/x" }, h.deps);
-    expect(tool.name).toBe("wp_widget_tool");
-    expect(h.importModule).toHaveBeenCalledTimes(1);
-  });
-
-  it("buildWidgetChatTool REFUSES to load when ownership is revoked after mint (revocation linearization) — no import, no factory", async () => {
-    const h = makeHarness();
-    const resolved = await resolveRuntime(h);
-    h.veto = { scope: "global", status: "revoked", orgId: null };
-    await expect(buildWidgetChatTool(resolved, { href: "https://site/x" }, h.deps)).rejects.toThrow(
-      /pre-factory grant re-assert failed/,
-    );
-    expect(h.importModule).not.toHaveBeenCalled();
-  });
-
-  it("buildWidgetChatTool REFUSES to load when a provenance factor drops after mint (de-signed) — no import", async () => {
-    const h = makeHarness();
-    const resolved = await resolveRuntime(h);
-    h.prov.provSigned = new Set();
-    await expect(buildWidgetChatTool(resolved, { href: "https://site/x" }, h.deps)).rejects.toThrow(
-      /pre-factory grant re-assert failed/,
-    );
-    expect(h.importModule).not.toHaveBeenCalled();
+  it("the widget-stream host exports no widget-chat-tool loader (cinatra#4530)", async () => {
+    const host = await import("@/lib/widget-stream-agents.server");
+    // red-first-expect: to not include 'buildWidgetChatTool'
+    expect(Object.keys(host)).not.toContain("buildWidgetChatTool");
   });
 });

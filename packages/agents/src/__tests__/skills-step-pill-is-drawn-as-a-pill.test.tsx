@@ -324,8 +324,11 @@ describe("the pill stands on ONE ground, set or clear", () => {
     // var(--blue); border-color: var(--blue) }` — so the colour arrives on the
     // box, and only when the box is set.
     for (const b of [box(set), box(clear)]) {
-      expect(b.className).toMatch(/data-\[state=checked\]:bg-/);
-      expect(b.className).toMatch(/data-\[state=checked\]:border-/);
+      // The box is the stock checkbox: its checked ground and border are the
+      // stock `data-checked:` utilities on the action colour.
+      expect(b.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(["data-checked:bg-primary", "data-checked:border-primary"]),
+      );
     }
     // …and the pill's own root declares NO conditional ground or border at all,
     // in any variant form, bracketed ones included: nothing on the pill can turn

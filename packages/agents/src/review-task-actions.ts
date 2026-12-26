@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
 
@@ -29,15 +30,23 @@ import {
   // setup- branch already runs through `resumeRunFromSetupApproval`.
   transitionRunStatus,
 } from "./store";
-import { claimPause } from "./run-pause-claim";
-import { failPreSendStep, givePauseBackOnHoldFault, settleSendOrDescribe } from "./run-resume-under-claim";
+import { claimPause, keepSenderAlive, type SenderAliveKeeper } from "./run-pause-claim";
+import {
+  choiceAnswerRefusalForPause,
+  DECISION_REFUSAL_PREFIX,
+  decisionAnswerRefusalForPause,
+  decisionRefusalMessage,
+  failPreSendStep,
+  givePauseBackOnHoldFault,
+  settleSendOrDescribe,
+} from "./run-resume-under-claim";
 import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
 // inputParams-merge + pending_approval->queued CAS now runs inside the org-write
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
-import { readWayflowSubmittedValues } from "./hitl-gate-submit";
+import { readWayflowSubmittedValues, requireGivenAnswer } from "./hitl-gate-submit";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -123,6 +132,34 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
 // enqueueBackgroundJob (Redis) runs AFTER that write resolves — it is a
 // separate system and must only fire after the DB commit succeeds.
 // ---------------------------------------------------------------------------
+
+/**
+ * The values to resume a paused gate with, or `GateAnswerMissingError`
+ * (`requireGivenAnswer`, cinatra#5649). Used by the approve core below and by
+ * the `agent_run_resume` tool. The question (its schema and the renderer that
+ * draws it) is read from the gate row the pause wrote, else from the run's latest
+ * interrupt when that names this gate. A gate
+ * neither of them holds cannot be read as a question and keeps its values.
+ */
+export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+  let gate: { schema: unknown; xRenderer: string } | null = null;
+  try {
+    const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
+    if (stored) gate = { schema: stored.inputSchema, xRenderer: stored.xRenderer };
+  } catch {
+    // Read from the run's latest interrupt instead.
+  }
+  if (!gate) {
+    try {
+      const { readLatestAgUiInterrupt } = await import("@cinatra-ai/agent-ui-protocol/server");
+      const latest = await readLatestAgUiInterrupt(runId);
+      if (latest?.reviewTaskId === reviewTaskId) gate = { schema: latest.schema, xRenderer: latest.xRenderer };
+    } catch {
+      // Neither can be read: the gate cannot be read as a question.
+    }
+  }
+  return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
+}
 
 /**
  * Core HITL approval logic — no auth checks.
@@ -966,6 +1003,11 @@ export async function approveReviewTaskInternal(
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
 
+    // A question that has fields is never resumed as an approval without its
+    // answer (cinatra#5649): refused here, before the gate is claimed, nothing
+    // is recorded or sent and the question stays open.
+    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
+
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
     // -------------------------------------------------------------------
@@ -1007,18 +1049,6 @@ export async function approveReviewTaskInternal(
     if (foundThroughReverseMap ? latestTaskId !== taskId : latestTaskId != null && latestTaskId !== taskId) {
       throw refuse(run.status, `is no longer the pause the run waits at`);
     }
-    const claim = await claimPause(
-      { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
-      resumeAuthority,
-    );
-    if (claim.kind === "refused") {
-      if (claim.reason === "held") throw refuse("running", "is being answered by another request");
-      if (claim.reason === "moved-on") throw refuse(claim.status, "is no longer the pause the run waits at");
-      if (claim.reason === "changes-requested") throw refuse("pending_approval", "had changes requested on its review");
-      throw refuse(claim.status, `was already decided (status: ${claim.status})`);
-    }
-    const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
-
     // Precedence for the WayFlow resume message:
     //   1. values.userResponse (string, non-empty after trim)  — structured-form path
     //      Renderers wanting structured round-trip MUST set this to JSON.stringify
@@ -1065,6 +1095,25 @@ export async function approveReviewTaskInternal(
       resumeText = "[Approved by operator]";
     }
 
+    // A DECLARED DECISION TAKES EXACTLY ONE OF ITS ANSWERS (cinatra#6390): the
+    // text the flow will receive is checked before the pause is claimed, so a
+    // refused answer leaves the step asking and nothing is sent.
+    const decisionRefused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, templateSteps: template.approvalPolicy?.steps });
+    if (decisionRefused !== null) {
+      throw new Error(decisionRefusalMessage(decisionRefused));
+    }
+    const claim = await claimPause(
+      { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
+      resumeAuthority,
+    );
+    if (claim.kind === "refused") {
+      if (claim.reason === "held") throw refuse("running", "is being answered by another request");
+      if (claim.reason === "moved-on") throw refuse(claim.status, "is no longer the pause the run waits at");
+      if (claim.reason === "changes-requested") throw refuse("pending_approval", "had changes requested on its review");
+      throw refuse(claim.status, `was already decided (status: ${claim.status})`);
+    }
+    const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
+
     // Extract structured submission payload: a named single text answer under
     // its field (cinatra#4244), else parsed userResponse JSON, else values minus
     // userResponse, else null. The resume text above is unchanged by this.
@@ -1073,8 +1122,8 @@ export async function approveReviewTaskInternal(
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
     // Everything between here and the dispatch is this answer's own bookkeeping,
-    // and parts of it fail closed by design (the answered-gate provenance mint
-    // says so in as many words). Before the claim existed such a failure left the
+    // and parts of it fail closed by design (the write of the run's latest gate
+    // task below does). Before the claim existed such a failure left the
     // gate open and the person could press Continue again; the claim must not
     // turn that into a run stranded in `running` with nothing dispatched. So a
     // failure BEFORE the dispatch puts the gate back the way it was found.
@@ -1086,7 +1135,9 @@ export async function approveReviewTaskInternal(
     let gateSnapshot: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
     try { gateSnapshot = await readDurableHitlGateForContinue(run.id,reviewTaskId); } catch { /* Missing durable evidence stays unconfirmed. */ }
     let dispatchStarted = false;
+    let leg: number | undefined; // cinatra#6074: the leg the fence starts
     let fencedAt = 0;
+    let keeper: SenderAliveKeeper | undefined;
     let settled = false;
     let capturedPromptId: string | null = null;
     try {
@@ -1095,6 +1146,12 @@ export async function approveReviewTaskInternal(
       // seen and nothing is sent; a refusal gives the claim back. A hold that cannot be read answers one
       // fixed text that names no run and carries no store error.
       await assertNoOpenPublishDecision(run.id).catch((err: unknown) => { throw publishHoldFault(err); });
+      // cinatra#5290: an answer of a step that declares a choice fits that
+      // choice, whichever screen or caller sent it. Read before the fence, so a
+      // refusal sends nothing and gives the claim back.
+      // The very text sent below (`resumeText`) is what is checked.
+      const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId, resumeText, values, templateSteps: template.approvalPolicy?.steps });
+      if (choiceRefusal !== null) throw new Error(choiceRefusal);
       // The shared WayFlow resume (cinatra#4150) is prepared before the fence and
       // sent after it (cinatra#4245): the client with its 24h ceiling and the
       // runtime's long header/body timeouts, this leg's credential and the message.
@@ -1113,7 +1170,7 @@ export async function approveReviewTaskInternal(
       // credential of this run that is never sent (the credential set is additive
       // by design, run-token-store.ts).
       // The preparation draws the message id too: past the fence a failure counts
-      // as possibly sent (except the answered-gate record below, whose failure is
+      // as possibly sent (except the latest-gate-task write below, whose failure is
       // known to come before any send: it tries to put the gate back, and when that
       // move fails or loses to another writer it answers an error that says so),
       // so nothing that can fail before the send may wait there to be drawn
@@ -1126,7 +1183,7 @@ export async function approveReviewTaskInternal(
           run.id,
           "pending_approval",
           "running",
-          { pauseFence: { token: claim.token, generation: claim.generation } },
+          { pauseFence: { token: claim.token, generation: claim.generation, keepsSenderAlive: true }, onLegStarted: (n) => { leg = n; } },
           resumeAuthority,
         );
       } catch (e) {
@@ -1140,51 +1197,36 @@ export async function approveReviewTaskInternal(
         );
       }
       fencedAt = Date.now();
+      // cinatra#5983: while this sender lives, the run records that it is alive (the fence started the time); the
+      // keeper is stopped before every settle and put-back below. A sender that dies leaves the time to go stale, and
+      // the dead-sender sweep ends the run (run-dead-sender-sweep.ts).
+      keeper = keepSenderAlive(claimRef, resumeAuthority);
 
       // cinatra#4245: what records THIS answer runs only under a fence this answer
       // won. A claimer whose lease expired and was taken over stops at the fence
-      // above, so it writes no answered-gate digest over the winner's, no latest-task
-      // key over the run's next pause, and no prompt row for an answer it never sent
-      // (`buildSubmissionMapByStepIndex` reads the rows by position; the capture
-      // below stays best-effort, so a sent answer can still lack its row).
+      // above, so it writes no latest-task key over the run's next pause, and no
+      // prompt row for an answer it never sent (`buildSubmissionMapByStepIndex`
+      // reads the rows by position; the capture below stays best-effort, so a sent
+      // answer can still lack its row).
       //
-      // #1987 (F1 deferred from #1960) — mint the ANSWERED-gate-submission
-      // provenance BEFORE the WayFlow resume dispatch, so the post-resume `apply`
-      // node's run-scoped PERSIST primitive can bind its write to THIS operator
-      // answer (run + exact gate task id + canonical payload), single-use. Only the
-      // STRUCTURED userResponse path is minted — the persist-driving gates
-      // (#1959/#1960/#1961) always carry one; a bare click-to-approve / note has no
-      // structured payload to persist and needs no binding. Keyed by the bare gate
-      // `taskId` (== the passthrough seam's `verifiedSubmissionId`, which resolves
-      // the same latest-task id set at this gate's interrupt-emit). AWAITED and
-      // fail-closed: a Redis failure THROWS and the resume is NOT dispatched (an
-      // unrecorded answer means the persist denies rather than persisting an unbound
-      // write), mirroring `rememberLatestWayflowGateTask`. The digest hashes
-      // `userResponseRaw` — the exact byte string WayFlow forwards VERBATIM to the
-      // apply node as `resumePayloadJson`, which the persist seam re-hashes.
+      // The run's latest gate task is written again BEFORE the resume dispatch. It
+      // was written at the gate's interrupt with a TTL, so a gate that stays
+      // pending past that TTL would leave the steps after this answer with no gate
+      // identity (the passthrough's `verifiedSubmissionId`). It is IDEMPOTENT: a
+      // WayFlow run is suspended at exactly ONE gate at a time and `taskId` IS that
+      // gate, and the next gate's interrupt advances the key afterwards. Only the
+      // STRUCTURED userResponse path writes it. AWAITED and fail-closed: a Redis
+      // failure THROWS and the resume is NOT dispatched.
       if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
         try {
-          const { rememberAnsweredGateSubmission, rememberLatestWayflowGateTask } =
-            await import("@cinatra-ai/a2a");
-          // RE-ASSERT the latest-task join key to THIS answered gate before minting.
-          // The passthrough seam derives the persist's `verifiedSubmissionId` from the
-          // latest-task map, stamped at interrupt-EMIT with a TTL; a gate that stays
-          // pending PAST that TTL before the operator answers would leave the key
-          // expired, so the post-resume consume would resolve no `verifiedSubmissionId`
-          // and FALSELY deny a genuine answer. Re-asserting it here guarantees the
-          // immediate post-resume consume resolves the same gate identity we mint
-          // under. It is IDEMPOTENT: a WayFlow run is suspended at exactly ONE gate at
-          // a time and `taskId` IS that gate, so this only re-writes the value already
-          // present (or restores it after a TTL expiry); concurrent answers to the
-          // same gate write the identical `taskId`, and the next gate's interrupt-emit
-          // legitimately advances the key afterwards.
+          const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
           await rememberLatestWayflowGateTask(run.id, taskId);
-          await rememberAnsweredGateSubmission(run.id, taskId, userResponseRaw);
         } catch (recordError) {
           // Nothing was sent. The fence already moved the run to `running`, so the
           // gate is put back by the status edge (#3423's release edge): the run waits
           // at this task again, its claim is cleared, and the person can answer again.
           settled = true;
+          keeper?.stop();
           try {
             await transitionRunStatus(run.id, "running", "pending_approval", { pauseTaskId: taskId }, resumeAuthority);
           } catch (backError) {
@@ -1253,6 +1295,7 @@ export async function approveReviewTaskInternal(
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,
+        resumed: { leg, previousLegEnded: claim.previousLegEnded },
         onDispatch: () => { dispatchStarted = true; },
       });
 
@@ -1274,10 +1317,12 @@ export async function approveReviewTaskInternal(
         resultState: task.status?.state,
       });
       settled = true;
+      keeper?.stop();
       const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt);
       if (settleFailure !== null) throw new Error(`The answer was sent, but ${settleFailure}`);
       return;
     } catch (e) {
+      keeper?.stop();
       if (settled) throw e;
       if (!dispatchStarted) {
         // cinatra#4150: a publish-hold refusal gives the claim back and is the answer; a release that fails
@@ -1285,8 +1330,9 @@ export async function approveReviewTaskInternal(
         if (await givePauseBackOnHoldFault(claimRef, resumeAuthority, e, "[approveReviewTaskInternal] could not release the gate claim")) throw e;
         return await failPreSendStep({ ...claimRef, expiresAt: claim.expiresAt }, resumeAuthority, e);
       }
-      // A failed send is not given back (WayFlow may hold the message): it is settled.
-      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt);
+      // A failed send is not given back (WayFlow may hold the message): it is settled, and the run goes to the
+      // dead-sender sweep (cinatra#5983), which ends it with a reason a person can read.
+      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, { sendFailed: true });
       if (settleFailure === null) throw e;
       throw new Error(`${e instanceof Error ? e.message : String(e)}; ${settleFailure}`, { cause: e });
     }
@@ -1317,11 +1363,19 @@ export type PreparedWayflowResume = {
  * rides in the message METADATA, because the text reaches the gate's InputMessageNode verbatim) and the message id.
  * The caller runs it under its pause claim and BEFORE its fence (cinatra#4245): a failure here gives the claim back,
  * while past the fence a failure of the send counts as possibly sent (a caller's own step between its fence and the send
- * that is known to fail before any send, such as Continue's answered-gate record, tries to put the gate back instead; when
+ * that is known to fail before any send, such as Continue's write of the latest gate task, tries to put the gate back instead; when
  * that move fails or another writer moved the run first, the run can stay where it is and the error says so). A claimer that then loses its fence leaves one more
  * credential of this run that is never sent (the credential set is additive by design, run-token-store.ts).
  */
-export async function prepareWayflowResume(runId: string, agentUrl: string): Promise<PreparedWayflowResume> {
+export async function prepareWayflowResume(
+  runId: string,
+  agentUrl: string,
+  options: {
+    publishDecisionId?: string;
+    /** cinatra#6532: the attempt the caller drives; the mint refuses unless the run still runs under it. */
+    claimed?: { executionAttemptId: string };
+  } = {},
+): Promise<PreparedWayflowResume> {
   // Dynamic imports avoid a circular dep at module load time (review-task-actions
   // is imported by actions.ts, re-exported from index.ts; @cinatra-ai/a2a pulls in
   // mcp-server, which depends on @cinatra/agent-builder for handler registration).
@@ -1334,8 +1388,17 @@ export async function prepareWayflowResume(runId: string, agentUrl: string): Pro
     fetchImpl: createWayflowFetch(),
   });
   const { mintResumeRunTokenMetadata } = await import("./wayflow-run-token-carrier");
-  const metadata = await mintResumeRunTokenMetadata(runId);
-  return { client, metadata, messageId: randomUUID() };
+  const metadata = await mintResumeRunTokenMetadata(runId, ...(options.claimed ? ([options.claimed] as const) : ([] as const)));
+  // cinatra#3745: a publish release names the decision it released, so the runtime can sign the calls of that visit
+  // with it (the s3 value beside the source-bound pair). Any other resume carries what the mint read (cinatra#6042): the
+  // same decision while no publishing call was started under it, else none.
+  return {
+    client,
+    metadata: options.publishDecisionId
+      ? { ...metadata, [CINATRA_PUBLISH_DECISION_MESSAGE_KEY]: options.publishDecisionId }
+      : metadata,
+    messageId: randomUUID(),
+  };
 }
 
 /**
@@ -1352,11 +1415,30 @@ export async function sendWayflowResume(args: {
   authority: OrgWriteAuthority;
   prepared: PreparedWayflowResume;
   pauseClaimToken: string;
+  /** cinatra#6074: the leg the caller's fence started; its end is recorded once the answer is handled. */
+  resumed: import("./execution").ResumedLeg;
   onDispatch?: () => void;
 }) {
   const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
-  const { client } = prepared;
   args.onDispatch?.();
+  const task = await sendPreparedWayflowAnswer({ prepared, contextId, text });
+  // The task goes through the canonical handler, never an unconditional move to
+  // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
+  // `running` because the caller's fence moved the row off `pending_approval`.
+  const { handleResumedLegTaskState } = await import("./execution");
+  await handleResumedLegTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken, resumed: args.resumed });
+  return task;
+}
+
+/**
+ * The one send of a prepared WayFlow resume: a blocking send of `text` into the run's held context with the prepared
+ * client, credential and message id, then the wait until the answer is terminal (`awaitContinueTaskOutcome`). The shared
+ * resume above uses it, and so does the first dispatch's pass of a declared review step that a person's policy waives
+ * (cinatra#6532, execution.ts), which reads the run and the publish hold before it.
+ */
+export async function sendPreparedWayflowAnswer(args: { prepared: PreparedWayflowResume; contextId: string; text: string }) {
+  const { prepared, contextId, text } = args;
+  const { client } = prepared;
   const deadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
   const initialTask = await client.sendTask({
     message: {
@@ -1369,13 +1451,7 @@ export async function sendWayflowResume(args: {
     },
     configuration: { acceptedOutputModes: ["text"], blocking: true },
   }, { timeoutMs: Math.max(1, deadline - Date.now()) });
-  const task = await awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
-  // The task goes through the canonical handler, never an unconditional move to
-  // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
-  // `running` because the caller's fence moved the row off `pending_approval`.
-  const { handleWayflowTaskState } = await import("./execution");
-  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
-  return task;
+  return awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
 }
 
 /** Internal: an accepted async reply is not yet a settled answer. */
@@ -1421,4 +1497,19 @@ export async function awaitContinueTaskOutcome<T extends {
   if(task.status?.state!=="completed" && task.status?.state!=="input-required" && task.status?.state!=="failed")
     throw new Error("Continue outcome is not confirmed");
   return task;
+}
+
+// cinatra#6455: the decision check sits beside the check of a declared choice,
+// in the one place every road calls (run-resume-under-claim.ts).
+export { DECISION_REFUSAL_PREFIX, decisionAnswerRefusalForPause, decisionRefusalMessage };
+
+/** The resume tool's answer when the text it sends does not answer the paused step's declared decision (cinatra#6390), else null. */
+export async function resumeToolDecisionRefusal(
+  run: { id: string; orgId: string | null; templateId?: string | null },
+  taskId: string,
+  templateSteps: unknown,
+  resumeText: string,
+): Promise<{ error: string } | null> {
+  const refused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, templateSteps });
+  return refused === null ? null : { error: decisionRefusalMessage(refused) };
 }

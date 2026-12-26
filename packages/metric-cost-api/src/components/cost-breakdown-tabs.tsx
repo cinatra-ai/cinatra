@@ -36,7 +36,7 @@ export function CostBreakdownTabs({ byProvider, byAgent, bySkill, legacyCosts }:
               type="button"
               variant="ghost"
               onClick={() => setActiveTab(tab.key)}
-              className={`h-auto rounded-chip px-3 py-1 text-sm font-medium transition ${
+              className={`h-auto rounded-chip px-[0.75rem] py-1 text-sm font-medium transition ${
                 activeTab === tab.key
                   ? "bg-foreground text-background"
                   : "text-muted-foreground hover:text-foreground"

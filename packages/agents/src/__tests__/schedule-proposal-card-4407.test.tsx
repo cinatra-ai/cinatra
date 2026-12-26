@@ -433,8 +433,10 @@ describe("the pressed half of a segmented pair keeps its drawing while the contr
       for (const half of halves) expect(half.disabled).toBe(true);
       const pressed = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="true"]`);
       expect(pressed, "no pressed half").not.toBeNull();
-      expect(fills(pressed!)).toEqual(["bg-indigo-ink"]);
-      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-white(\s|$)/);
+      // The stock default variant has a hover fill of its own. The pressed
+      // half names the same indigo under `hover:`, so nothing paints over it.
+      expect(fills(pressed!)).toEqual(["bg-indigo-ink", "hover:bg-indigo-ink"]);
+      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-indigo-ink-foreground(\s|$)/);
       expect(modifiedInks(pressed!)).toEqual([]);
     });
 

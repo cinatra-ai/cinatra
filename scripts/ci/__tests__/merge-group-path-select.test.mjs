@@ -5,13 +5,16 @@
 // suite therefore has to answer the path question itself, over the group's own
 // base..head range, and it must answer it from the SAME list the pull-request
 // filter uses — a second, hand-copied list is a list that drifts.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 import {
+  changedFilesInRange,
   matchesAnyPattern,
   parseTriggerPaths,
   selectApplies,
@@ -84,5 +87,36 @@ describe("selectApplies — the queue's own base..head range", () => {
   it("fails closed — an unusable pattern list or file list runs the suite", () => {
     expect(selectApplies({ changedFiles: ["docs/a.md"], patterns: null }).applies).toBe(true);
     expect(selectApplies({ changedFiles: null, patterns }).applies).toBe(true);
+  });
+});
+
+// cinatra#3968, review of pull request 5645: a rename of a listed file to an unlisted path changes what
+// the suite reads, so both of its paths count (`git diff --no-renames`); a plain `--name-only` diff
+// names only the destination of a detected rename and the suite would be skipped.
+describe("changedFilesInRange — a rename out of the listed paths (cinatra#3968)", () => {
+  it("names the old and the new path of a rename, so the suite is selected", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "merge-group-rename-"));
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.org", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.org",
+    };
+    const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
+    try {
+      git(["init", "-q"]);
+      fs.mkdirSync(path.join(root, "listed"), { recursive: true });
+      fs.writeFileSync(path.join(root, "listed", "input.ts"), "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n");
+      git(["add", "-A"]);
+      git(["commit", "-q", "-m", "base"]);
+      const base = git(["rev-parse", "HEAD"]).trim();
+      fs.mkdirSync(path.join(root, "elsewhere"), { recursive: true });
+      git(["mv", "listed/input.ts", "elsewhere/input.ts"]);
+      git(["commit", "-q", "-m", "rename"]);
+      const head = git(["rev-parse", "HEAD"]).trim();
+      const changedFiles = changedFilesInRange({ base, head, git });
+      expect(changedFiles).toEqual(expect.arrayContaining(["listed/input.ts", "elsewhere/input.ts"]));
+      expect(selectApplies({ changedFiles, patterns: ["listed/**"] }).applies).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

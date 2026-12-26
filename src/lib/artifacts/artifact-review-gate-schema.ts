@@ -392,29 +392,6 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
     },
 
     // -----------------------------------------------------------------------
-    // DECIDED SCHEMA — CMS snapshot-as-target + apply binding (S5).
-    // -----------------------------------------------------------------------
-    {
-      text: `CREATE TABLE IF NOT EXISTS "${q}"."cms_snapshot_targets" (
-  id                     text PRIMARY KEY,
-  artifact_id            text NOT NULL,
-  snapshot_revision_id   text NOT NULL,
-  scope_manifest         jsonb NOT NULL DEFAULT '{"paths":[]}'::jsonb,
-  connector_instance     text NOT NULL,
-  resource_type          text NOT NULL,
-  resource_id            text,
-  base_remote_revision_ref text,
-  operation_id           text NOT NULL,
-  created_at             timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT cms_snapshot_targets_operation_uniq UNIQUE (operation_id)
-)`,
-    },
-    {
-      text: `CREATE INDEX IF NOT EXISTS cms_snapshot_targets_artifact_idx
-  ON "${q}"."cms_snapshot_targets" (artifact_id)`,
-    },
-
-    // -----------------------------------------------------------------------
     // DECIDED SCHEMA — gate-bound suggestion snapshots + decision ledger (S4).
     // -----------------------------------------------------------------------
     {
@@ -449,6 +426,10 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
     // -----------------------------------------------------------------------
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS expires_at timestamptz` },
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS reopen_count integer NOT NULL DEFAULT 0` },
+    // cinatra#4762 (core__0135): the run's reset_generation at the gate's raise; nullable, no backfill.
+    { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS run_generation integer` },
+    // cinatra#4762 (core__0135): the producing attempt's reset_generation, stamped when the event is written.
+    { text: `ALTER TABLE "${q}"."artifact_produced_outbox" ADD COLUMN IF NOT EXISTS producer_run_generation integer` },
     { text: `ALTER TABLE "${q}"."artifact_review_resume_outbox" ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 20` },
     { text: `ALTER TABLE "${q}"."artifact_review_resume_outbox" ADD COLUMN IF NOT EXISTS dead_lettered_at timestamptz` },
     { text: `ALTER TABLE "${q}"."artifact_review_resume_outbox" ADD COLUMN IF NOT EXISTS last_error text` },
@@ -867,6 +848,10 @@ export function lifecycleRepairSchemaQueries(schemaName: string): QueryInput[] {
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS regenerate_node_id text` },
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS source_artifact_id text` },
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS source_representation_revision_id text` },
+    // cinatra#5961 (migration twin core__0143): the notice of a repair escalated
+    // because its run ended with nothing ('owed', 'sent' or 'none'). Nullable,
+    // no backfill. Its own NEW line.
+    { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS ended_notice text` },
     // The provenance reader walks a refiled successor back to its base.
     {
       text: `CREATE INDEX IF NOT EXISTS lifecycle_repair_successor_idx
@@ -1187,4 +1172,72 @@ export function outwardActionPolicySchemaQueries(schemaName: string): QueryInput
     step_id text NOT NULL, tool_identity jsonb NOT NULL,
     executed_source_sha256 text NOT NULL, consumed_at timestamptz NOT NULL DEFAULT now()
   )` }];
+}
+
+// ---------------------------------------------------------------------------
+// The review WAIVERS a person gives, and what was not reviewed under them
+// (cinatra#6436). Migration twin: core__0151.
+//
+// `artifact_review_waivers`: one row per waiver. It belongs to ONE scope (the
+// exact-scope tuple of src/lib/assignment-scope.ts, whose two checks are spelled
+// out here so this leaf keeps importing nothing) of ONE organization and names
+// an agent, an artifact type, or both. A waiver that names an agent carries the
+// digest of the flow that agent ran when the waiver was given. A row is never
+// deleted: taking a waiver back stamps `taken_back_*`, so a record below can
+// always say who gave the waiver and when.
+//
+// `artifact_review_waiver_records`: what the waiver did for one artifact revision
+// of one run. `not_reviewed` (no review was asked), `asked_agent_changed` (the
+// waiver names an agent whose flow changed: the review was asked) or
+// `asked_check_found` (the automatic check found a problem: the review was asked).
+// ---------------------------------------------------------------------------
+
+export function artifactReviewWaiverSchemaQueries(schemaName: string): QueryInput[] {
+  const q = schemaName.replaceAll('"', '""'); // identifier
+  return [
+    {
+      text: `CREATE TABLE IF NOT EXISTS "${q}"."artifact_review_waivers" (
+  id                  text PRIMARY KEY,
+  org_id              text NOT NULL,
+  scope_kind          text NOT NULL,
+  scope_id            text NOT NULL,
+  agent_package_name  text,
+  agent_flow_digest   text,
+  artifact_type       text,
+  given_by            text NOT NULL,
+  given_at            timestamptz NOT NULL DEFAULT now(),
+  given_run_id        text NOT NULL,
+  taken_back_by       text,
+  taken_back_at       timestamptz,
+  CONSTRAINT artifact_review_waivers_scope_kind_chk CHECK (scope_kind IN ('workspace', 'organization', 'team', 'project', 'user')),
+  CONSTRAINT artifact_review_waivers_scope_tuple_chk CHECK ((scope_kind = 'workspace' AND scope_id = '__workspace__') OR (scope_kind <> 'workspace' AND scope_id <> '__workspace__' AND scope_id = btrim(scope_id) AND length(scope_id) > 0)),
+  CONSTRAINT artifact_review_waivers_subject_chk CHECK (agent_package_name IS NOT NULL OR artifact_type IS NOT NULL),
+  CONSTRAINT artifact_review_waivers_digest_chk CHECK ((agent_package_name IS NULL) = (agent_flow_digest IS NULL)),
+  CONSTRAINT artifact_review_waivers_taken_back_chk CHECK ((taken_back_by IS NULL) = (taken_back_at IS NULL))
+)`,
+    },
+    {
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS artifact_review_waivers_live_uniq ON "${q}"."artifact_review_waivers" (org_id,
+  scope_kind, scope_id, COALESCE(agent_package_name, ''), COALESCE(artifact_type, ''))
+  WHERE taken_back_at IS NULL`,
+    },
+    {
+      text: `CREATE TABLE IF NOT EXISTS "${q}"."artifact_review_waiver_records" (
+  id                          text PRIMARY KEY,
+  org_id                      text NOT NULL,
+  waiver_id                   text NOT NULL REFERENCES "${q}"."artifact_review_waivers"(id),
+  run_id                      text NOT NULL,
+  artifact_id                 text NOT NULL,
+  representation_revision_id  text NOT NULL,
+  outcome                     text NOT NULL CHECK (outcome IN ('not_reviewed','asked_agent_changed','asked_check_found')),
+  agent_flow_digest           text,
+  created_at                  timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT artifact_review_waiver_records_once_uniq UNIQUE (waiver_id, run_id, artifact_id, representation_revision_id, outcome)
+)`,
+    },
+    {
+      text: `CREATE INDEX IF NOT EXISTS artifact_review_waiver_records_run_idx
+  ON "${q}"."artifact_review_waiver_records" (run_id)`,
+    },
+  ];
 }

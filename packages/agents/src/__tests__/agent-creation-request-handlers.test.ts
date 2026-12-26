@@ -6,7 +6,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //   - decide is admin-gated.
 //   - self-approval is rejected by default.
 //   - CAS stale-snapshot rejection.
-//   - propose NEVER calls the live agent_source_* tools.
+//   - propose publishes the package WITHOUT installing it (cinatra#6332);
+//     only an approval installs it, through the install pipeline.
 //   - author decision notifications (issue #79): gated by the decide CAS
 //     (winning it IS the notification claim), both decisions, best-effort
 //     (a notify failure never fails the decide).
@@ -19,6 +20,7 @@ const storeMock = vi.hoisted(() => ({
   decideAgentCreationRequestCas: vi.fn(),
   markAgentCreationRequestPublished: vi.fn(),
   markAgentCreationRequestNotificationSent: vi.fn(),
+  recordAgentCreationRequestProposalPackage: vi.fn(() => true),
   computeSnapshotHash: vi.fn(() => "fakehash"),
   AgentCreationRequestNotFoundError: class extends Error {},
   StaleProposalError: class extends Error {
@@ -62,46 +64,59 @@ const betterAuthDbMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/better-auth-db", () => betterAuthDbMock);
 
-// The instance's operator-vendor segment. cinatra#2597: the REAL
-// `agent_source_write_files` rewrites `package.json#name` UNCONDITIONALLY to
-// `@<resolveInstanceVendorSegment()>/<packageSlug>`, and `agent_source_publish`
-// reads the canonical name back off that same package.json — so the published
-// identity is ALWAYS instance-scoped, whatever the author proposed. The mock
-// below reproduces that rewrite instead of hiding it.
+// The instance's operator-vendor segment. cinatra#2597 / cinatra#6332: the
+// proposal build names the package `@<resolveInstanceVendorSegment()>/<packageSlug>`,
+// whatever the author proposed, so the published identity is ALWAYS
+// instance-scoped.
 const INSTANCE_NS = "@instance-ns";
 
-// Mock the handlers.ts circular target (materializeAndPublish lazy-imports it).
+// The source tools the APPROVAL calls to write the approved source (cinatra#6332:
+// the proposal build never calls them).
 const innerHandlersMock = vi.hoisted(() => ({
   createAgentBuilderPrimitiveHandlers: vi.fn(() => ({
     agent_source_write: vi.fn(async () => ({ written: true })),
     agent_source_write_files: vi.fn(async () => ({ written: true })),
-    agent_source_compile: vi.fn(async () => ({ compiled: true })),
-    // cinatra#2597 — this used to return a bare `{ published: true }` with NO
-    // packageName, which meant the namespace rewrite simply did not exist in
-    // the test world. It now returns the namespace-rewritten canonical name the
-    // real primitive returns. Every test that relies on THIS default uses
-    // packageSlug "test-agent" (SAMPLE_INPUT), so the rewritten name is fixed;
-    // the controlled-pair tests below install their own handler map and derive
-    // it from the slug.
-    //
-    // The return type is annotated with every field OPTIONAL beyond `published`
-    // so a per-test handler map that returns a narrower object stays assignable
-    // to this mock — the real primitive can also return `{ error }` instead.
-    agent_source_publish: vi.fn(
-      async (): Promise<{
-        published?: boolean;
-        packageName?: string;
-        packageVersion?: string;
-        error?: string;
-      }> => ({
-        published: true,
-        packageName: "@instance-ns/test-agent",
-        packageVersion: "0.1.0",
-      }),
-    ),
   })),
 }));
 vi.mock("../mcp/handlers", () => innerHandlersMock);
+
+// cinatra#6332 — the proposal build publishes with the publisher directly, from
+// a private temporary folder; the stand-in reads the package.json written there
+// and answers the integrity of a fixed tarball.
+const publisherMock = vi.hoisted(() => ({
+  publishAgentPackageFromGitDir: vi.fn(
+    async (input: {
+      agentDir: string;
+      distTag?: string;
+      beforeRegistryWrite?: (p: { packageName: string; packageVersion: string; integrity: string }) => Promise<void>;
+    }): Promise<Record<string, unknown>> => {
+      const { readFile } = await import("node:fs/promises");
+      const pkg = JSON.parse(await readFile(`${input.agentDir}/package.json`, "utf8")) as { name: string; version: string };
+      const integrity = "sha512-Zml4dHVyZS1ieXRlcw==";
+      await input.beforeRegistryWrite?.({ packageName: pkg.name, packageVersion: pkg.version, integrity });
+      return { packageName: pkg.name, packageVersion: pkg.version, registryUrl: "http://registry.fixture.test", published: true, alreadyPublished: false, integrity };
+    },
+  ),
+  isVersionPublished: vi.fn(async () => true),
+  setRegistryDistTag: vi.fn(async () => undefined),
+}));
+vi.mock("../verdaccio/client", () => publisherMock);
+// The build's rules, stood in for the fixture flow (the 6332 test runs them for real).
+vi.mock("../validate-agent-json", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../validate-agent-json")>()),
+  validateOasAgentJson: vi.fn(() => []),
+}));
+vi.mock("../mcp/agent-source-review-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../mcp/agent-source-review-checks")>()),
+  runDeterministicReview: vi.fn(() => ({ blockers: [], warnings: [], suggestions: [], findings: [] })),
+}));
+vi.mock("@cinatra-ai/extensions/license-detection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/extensions/license-detection")>()),
+  detectSpdxLicense: vi.fn(async () => ({ tier: "permissive", spdxId: "MIT" })),
+}));
+vi.mock("../agent-creation-review", () => ({
+  handleAgentCreationReview: vi.fn(async () => ({ ok: true, blockers: [], warnings: [], suggestions: [], findings: [] })),
+}));
 
 // Mock the store import for the slug-collision check AND the post-publish
 // template-id lookup (cinatra#1327 — approveAndPublishCreationRequest resolves
@@ -124,9 +139,25 @@ const storeReadMock = vi.hoisted(() => {
     readAgentTemplateByPackageName: vi.fn(
       async (packageName: string) => templateRowsByPackageName.get(packageName) ?? null,
     ),
+    updateAgentTemplate: vi.fn(async () => undefined),
+    updateAgentTemplateOrigin: vi.fn(async () => undefined),
   };
 });
 vi.mock("../store", () => storeReadMock);
+
+// cinatra#6332 — the approval installs the published version through the
+// install pipeline; its entry and the trust check's publish record stand in.
+const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
+vi.mock("@/lib/extension-install-batch", () => pipelineMock);
+// cinatra#6400: the build asks whether the registry is on the marketplace host; here it is not.
+const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined), isMarketplaceRegistryHost: vi.fn(() => false) }));
+vi.mock("@/lib/extension-trust-config", () => trustMock);
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("../agent-template-identity", () => ({
+  claimOfAuthorizedTemplate: vi.fn(() => ({})),
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 
 // Mock the lazily-imported notifications server surface (issue #79 emits).
 // `hostState.loaded` flips when the "@/lib/notifications-host" adapter
@@ -143,10 +174,39 @@ const notificationsMock = vi.hoisted(() => ({
 }));
 vi.mock("@cinatra-ai/notifications/server", () => notificationsMock);
 
+// cinatra#6177 — the publish destination the credential check resolves.
+const destinationMock = vi.hoisted(() => ({
+  resolvePublishDestination: vi.fn(async () => ({ token: "t" as string | null })),
+}));
+vi.mock("@cinatra-ai/extensions/destination-resolver", () => destinationMock);
+const registryConfigMock = vi.hoisted(() => ({
+  loadVerdaccioConfigForServer: vi.fn(async () => ({ token: null as string | null })),
+}));
+vi.mock("@/lib/verdaccio-config", () => registryConfigMock);
+const devExtensionsMock = vi.hoisted(() => ({
+  readEffectivePublishScopeOverride: vi.fn(() => null as string | null),
+}));
+vi.mock("@/lib/dev-extensions", () => devExtensionsMock);
+const identityMock = vi.hoisted(() => ({
+  readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "instance-ns" })),
+  markFirstPublishedIfCurrentScope: vi.fn(),
+}));
+vi.mock("@/lib/instance-identity-store", () => identityMock);
+
+// cinatra#6315 — the access check and write an administrator's proposal
+// outside the chat shares with the approval decision.
+vi.mock("../install-target-authz", () => ({
+  assertTargetBelongsToActiveOrg: vi.fn(async () => ({})),
+  assertCanInstallAtTarget: vi.fn(async () => undefined),
+}));
+const accessMock = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async () => undefined) }));
+vi.mock("@cinatra-ai/extensions/install-access-contract", () => accessMock);
+
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestGet,
+  handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
@@ -186,13 +246,22 @@ const DELEGATED_CHAT_ADMIN = {
   delegatedRestricted: true,
 };
 
+// cinatra#6302 — a review report with no blocker, so an approval may proceed.
+// Every approvable fixture carries one; the review gate tests below vary it.
+const CLEAN_REPORT = { ok: true, blockers: [], warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
+
+// cinatra#6315 — an administrator's proposal outside the chat publishes at once
+// only with a stated access.
+const ORG_ACCESS = { level: "organization", id: "org-1" } as const;
+
 const SAMPLE_INPUT = {
   packageSlug: "test-agent",
   packageName: "@test/test-agent",
   packageVersion: "0.1.0",
   oas: { agentspec_version: "26.1.0", component_type: "Flow" },
   packageJson: { name: "@test/test-agent", version: "0.1.0" },
-  skillMd: "# test\n",
+  // cinatra#6316: an agent package carries no SKILL.md.
+  skillMd: null,
 };
 
 describe("agent_creation_request handlers", () => {
@@ -212,12 +281,27 @@ describe("agent_creation_request handlers", () => {
   });
 
   describe("propose", () => {
-    it("creates a request without calling any live agent_source_* tool", async () => {
-      storeMock.createAgentCreationRequest.mockReturnValue({ id: "req-1", packageName: "@test/test-agent" });
+    it("creates a request and publishes its package without installing it (cinatra#6332)", async () => {
+      storeMock.createAgentCreationRequest.mockReturnValue({
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, packageName: "@test/test-agent", packageSlug: "test-agent",
+        packageVersion: "0.1.0", snapshotHash: "fakehash", proposalSnapshot: SAMPLE_INPUT,
+      });
       await handleAgentCreationRequestPropose(req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN));
-      // The propose handler does NOT call the live createAgentBuilderPrimitiveHandlers
-      // (verified by absence of any invocation on innerHandlersMock.createAgentBuilderPrimitiveHandlers).
+      // Published under `proposed`, from a temporary folder, without the source tools.
+      expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalledWith(
+        expect.objectContaining({ distTag: "proposed" }),
+        expect.anything(),
+      );
       expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+      expect(storeMock.recordAgentCreationRequestProposalPackage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "req-1",
+          snapshotHash: "fakehash",
+          proposalPackage: expect.objectContaining({ packageName: "@instance-ns/test-agent", integrity: "sha512-Zml4dHVyZS1ieXRlcw==" }),
+        }),
+      );
+      expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+      expect(trustMock.recordInstanceLocalPublish).not.toHaveBeenCalled();
       expect(storeMock.createAgentCreationRequest).toHaveBeenCalledWith(
         expect.objectContaining({
           orgId: "org-1",
@@ -233,7 +317,10 @@ describe("agent_creation_request handlers", () => {
         items: [{ packageName: "@test/test-agent" }],
         total: 1,
       } as any);
-      storeMock.createAgentCreationRequest.mockReturnValue({ id: "req-1", packageName: "@test/test-agent" });
+      storeMock.createAgentCreationRequest.mockReturnValue({
+        id: "req-1", status: "proposed", packageName: "@test/test-agent", packageSlug: "test-agent",
+        packageVersion: "0.1.0", snapshotHash: "fakehash", proposalSnapshot: SAMPLE_INPUT,
+      });
       const out = (await handleAgentCreationRequestPropose(
         req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN),
       )) as { structuredContent: { collisionWarning?: string } };
@@ -242,24 +329,24 @@ describe("agent_creation_request handlers", () => {
 
     it("withholds the admin instant-grant for delegated-chat callers — proposal-only, no publish (#538)", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue({
-        id: "req-1", status: "proposed", authorId: "user-admin", packageName: "@test/test-agent",
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, authorId: "user-admin", packageName: "@test/test-agent",
         packageSlug: "test-agent", packageVersion: "0.1.0", snapshotHash: "fakehash",
         proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestPropose(
         req("agent_creation_request_propose", SAMPLE_INPUT, DELEGATED_CHAT_ADMIN),
       )) as { instantGrant?: boolean };
-      // No auto-approve, no materialize/publish pipeline — the chat proposal
-      // queues for a deliberate decision via the Approvals UI.
+      // No auto-approve and no install — the chat proposal is published only
+      // (cinatra#6332) and queues for a deliberate decision via the Approvals UI.
       expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
-      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+      expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
       expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
       expect(out.instantGrant).not.toBe(true);
     });
 
     it("keeps the admin instant-grant for non-delegated (UI) authoring (#382)", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue({
-        id: "req-1", status: "proposed", authorId: "user-admin", packageName: "@test/test-agent",
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, authorId: "user-admin", packageName: "@test/test-agent",
         packageSlug: "test-agent", packageVersion: "0.1.0", snapshotHash: "fakehash",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -268,18 +355,10 @@ describe("agent_creation_request handlers", () => {
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
-      const handlerMap = {
-        agent_source_write: vi.fn(async () => ({ written: true })),
-        agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ compiled: true })),
-        agent_source_publish: vi.fn(async () => ({ published: true, packageName: "@test/test-agent" })),
-      };
-      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue(handlerMap);
-
-      await handleAgentCreationRequestPropose(req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN));
+      await handleAgentCreationRequestPropose(req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN));
       // Non-delegated admin authoring still publishes directly (the #382 design).
       expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalled();
-      expect(handlerMap.agent_source_publish).toHaveBeenCalled();
+      expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalled();
     });
   });
 
@@ -313,7 +392,7 @@ describe("agent_creation_request handlers", () => {
       // Default mock: countOtherPlatformAdmins → 1, so segregation of duties
       // applies and the self-approval guard fires.
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestDecide(
@@ -331,7 +410,7 @@ describe("agent_creation_request handlers", () => {
       // must be able to clear their own pre-existing `proposed` request.
       betterAuthDbMock.countOtherPlatformAdmins.mockResolvedValue(0);
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -358,7 +437,7 @@ describe("agent_creation_request handlers", () => {
     // read-failure cases override this per test.
     betterAuthDbMock.readUserIsPlatformAdmin.mockResolvedValue(false);
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestDecide(
@@ -373,7 +452,7 @@ describe("agent_creation_request handlers", () => {
     it("does NOT count admins for a cross-author approval (no self-approval)", async () => {
       // Admin approving someone ELSE's proposal never touches the SoD guard.
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-other", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-other", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -394,7 +473,7 @@ describe("agent_creation_request handlers", () => {
     it("allows self-approval when connector_config flag is set", async () => {
       dbMock.readConnectorConfigFromDatabase.mockReturnValue({ allowSelfApproval: true });
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -414,7 +493,7 @@ describe("agent_creation_request handlers", () => {
 
     it("rejects stale snapshot hash (CAS)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockImplementation(() => {
@@ -430,7 +509,7 @@ describe("agent_creation_request handlers", () => {
 
     it("audits the decision via logAuditEventStrict (privileged-mutation gate)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -453,9 +532,9 @@ describe("agent_creation_request handlers", () => {
       );
     });
 
-    it("approve-path materializes via the live agent_source_* handlers under the admin actor", async () => {
+    it("approve-path publishes from a temporary folder, installs that version, then writes the source under the admin (cinatra#6332)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -468,8 +547,6 @@ describe("agent_creation_request handlers", () => {
       const handlerMap = {
         agent_source_write: vi.fn(async () => ({ written: true })),
         agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ compiled: true })),
-        agent_source_publish: vi.fn(async () => ({ published: true, packageName: "@test/test-agent" })),
       };
       innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue(handlerMap);
 
@@ -478,26 +555,32 @@ describe("agent_creation_request handlers", () => {
           { id: "req-1", decision: "approve", expectedSnapshotHash: "fakehash", accessTarget: { level: "organization", id: "org-1" } },
           ADMIN),
       );
-      expect(handlerMap.agent_source_write).toHaveBeenCalled();
-      expect(handlerMap.agent_source_write_files).toHaveBeenCalled();
-      expect(handlerMap.agent_source_compile).toHaveBeenCalled();
-      expect(handlerMap.agent_source_publish).toHaveBeenCalled();
-      // Each call carries admin actor (platformRole: platform_admin).
-      for (const fn of [handlerMap.agent_source_write, handlerMap.agent_source_write_files, handlerMap.agent_source_compile, handlerMap.agent_source_publish]) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const callArg = (fn.mock.calls as any[])[0][0] as { actor: { platformRole?: string } };
-        expect(callArg.actor.platformRole).toBe("platform_admin");
+      // The package is built from a temporary folder (never the source tree) under `proposed`.
+      expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalledWith(
+        expect.objectContaining({ distTag: "proposed", agentDir: expect.stringContaining("cinatra-proposal-") }),
+        expect.anything(),
+      );
+      // cinatra#6332 — the approval installs that version, pinned to its integrity.
+      expect(trustMock.recordInstanceLocalPublish).toHaveBeenCalledWith({
+        packageName: "@instance-ns/test-agent", version: "0.1.0", integrity: "sha512-Zml4dHVyZS1ieXRlcw==",
+      });
+      expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
+        expect.objectContaining({ packageName: "@instance-ns/test-agent", version: "0.1.0" }),
+      );
+      expect(publisherMock.setRegistryDistTag).toHaveBeenCalledWith(
+        { packageName: "@instance-ns/test-agent", tag: "latest", version: "0.1.0" },
+        expect.anything(),
+      );
+      // After the install, the source is written under the approving admin's own actor.
+      for (const fn of [handlerMap.agent_source_write, handlerMap.agent_source_write_files]) {
+        expect(fn).toHaveBeenCalledWith(expect.objectContaining({ actor: ADMIN }));
       }
-      // publish destination is hardcoded "private".
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const pubCallArg = (handlerMap.agent_source_publish.mock.calls as any[])[0][0] as { input: { destination?: string } };
-      expect(pubCallArg.input.destination).toBe("private");
       expect(storeMock.markAgentCreationRequestPublished).toHaveBeenCalled();
     });
 
     it("approve-path rejects on package-name collision", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -507,7 +590,7 @@ describe("agent_creation_request handlers", () => {
       });
       // cinatra#2597 — the gate is an EXACT lookup now, not a paginated scan, so
       // the fixture registers the colliding row by its exact key.
-      storeReadMock.templateRowsByPackageName.set("@test/test-agent", {
+      storeReadMock.templateRowsByPackageName.set(`${INSTANCE_NS}/test-agent`, {
         id: "tmpl-existing",
         orgId: "org-1",
       });
@@ -527,7 +610,7 @@ describe("agent_creation_request handlers", () => {
       // which would also defeat the post-publish ownership guard. A gate that
       // cannot read must refuse. The row stays `approved` for retry_publish.
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -553,12 +636,12 @@ describe("agent_creation_request handlers", () => {
       // left returning an empty page here precisely to prove the gate no longer
       // depends on it.
       storeReadMock.readAgentTemplates.mockResolvedValue({ items: [], total: 5000 });
-      storeReadMock.templateRowsByPackageName.set("@test/test-agent", {
+      storeReadMock.templateRowsByPackageName.set(`${INSTANCE_NS}/test-agent`, {
         id: "tmpl-row-9999",
         orgId: "org-other",
       });
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -591,17 +674,18 @@ describe("agent_creation_request handlers", () => {
   // matching arm did, and that arm passed by coincidence (the namespace rewrite
   // was a no-op there), not because the lookup was right.
   //
-  // Each arm models publish faithfully: the real `agent_source_publish` CREATES
-  // the agent_templates row (via installAgentFromPackage) keyed by the canonical
-  // post-rewrite name, so the mock registers the row as a publish side effect
-  // rather than pre-seeding it (pre-seeding would trip the collision check).
+  // Each arm models the road faithfully: the publish of a proposal creates
+  // no row; the approval's install through the pipeline CREATES the
+  // agent_templates row keyed by the canonical post-rewrite name (cinatra#6332),
+  // so the mock registers the row as an install side effect rather than
+  // pre-seeding it (pre-seeding would trip the collision check).
   // -------------------------------------------------------------------------
   describe("approve → agentTemplateId resolution (cinatra#2597)", () => {
     const PROPOSED_SLUG = "test-agent";
     const CANONICAL = `${INSTANCE_NS}/${PROPOSED_SLUG}`;
 
-    /** How many `readAgentTemplateByPackageName` calls had happened when publish
-     *  ran. The PRE-publish collision gates legitimately look names up too
+    /** How many `readAgentTemplateByPackageName` calls had happened when the
+     *  install ran. The PRE-publish collision gates legitimately look names up too
      *  (including the proposed one), so assertions about the POST-publish
      *  resolution must ignore everything before this index. */
     let lookupsBeforePublish = 0;
@@ -617,44 +701,26 @@ describe("agent_creation_request handlers", () => {
      *  return it. */
     function arrangeApprove(proposedName: string) {
       const row = {
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: proposedName, packageSlug: PROPOSED_SLUG, packageVersion: "0.1.0",
         proposalSnapshot: { ...SAMPLE_INPUT, packageName: proposedName },
       };
       storeMock.readAgentCreationRequestById.mockReturnValue(row);
       storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...row, status: "approved" });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
-      const handlerMap = {
-        agent_source_write: vi.fn(async () => ({ written: true })),
-        agent_source_write_files: vi.fn(async () => ({
-          written: true,
-          nameNormalized: proposedName === CANONICAL ? null : { from: proposedName, to: CANONICAL },
-        })),
-        agent_source_compile: vi.fn(async () => ({ compiled: true })),
-        // Return type kept wide (every field but `published` optional) so a
-        // per-case `mockImplementation` can return a narrower shape — e.g. a
-        // publish result carrying no packageName at all.
-        agent_source_publish: vi.fn(
-          async (): Promise<{
-            published?: boolean;
-            packageName?: string;
-            packageVersion?: string;
-            error?: string;
-          }> => {
-            lookupsBeforePublish = storeReadMock.readAgentTemplateByPackageName.mock.calls.length;
-            // The publish is what materializes the agent_templates row, keyed by
-            // the CANONICAL (instance-scoped) name — never the proposed one —
-            // and owned by the publishing (approving) org.
-            storeReadMock.templateRowsByPackageName.set(CANONICAL, {
-              id: "tmpl-published",
-              orgId: "org-1",
-            });
-            return { published: true, packageName: CANONICAL, packageVersion: "0.1.0" };
-          },
-        ),
-      };
-      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue(handlerMap);
-      return handlerMap;
+      // The install is what materializes the agent_templates row, keyed by the
+      // CANONICAL (instance-scoped) name — never the proposed one — and owned
+      // by the approving org.
+      installCreates({ id: "tmpl-published", orgId: "org-1" });
+    }
+
+    /** The install creates `row` under `key` (default: the canonical name). */
+    function installCreates(row: { id: string; orgId?: string | null } | null, key: string = CANONICAL) {
+      pipelineMock.installExtensionWithDependencies.mockImplementation(async () => {
+        lookupsBeforePublish = storeReadMock.readAgentTemplateByPackageName.mock.calls.length;
+        if (row) storeReadMock.templateRowsByPackageName.set(key, row);
+        return {};
+      });
     }
 
     async function approveScopedToTeam() {
@@ -695,13 +761,9 @@ describe("agent_creation_request handlers", () => {
       // this reviewer's scope to somebody else's agent. Here the canonical key
       // has no row and the PROPOSED key does — the answer must still be null.
       const proposed = "@someoneelse/test-agent";
-      const handlerMap = arrangeApprove(proposed);
-      handlerMap.agent_source_publish.mockImplementation(async () => {
-        lookupsBeforePublish = storeReadMock.readAgentTemplateByPackageName.mock.calls.length;
-        // A pre-existing, unrelated row sitting under the proposed name.
-        storeReadMock.templateRowsByPackageName.set(proposed, { id: "tmpl-OTHER-ORG" });
-        return { published: true, packageName: CANONICAL, packageVersion: "0.1.0" };
-      });
+      arrangeApprove(proposed);
+      // An unrelated row sitting under the proposed name, appearing at install.
+      installCreates({ id: "tmpl-OTHER-ORG" }, proposed);
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         const out = await approveScopedToTeam();
@@ -722,15 +784,8 @@ describe("agent_creation_request handlers", () => {
       // name; an `alreadyPublished` result can skip the sync altogether) and the
       // lookup would hand back a FOREIGN template id. Applying the reviewer's
       // scope to it would be a cross-tenant access grant, so it fails closed.
-      const handlerMap = arrangeApprove("@uat236/test-agent");
-      handlerMap.agent_source_publish.mockImplementation(async () => {
-        lookupsBeforePublish = storeReadMock.readAgentTemplateByPackageName.mock.calls.length;
-        storeReadMock.templateRowsByPackageName.set(CANONICAL, {
-          id: "tmpl-FOREIGN",
-          orgId: "org-someone-else",
-        });
-        return { published: true, packageName: CANONICAL, packageVersion: "0.1.0" };
-      });
+      arrangeApprove("@uat236/test-agent");
+      installCreates({ id: "tmpl-FOREIGN", orgId: "org-someone-else" });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         const out = await approveScopedToTeam();
@@ -744,12 +799,8 @@ describe("agent_creation_request handlers", () => {
     });
 
     it("refuses a canonical row with NO owning org (fail-closed)", async () => {
-      const handlerMap = arrangeApprove("@uat236/test-agent");
-      handlerMap.agent_source_publish.mockImplementation(async () => {
-        lookupsBeforePublish = storeReadMock.readAgentTemplateByPackageName.mock.calls.length;
-        storeReadMock.templateRowsByPackageName.set(CANONICAL, { id: "tmpl-orgless", orgId: null });
-        return { published: true, packageName: CANONICAL, packageVersion: "0.1.0" };
-      });
+      arrangeApprove("@uat236/test-agent");
+      installCreates({ id: "tmpl-orgless", orgId: null });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         const out = await approveScopedToTeam();
@@ -759,32 +810,24 @@ describe("agent_creation_request handlers", () => {
       }
     });
 
-    it("resolves to null when publish returns no packageName (fail-closed)", async () => {
-      const handlerMap = arrangeApprove("@uat236/test-agent");
-      handlerMap.agent_source_publish.mockImplementation(async () => {
-        lookupsBeforePublish = storeReadMock.readAgentTemplateByPackageName.mock.calls.length;
-        storeReadMock.templateRowsByPackageName.set(CANONICAL, { id: "tmpl-published" });
-        return { published: true };
+    it("refuses the approval when the registry already holds the version (fail-closed, nothing decided)", async () => {
+      arrangeApprove("@uat236/test-agent");
+      publisherMock.publishAgentPackageFromGitDir.mockResolvedValueOnce({
+        packageName: CANONICAL, packageVersion: "0.1.0", published: false, alreadyPublished: true,
       });
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      try {
-        const out = await approveScopedToTeam();
-        // No authoritative identity → no id, and no lookup at all afterwards
-        // (in particular, no guessing from the proposal).
-        expect(out.structuredContent?.agentTemplateId).toBeNull();
-        expect(lookupsAfterPublish()).toEqual([]);
-      } finally {
-        warn.mockRestore();
-      }
+      const out = (await approveScopedToTeam()) as { code?: string; request?: unknown };
+      // Bytes the instance did not just publish are never adopted (cinatra#6332).
+      expect(out.code).toBe("proposal_version_taken");
+      expect(out.request).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
     });
 
     it("resolves to null — never a wrong id — when NO row matches either key", async () => {
       // Fail-closed. A wrong id here would write the reviewer's access scope
       // onto SOMEONE ELSE'S agent, which is worse than not writing it at all.
-      const handlerMap = arrangeApprove("@uat236/test-agent");
-      handlerMap.agent_source_publish.mockImplementation(async () => ({
-        published: true, packageName: CANONICAL, packageVersion: "0.1.0",
-      }));
+      arrangeApprove("@uat236/test-agent");
+      installCreates(null);
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         const out = await approveScopedToTeam();
@@ -802,8 +845,9 @@ describe("agent_creation_request handlers", () => {
     it("resolves using the PUBLISHED name, and ONLY that name", async () => {
       arrangeApprove("@uat236/test-agent");
       await approveScopedToTeam();
-      // Exactly one post-publish lookup, on the canonical name.
-      expect(lookupsAfterPublish()).toEqual([CANONICAL]);
+      // After the install: the install road's own read of its row, then the
+      // resolution — both on the canonical name, never another key.
+      expect(lookupsAfterPublish()).toEqual([CANONICAL, CANONICAL]);
     });
   });
 
@@ -829,7 +873,7 @@ describe("agent_creation_request handlers", () => {
   // -------------------------------------------------------------------------
   describe("get — author-or-admin read RULE (#1552 parity is on the RULE, not existence-hiding)", () => {
     const OWN_ROW = {
-      id: "req-1", orgId: "org-1", authorId: "user-author", status: "proposed",
+      id: "req-1", orgId: "org-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT,
       snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
       packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
     };
@@ -883,7 +927,7 @@ describe("agent_creation_request handlers", () => {
     };
     const PROPOSED_ROW = {
       ...DECIDED_ROW,
-      status: "proposed",
+      status: "proposed", reviewReport: CLEAN_REPORT,
       decidedAt: null,
     };
 
@@ -932,25 +976,19 @@ describe("agent_creation_request handlers", () => {
       });
     });
 
-    it("approve notifies the author even when the downstream publish fails (decision stands)", async () => {
+    it("approve notifies the author even when the downstream install fails (decision stands)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue(PROPOSED_ROW);
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
         ...DECIDED_ROW, status: "approved",
         notificationState: { decision: "approved", claimedAt: "2026-06-10T12:00:01.000Z" },
       });
-      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
-        agent_source_write: vi.fn(async () => ({ written: true })),
-        agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ error: "compile blew up" })),
-        agent_source_publish: vi.fn(async () => ({ published: true })),
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      } as any);
+      pipelineMock.installExtensionWithDependencies.mockRejectedValueOnce(new Error("install blew up"));
       const out = (await handleAgentCreationRequestDecide(
         req("agent_creation_request_decide",
           { id: "req-1", decision: "approve", expectedSnapshotHash: "fakehash", accessTarget: { level: "organization", id: "org-1" } },
           ADMIN),
       )) as { error?: string };
-      expect(out.error).toMatch(/compile/i);
+      expect(out.error).toMatch(/install blew up/i);
       expect(notificationsMock.createNotificationForRecipient).toHaveBeenCalledTimes(1);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const [recipient, input] = (notificationsMock.createNotificationForRecipient.mock.calls as any[])[0];
@@ -996,8 +1034,6 @@ describe("agent_creation_request handlers", () => {
       innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
         agent_source_write: vi.fn(async () => ({ written: true })),
         agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ compiled: true })),
-        agent_source_publish: vi.fn(async () => ({ published: true })),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any);
       await handleAgentCreationRequestDecide(
@@ -1059,7 +1095,7 @@ describe("agent_creation_request handlers", () => {
       id: "req-1",
       orgId: "org-1",
       authorId: "user-admin",
-      status: "proposed",
+      status: "proposed", reviewReport: CLEAN_REPORT,
       snapshotHash: "fakehash",
       packageName: "@test/test-agent",
       packageSlug: "test-agent",
@@ -1073,19 +1109,19 @@ describe("agent_creation_request handlers", () => {
         ...PROPOSED_ADMIN_ROW, status: "approved",
         notificationState: { decision: "approved", claimedAt: "2026-06-10T12:00:01.000Z" },
       });
-      storeMock.markAgentCreationRequestPublished.mockReturnValue({
-        ...PROPOSED_ADMIN_ROW, status: "published",
+      storeMock.markAgentCreationRequestPublished.mockImplementation(() => {
+        // The install writes the agent's template row under its published name.
+        storeReadMock.templateRowsByPackageName.set(`${INSTANCE_NS}/test-agent`, { id: "tmpl-1", orgId: "org-1" });
+        return { ...PROPOSED_ADMIN_ROW, status: "published" };
       });
       const handlerMap = {
         agent_source_write: vi.fn(async () => ({ written: true })),
         agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ compiled: true })),
-        agent_source_publish: vi.fn(async () => ({ published: true, packageName: "@test/test-agent" })),
       };
       innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue(handlerMap);
 
       const out = (await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       )) as { error?: string; structuredContent?: { request?: { status?: string } } };
 
       // No error; the proposal was approved (CAS) and published end-to-end.
@@ -1098,14 +1134,11 @@ describe("agent_creation_request handlers", () => {
           expectedSnapshotHash: "fakehash",
         }),
       );
-      // The gated publish pipeline ran under the admin actor.
-      expect(handlerMap.agent_source_write).toHaveBeenCalled();
-      expect(handlerMap.agent_source_publish).toHaveBeenCalled();
-      for (const fn of [handlerMap.agent_source_write, handlerMap.agent_source_publish]) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const callArg = (fn.mock.calls as any[])[0][0] as { actor: { platformRole?: string } };
-        expect(callArg.actor.platformRole).toBe("platform_admin");
-      }
+      // Published from a temporary folder, installed, then the source written
+      // under the administrator's own actor (cinatra#6332).
+      expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalled();
+      expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalled();
+      expect(handlerMap.agent_source_write).toHaveBeenCalledWith(expect.objectContaining({ actor: ADMIN }));
       expect(storeMock.markAgentCreationRequestPublished).toHaveBeenCalled();
       expect(out.structuredContent?.request?.status).toBe("published");
     });
@@ -1121,13 +1154,11 @@ describe("agent_creation_request handlers", () => {
       innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
         agent_source_write: vi.fn(async () => ({ written: true })),
         agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ compiled: true })),
-        agent_source_publish: vi.fn(async () => ({ published: true })),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any);
 
       await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       );
       expect(auditMock.logAuditEventStrict).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1144,41 +1175,303 @@ describe("agent_creation_request handlers", () => {
 
     it("does NOT auto-approve a NON-admin author — proposal stays at 'proposed'", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue({
-        id: "req-1", status: "proposed", snapshotHash: "fakehash",
-        packageName: "@test/test-agent", packageSlug: "test-agent", proposalSnapshot: SAMPLE_INPUT,
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
+        packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestPropose(
         req("agent_creation_request_propose", SAMPLE_INPUT, NON_ADMIN),
       )) as { error?: string; structuredContent?: { request?: { status?: string } } };
 
-      // No decide, no publish pipeline, no audit — the proposal queues.
+      // No decide, no install, no approval audit — the proposal is published
+      // only (cinatra#6332) and queues.
       expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
       expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
-      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
-      expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+      expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+      expect(auditMock.logAuditEventStrict).not.toHaveBeenCalledWith(expect.objectContaining({ operation: "approve" }));
       expect(out.structuredContent?.request?.status).toBe("proposed");
     });
 
-    it("surfaces a publish failure (row stays 'approved'; admin can retry) without throwing", async () => {
+    it("surfaces a build failure before the approval is recorded, without throwing (cinatra#6332)", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue(PROPOSED_ADMIN_ROW);
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
         ...PROPOSED_ADMIN_ROW, status: "approved",
       });
-      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
-        agent_source_write: vi.fn(async () => ({ written: true })),
-        agent_source_write_files: vi.fn(async () => ({ written: true })),
-        agent_source_compile: vi.fn(async () => ({ error: "compile blew up" })),
-        agent_source_publish: vi.fn(async () => ({ published: true })),
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      } as any);
+      publisherMock.publishAgentPackageFromGitDir.mockRejectedValueOnce(
+        new Error("publishAgentPackageFromGitDir: compile failed for @instance-ns/test-agent@0.1.0: compile blew up"),
+      );
 
       const out = (await handleAgentCreationRequestPropose(
-        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
       )) as { error?: string; instantGrant?: boolean };
       expect(out.error).toMatch(/compile/i);
       expect(out.instantGrant).toBe(true);
-      // Publish never succeeded → markPublished not called (row stays approved).
+      // The build failed before the CAS: nothing approved, nothing installed.
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
       expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
+    });
+  });
+
+  // cinatra#6177 — no credential to publish with.
+  describe("no registry credential", () => {
+    const ROW = {
+      id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, authorId: "user-author", snapshotHash: "fakehash",
+      packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
+    };
+    const approve = () =>
+      handleAgentCreationRequestDecide(
+        req("agent_creation_request_decide",
+          { id: "req-1", decision: "approve", expectedSnapshotHash: "fakehash", accessTarget: { level: "organization", id: "org-1" } },
+          ADMIN),
+      ) as Promise<{ error?: string; code?: string; request?: unknown }>;
+    const notConfigured = () =>
+      Object.assign(new Error("No private publish destination"), { code: "PUBLISH_DESTINATION_NOT_CONFIGURED" });
+
+    beforeEach(() => {
+      storeMock.decideAgentCreationRequestCas.mockReset();
+      storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved" });
+      storeMock.readAgentCreationRequestById.mockReturnValue(ROW);
+      // A build that succeeds: the approval publishes the proposal first (cinatra#6332).
+      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
+        agent_source_write: vi.fn(async () => ({ written: true })),
+        agent_source_write_files: vi.fn(async () => ({ written: true })),
+      });
+    });
+
+    it("refuses the approval before it is recorded", async () => {
+      for (const absent of [
+        () => destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null }),
+        () => destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured()),
+        () => {
+          destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured());
+          registryConfigMock.loadVerdaccioConfigForServer.mockRejectedValueOnce(
+            Object.assign(new Error("not configured"), { code: "VENDOR_CREDENTIALS_MISSING" }),
+          );
+        },
+      ]) {
+        absent();
+        const out = await approve();
+        expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+        expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+        expect(notificationsMock.createNotificationForRecipient).not.toHaveBeenCalled();
+        expect(out).toMatchObject({ code: "publish_credential_missing" });
+        expect(out.request).toBeUndefined();
+      }
+      // A check that could not complete proves no absence: the approval goes on.
+      destinationMock.resolvePublishDestination.mockRejectedValueOnce(new Error("config unreadable"));
+      await approve();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells a retry the same, with the recorded request, and publishes nothing", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+      destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
+      const out = await handleAgentCreationRequestRetryPublish(
+        req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
+      );
+      expect(out).toMatchObject({
+        code: "publish_credential_missing",
+        request: { id: "req-1", status: "approved" },
+      });
+      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    // Every other cause that stays until somebody changes the instance.
+    const typed = (code: string, message: string) => Object.assign(new Error(message), { code });
+    const PROVEN: Array<[string, string, RegExp, () => void]> = [
+      ["the instance has no identity", "publish_instance_unnamed", /no name and namespace/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured());
+        registryConfigMock.loadVerdaccioConfigForServer.mockRejectedValueOnce(
+          typed("INSTANCE_NAMESPACE_NOT_CONFIGURED", "Instance namespace is not configured."),
+        );
+      }],
+      ["a registry setting is malformed", "publish_settings_unusable", /URL must be absolute/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured());
+        registryConfigMock.loadVerdaccioConfigForServer.mockRejectedValueOnce(
+          typed("REGISTRY_SETTINGS_UNUSABLE", "URL must be absolute"),
+        );
+      }],
+      ["production has no deployment registry settings", "publish_settings_unusable", /no deployment registry config/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(
+          typed("DEPLOYMENT_REGISTRY_CONFIG_NOT_CONFIGURED", "no deployment registry config"),
+        );
+      }],
+      ["the deployment registry settings contradict each other", "publish_settings_unusable", /ids differ/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(
+          typed("DEPLOYMENT_REGISTRY_CONFIG_INCOHERENT", "ids differ"),
+        );
+      }],
+      ["the deployment registry settings are incomplete", "publish_settings_unusable", /routingMode missing/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(
+          typed("DEPLOYMENT_REGISTRY_CONFIG_NOT_AVAILABLE", "routingMode missing"),
+        );
+      }],
+      ["a scope override names another namespace", "publish_settings_unusable", /override is @other.*@instance-ns/, () => {
+        devExtensionsMock.readEffectivePublishScopeOverride.mockReturnValueOnce("other");
+      }],
+    ];
+
+    it.each(PROVEN)("records no approval when %s", async (_case, code, reason, arrange) => {
+      arrange();
+      const out = await approve();
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+      expect(out).toMatchObject({ code, error: expect.stringMatching(reason) });
+      expect(out.request).toBeUndefined();
+    });
+
+    it.each(PROVEN)("tells a retry the reason when %s", async (_case, code, reason, arrange) => {
+      storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+      arrange();
+      const out = await handleAgentCreationRequestRetryPublish(
+        req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
+      );
+      expect(out).toMatchObject({
+        code,
+        error: expect.stringMatching(reason),
+        request: { id: "req-1", status: "approved" },
+      });
+      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    it("leaves an administrator's own proposal proposed, and names it", async () => {
+      storeMock.createAgentCreationRequest.mockReturnValue(ROW);
+      destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
+      const out = (await handleAgentCreationRequestPropose(
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
+      )) as { error?: string; code?: string; request?: unknown; requestId?: string };
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(out).toMatchObject({ code: "publish_credential_missing", requestId: "req-1", instantGrant: true });
+      expect(out.error).toMatch(/set CINATRA_AGENT_REGISTRY_TOKEN.*saved as request 'req-1' and is not approved/);
+      expect(out.request).toBeUndefined();
+    });
+
+    it("goes on when the override names the instance's own namespace", async () => {
+      devExtensionsMock.readEffectivePublishScopeOverride.mockReturnValueOnce("instance-ns");
+      await approve();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // cinatra#6302 — the review report of the snapshot being approved gates the
+  // approval: a blocker of the fixed rule check refuses it, a missing report
+  // refuses it, advice of the review agents never does, and reject always works.
+  describe("review report gates the approval (cinatra#6302)", () => {
+    const lintBlocker = {
+      code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+      message: "A literal credential is in the flow.",
+    };
+    const preflightBlocker = {
+      code: "anthropic_no_skills_resolved", severity: "blocker", source: "deterministic",
+      message: "No skill resolved for a review lane.",
+    };
+    const advice = {
+      code: "SEC-ADVICE", severity: "warning", source: "agent-security-reviewer",
+      message: "Consider a narrower tool list.",
+    };
+    const rowWith = (reviewReport: unknown) => ({
+      id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+      packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
+      proposalSnapshot: SAMPLE_INPUT, reviewReport,
+    });
+    const decide = (decision: "approve" | "reject", expectedSnapshotHash = "fakehash") =>
+      handleAgentCreationRequestDecide(
+        req("agent_creation_request_decide",
+          decision === "approve"
+            ? { id: "req-1", decision, expectedSnapshotHash, accessTarget: { level: "organization", id: "org-1" } }
+            : { id: "req-1", decision, expectedSnapshotHash, reason: "fix the blocker" },
+          ADMIN),
+      ) as Promise<{ error?: string; code?: string; blockers?: unknown[]; request?: unknown }>;
+
+    beforeEach(() => {
+      storeMock.decideAgentCreationRequestCas.mockReturnValue({
+        ...rowWith(CLEAN_REPORT), status: "approved",
+      });
+      storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
+      // A publish that works, whatever an earlier test left on the shared mock.
+      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
+        agent_source_write: vi.fn(async () => ({ written: true })),
+        agent_source_write_files: vi.fn(async () => ({ written: true })),
+      });
+    });
+
+    it("refuses an approve while the report holds a blocker of the fixed rule check, and names the blockers", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker, preflightBlocker], warnings: [advice] }),
+      );
+      const out = await decide("approve");
+      expect(out.code).toBe("review_blocked");
+      expect(out.error).toContain("2 blockers");
+      expect(out.error).toContain("OAS-LITERAL-SECRET: A literal credential is in the flow.");
+      expect(out.error).toContain("anthropic_no_skills_resolved");
+      expect(out.blockers).toHaveLength(2);
+      expect(out.request).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    it("allows an approve when the report holds warnings only, including a blocker a review agent claimed", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({
+          ...CLEAN_REPORT,
+          blockers: [{ ...advice, code: "SEC-CLAIM", severity: "blocker" }],
+          warnings: [advice],
+        }),
+      );
+      const out = await decide("approve");
+      expect(out.error).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["no report", null],
+      ["a review error", { reviewError: "review lane failed" }],
+      ["a report without its blocker list", { collisionWarning: "x" }],
+    ])("refuses an approve when the request has %s", async (_case, reviewReport) => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(rowWith(reviewReport));
+      const out = await decide("approve");
+      expect(out.code).toBe("review_report_missing");
+      expect(out.error).toMatch(/review did not run/);
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a blocker", { ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }],
+      ["no report", null],
+    ])("always allows a reject, also with %s", async (_case, reviewReport) => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(rowWith(reviewReport));
+      storeMock.decideAgentCreationRequestCas.mockReturnValue({
+        ...rowWith(reviewReport), status: "rejected", rejectionReason: "fix the blocker",
+      });
+      const out = await decide("reject");
+      expect(out.error).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledWith(
+        expect.objectContaining({ decision: "reject" }),
+      );
+    });
+
+    it("reads no report of another snapshot: a stale approve is refused as stale, not by that report", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }),
+      );
+      storeMock.decideAgentCreationRequestCas.mockImplementationOnce(() => {
+        throw new storeMock.StaleProposalError();
+      });
+      const out = await decide("approve", "older-hash");
+      expect(out.code).toBeUndefined();
+      expect(out.error).toBe("stale");
+    });
+
+    it("refuses the instant grant of an administrator's own proposal on a blocker, and keeps it proposed", async () => {
+      storeMock.createAgentCreationRequest.mockReturnValue({
+        ...rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }), authorId: "user-admin",
+      });
+      const out = (await handleAgentCreationRequestPropose(
+        req("agent_creation_request_propose", { ...SAMPLE_INPUT, accessTarget: ORG_ACCESS }, ADMIN),
+      )) as { error?: string; code?: string; requestId?: string; instantGrant?: boolean };
+      expect(out).toMatchObject({ code: "review_blocked", requestId: "req-1", instantGrant: true });
+      expect(out.error).toMatch(/OAS-LITERAL-SECRET.*saved as request 'req-1' and is not approved/);
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     });
   });
 });

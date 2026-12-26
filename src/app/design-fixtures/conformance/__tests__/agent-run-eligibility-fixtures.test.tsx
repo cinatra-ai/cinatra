@@ -214,3 +214,19 @@ describe("approved Extensions IV.1–2 real-component fixtures", () => {
     expect(root.dataset.destination).toBe(scopeSurfaceTabHrefs({ kind: "workspace" }).agentsHref);
   });
 });
+
+describe("the two start refusals are the stock alert (cinatra#5902)", () => {
+  for (const surface of ["agent-start-refused", "agent-start-needs-connection"] as const) {
+    it.each(["administrator", "member"])(`${surface} draws the stock destructive alert with its title and description for %s`, (reader) => {
+      const { container } = render(<AgentRunEligibilityFixtures />);
+      const root = container.querySelector(`[data-surface-id="${surface}"] [data-reader="${reader}"]`)! as HTMLElement;
+      const alert = within(root).getByRole("alert");
+      expect(alert.getAttribute("data-slot")).toBe("alert");
+      expect(alert.className).toContain("text-destructive");
+      expect(alert.querySelector(':scope > svg[aria-hidden="true"]')).not.toBeNull();
+      expect(alert.querySelector(':scope > [data-slot="alert-title"]')?.textContent).toBe(`${agent.name} can't start`);
+      expect(alert.querySelector(':scope > [data-slot="alert-description"]')).not.toBeNull();
+      expect(within(alert).getByRole("link", { name: "Back to Agents" }).getAttribute("data-slot")).toBe("button");
+    });
+  }
+});

@@ -23,10 +23,17 @@
  *    beside the control instead of being swallowed.
  */
 
-import { Combobox } from "@/components/ui/combobox";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -55,25 +62,40 @@ export function TimezoneField({
     <>
       {field.control === "combobox" ? (
         <Combobox
-          id={id}
-          value={field.value}
-          onValueChange={onValueChange}
-          options={field.options.map((tz) => ({ value: tz }))}
-          placeholder={TIMEZONE_PLACEHOLDER}
-          searchPlaceholder="Search time zones…"
-          emptyText="No time zone matches that search."
-          className={className}
-        />
+          items={field.options}
+          autoHighlight
+          value={field.value === "" ? null : field.value}
+          onValueChange={(next) => {
+            // The field never goes empty: a cleared search keeps the zone.
+            if (typeof next === "string" && next !== "") onValueChange(next);
+          }}
+        >
+          <ComboboxInput
+            id={id}
+            placeholder={TIMEZONE_PLACEHOLDER}
+            className={className}
+          />
+          <ComboboxContent>
+            <ComboboxEmpty>No time zone matches that search.</ComboboxEmpty>
+            <ComboboxList>
+              {(tz: string) => (
+                <ComboboxItem key={tz} value={tz}>
+                  {tz}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
       ) : (
         <Select value={field.value} onValueChange={onValueChange}>
           <SelectTrigger id={id} className={className}>
             <SelectValue placeholder={TIMEZONE_PLACEHOLDER} />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {field.options.map((tz) => (
               <SelectItem key={tz} value={tz}>{tz}</SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       )}
       {field.degraded && (

@@ -1,12 +1,16 @@
 /**
- * Provider-specific skill delivery is centralized behind `SkillDeliveryAdapter`.
+ * Skill delivery is centralized behind `SkillDeliveryAdapter`.
  *
- * This module keeps one implementation per provider:
+ * This module keeps one implementation per delivery transport that takes an
+ * adapter, chosen by the transport the provider's connector DECLARES
+ * (`skillDeliveryTransport` in its `cinatra.llmProvider` block, cinatra#5112),
+ * never by the provider's name. The inline transport takes none: core expands
+ * its skills itself (`deliverInjectedSkillsInline`) before any adapter is
+ * chosen.
  *
- * - `OpenAiShellSkillDelivery`  — delegates verbatim to `buildSkillTools`
- *   (native `type:"shell"` reading SKILL.md off the on-disk `sourcePath`).
- * - `GeminiInlineSkillDelivery` — the existing inline-into-system-prompt
- *   behavior.
+ * - `HostedShellSkillDelivery`  — delegates verbatim to `buildSkillTools`
+ *   (a provider-neutral `type:"shell"` tool reading SKILL.md off the on-disk
+ *   `sourcePath`; each connector's request adapter turns it into its wire form).
  * - `AnthropicContainerSkillDelivery` — references pre-synced Anthropic
  *   Custom Skills via a single `LlmContainerSkillsTool` (translated by the
  *   Anthropic provider into `container.skills` + `code_execution_20250825` +
@@ -45,7 +49,18 @@ export type {
   SkillDeliveryAdapter,
   SkillDeliveryFloor,
 };
-import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./skills";
+import {
+  buildSkillTools,
+  pinnedRevisionState,
+  pinnedSkillRevisionFor,
+  readSkillContent,
+  resolveSkillSummaries,
+  uploadMatchesPinnedRevision,
+} from "./skills";
+import {
+  resolveSkillDeliveryMechanism,
+  type SkillDeliveryTransportDeclaration,
+} from "@cinatra-ai/skills/injection";
 // llm-providers S4.x (cinatra#1964): the connector-registered SKILL-DELIVERY
 // adapter surface resolver (co-located with the request-translation resolver in
 // llm-provider-surfaces so it adds no net-new route-reachable module). Absent
@@ -53,7 +68,10 @@ import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./skil
 // unchanged (zero behavior change); a trusted connector registration wins once
 // it relocates, and a malformed/duplicate one fails closed (never silent
 // fallback).
-import { getLlmSkillDeliveryAdapterSurface } from "@/lib/llm-provider-surfaces";
+import {
+  declaredSkillDeliveryTransport,
+  getLlmSkillDeliveryAdapterSurface,
+} from "@/lib/llm-provider-surfaces";
 import {
   getAnthropicSkillSyncMap,
   type AnthropicSyncedSkillRef,
@@ -61,6 +79,7 @@ import {
 import {
   AnthropicSkillNotSyncedError,
   AnthropicSkillCapError,
+  PinnedSkillRevisionUnreadableError,
 } from "../errors";
 
 // Anthropic's hard per-request Custom Skills maximum. Inlined here (the
@@ -77,23 +96,24 @@ const ANTHROPIC_MAX_SKILLS_PER_REQUEST = 8;
 // The in-core adapters below `implements SkillDeliveryAdapter` unchanged.
 
 // ---------------------------------------------------------------------------
-// OpenAI — native shell, unchanged
+// Hosted shell — the `hosted_shell` transport, for any provider declaring it
 // ---------------------------------------------------------------------------
 
 /**
- * Delegates verbatim to `buildSkillTools`. Matches the prior `index.ts`
- * behavior exactly: tool-based shell delivery, and NO system-prompt skill
- * context for OpenAI (the old code skipped `buildSkillContext` for OpenAI
- * because gpt models read SKILL.md via the native shell and a read_skill cue
- * causes them to call the DB-backed read_skill instead).
+ * Delegates verbatim to `buildSkillTools`: tool-based shell delivery, and NO
+ * system-prompt skill context (a model that reads SKILL.md through the shell
+ * and also sees a read_skill cue calls the DB-backed read_skill instead).
+ * Provider-neutral: it serves whichever provider declared the `hosted_shell`
+ * transport, and that provider's connector turns the shell tool into its wire
+ * form (cinatra#5112).
  */
-export class OpenAiShellSkillDelivery implements SkillDeliveryAdapter {
-  readonly provider = "openai" as const;
+export class HostedShellSkillDelivery implements SkillDeliveryAdapter {
+  constructor(readonly provider: LlmProvider) {}
 
   async deliver(input: {
     skillIds: string[];
-    // `selectionMode` is intentionally ignored — OpenAI native shell delivery
-    // has no per-request skill cap.
+    // `selectionMode` is intentionally ignored — hosted shell delivery has no
+    // per-request skill cap.
     selectionMode?: SkillSelectionMode;
     onSkillRead?: (skillId: string) => void;
   }): Promise<SkillDeliveryResult> {
@@ -114,51 +134,8 @@ export class OpenAiShellSkillDelivery implements SkillDeliveryAdapter {
       systemContext: "",
       exposure: mountedSkillIds.map((skillId) => ({
         skillId,
-        deliveryMode: "openai_shell" as const,
+        deliveryMode: "hosted_shell" as const,
         invocationAttributable: true,
-      })),
-    };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Gemini — inline into system prompt, unchanged
-// ---------------------------------------------------------------------------
-
-/**
- * Reproduces the exact prior `index.ts` Gemini branch: read each skill's
- * content via `readSkillContent`, filter empties, and join the valid bodies
- * into `"\n\nSkill instructions:\n" + … "\n\n---\n\n" …`. No tools.
- */
-export class GeminiInlineSkillDelivery implements SkillDeliveryAdapter {
-  readonly provider = "gemini" as const;
-
-  async deliver(input: {
-    skillIds: string[];
-    // `selectionMode` is intentionally ignored — Gemini inlines skill bodies
-    // into the system prompt; no per-request cap.
-    selectionMode?: SkillSelectionMode;
-    // Gemini inline delivery has no per-skill invocation signal — never called.
-    onSkillRead?: (skillId: string) => void;
-  }): Promise<SkillDeliveryResult> {
-    const resolved = await Promise.all(
-      input.skillIds.map(async (id) => ({ id, content: await readSkillContent(id) })),
-    );
-    // Only skills whose body actually resolved were inlined → only those are
-    // exposed. Byte-identical systemContext to the prior filter(Boolean) join.
-    const withContent = resolved.filter((r) => Boolean(r.content));
-    const systemContext =
-      withContent.length > 0
-        ? "\n\nSkill instructions:\n" +
-          withContent.map((r) => r.content).join("\n\n---\n\n")
-        : "";
-    return {
-      tools: [],
-      systemContext,
-      exposure: withContent.map((r) => ({
-        skillId: r.id,
-        deliveryMode: "gemini_inline" as const,
-        invocationAttributable: false,
       })),
     };
   }
@@ -224,6 +201,23 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // dropped by rank-and-truncate to hide it: it is ALWAYS a config error.
     if (unsynced.length > 0) {
       throw new AnthropicSkillNotSyncedError(unsynced);
+    }
+
+    // A pinned chosen skill is referenced only by an upload made from its
+    // pinned revision (cinatra#6534), whether or not that revision is the
+    // active one. The mirror keeps one upload per skill; an upload of another
+    // revision, or one that records no revision, fails the step, never falling
+    // back to whatever bytes were uploaded last.
+    for (const ref of refs) {
+      const pin = pinnedSkillRevisionFor(ref.catalogSkillId);
+      if (pin === null || pinnedRevisionState(ref.catalogSkillId, pin) === "none") continue;
+      if (!uploadMatchesPinnedRevision(ref.catalogSkillId, pin, ref.revisionId)) {
+        throw new PinnedSkillRevisionUnreadableError(
+          ref.catalogSkillId,
+          pin,
+          `the provider container holds the upload of ${ref.revisionId ? `revision "${ref.revisionId}"` : "an unrecorded revision"}, not of the pinned one`,
+        );
+      }
     }
 
     // Dedupe by Anthropic skill id (a catalog set may map to the same
@@ -318,7 +312,7 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // is NON-attributable at our boundary.
     const exposure: SkillExposureEntry[] = selected.map((r) => ({
       skillId: r.catalogSkillId,
-      deliveryMode: "anthropic_container" as const,
+      deliveryMode: "provider_container" as const,
       invocationAttributable: false,
     }));
 
@@ -330,8 +324,6 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
 // Factory
 // ---------------------------------------------------------------------------
 
-const openAiDelivery = new OpenAiShellSkillDelivery();
-const geminiDelivery = new GeminiInlineSkillDelivery();
 const anthropicDelivery = new AnthropicContainerSkillDelivery();
 
 /**
@@ -360,39 +352,63 @@ function coreSkillDeliveryFloor(): SkillDeliveryFloor {
  *
  * llm-providers S4.x (cinatra#1964): prefer a CONNECTOR-registered
  * `llm-skill-delivery-adapter` surface — when a trusted connector has
- * registered one for this provider it OWNS resolution (the in-core adapter is
+ * registered one for this provider it OWNS resolution (the in-core adapters are
  * NOT consulted), and it consumes the core-owned neutral delivery floor via the
- * DI seam. When ABSENT (no connector has relocated this provider yet — the
- * transitional state of this slice) fall through to the in-core adapter (ZERO
- * behavior change). A registered-but-malformed / duplicate surface makes
+ * DI seam. A registered-but-malformed / duplicate surface makes
  * `getLlmSkillDeliveryAdapterSurface` THROW (fail closed), so a broken adapter
- * can never silently downgrade to the legacy in-core path. Mirrors
- * `resolveProviderAdapter` (the request-translation channel).
+ * can never silently downgrade to an in-core adapter.
+ *
+ * Without a surface, the transport the provider's connector DECLARES chooses
+ * the in-core implementation (cinatra#5112): `hosted_shell` takes the hosted
+ * shell; a refused declaration fails closed; with nothing declared the transport
+ * is inline, which takes no adapter. The container arm stays until its skill
+ * sync moves into the connector (cinatra#5117).
  */
 export function selectSkillDeliveryAdapter(
   provider: LlmProvider,
+  declaration: SkillDeliveryTransportDeclaration = declaredSkillDeliveryTransport(provider),
 ): SkillDeliveryAdapter {
   const surface = getLlmSkillDeliveryAdapterSurface(provider);
   if (surface) {
     return surface.createSkillDeliveryAdapter(coreSkillDeliveryFloor());
   }
 
-  // ---- transitional in-core fallback (deleted per-provider as each connector
-  // relocates its skill-delivery adapter under `llm-skill-delivery-adapter` —
-  // S4.x AC2/branch (a) item 4) ----
-  switch (provider) {
-    case "openai":
-      return openAiDelivery;
-    case "gemini":
-      return geminiDelivery;
-    case "anthropic":
-      return anthropicDelivery;
-    default: {
-      // Exhaustiveness guard — a new provider must declare its delivery.
-      const _exhaustive: never = provider;
+  const mechanism = resolveSkillDeliveryMechanism(provider, declaration);
+  switch (mechanism) {
+    case "tool-mount":
+      return new HostedShellSkillDelivery(provider);
+    case "inline":
+      // An inline provider takes no delivery adapter: both callers expand its
+      // skills in core (`deliverInjectedSkillsInline`) before an adapter is
+      // chosen, so reaching this arm is a caller's error (cinatra#5112).
       throw new Error(
-        `No SkillDeliveryAdapter registered for provider "${String(_exhaustive)}"`,
+        `Provider "${provider}" receives skills inline: core expands them ` +
+          "(deliverInjectedSkillsInline) and no SkillDeliveryAdapter is chosen for it",
+      );
+    case "container":
+      return containerSkillDelivery(provider);
+    default: {
+      const _exhaustive: never = mechanism;
+      throw new Error(
+        `No SkillDeliveryAdapter for skill delivery mechanism "${String(_exhaustive)}"`,
       );
     }
+  }
+}
+
+/**
+ * The container transport's one in-core implementation reads the skill sync of
+ * a single provider; it stays until that sync moves into its connector
+ * (cinatra#5117). Any other provider declaring the container transport fails
+ * closed.
+ */
+function containerSkillDelivery(provider: LlmProvider): SkillDeliveryAdapter {
+  switch (provider) {
+    case "anthropic":
+      return anthropicDelivery;
+    default:
+      throw new Error(
+        `No container SkillDeliveryAdapter exists for provider "${provider}"`,
+      );
   }
 }

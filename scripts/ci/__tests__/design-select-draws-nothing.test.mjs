@@ -166,7 +166,10 @@ describe("a change of only test files or test fixtures selects no design family"
 });
 
 describe("a test file beside a change that can draw still runs the families", () => {
-  for (const drawn of ["src/components/ui/button.tsx", "packages/agents/src/run-page.tsx"]) {
+  // A workspace package file no family reaches no longer widens (cinatra#6443),
+  // so the second control is a served image: a file kind the selection does
+  // not know, which runs every family.
+  for (const drawn of ["src/components/ui/button.tsx", "public/logo.png"]) {
     it(`runs every family for the measured test file together with ${drawn}`, () => {
       const result = select([MEASURED_TEST, drawn]);
       expect(result.mode).toBe("all");

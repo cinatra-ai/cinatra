@@ -729,7 +729,7 @@ function TypePickerPanel() {
                       className={
                         "cursor-pointer gap-2.5 rounded-none! border-b border-line px-3 py-2.5 last:border-b-0 " +
                         "in-data-[slot=dialog-content]:rounded-none! " +
-                        "data-selected:bg-transparent data-[selected=true]:bg-primary/5! " +
+                        "data-[selected]:bg-transparent data-[selected=true]:bg-primary/5! " +
                         "[&>svg:last-child]:hidden"
                       }
                     >
@@ -955,7 +955,7 @@ function MarketplaceTabPanel() {
           variant="ghost"
           size="sm"
           role="tab"
-          className="h-auto rounded-none border-0 px-3 py-2.5 text-xs font-normal text-muted-foreground"
+          className="h-auto rounded-none border-0 px-[0.75rem] py-2.5 text-xs font-normal text-muted-foreground"
           onClick={marketplaceReach === "picker" ? openPicker : closeDialog}
         >
           Installed
@@ -966,7 +966,7 @@ function MarketplaceTabPanel() {
           size="sm"
           role="tab"
           aria-selected="true"
-          className="-mb-px h-auto rounded-none border-0 border-b-2 border-primary px-3 py-2.5 text-xs font-semibold text-primary"
+          className="-mb-px h-auto rounded-none border-0 border-b-2 border-primary px-[0.75rem] py-2.5 text-xs font-semibold text-primary"
         >
           Marketplace
         </Button>

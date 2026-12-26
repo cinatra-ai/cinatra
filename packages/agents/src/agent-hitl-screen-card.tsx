@@ -110,6 +110,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -125,6 +126,7 @@ import {
   useCookieSessionSurface,
   useLifecycleCardAuth,
   useLifecycleCardHost,
+  useRunStepSurfaces,
   type LifecycleCardAuth,
 } from "./lifecycle-card-runtime";
 import {
@@ -135,27 +137,51 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
-import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
-import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
+import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
+import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
+import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
+import { toast } from "@/lib/cinatra-toast";
 import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
+  A2UI_SURFACE_UNAVAILABLE_TEXT,
+  A2UiSurfaceRenderer,
+  choiceSurfaceListStepAnchor,
+  isA2UiChoiceSurface,
+  type A2UiSurfaceAction,
+} from "./a2ui-surface-renderer";
+import { ReviewGateBlocked } from "./review-gate-states";
+import {
   applyAttachmentEnvelopeUserResponseOnly,
+  buildChatGateSubmitPayload,
+  carryGateAnswer,
+  GATE_ANSWER_MISSING_TEXT,
+  withGateBoxAnswer,
+  GateAnswerMissingError,
+  readApproveOutcome,
+  choiceGateAnswerFromAction,
   gateAwaitsRendererValue,
+  gateDrawingHint,
   hitlGateIdentityKey,
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
+  fallbackGateFieldsSchema,
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
+  readSchemaFieldGateForm,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
 } from "./hitl-gate-submit";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
+import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
+import { FORM_SUBMIT_EVENT, readFormStepAnswer, type FormStep } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
+import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 /**
  * The per-host FRAME (§IX: "presence is not layout"), a total map so a new host
@@ -226,10 +252,12 @@ export type HitlFieldPresentation = "subordinate" | "primary";
  * which this region has always used.
  */
 export const HITL_FIELDS_REGION_CLASS: Record<HitlFieldPresentation, string> = {
-  // PRIMARY — byte-for-byte what the run page and the review page draw today.
-  // §I asks for the primary treatment there and they already carry it, so
-  // nothing moves: the region keeps its own box, its ground and its inset.
-  primary: "soft-panel rounded-panel p-4 bg-surface-muted flex flex-col gap-4",
+  // PRIMARY — the run card and the review page's gate region. §V.1 places the
+  // fields "in their own detail region without a second outer box", so the
+  // region draws no box, ground or inset of its own: the host's detail region
+  // is the only frame. The fields keep the primary treatment of §I, because
+  // nothing here gives up their weight (that is the subordinate class below).
+  primary: "flex w-full min-w-0 flex-col gap-4",
   // SUBORDINATE — the region gives up the box and the fill (the class carries
   // the same give-ups down to every field inside it), and the card's own frame
   // around it is unchanged: §I takes the weight off the FIELD, not off the card.
@@ -245,8 +273,9 @@ export function hitlFieldPresentationFor(host: LifecycleCardHost): HitlFieldPres
   return FIELD_PRESENTATION[host];
 }
 
-/** A setup gate's answer, as the renderer handed it out and the core takes it. */
-type SetupAnswer = { payload: unknown; fieldName: string | undefined };
+/** A setup gate's answer, as the renderer handed it out and the core takes it,
+ *  with the gate it was written for (`hitlGateKey`). */
+type SetupAnswer = { gateKey: string | null; payload: unknown; fieldName: string | undefined };
 
 /**
  * The identity of the question on screen — the review task, the renderer and the
@@ -526,41 +555,47 @@ export function useAgentHitlScreenState(params: {
  *
  * A first version branched on the VALUE the renderer handed back — an object
  * buffered, a primitive submitted — and that is not the rule the panel applies.
- * The panel decides by the gate's RENDERER: a mid-run gate (an `:output`
- * renderer, or one whose manifest declares `midRunHitl`) buffers into the outer
+ * The panel decides by the gate's RENDERER: a mid-run gate (an output step,
+ * or one whose manifest declares `midRunHitl`) buffers into the outer
  * Continue, and everything else takes the setup-loop path, where the value is
  * wrapped under the gate's own field name and submitted. An OBJECT-typed setup
  * field is exactly where the two disagree: the panel submits it as
  * `{ [fieldName]: object }` with the field name beside it, and a card that
  * spread it into its buffer would submit top-level keys with no field name —
  * merging into the wrong inputs, or leaving the setup loop paused for ever.
+ *
+ * ONE DIFFERENCE (cinatra#3562): on a gate that is not a setup gate, the run
+ * panel also reads a `:list-picker` renderer as mid-run, as the stepper does,
+ * and its outer Continue lifts the list step's picks into the approval note.
+ * This card does not: its Continue lifts no approval note, so a list step
+ * here keeps the setup-loop path it had. Moving it belongs with the later
+ * work that holds this card's Continues, which do not read a renderer's
+ * validity report yet.
+ *
+ * An output step is one whose binding declares an A2UI mid-run translator
+ * (cinatra#5444), never one whose id ends in `:output`. The run panel still
+ * reads that suffix; every first-party output binding declares the
+ * translator, so the two agree on today's agents.
  */
 function classifyHitlGate(gate: AgentHitlScreenGate): {
   isMidRun: boolean;
   isGroupedSetup: boolean;
 } {
   return {
-    isMidRun: gate.xRenderer.endsWith(":output") || hasMidRunHitlBinding(gate.xRenderer),
+    isMidRun: hasMidRunOutputBinding(gate.xRenderer) || hasMidRunHitlBinding(gate.xRenderer),
     isGroupedSetup: isGroupedSetupRenderer(gate.xRenderer),
   };
 }
 
 /**
- * The PRESENTATION HINT a mid-run gate may embed in its current values — the
- * same guard the panel applies, and the same short-circuit through the generic
- * dispatch renderer when one is present.
+ * The DRAWING HINT of a step during the run, read as the panel reads it
+ * (`gateDrawingHint`, cinatra#5951): from the pause's own road, never from its
+ * current values, and none for a question about one of the outer agent's
+ * inputs. The same short-circuit through the generic dispatch renderer when
+ * one is present.
  */
 function presentationHintOf(gate: AgentHitlScreenGate): PresentationHint | null {
-  const candidate = (gate.currentValues as { presentation?: unknown }).presentation;
-  if (
-    candidate !== null &&
-    typeof candidate === "object" &&
-    !Array.isArray(candidate) &&
-    typeof (candidate as { type?: unknown }).type === "string"
-  ) {
-    return candidate as PresentationHint;
-  }
-  return null;
+  return gateDrawingHint(gate) as PresentationHint | null;
 }
 
 /**
@@ -573,16 +608,12 @@ const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [
 /**
  * THE READER'S CONNECTED SENDING ACCOUNTS, on a host that can ask for them.
  *
- * WHY THE CARD HAS TO LOAD THIS. Some shipped renderer conditions are gated on
- * connectivity — the Gmail sender picker matches only when `connectedApps`
- * names gmail AND the reader has aliases — and inside a conversation the run
- * panel now STANDS DOWN in favour of this card. The panel loads this context
- * for its own screen; without the card loading it too, a signed-in reader with
- * Gmail connected would reach a sender gate in `/chat` and be handed the plain
- * schema fallback instead of their alias picker. That is a regression on a
- * COOKIE host, caused by moving the drawing, and it is fixed by moving the
- * context with it — through the SAME shipped action the panel calls, so the two
- * surfaces cannot resolve a different context for the same reader.
+ * WHY THE CARD HAS TO LOAD THIS. A renderer's condition or its component may
+ * read the reader's connectivity, and inside a conversation the run panel
+ * STANDS DOWN in favour of this card. The panel loads this context for its own
+ * screen; without the card loading it too, the two surfaces would hand the same
+ * renderer a different context for the same reader. So it is loaded through the
+ * SAME shipped action the panel calls.
  *
  * ONLY WHERE THERE IS A SESSION TO ASK WITH. The action is cookie-bound. On a
  * credential-declaring host it is never called — that is the ambient-cookie
@@ -593,16 +624,13 @@ const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [
  * prove.
  */
 function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRendererContext {
-  const [loaded, setLoaded] = useState<{
-    connectedApps: string[];
-    gmailAliases?: { sendAsEmail: string; displayName?: string }[];
-  } | null>(null);
+  const [loaded, setLoaded] = useState<{ connectedApps: string[] } | null>(null);
   useEffect(() => {
     if (!cookieSession) return;
     let live = true;
     void getFieldRendererContextForAgentBuilderAction()
       .then((data) => {
-        if (live) setLoaded({ connectedApps: data.connectedApps, gmailAliases: data.gmailAliases });
+        if (live) setLoaded({ connectedApps: data.connectedApps });
       })
       .catch(() => {
         // A context that could not be read is not a context: the card keeps the
@@ -617,7 +645,6 @@ function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRe
     if (!cookieSession || loaded === null) return NO_CONNECTED_APPS;
     return {
       connectedApps: loaded.connectedApps,
-      ...(loaded.gmailAliases ? { gmailAliases: loaded.gmailAliases } : {}),
       runId,
     };
   }, [cookieSession, loaded, runId]);
@@ -678,6 +705,20 @@ function gateMountsAnAnsweringRenderer(runId: string, gate: AgentHitlScreenGate)
 function gateRendererDrawsOwnSubmit(runId: string, gate: AgentHitlScreenGate): boolean {
   if (presentationHintOf(gate) !== null) return true;
   return resolveHitlGateEntry(runId, gate)?.drawsOwnSubmit === true;
+}
+
+/** The field-renderer registry's version, as a React value (cinatra#5849). A
+ *  runtime-installed package's bindings are registered after the first paint
+ *  by the run panel that fetched them; in a conversation this card is drawn
+ *  beside that panel, not inside it. A reader that keeps a registry
+ *  resolution lists this value among its inputs, so it resolves again when
+ *  the registry changes, wherever the registration came from. */
+export function useFieldRendererRegistryVersion(): number {
+  return useSyncExternalStore(
+    fieldRendererRegistry.subscribe,
+    fieldRendererRegistry.getVersion,
+    fieldRendererRegistry.getVersion,
+  );
 }
 
 /** The registry entry this gate resolves to, or null — resolved the way
@@ -755,6 +796,8 @@ export function AgentHitlScreenFields({
   /** The gate identity a registration is tagged with. */
   gateKey?: string;
 }): ReactElement {
+  // Drawn again when the registry changes, so the entry below is current.
+  useFieldRendererRegistryVersion();
   const { isMidRun, isGroupedSetup } = classifyHitlGate(gate);
   const hint = presentationHintOf(gate);
   const fieldSchema: Record<string, unknown> = {
@@ -779,6 +822,15 @@ export function AgentHitlScreenFields({
   const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
   void _xr;
   const Renderer = entry?.renderer ?? null;
+  // cinatra#6168 - a paused gate whose declared fields the fallback draws is
+  // drawn as the stepper draws it (`fallbackGateFieldsSchema`): from its
+  // reading's schema, inside the hold, so one frame holds the declared fields
+  // and the Continue waits until every declared value is written (design V.1).
+  const fallbackFieldsSchema = fallbackGateFieldsSchema({
+    xRenderer: gate.xRenderer,
+    reviewTaskId: gate.reviewTaskId,
+    schema: gate.inputSchema,
+  });
 
   const presentation = hitlFieldPresentationFor(host);
   const flushKey = gateKey ?? hitlGateKey(gate);
@@ -829,12 +881,13 @@ export function AgentHitlScreenFields({
           Waiting for input — no renderer configured for this step.
         </p>
       ) : (
+        <GateContinueHoldContext.Provider value={fallbackFieldsSchema !== null}>
         <Renderer
           // The full gate identity (review task, renderer, field), as the buffer
           // is keyed (cinatra#3380, cinatra#3035): a later gate remounts with no pick.
           key={hitlGateKey(gate)}
           fieldName={hitlRendererFieldName(gate.fieldName ?? undefined)}
-          schema={renderSchema}
+          schema={fallbackFieldsSchema ?? renderSchema}
           value={
             hideRendererSubmit === true &&
             setupDraft !== null &&
@@ -892,6 +945,7 @@ export function AgentHitlScreenFields({
           }
           registerFlush={registerRendererFlush}
         />
+        </GateContinueHoldContext.Provider>
       )}
     </div>
   );
@@ -906,12 +960,15 @@ export function AgentHitlScreenFields({
 function HitlContinueControl({
   submitting,
   blocked,
+  held = false,
   awaitsPick = false,
   awaitingRendererValue = false,
   onPress,
 }: {
   submitting: boolean;
   blocked: boolean;
+  /** The gate's renderer reports its value unsendable: inert, with no credential title. */
+  held?: boolean;
   awaitsPick?: boolean; // cinatra#3035: the gate's kind holds its Continue until a pick, as on the run page
   /** cinatra#3380 — the gate declares a value its renderer must produce and the
    *  renderer has written none yet. Unavailable, with no title: `blocked` keeps
@@ -925,7 +982,7 @@ function HitlContinueControl({
         size="sm"
         className="gap-1.5"
         data-action="submit-hitl-screen"
-        disabled={submitting || blocked || awaitingRendererValue || awaitsPick}
+        disabled={submitting || blocked || held || awaitingRendererValue || awaitsPick}
         {...(blocked
           ? {
               title:
@@ -1015,13 +1072,17 @@ export function AgentHitlScreenContinue({
 export function AgentHitlScreenSetupContinue({
   submitting,
   blocked,
+  held,
   onContinue,
 }: {
   submitting: boolean;
   blocked: boolean;
+  held?: boolean;
   onContinue: () => Promise<void>;
 }): ReactElement {
-  return <HitlContinueControl submitting={submitting} blocked={blocked} onPress={onContinue} />;
+  return (
+    <HitlContinueControl submitting={submitting} blocked={blocked} held={held} onPress={onContinue} />
+  );
 }
 
 /**
@@ -1062,6 +1123,14 @@ export function AgentHitlScreenCard({
   const host = useLifecycleCardHost();
   const auth = useLifecycleCardAuth();
   const cookieSession = useCookieSessionSurface();
+  // The body below keeps its registry reads; a runtime binding registered
+  // after they ran (by a run panel beside this card) changes this value.
+  const registryVersion = useFieldRendererRegistryVersion();
+  // The review page and a chat turn draw this card with no run panel, so the
+  // card loads the runtime bindings itself where there is a session cookie
+  // (one request, shared with a panel mounted beside it). Without a cookie
+  // (the widget) it loads none, as before: the action answers [] there.
+  useRuntimeFieldRendererBindings(cookieSession);
   const answeredRegister = useAnsweredHitlQuestionRegister();
   const rendererContext = useFieldRendererContext(runId, cookieSession);
   const present = host !== null;
@@ -1179,6 +1248,14 @@ export function AgentHitlScreenCard({
   });
 
   const gate = state !== null && state.state === "asking" ? state.gate : null;
+  // A STEP THAT DECLARES A CHOICE (cinatra#6267): the surface its run published
+  // for the step the server says is asking, relayed by the run panel beside this
+  // card. It takes the place of the fields and their Continue, as on the run page.
+  const runSurfaces = useRunStepSurfaces(present && !hostSuppliesScreen ? runId : "");
+  const gateSurface = useMemo(
+    () => (gate === null ? undefined : selectGateSurface({ runId, gate, surfaces: runSurfaces })),
+    [gate, runId, runSurfaces],
+  );
 
   // THE BUFFER BELONGS TO ONE GATE, AND ONLY TO IT.
   //
@@ -1195,6 +1272,11 @@ export function AgentHitlScreenCard({
   // cinatra#3035: the mounted renderer reports here when it settles on the floor,
   // for this gate only: a later gate reads its own hold from its first frame.
   const [rendererFloored, setRendererFloored] = useGateRendererFloor(gateKey);
+  // cinatra#6168: the form drawn for the gate answers the mid-run Continue here.
+  const [gateBoxRef, putGateBox] = useGateBoxSlot();
+  // cinatra#6168: where the card draws a gate's Continue, the gate's own form
+  // reports its hold here (`GateHeldReportContext`), for this gate only.
+  const [fieldsHeld, reportFieldsHeld] = useGateRendererFloor(gateKey);
   // THE GATE ON SCREEN, AS OF THE LAST COMMIT (cinatra#3380). A write or a press
   // made for one gate can arrive after the next gate has been committed: a
   // flush that took its time, or a replaced renderer that still calls its
@@ -1229,7 +1311,6 @@ export function AgentHitlScreenCard({
   if (gateKey !== null && bufferedFor.gateKey !== gateKey) {
     setBufferedFor({ gateKey, values: EMPTY_BUFFER });
   }
-  const setupAnswerGateRef = useRef<string | null>(carriedRef.current?.gateKey ?? null);
   useEffect(() => {
     // NO GATE ON SCREEN IS NOT A DIFFERENT GATE (cinatra#3193). `gate` is null
     // on every first frame - the read has not landed yet - and on any frame the
@@ -1242,13 +1323,11 @@ export function AgentHitlScreenCard({
     if (carrier?.current?.runId === runId && carrier.current.gateKey !== gateKey) {
       writeCarry({ gateKey, buffered: EMPTY_BUFFER });
     }
-    // THE STAGED SETUP ANSWER BELONGS TO ONE GATE TOO, for exactly the reason
-    // the buffer does, and so does the flush that produced it: the renderer is
-    // keyed by the gate and re-registers on the new one, and a flush left over
-    // from the previous gate would answer the next question with the last one's
-    // field.
-    if (setupAnswerGateRef.current !== gateKey) {
-      setupAnswerGateRef.current = gateKey;
+    // THE STAGED SETUP ANSWER BELONGS TO ONE GATE TOO, and it says which, so
+    // only another gate's answer is dropped here. This effect runs after the
+    // gate's field is drawn: that field can already have written, from its own
+    // effect or from a pick made as it appeared, and that write is the answer.
+    if (setupAnswerRef.current !== null && setupAnswerRef.current.gateKey !== gateKey) {
       setupAnswerRef.current = null;
     }
   }, [carrier, gateKey, runId, writeCarry]);
@@ -1259,13 +1338,21 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (payload: unknown, payloadFieldName: string | undefined) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      // The person's answer is put into the text the run resumes with
+      // (cinatra#5649), for every road into this submit and on both doors.
+      const payload = carryGateAnswer({
+        reviewTaskId: gate.reviewTaskId,
+        xRenderer: gate.xRenderer,
+        schema: gate.inputSchema,
+        payload: handedOver,
+      });
       setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
       // cinatra#4011). Inside a conversation this card owns the question
@@ -1306,10 +1393,8 @@ export function AgentHitlScreenCard({
         // THE COOKIE DOOR, unchanged.
         landed = true;
         try {
-          const outcome = await approveReviewTask(
-            gate.reviewTaskId,
-            payload,
-            payloadFieldName,
+          const outcome = readApproveOutcome(
+            await approveReviewTask(gate.reviewTaskId, payload, payloadFieldName),
           );
           // cinatra#3219 — a gate that is no longer pending arrives as a typed
           // outcome now, not a throw. It settles the same way "already
@@ -1319,6 +1404,7 @@ export function AgentHitlScreenCard({
           landed = outcome.ok || outcome.blocked === "no-longer-pending";
           accepted = outcome.ok === true;
         } catch (error) {
+          if (error instanceof GateAnswerMissingError) toast.error(error.message);
           // "already resolved" is the expected race (a double press, the same
           // gate answered on another surface). Every other failure leaves the
           // screen exactly as it was, with the answer still in hand.
@@ -1339,6 +1425,7 @@ export function AgentHitlScreenCard({
       // WHAT WAS TYPED SURVIVES A REFUSAL and is cleared by a landing. A
       // refusal leaves the screen exactly as it was, with the answer in hand.
       if (landed) clearBufferOf(gateKey);
+      else onNotLanded?.();
       // THE CARD RE-READS EITHER WAY (convergence). A landing is
       // obviously a moment the answer changed — but so is a REFUSAL: the most
       // common reason a submit is refused is that the gate was already answered
@@ -1355,9 +1442,15 @@ export function AgentHitlScreenCard({
 
   const onContinue = useCallback(
     async (payload: Record<string, unknown>) => {
-      await submit(payload, undefined);
+      // What stands in the drawn form goes with this press (cinatra#6168).
+      const box = await readGateBox(gateBoxRef);
+      if (box.kind === "unsendable") {
+        toast.error(GATE_ANSWER_MISSING_TEXT);
+        return;
+      }
+      await submit(withGateBoxAnswer(payload, box), undefined);
     },
-    [submit],
+    [submit, gateBoxRef],
   );
 
   // WHERE THE CARD OWNS THE SEND, the setup field's own change STAGES instead of
@@ -1368,14 +1461,15 @@ export function AgentHitlScreenCard({
       // A flush left over from the previous gate can answer after that gate has
       // gone (cinatra#3380): what it hands over is not an answer to this one.
       if (liveGateKeyRef.current !== gateKey) return;
-      setupAnswerRef.current = { payload, fieldName };
+      setupAnswerRef.current = { gateKey, payload, fieldName };
     },
     [gateKey],
   );
 
-  /** Take what is staged, and leave nothing behind for the next press. */
-  const takeSetupAnswer = useCallback((): SetupAnswer | null => {
+  /** Take what is staged for this gate, and leave nothing behind. */
+  const takeSetupAnswer = useCallback((forGate: string | null): SetupAnswer | null => {
     const staged = setupAnswerRef.current;
+    if (staged === null || staged.gateKey !== forGate) return null;
     setupAnswerRef.current = null;
     return staged;
   }, []);
@@ -1412,12 +1506,20 @@ export function AgentHitlScreenCard({
       // This press answers the gate it was made on, so it stops here: it takes
       // nothing the next gate may have staged, and it submits nothing.
       if (liveGateKeyRef.current !== pressedFor) return;
-      const staged = takeSetupAnswer();
+      const staged = takeSetupAnswer(pressedFor);
       // Nothing to submit: a required box the renderer refused to hand over says
       // so itself, in its own words, inside the field. The screen is left
       // exactly as it was and nothing is sent.
       if (staged === null) return;
-      await submit(staged.payload, staged.fieldName);
+      await submit(staged.payload, staged.fieldName, () => {
+        // A SEND THAT DID NOT LAND KEEPS THE ANSWER, as the run page keeps it:
+        // the field still shows the pick, and a field with no flush cannot be
+        // asked for it again. A newer write wins, and a field with a flush of its
+        // own is asked again at the next press.
+        if (flush?.key !== pressedFor && setupAnswerRef.current === null) {
+          setupAnswerRef.current = staged;
+        }
+      });
     } finally {
       setSubmitting(false);
       setupPressRef.current = false;
@@ -1434,10 +1536,24 @@ export function AgentHitlScreenCard({
   );
 
   const body = useMemo<ReactNode>(() => {
+    // Every registry read below is redone when the registry changes.
+    void registryVersion;
     if (hostSuppliesScreen) return screen;
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
     if (host === null || !gate) return null;
+    // The step's own surface is the screen, answered through this card's submit.
+    if (gateSurface !== undefined) {
+      return (
+        <GateSurfaceMount
+          surface={gateSurface}
+          gate={gate}
+          submitting={submitting}
+          presentation={hitlFieldPresentationFor(host)}
+          onSend={(send) => submit(send.payload, undefined)}
+        />
+      );
+    }
     // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate that is
     // not a grouped-setup form. A grouped-setup form carries its own submit, and
     // a setup-loop field submits on change — a second Continue on either would
@@ -1462,6 +1578,8 @@ export function AgentHitlScreenCard({
       gateMountsAnAnsweringRenderer(runId, gate);
     return (
       <>
+        <GateBoxContext.Provider value={isSetupGateTaskId(gate.reviewTaskId) ? null : putGateBox}>
+        <GateHeldReportContext.Provider value={cardOwnsSetupSend ? reportFieldsHeld : null}>
         <RendererFloorReportContext.Provider value={setRendererFloored}>
         <AgentHitlScreenFields
           runId={runId}
@@ -1478,6 +1596,8 @@ export function AgentHitlScreenCard({
           gateKey={gateKey ?? ""}
         />
         </RendererFloorReportContext.Provider>
+        </GateHeldReportContext.Provider>
+        </GateBoxContext.Provider>
         {isMidRun && !isGroupedSetup ? (
           <AgentHitlScreenContinue
             gate={gate}
@@ -1491,6 +1611,7 @@ export function AgentHitlScreenCard({
           <AgentHitlScreenSetupContinue
             submitting={submitting}
             blocked={!cookieSession && auth === null}
+            held={fieldsHeld}
             onContinue={onContinueSetup}
           />
         ) : null}
@@ -1500,6 +1621,7 @@ export function AgentHitlScreenCard({
     hostSuppliesScreen,
     screen,
     gate,
+    gateSurface,
     runId,
     host,
     activeBuffered,
@@ -1516,6 +1638,10 @@ export function AgentHitlScreenCard({
     stageSetupAnswer,
     rendererFloored,
     setRendererFloored,
+    registryVersion,
+    putGateBox,
+    fieldsHeld,
+    reportFieldsHeld,
   ]);
 
   // Nothing before an authorized read, and NO DOM AT ALL for `none` — the
@@ -1532,6 +1658,242 @@ export function AgentHitlScreenCard({
       data-conformance-id="agent-hitl-screen-card"
     >
       {body}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// THE GATE'S SURFACE: ONE MOUNT FOR EVERY SCREEN THAT DRAWS A PAUSED STEP
+// (cinatra#5649). A paused step that publishes a choice surface (cinatra#5785),
+// or a form surface that asks a decision (cinatra#6390), is drawn by the
+// surface renderer (`a2ui-surface-renderer.tsx`) as the card's
+// body, under the card's own Continue (cinatra#5943): the surface draws no
+// send of its own and supplies only the answer; the card's Continue sends it.
+// The choice of the surface, the answer read from the pressed action and the
+// region it is drawn in are this one copy; each screen hands in only its own
+// send core (today the run panel is the one screen that mounts it). A step
+// without such a surface is not drawn here and keeps its screen.
+// ---------------------------------------------------------------------------
+
+/**
+ * A paused step as a screen that draws it holds it. Its schema and values are
+ * read under the names the screen holds them by: the run stream's interrupt
+ * (`schema`, `values`) or the step card's gate (`inputSchema`,
+ * `currentValues`). A form surface is drawn only for a step that gives them.
+ */
+export type GateSurfaceGate = {
+  reviewTaskId: string;
+  xRenderer: string;
+  fieldName?: string | null;
+  schema?: unknown;
+  values?: unknown;
+  inputSchema?: unknown;
+  currentValues?: unknown;
+};
+
+/** The surface a paused step is drawn as; a form carries the step's form it was built from. */
+export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
+
+/** The field names the latest whole data model of a surface's frames states, or null. */
+function formSurfaceNames(frames: unknown): unknown {
+  if (!Array.isArray(frames)) return null;
+  let names: unknown = null;
+  for (const frame of frames as unknown[]) {
+    const message = (frame as { message?: { updateDataModel?: { path?: unknown; value?: unknown } } } | null)?.message;
+    const model = message?.updateDataModel;
+    if (model && (model.path === undefined || model.path === "/")) names = (model.value as { names?: unknown } | null)?.names ?? null;
+  }
+  return names;
+}
+
+/**
+ * The step's form when the step's form surface asks a decision: the step's
+ * schema gives a form with a decision (`readSchemaFieldGateForm`, the reader
+ * the run built the surface with), and the surface names exactly its fields.
+ * Null otherwise: a form that asks no decision keeps the step's generic form.
+ */
+function decisionFormOf(gate: GateSurfaceGate, frames: unknown): FormStep | null {
+  const schema = gate.schema ?? gate.inputSchema;
+  if (schema === undefined) return null;
+  const step = readSchemaFieldGateForm({ schema, values: gate.values ?? gate.currentValues ?? {}, reviewTaskId: gate.reviewTaskId });
+  if (step === null || !step.fields.some((f) => f.kind === "decision")) return null;
+  const names = formSurfaceNames(frames);
+  const same = Array.isArray(names) && names.length === step.fields.length && step.fields.every((f, i) => names[i] === f.name);
+  return same ? step : null;
+}
+
+/**
+ * The surface of the paused step, from the run's surfaces by surface id (the
+ * run stream's `a2uiSurfaces`), or undefined. A choice surface, and a form
+ * surface that asks a decision (`decisionFormOf`), take the step over: the
+ * same id also carries the surfaces of other steps (a form with no decision, a
+ * table, an output's review), and those steps keep their own screen and
+ * Continue. This is the one place a screen's surface is chosen.
+ */
+export function selectGateSurface(args: {
+  runId: string;
+  gate: GateSurfaceGate | null | undefined;
+  surfaces: Readonly<Record<string, unknown>> | undefined;
+}): GateSurface | undefined {
+  const { gate, surfaces } = args;
+  if (!gate || !surfaces) return undefined;
+  const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
+  if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
+  const frames = surfaces[surfaceId];
+  if (isA2UiChoiceSurface(frames)) return { kind: "choice", frames };
+  const step = decisionFormOf(gate, frames);
+  return step === null ? undefined : { kind: "form", frames, step };
+}
+
+/** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
+export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+
+/**
+ * The answer of a pressed action on the step's surface. A choice answers with
+ * the picked row ids and their titles, read from the pressed action alone
+ * (`choiceGateAnswerFromAction`), as a step approval. A failed read's Try again
+ * answers with exactly the value the step declares for it (cinatra#6050); it
+ * carries no pending attachment, which stays for the answer. A form answers
+ * with its asked fields and its decision's one answer, read with the step's
+ * form (`readFormStepAnswer`, with the form the surface carries, `form`); its
+ * facts are never sent. Null: the action carries no selection and no retry, or
+ * is not the form's submit, and nothing is sent. "refused": the answer cannot
+ * be read; nothing is sent and the line for a view that cannot be drawn takes
+ * the surface's place.
+ */
+export function gateSurfaceAnswer(args: {
+  surface: GateSurface["kind"];
+  /** The step's form of a form surface (`GateSurface`); a form surface without it reads no answer. */
+  form?: FormStep;
+  gate: GateSurfaceGate;
+  action: A2UiSurfaceAction;
+  pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
+}): GateSurfaceSend | "refused" | null {
+  const { action, gate } = args;
+  let answer: Record<string, unknown> | null;
+  if (args.surface === "form") {
+    if (action.name !== FORM_SUBMIT_EVENT) return null;
+    if (args.form === undefined) return "refused";
+    const read = readFormStepAnswer(args.form, {
+      name: action.name,
+      context: Object.entries(action.context).map(([key, value]) => ({ key, value })),
+      fields: Object.entries(action.fields ?? {}).map(([path, value]) => ({ path, value })),
+    });
+    if (!read.ok) return "refused";
+    answer = read.answer;
+  } else {
+    if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {
+      const retry = Object.prototype.hasOwnProperty.call(action.context, "retry") ? action.context.retry : undefined;
+      return typeof retry === "string" ? { payload: choiceRetryPayload(retry), clearAttachmentsOnSuccess: false } : null;
+    }
+    answer = choiceGateAnswerFromAction(action);
+    if (answer === null) return "refused";
+  }
+  const { payload } = buildChatGateSubmitPayload({
+    reviewTaskId: gate.reviewTaskId,
+    value: answer,
+    buffered: {},
+    pendingAttachments: args.pendingAttachments,
+  });
+  return { payload, clearAttachmentsOnSuccess: true };
+}
+
+// The create frame of each surface drawn, by identity, numbered in the order it
+// is first seen. The run stream hook starts a surface's frame list with its
+// createSurface frame and keeps that frame object while the surface lives; a
+// repeated createSurface replaces the list, so the first frame is a new object.
+const createFrameNumbers = new WeakMap<object, number>();
+let createFramesSeen = 0;
+
+/** The number of the surface's creation (its first frame's identity); "none" for frames that hold no frame object. */
+function surfaceCreationKey(frames: unknown): string {
+  const first: unknown = Array.isArray(frames) ? frames[0] : undefined;
+  if (first === null || typeof first !== "object") return "none";
+  let n = createFrameNumbers.get(first);
+  if (n === undefined) {
+    createFramesSeen += 1;
+    n = createFramesSeen;
+    createFrameNumbers.set(first, n);
+  }
+  return String(n);
+}
+
+/**
+ * The step's surface, drawn in the host's field region (the run card's unless
+ * the host passes its own treatment): the blocked state
+ * when the step is gone, the line for a view that cannot be drawn after a
+ * refused answer, else the surface, disabled while the answer is being sent.
+ * The renderer is a new instance for each step and for each creation of the
+ * surface, so no pick or input value carries over to a surface created again
+ * under the same id.
+ */
+export function GateSurfaceMount({
+  surface,
+  gate,
+  submitting,
+  blocked = null,
+  readPendingAttachments,
+  onSend,
+  presentation = hitlFieldPresentationFor("run_card"),
+}: {
+  surface: GateSurface;
+  gate: GateSurfaceGate;
+  submitting: boolean;
+  /** The host's field treatment (cinatra#6267): a conversation card passes its own; default the run card's. */
+  presentation?: HitlFieldPresentation;
+  blocked?: Parameters<typeof ReviewGateBlocked>[0]["reason"] | null;
+  /** The screen's pending attachments, read when the action is pressed; none when absent. */
+  readPendingAttachments?: () => ReadonlyArray<LlmAttachmentRef>;
+  onSend: (send: GateSurfaceSend) => void | Promise<void>;
+}) {
+  const gateKey = hitlGateIdentityKey(gate);
+  const [refusedGate, setRefusedGate] = useState<string | null>(null);
+  return (
+    <div
+      className={HITL_FIELDS_REGION_CLASS[presentation]}
+      data-conformance-id="hitl-screen-fields"
+      data-field-presentation={presentation}
+      data-a2ui-gate-surface=""
+    >
+      {blocked ? (
+        <ReviewGateBlocked reason={blocked} />
+      ) : refusedGate === gateKey ? (
+        <p className="text-sm text-muted-foreground" data-a2ui-surface="unavailable">
+          {A2UI_SURFACE_UNAVAILABLE_TEXT}
+        </p>
+      ) : (
+        <A2UiSurfaceRenderer
+          key={JSON.stringify([gateKey, surfaceCreationKey(surface.frames)])}
+          frames={surface.frames}
+          onAction={(action) => {
+            const answer = gateSurfaceAnswer({
+              surface: surface.kind,
+              form: surface.kind === "form" ? surface.step : undefined,
+              gate,
+              action,
+              pendingAttachments: readPendingAttachments?.() ?? [],
+            });
+            if (answer === null) return;
+            if (answer === "refused") {
+              setRefusedGate(gateKey);
+              return;
+            }
+            void onSend(answer);
+          }}
+          disabled={submitting}
+          // The list step's anchor of the artifact review spec (section I)
+          // for the reading drawn: several picks, or a list not read.
+          conformanceId={choiceSurfaceListStepAnchor(surface.frames) ?? undefined}
+          // cinatra#5943: the card's own control floor. The surface fills only
+          // the card's body and draws no send of its own; the card's Continue
+          // sends its answer once, and is unavailable while that answer cannot
+          // be sent (an empty list and a failed read included) and while it is
+          // being sent, as the surface was.
+          floor={({ held, press }) => (
+            <HitlContinueControl submitting={false} blocked={false} held={held || submitting} onPress={async () => press()} />
+          )}
+        />
+      )}
     </div>
   );
 }

@@ -4,8 +4,8 @@
  * Unlike `loadReviewerPrompt` in `agent-creation-review.ts` (which CATCHES
  * catalog failures and returns `skillIds: []` for backwards-compat with
  * dev-fresh DB), THIS resolver RETHROWS — the preflight catches and surfaces
- * as `catalog_unavailable`; `runAuthorAgent` lets the error propagate so the
- * caller surfaces the configuration error explicitly.
+ * as `catalog_unavailable`, so the caller surfaces the configuration error
+ * explicitly.
  *
  * Why "strict" matters here: the Anthropic pin requires `skillIds.length > 0`
  * per lane so the SkillDeliveryAdapter emits a non-empty `container.skills`
@@ -16,8 +16,6 @@
  * Used by:
  *   - `preflight-agent-creation.ts` — collects per-lane skill sets for the
  *     `anthropic_no_skills_resolved` + `catalog_unavailable` checks.
- *   - `run-author-agent.ts` — resolves the author-agent's own
- *     `agent-authoring` skill BEFORE the dispatch-site empty-skill guard.
  */
 
 import "server-only";

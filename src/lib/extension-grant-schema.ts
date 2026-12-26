@@ -31,6 +31,9 @@
 //   - projectInstancesSchemaQueries — the cinatra#1032 deliverable-3
 //     project-instance registry (NET-NEW table; additive, ships with
 //     migrations/core/core__0026 per the core__0007/core__0024 precedent).
+//   - installedConnectorDeclarationSchemaQueries — the cinatra#5317 column for a
+//     connector's declared connection fields on installed_extension (additive,
+//     ships with migrations/core/core__0145).
 
 /** DDL for the admin-approved `extension_capability_ownership_grant` table +
  * its anti-squat partial unique indexes. Spread into
@@ -168,7 +171,7 @@ export function versionIdentitySchemaQueries(schemaName: string): { text: string
     // -------------------------------------------------------------------------
     // version: additive nullable first (safe on a populated table), backfilled
     // from the source's own version, then constrained NOT NULL. verdaccio /
-    // bundled sources carry `source.version`; github / local sources carry NONE
+    // bundled sources carry `source.version`; git / local sources carry NONE
     // — the COALESCE floor '0.0.0' for those is LOAD-BEARING (a NULL version
     // could never satisfy the NOT NULL identity column).
     { text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS version text` },
@@ -534,4 +537,14 @@ export function agentTemplateRunGateSchemaQueries(schemaName: string): { text: s
     // Operator-upgrade twin in migrations/core/core__0130.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS publish_rows text` },
   ];
+}
+
+/** The connection fields a connector's own manifest DECLARES (cinatra#5317,
+ * step 1), values as written, on its installed_extension row; NULL for other
+ * kinds and for a connector that declares none. Additive → this bootstrap ADD
+ * COLUMN + its twin migration core__0145. Spread into
+ * `buildCreateStoreSchemaQueries` after the installed_extension CREATE. */
+export function installedConnectorDeclarationSchemaQueries(schemaName: string): { text: string }[] {
+  const q = schemaName.replaceAll('"', '""'); // identifier-position quote
+  return [{ text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS connector_connection_declaration jsonb` }];
 }

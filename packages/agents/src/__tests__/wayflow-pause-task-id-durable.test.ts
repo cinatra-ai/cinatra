@@ -49,6 +49,8 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readAgentTemplateById: vi.fn(),
+  // cinatra#3089: a pause reads the steps its dispatch compiled from the mounted source; none until the test binds them.
+  readRunPauseSteps: vi.fn(async (): Promise<unknown> => { throw new Error("no pause steps were compiled from the source bound to the run"); }),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),
   readAgentTemplateVersionById: vi.fn(async () => null),
@@ -65,6 +67,14 @@ const storeMock = vi.hoisted(() => ({
   updateAgentRunA2AContextId: vi.fn(async () => undefined),
 }));
 vi.mock("../store", () => storeMock);
+// cinatra#3089: the steps the dispatch compiled from the mounted source and bound with it: here the template's policy as
+// it was when the test bound it (a copy), never a later template read; with no policy, none compiled (the reader refuses).
+function bindTemplate(t: unknown): void {
+  storeMock.readAgentTemplateById.mockResolvedValue(t as never);
+  const read = t as { approvalPolicy?: unknown } | null | undefined;
+  if (read?.approvalPolicy === undefined || read.approvalPolicy === null) storeMock.readRunPauseSteps.mockRejectedValue(new Error("no pause steps were compiled from the source bound to the run"));
+  else storeMock.readRunPauseSteps.mockResolvedValue({ approvalPolicy: structuredClone(read.approvalPolicy) });
+}
 vi.mock("../run-produced-review-hold", () => ({
   holdRunForProducedReview: vi.fn(async () => ({ held: false, reason: "no-produced-output" })),
   releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
@@ -209,7 +219,7 @@ function sendInterruptTask(taskId: string) {
 describe("cinatra#4245 — the durable pause task id", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    storeMock.readAgentTemplateById.mockResolvedValue(makeSoleGateTemplate());
+    bindTemplate(makeSoleGateTemplate());
     storeMock.updateAgentRunA2ATaskId.mockResolvedValue({ written: true } as never);
   });
 
@@ -267,8 +277,10 @@ describe("cinatra#4245 — the durable pause task id", () => {
 
   it("the park edge names the pause's task id", async () => {
     await handleWayflowTaskState({ ...pausedAt("task-new"), pauseClaimToken: "tok-live" });
+    // cinatra#5983: the edge of a claimer's answer also carries the claimer's token in its CAS (sendFence).
     expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
-      "run-td-1", "running", "pending_approval", { pauseTaskId: "task-new" }, TEST_AUTHORITY,
+      "run-td-1", "running", "pending_approval",
+      { pauseTaskId: "task-new", sendFence: expect.objectContaining({ token: "tok-live" }) }, TEST_AUTHORITY,
     );
   });
 
@@ -295,9 +307,16 @@ describe("cinatra#4245 — the durable pause task id", () => {
     await handleWayflowTaskState({ ...pausedAt("task-new"), pauseClaimToken: "tok-live", claimedGate: claimedLeg });
     expect(order).toEqual(["bind", "token-write", "edge"]);
     expect(storeMock.updateAgentRunA2ATaskId).toHaveBeenCalledWith("run-td-1", "task-new", { pauseClaimToken: "tok-live" });
+    // cinatra#5983: the leg's binding and every edge also carry the sender's token, so a run the dead-sender sweep
+    // took over (or a stop) gets nothing from a late reply.
+    expect(bindSpy).toHaveBeenCalledWith(expect.objectContaining({ sendFence: expect.objectContaining({ token: "tok-live" }) }));
     expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
       "run-td-1", "running", "pending_approval",
-      { pauseTaskId: "task-new", resumeLeg: { a2aTaskId: "task-new", executionAttemptId: "attempt-1" } },
+      {
+        pauseTaskId: "task-new",
+        resumeLeg: { a2aTaskId: "task-new", executionAttemptId: "attempt-1" },
+        sendFence: expect.objectContaining({ token: "tok-live" }),
+      },
       TEST_AUTHORITY,
     );
   });

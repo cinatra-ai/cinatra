@@ -33,6 +33,7 @@
 // ---------------------------------------------------------------------------
 
 import { readLatestAgUiInterrupt } from "@cinatra-ai/agent-ui-protocol/server";
+import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
 import {
   readAgentTemplateById,
   readLatestDurableHitlGateArtifact,
@@ -170,11 +171,13 @@ export async function deriveRunHitlContext(
   if (run.a2aTaskId) {
     // WayFlow gate with no readable interrupt and no durable row: surface the
     // stable synthetic gate identity; renderer-specific context is unavailable.
+    // A step pause made here and now, so it carries the drawing hint key as null
+    // (cinatra#5951): its values are the run's inputs, never a hint.
     return {
       xRenderer: "",
       childRunId: null,
       reviewTaskId: `wayflow-${run.a2aTaskId}`,
-      inputSchema: {},
+      inputSchema: { [GATE_DRAWING_HINT]: null },
       currentValues: runInputParams,
     };
   }

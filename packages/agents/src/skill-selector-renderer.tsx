@@ -2,9 +2,9 @@
 
 import { useState, useEffect } from "react";
 import { Label } from "@/components/ui/label";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -90,7 +90,7 @@ export function SkillSelectorRenderer({
             <SelectTrigger id={fieldName} className="border-line">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               <SelectItem value={skills[0].id}>
                 {skills[0].packageName ? (
                   <span>
@@ -99,7 +99,7 @@ export function SkillSelectorRenderer({
                   </span>
                 ) : skills[0].name}
               </SelectItem>
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
           <p className="text-xs text-muted-foreground">
             One skill is available and will be applied automatically.
@@ -114,7 +114,7 @@ export function SkillSelectorRenderer({
           <SelectTrigger id={fieldName} className="border-line">
             <SelectValue placeholder="Select a skill…" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {skills.map((skill) => (
               <SelectItem key={skill.id} value={skill.id}>
                 {skill.packageName ? (
@@ -125,7 +125,7 @@ export function SkillSelectorRenderer({
                 ) : skill.name}
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       )}
     </div>

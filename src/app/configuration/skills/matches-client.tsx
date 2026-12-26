@@ -4,9 +4,9 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useNotify } from "@/context/notification-context";
 import { Button } from "@/components/ui/button";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -84,13 +84,13 @@ export function AddMatchSkillSelector({
         <SelectTrigger className="min-w-[240px] flex-1" aria-label={`Skill for ${agentName}`}>
           <SelectValue placeholder={skills.length === 0 ? "No skills available" : "Add a skill…"} />
         </SelectTrigger>
-        <SelectContent>
+        <BoundedSelectContent>
           {skills.map((skill) => (
             <SelectItem key={skill.id} value={skill.id}>
               {skill.name} • {skill.packageName}
             </SelectItem>
           ))}
-        </SelectContent>
+        </BoundedSelectContent>
       </Select>
       <Button
         type="button"

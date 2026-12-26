@@ -1,0 +1,9 @@
+{
+  "seq": "0141",
+  "file": "core/core__0141_publish-decision-first-call.mjs",
+  "summary": "When the first publishing call under a publish decision was started (cinatra#5983). ONE additive nullable column: agent_run_publish_decisions.first_call_at timestamptz, stamped once in the UPDATE with which a publishing call claims its released decision and never changed or cleared afterwards. It means a publishing call was started under the decision; it does not prove that the action outside Cinatra completed. null = no publishing call was ever started under it, or every call under it was started by code older than the column. Nothing reads it yet; no behaviour changes. No backfill, no default, no constraint: every existing row reads NULL. up runs outside a transaction with lock_timeout 5 s (set first, reset last), so an ALTER queued behind a long reader fails (55P03) and replays instead of stalling the table; the add itself is catalog-only. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (publishDecisionSchemaQueries in src/lib/artifacts/publication-operation-schema.ts), shipped in the SAME change. down() drops the column and what it holds. SEQ 0141: 0138 is the highest sequence on main (2026-12-15) and 0139/0140 are claimed by open changes of cinatra#5961; the gate allows the gap.",
+  "destructive": false,
+  "tables": [
+    "agent_run_publish_decisions"
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "note": "cinatra#4728: the toolbar tokens of each pack and mode, read by scripts/audit/toolbar-tokens.mjs from packages/design/src/tokens.css in the block that the pack scopes select. `declared` is the value in the block; `resolved` follows a plain var() alias in the same block, else in :root. A reading that differs from this file fails the gate. Record a deliberate change with `node scripts/audit/toolbar-tokens.mjs --write`.",
+  "readings": {
+    "retro": {
+      "light": {
+        "--toolbar": {
+          "declared": "#dcddd5",
+          "resolved": "#dcddd5"
+        },
+        "--toolbar-l2": {
+          "declared": "#e3e4dc",
+          "resolved": "#e3e4dc"
+        },
+        "--toolbar-l3": {
+          "declared": "#e9eae2",
+          "resolved": "#e9eae2"
+        }
+      },
+      "dark": {
+        "--toolbar": {
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.279 0.041 260.031)"
+        },
+        "--toolbar-l2": {
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.279 0.041 260.031)"
+        },
+        "--toolbar-l3": {
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.279 0.041 260.031)"
+        }
+      }
+    },
+    "neutral": {
+      "light": {
+        "--toolbar": {
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.97 0 0)"
+        },
+        "--toolbar-l2": {
+          "declared": "oklch(0.922 0 0)",
+          "resolved": "oklch(0.922 0 0)"
+        },
+        "--toolbar-l3": {
+          "declared": "oklch(0.97 0 0)",
+          "resolved": "oklch(0.97 0 0)"
+        }
+      },
+      "dark": {
+        "--toolbar": {
+          "declared": "var(--surface-muted)",
+          "resolved": "oklch(0.269 0 0)"
+        },
+        "--toolbar-l2": {
+          "declared": "oklch(0.371 0 0)",
+          "resolved": "oklch(0.371 0 0)"
+        },
+        "--toolbar-l3": {
+          "declared": "oklch(0.269 0 0)",
+          "resolved": "oklch(0.269 0 0)"
+        }
+      }
+    }
+  }
+}

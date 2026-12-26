@@ -8,6 +8,14 @@ import {
 } from "@cinatra-ai/mcp-client";
 import { createAgentsPrimitiveHandlers } from "../handlers";
 import type { AgentListItem } from "../handlers";
+import type { FirstRunRequeue } from "../../run-start-creation-preflight";
+
+/** The started run, or the first run of a repeated start key. */
+type AgentRunStartAnswer = {
+  runId: string;
+  status: string;
+  alreadyStarted?: true;
+} & (FirstRunRequeue | { requeued?: undefined });
 
 export type DeterministicAgentsClient = ReturnType<typeof createDeterministicAgentsClient>;
 
@@ -42,7 +50,8 @@ export function createDeterministicAgentsClient(input: {
         packageName?: string;
         inputParams?: string;
         timeoutSeconds?: number;
-      }) => invoke<{ runId: string; status: string } | { error: string }>("agent_run", input),
+        idempotencyKey?: string;
+      }) => invoke<AgentRunStartAnswer | { error: string }>("agent_run", input),
     },
   };
 }

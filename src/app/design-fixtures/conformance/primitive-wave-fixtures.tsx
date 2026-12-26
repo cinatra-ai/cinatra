@@ -25,8 +25,11 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { avatarAccentProps } from "@/lib/user-avatar";
 import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -63,12 +66,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 const STATUS_VARIANTS = ["destructive", "warning", "success", "info"] as const;
 
@@ -93,13 +92,13 @@ export function PrimitiveWaveConformanceFixtures() {
           "destructive = red", and the mustard/indigo roles. */}
       <div className="flex flex-col gap-2" data-wave-seam="alert">
         {STATUS_VARIANTS.map((variant) => (
-          <Alert key={variant} variant={variant} data-wave-variant={variant}>
+          <StatusAlert key={variant} tone={variant} data-wave-variant={variant}>
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <circle cx="12" cy="12" r="9" fill="currentColor" />
             </svg>
             <AlertTitle>Approval expired.</AlertTitle>
             <AlertDescription>The hold window closed at 15:30.</AlertDescription>
-          </Alert>
+          </StatusAlert>
         ))}
         <Alert data-wave-variant="default">
           <AlertTitle>Approval expired.</AlertTitle>
@@ -111,13 +110,13 @@ export function PrimitiveWaveConformanceFixtures() {
           initial". Three sizes, and one accent ground. */}
       <div className="flex items-center gap-3" data-wave-seam="avatar">
         <Avatar data-wave-size="default">
-          <AvatarFallback accent="plum">O</AvatarFallback>
+          <AvatarFallback {...avatarAccentProps("plum")}>O</AvatarFallback>
         </Avatar>
         <Avatar size="lg" data-wave-size="lg">
-          <AvatarFallback accent="green">E</AvatarFallback>
+          <AvatarFallback {...avatarAccentProps("green")}>E</AvatarFallback>
         </Avatar>
         <Avatar size="sm" data-wave-size="sm">
-          <AvatarFallback accent="rust">R</AvatarFallback>
+          <AvatarFallback {...avatarAccentProps("rust")}>R</AvatarFallback>
         </Avatar>
       </div>
 
@@ -131,12 +130,12 @@ export function PrimitiveWaveConformanceFixtures() {
           Neutral
         </Badge>
         {STATUS_VARIANTS.map((variant) => (
-          <Badge key={variant} variant={variant} data-wave-variant={variant}>
+          <StatusBadge key={variant} variant={variant} data-wave-variant={variant}>
             <svg data-icon="inline-start" viewBox="0 0 24 24">
               <polygon points="6 3 20 12 6 21 6 3" fill="currentColor" />
             </svg>
             Approved
-          </Badge>
+          </StatusBadge>
         ))}
       </div>
 
@@ -232,7 +231,7 @@ export function PrimitiveWaveOverlayFixtures() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <AlertDialogAction>Delete</AlertDialogAction>
+            <AlertDialogAction variant="destructive">Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -246,11 +245,11 @@ export function PrimitiveWaveOverlayFixtures() {
         >
           Most-used today
         </DropdownMenuTrigger>
-        <DropdownMenuContent>
+        <BoundedDropdownMenuContent>
           <DropdownMenuItem>Run details</DropdownMenuItem>
           <DropdownMenuItem>Tool calls</DropdownMenuItem>
           <DropdownMenuItem>Artifacts</DropdownMenuItem>
-        </DropdownMenuContent>
+        </BoundedDropdownMenuContent>
       </DropdownMenu>
     </div>
   );

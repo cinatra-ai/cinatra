@@ -128,3 +128,68 @@ export function agentRunConnectorInstanceBindingSchemaQueries(schemaName: string
   const s = schemaName.replaceAll('"', '""');
   return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS connector_instance_binding text` }];
 }
+
+// cinatra#5983: when the sender of a Publish send last showed that it is alive
+// (run-pause-claim.ts keepSenderAlive). Additive and nullable, with no
+// backfill, default, index or constraint: the bootstrap carries it, and no
+// migration artifact is required (migrations/README.md, "Additive").
+export function agentRunPauseSendAliveSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS pause_send_alive_at timestamptz` }];
+}
+
+// `agent_run_waiting_conversations` (cinatra#5989). Operator-upgrade twin: migrations/core/core__0144.
+//
+// WHAT ONE ROW IS. The paused conversation of ONE run that waits at a question, as the flow runtime serialized it,
+// encrypted (src/lib/instance-secrets.ts). The runtime keeps its conversations in memory only; with this row it goes on
+// from the step that asked after a restart. The host keeps a run's step results anyway once the run ends; this is the
+// same content earlier, and encrypted.
+//
+// HOW LONG IT LIVES. Only while the run waits: the next answer takes it (DELETE ... RETURNING), the transaction that
+// ends or stops the run deletes it, and it goes with its run (ON DELETE CASCADE: a deleted run, an uninstalled agent).
+// The daily retention job removes a row older than the longest age (packages/agents/src/run-transition.ts).
+export function agentRunWaitingConversationSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_waiting_conversations" (
+  run_id       text PRIMARY KEY REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  org_id       text NOT NULL,
+  context_id   text NOT NULL,
+  task_id      text NOT NULL,
+  flow_sha256  text NOT NULL,
+  ciphertext   text NOT NULL,
+  iv           text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+)` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_waiting_conversations_created_idx ON "${s}"."agent_run_waiting_conversations" (created_at)` },
+  ];
+}
+
+// `agent_run_optional_step_failures` (cinatra#6415). Operator-upgrade twin: migrations/core/core__0149.
+//
+// WHAT ONE ROW IS. One tolerated failure of a step its agent declared optional (`metadata.cinatra.optional`), written
+// by the flow runtime (src/app/api/agents/optional-step-failure) before the run goes on with the step's next step. A
+// failure that cannot be written stops the run, so a run that went on past a failed optional step has its row.
+//
+// HOW LONG IT LIVES. As long as its run (ON DELETE CASCADE).
+export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_optional_step_failures" (
+  id                    text PRIMARY KEY,
+  run_id                text NOT NULL REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  org_id                text NOT NULL,
+  execution_attempt_id  text NOT NULL,
+  step_id               text NOT NULL,
+  node_id               text NOT NULL,
+  kind                  text NOT NULL,
+  error_code            text NOT NULL,
+  sentence              text NOT NULL,
+  created_at            timestamptz NOT NULL DEFAULT now()
+)` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_run_idx ON "${s}"."agent_run_optional_step_failures" (run_id)` },
+    { text: `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_org_idx ON "${s}"."agent_run_optional_step_failures" (org_id)` },
+    // One row per run, attempt and failing call: a replay of the same signed record adds none.
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_optional_step_failures_once_idx ON "${s}"."agent_run_optional_step_failures" (run_id, execution_attempt_id, node_id)` },
+  ];
+}

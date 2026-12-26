@@ -102,7 +102,7 @@ function stagedPackage(over: Record<string, unknown> = {}) {
     entryCount: 1,
     totalBytes: 2,
     provenance: {
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       ref: "main",
       resolvedSha: SHA,
@@ -132,7 +132,7 @@ describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
     expect(prepared.kind).toBe("skill");
     expect(prepared.resolvedSha).toBe(SHA);
     expect(prepared.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       resolvedSha: SHA,
       contentDigest: DIGEST,
@@ -157,7 +157,7 @@ describe("the repository road re-reads AT THE PIN (criterion 7)", () => {
 
   it("refuses when the repository no longer delivers the previewed bytes, staging nothing", async () => {
     intake.fetchGitHubSuppliedPackageAtPin.mockResolvedValue(
-      stagedPackage({ contentDigest: OTHER, provenance: { type: "github", repo: "acme/thing", ref: "main", resolvedSha: SHA, contentDigest: OTHER } }),
+      stagedPackage({ contentDigest: OTHER, provenance: { type: "git", host: "git.example.test", repo: "acme/thing", ref: "main", resolvedSha: SHA, contentDigest: OTHER } }),
     );
     const stageSnapshot = vi.fn(async () => "never.tgz");
     await expect(
@@ -246,6 +246,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
       owner: "acme",
       repo: "thing",
       ref: "main",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/main",
       resolveValidator: async () => null,
       stageSnapshot,
@@ -264,7 +265,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
     expect(prepared.ref).toBe("main");
     expect(prepared.resolvedSha).toBe(SHA);
     expect(prepared.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       ref: "main",
       resolvedSha: SHA,
@@ -278,6 +279,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
         owner: "acme",
         repo: "private-thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/private-thing/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -290,6 +292,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -304,6 +307,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
         fetchImpl: respondStatus(404, "Not Found"),
       }),
@@ -321,6 +325,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -335,6 +340,7 @@ describe("the GitHub tab's archive enters the FILE road's install path", () => {
         owner: "acme",
         repo: "thing",
         ref: "main",
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/main",
         pin: { resolvedSha: SHA, contentDigest: OTHER },
         resolveValidator: async () => null,
@@ -356,6 +362,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
       owner: "acme",
       repo: "thing",
       ref: "main",
+      host: "git.example.test",
       archiveUrl: `https://codeload.github.com/acme/thing/zip/${SHA}`,
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -376,6 +383,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
       owner: "acme",
       repo: "thing",
       ref: "main",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/main",
       pin: { resolvedSha: SHA, contentDigest: previewed.contentDigest },
       resolveValidator: async () => null,
@@ -408,6 +416,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
         owner: "acme",
         repo: "huge",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/huge/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -443,6 +452,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
         owner: "acme",
         repo: "endless",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/endless/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -470,6 +480,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -521,6 +532,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
     for (const archiveUrl of refused) {
       await expect(
         prepareSuppliedRepositoryArchiveSnapshot({
+          host: "git.example.test",
           owner: "acme",
           repo: "thing",
           ref: null,
@@ -547,6 +559,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
       owner: "acme",
       repo: "thing",
       ref: "sample-release-tag",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/refs/tags/sample-release-tag",
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -574,6 +587,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
       owner: "acme",
       repo: "thing",
       ref: "@acme/widget@1.2.3",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/refs/tags/%40acme/widget%401.2.3",
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -598,6 +612,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
       owner: "acme",
       repo: "thing",
       ref: "feature/\u65e5\u672c\u8a9e",
+      host: "git.example.test",
       archiveUrl: `https://codeload.github.com/acme/thing/zip/feature/${encodeURIComponent("\u65e5\u672c\u8a9e")}`,
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -625,6 +640,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
         owner: "-acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/-acme/thing/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -664,6 +680,7 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
         resolveValidator: async () => null,
         stageSnapshot: async () => "never.tgz",
@@ -763,6 +780,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
       owner: "acme",
       repo: "thing",
       ref: typedRef,
+      host: "git.example.test",
       archiveUrl: `https://codeload.github.com/acme/thing/zip/${typedRef ?? "HEAD"}`,
       fetchImpl: respondWith(archive),
     });
@@ -771,6 +789,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
       repo: "thing",
       // The form passes the PREVIEW's ref straight through.
       ref: preview.ref,
+      host: "git.example.test",
       archiveUrl: `https://codeload.github.com/acme/thing/zip/${typedRef ?? "HEAD"}`,
       pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
       resolveValidator: async () => null,
@@ -799,7 +818,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
     expect(preview.ref).toBe("main");
 
     expect(prepared.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       ref: "main",
       resolvedSha: SHA,
@@ -824,7 +843,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
     ];
     expect(typeId).toBe("skill");
     expect(ref.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       ref: "main",
       resolvedSha: SHA,
@@ -846,6 +865,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
       owner: "acme",
       repo: "thing",
       ref: "HEAD",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -863,6 +883,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: `https://codeload.github.com/acme/thing/zip/${SHA}`,
         resolveValidator: async () => null,
         stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -883,6 +904,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: `https://codeload.github.com/acme/thing/zip/${SHA}`,
         resolveValidator: async () => null,
         stageSnapshot,
@@ -914,6 +936,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
       owner: "acme",
       repo: "thing",
       ref: null,
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -935,6 +958,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
         owner: "acme",
         repo: "thing",
         ref: "HEAD",
+        host: "git.example.test",
         archiveUrl: "https://codeload.github.com/acme/thing/zip/HEAD",
         pin: { resolvedSha: SHA, contentDigest: "c".repeat(64) },
         resolveValidator: async () => null,
@@ -950,6 +974,7 @@ describe("the LINK road records a FINALIZED ref, so its row is written (cinatra#
       owner: "acme",
       repo: "thing",
       ref: "v1.2.3",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/refs/tags/v1.2.3",
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -1065,6 +1090,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: null,
+      host: "git.example.test",
       archiveUrl: SENTINEL_ARCHIVE_URL,
       fetchImpl: host.impl,
     });
@@ -1075,6 +1101,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: preview.ref,
+      host: "git.example.test",
       archiveUrl: SENTINEL_ARCHIVE_URL,
       pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
       resolveValidator: async () => null,
@@ -1085,7 +1112,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
     // The name the tab showed is the name the row records...
     expect(prepared.ref).toBe("main");
     expect(prepared.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "acme/thing",
       ref: "main",
       resolvedSha: SHA,
@@ -1110,6 +1137,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: SENTINEL_ARCHIVE_URL,
         resolveValidator: async () => null,
         stageSnapshot,
@@ -1137,6 +1165,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: SENTINEL_ARCHIVE_URL,
         fetchImpl: host.impl,
       }),
@@ -1161,6 +1190,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: null,
+      host: "git.example.test",
       archiveUrl: SENTINEL_ARCHIVE_URL,
       fetchImpl: bare.impl,
     });
@@ -1198,6 +1228,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: "v1.2.3",
+      host: "git.example.test",
       archiveUrl: "https://codeload.github.com/acme/thing/zip/refs/tags/v1.2.3",
       resolveValidator: async () => null,
       stageSnapshot: async (digest: string) => `${digest}.tgz`,
@@ -1216,6 +1247,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: null,
+      host: "git.example.test",
       archiveUrl: SENTINEL_ARCHIVE_URL,
       fetchImpl: approving.impl,
     });
@@ -1227,6 +1259,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: approved.ref,
+      host: "git.example.test",
       archiveUrl: SENTINEL_ARCHIVE_URL,
       pin: { resolvedSha: approved.resolvedSha, contentDigest: approved.contentDigest },
       resolveValidator: async () => null,
@@ -1263,6 +1296,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
       owner: "acme",
       repo: "thing",
       ref: null,
+      host: "git.example.test",
       archiveUrl: SENTINEL_ARCHIVE_URL,
       fetchImpl: host.impl,
     });
@@ -1288,6 +1322,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: SENTINEL_ARCHIVE_URL,
         fetchImpl: host.impl,
       }),
@@ -1305,6 +1340,7 @@ describe("a BARE link proves the branch name it records (cinatra#3204)", () => {
         owner: "acme",
         repo: "thing",
         ref: null,
+        host: "git.example.test",
         archiveUrl: SENTINEL_ARCHIVE_URL,
         fetchImpl: host.impl,
       }),
@@ -1340,7 +1376,7 @@ describe("a malformed supplied repository reference is refused BEFORE anything i
     version: "0.1.0",
     validatorRan: true,
     provenance: {
-      type: "github" as const,
+      type: "git" as const, host: "git.example.test",
       repo: "cinatra-ai/web-research-skill",
       ref: "main",
       resolvedSha: SHA,

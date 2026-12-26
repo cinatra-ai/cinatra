@@ -35,19 +35,53 @@
 // repository for design decisions that live in configuration rather than DOM.
 // The two clauses the library's own toast DOM carries (the per-type icon, the
 // Copy/Close pair) are marked below with where they really live.
+//
+// THE STOCK TOASTER (cinatra#5902). The component is the stock file now, and
+// the drawing is the drawing of the retro pack. The stock file gives each toast
+// the popover ground and the text of the popover. The retro stylesheet
+// (packages/design/src/retro.css) gives the default toast its ink border and
+// gives each typed toast its status colour on the border and on the text. The
+// host (src/app/providers.tsx) mounts the toaster with the mode and with no
+// rich colours. Each value is read where it is declared now.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { retroAdditiveOn } from "./retro-stylesheet-rules";
 
 const SRC = readFileSync(join(__dirname, "..", "sonner.tsx"), "utf8");
+const HOST = readFileSync(join(__dirname, "..", "..", "..", "app", "providers.tsx"), "utf8");
+const MOUNT = HOST.match(/<Toaster\b[^>]*\/>/)?.[0] ?? "";
+const GLOBALS = readFileSync(join(__dirname, "..", "..", "..", "app", "globals.css"), "utf8");
 
 const VARIANTS = ["normal", "success", "warning", "error", "info"] as const;
 
-function declared(variant: string, part: "bg" | "text" | "border") {
-  const match = SRC.match(
-    new RegExp(`'--${variant}-${part}':\\s*'([^']+)'`),
+/** A value that the stock toaster hands the library. */
+function stock(name: string) {
+  return SRC.match(new RegExp(`"--${name}":\\s*"([^"]+)"`))?.[1] ?? "";
+}
+
+/** One value of a retro rule, without its `!important`. */
+function value(declarations: string, property: string) {
+  return (
+    declarations.match(
+      new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+?)(?:\\s*!important)?\\s*(?:;|$)`),
+    )?.[1] ?? ""
   );
-  return match?.[1] ?? "";
+}
+
+function declared(variant: string, part: "bg" | "text" | "border") {
+  // No type has a ground of its own: the library paints each toast from
+  // `--normal-bg` when the mount sets no rich colours.
+  if (part === "bg") return /richColors/.test(MOUNT) ? "" : stock("normal-bg");
+  if (variant === "normal") {
+    return part === "text"
+      ? stock("normal-text")
+      : value(retroAdditiveOn("[data-sonner-toaster]"), "--normal-border");
+  }
+  return value(
+    retroAdditiveOn(`[data-sonner-toast][data-type="${variant}"]`),
+    part === "text" ? "color" : "border-color",
+  );
 }
 
 describe('clause: "5 variants" / "Five variants — default · success · warning · error · info"', () => {
@@ -123,22 +157,24 @@ describe("the palette the toasts render in", () => {
   it("hands the library a theme it actually understands", () => {
     // The product's palette is named "cinatra", which is not one of the three
     // themes the library knows; passing it through leaves every variant's
-    // ground undefined and therefore transparent. The component maps it.
-    expect(SRC).toContain("resolveSonnerTheme");
-    expect(SRC).toMatch(/theme=\{resolveSonnerTheme\(theme\)\}/);
+    // ground undefined and therefore transparent. The component maps the
+    // resolved MODE (cinatra#4727: 'light' | 'dark', read with useMode), never
+    // the palette's name.
+    // The host resolves the mode and hands it to the stock toaster.
+    expect(HOST).toMatch(/const mode = useMode\(\)/);
+    expect(MOUNT).toMatch(/theme=\{mode\}/);
   });
 });
 
 describe('clause: "icon led" / "an icon on the left identifies the type"', () => {
-  // The glyphs are drawn inside a raised toast, so they are read in a rendered
-  // Toaster: toast-icon-led-and-stack-3189.test.tsx. This component hands the
-  // library the three typed glyphs the drawing draws; info keeps the library's.
-  it("hands the library its own typed glyphs", () => {
-    expect(SRC).toMatch(/icons=\{TYPE_ICONS\}/);
-    for (const type of ["success", "warning", "error"]) {
-      expect(SRC).toMatch(new RegExp(`\\n  ${type}: `));
+  // The icons are drawn inside a raised toast, so they are read in a rendered
+  // Toaster: toast-icon-led-and-stack-3189.test.tsx. The stock toaster hands
+  // the library one icon for each type, in each pack.
+  it("hands the library one icon for each type", () => {
+    expect(SRC).toMatch(/icons=\{\{/);
+    for (const type of ["success", "info", "warning", "error"]) {
+      expect(SRC).toMatch(new RegExp(`\\n\\s+${type}: \\(`));
     }
-    expect(SRC).not.toMatch(/\n  info: /);
   });
 });
 
@@ -155,7 +191,13 @@ describe('clause: "close + optional copy" / "Every toast carries a Copy action a
   );
 
   it("leaves the content slot full-width so an action pair has somewhere to sit", () => {
-    expect(SRC).toContain("[&_div[data-content]]:w-full");
+    // The host stylesheet holds the width now: the stock toaster sets no class
+    // on the content slot.
+    const at = GLOBALS.indexOf(
+      '[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-content] {',
+    );
+    expect(at).toBeGreaterThan(-1);
+    expect(GLOBALS.slice(at, GLOBALS.indexOf("\n}", at))).toMatch(/width:\s*100%/);
   });
 });
 

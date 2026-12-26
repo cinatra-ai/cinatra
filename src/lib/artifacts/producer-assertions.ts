@@ -33,6 +33,11 @@ import {
 // empty produces (the artifact still persists; the LLM matcher still
 // runs as the fallback).
 //
+// An agent an administrator UPLOADED is in no registry (cinatra#5559): its
+// manifest is the one of its installed copy, read and checked by the function
+// that decides its artifact writes (`readUploadedAgentPackage`). A copy that
+// function refuses gives empty produces, never the registry's answer.
+//
 // A failed read's log line names the read and the caller's ids, never text
 // taken from the thrown value (cinatra#4223): a store or registry message can
 // carry a host, a url or a credential.
@@ -52,6 +57,22 @@ export type ProducerAssertionPlan = {
 
 const conn = (): string => getPostgresConnectionString();
 const q = (): string => postgresSchema.replaceAll('"', '""');
+
+/** The package's manifest in the registry. `package_version` is nullable (a draft
+ *  run may not pin one); getAgentPackage resolves the dist-tag default then. */
+async function readRegistryManifest(packageName: string, packageVersion: string | undefined) {
+  const [{ getAgentPackage }, { loadVerdaccioConfigForReads }] = await Promise.all([
+    import("@cinatra-ai/registries"),
+    import("@/lib/verdaccio-config"),
+  ]);
+  // getAgentPackage's fail-fast DI guard requires an explicit VerdaccioConfig
+  // (cinatra#1454). This is a package-manifest READ, so use the READ-side
+  // wrapper: it routes the consumer read token on consumer-attached instances
+  // and falls through to the vendor loader otherwise — the server-write
+  // loader would fail-closed on a consumer-only instance lacking publish creds.
+  const config = await loadVerdaccioConfigForReads();
+  return (await getAgentPackage({ packageName, packageVersion }, config)).manifest;
+}
 
 /**
  * Resolve the trusted producer-assertion plan for an artifact being
@@ -148,29 +169,25 @@ FROM "${schema}"."agent_templates" WHERE id = $1 LIMIT 1`,
 
   // 3) Read the pinned package manifest + extract `produces`.
   try {
-    const [{ getAgentPackage }, producesReader, { loadVerdaccioConfigForReads }] =
-      await Promise.all([
-        import("@cinatra-ai/registries"),
-        import("@cinatra-ai/extensions/agent-produces-reader"),
-        import("@/lib/verdaccio-config"),
-      ]);
-    // getAgentPackage's fail-fast DI guard requires an explicit VerdaccioConfig
-    // (cinatra#1454). This is a package-manifest READ, so use the READ-side
-    // wrapper: it routes the consumer read token on consumer-attached instances
-    // and falls through to the vendor loader otherwise — the server-write
-    // loader would fail-closed on a consumer-only instance lacking publish creds.
-    const config = await loadVerdaccioConfigForReads();
-    const pkg = await getAgentPackage(
-      {
-        packageName,
-        // package_version is nullable (a draft run may not pin one);
-        // getAgentPackage resolves the dist-tag default when undefined.
-        packageVersion: runRow.package_version ?? undefined,
-      },
-      config,
-    );
+    // Dynamic: the materializer imports the creation path that calls this module.
+    const { readUploadedAgentPackage } = await import("./run-artifact-materializer");
+    const uploaded = await readUploadedAgentPackage({
+      packageName,
+      packageVersion: runRow.package_version ?? null,
+      orgId: input.orgId,
+      runId: validatedRunId,
+    });
+    if (uploaded?.ok === false) {
+      console.warn(
+        `[producer-assertions] the installed copy of the uploaded agent ${packageName} is refused for run ${validatedRunId} -- no producer assertions (provenance still recorded)`,
+      );
+      return { validatedRunId, produces: [] };
+    }
+    const producesReader = await import("@cinatra-ai/extensions/agent-produces-reader");
     const refs = producesReader.readAgentProducesFromPackageManifest(
-      pkg.manifest,
+      uploaded
+        ? uploaded.manifest
+        : await readRegistryManifest(packageName, runRow.package_version ?? undefined),
     );
     // De-dupe the declared extension ids.
     const seen = new Set<string>();

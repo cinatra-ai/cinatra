@@ -207,13 +207,6 @@ export const LLM_PURPOSE_INVENTORY: readonly LlmPurposeEntry[] = Object.freeze([
     rationale:
       "Setup-flow S6: every evaluation runs on the frozen per-run context minted (in run-context.ts) from the stored default — evaluate-pair.ts itself never resolves a provider — so the sampler canaries exactly the provider/model the pipeline it calibrates runs on: same context object, same run.",
   },
-  {
-    purpose: "author-agent-run",
-    file: "packages/agents/src/run-author-agent.ts",
-    what: "The built-in author agent's generation turns.",
-    policy: "exact-default",
-    rationale: "Provider-neutral generation; no capability dependency.",
-  },
 
   // ---- explicit-pin ------------------------------------------------------
   {

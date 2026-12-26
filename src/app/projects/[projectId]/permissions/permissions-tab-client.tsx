@@ -37,9 +37,9 @@ import { ScopeBadge, type ScopeLevel } from "@/components/scope-badge";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -461,7 +461,7 @@ function ProjectAccessSection({ projectId, canEdit, rows }: ProjectAccessSection
               }
             />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {teams.items.map((t) => {
               const granted = alreadyGrantedRole(effectiveRows, "team", t.id);
               return (
@@ -475,7 +475,7 @@ function ProjectAccessSection({ projectId, canEdit, rows }: ProjectAccessSection
                 </SelectItem>
               );
             })}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       );
     }
@@ -585,12 +585,12 @@ function ProjectAccessSection({ projectId, canEdit, rows }: ProjectAccessSection
               <SelectTrigger id="principal-level" size="sm" className="w-full">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="user">User</SelectItem>
                 <SelectItem value="team">Team</SelectItem>
                 <SelectItem value="organization">Organization</SelectItem>
                 <SelectItem value="workspace">Workspace</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </div>
           <div className="flex flex-col gap-1 sm:col-span-2">
@@ -622,11 +622,11 @@ function ProjectAccessSection({ projectId, canEdit, rows }: ProjectAccessSection
               <SelectTrigger id="role" size="sm" className="w-full">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="read">Read</SelectItem>
                 <SelectItem value="write">Write</SelectItem>
                 <SelectItem value="admin">Admin</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </div>
           <div className="sm:col-span-4 flex justify-end">

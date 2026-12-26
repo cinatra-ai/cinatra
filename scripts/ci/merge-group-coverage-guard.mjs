@@ -48,12 +48,17 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-// Mirror of the `main` branch-protection required_status_checks.contexts —
-// grounded 2026-07-06 (engineering#484). Keep in lockstep with branch
-// protection: a context added there without a row here is invisible to this
-// guard (see HONEST LIMIT above); a row here without live protection is
-// harmless (the guard is a superset check).
+// Mirror of every status check the branch rules of `main` require: the
+// branch-protection required_status_checks.contexts, the active
+// baseline-protection ruleset and the (switched-off) main-merge-queue ruleset.
+// Grounded against GET /repos/cinatra-ai/cinatra/branches/main/protection and
+// GET /repos/cinatra-ai/cinatra/rulesets/<id> on 2026-12-21, before the merge
+// queue is switched on. Keep in lockstep with those rules: a context added
+// there without a row here is invisible to this guard (see HONEST LIMIT
+// above); a row here without live protection is harmless (the guard is a
+// superset check).
 export const REQUIRED_CONTEXTS = [
+  // branch protection of `main`
   "RBAC browser e2e",
   "RBAC authz unit tests",
   "CRM migration gates",
@@ -67,8 +72,18 @@ export const REQUIRED_CONTEXTS = [
   "truthful-attribution-gate / truthful-attribution-gate",
   "proof",
   "secrets-required-gate / secrets-required-gate",
+  "toast-banner-gate / toast-banner-gate",
+  "gates",
+  "gates-pnpm",
   "design-pin-drift",
   "design-anchor-resolution",
+  "org-write-boundary-gate",
+  "design suite verdict",
+  // rulesets of `main` (baseline-protection, main-merge-queue)
+  "actions-pinned-gate / actions-pinned-gate",
+  "gitignore-gate / gitignore-gate",
+  "secret-scan-gate / secret-scan-gate",
+  "merge-readiness / merge-readiness",
 ];
 
 const KEY_RE = /^(\s*)(['"]?)([A-Za-z_][\w-]*)\2:\s*(.*?)\s*$/;
@@ -168,6 +183,9 @@ export const contextJobName = (context) => context.split(" / ")[0];
  * .github/workflows/). `gateSuite` is the parsed gate-suite.json object (or
  * null to skip suite checks). Returns { ok, problems: string[] }.
  */
+const isReusableOnly = (triggers) =>
+  Array.isArray(triggers) && triggers.length > 0 && triggers.every((t) => t === "workflow_call");
+
 export function checkMergeGroupCoverage({ requiredContexts, workflows, gateSuite }) {
   const problems = [];
   const parsed = workflows.map(({ file, text }) => ({
@@ -178,7 +196,13 @@ export function checkMergeGroupCoverage({ requiredContexts, workflows, gateSuite
 
   const resolve = (context) => {
     const jobName = contextJobName(context);
-    const hits = parsed.filter((w) => w.jobs.some((j) => displayNameOf(j) === jobName));
+    // A reusable workflow (its only trigger is workflow_call) never posts a
+    // context of its own: its jobs report under the CALLER's job name
+    // ("<caller-job> / <reusable-job>"), so it is no candidate here even when
+    // its job carries the same name as the caller job.
+    const hits = parsed.filter(
+      (w) => !isReusableOnly(w.triggers) && w.jobs.some((j) => displayNameOf(j) === jobName),
+    );
     if (hits.length === 0) {
       problems.push(
         `required context '${context}': no workflow in .github/workflows/ defines a job named '${jobName}' — cannot prove merge_group coverage (failing closed; if the job was renamed, update REQUIRED_CONTEXTS and branch protection together)`,

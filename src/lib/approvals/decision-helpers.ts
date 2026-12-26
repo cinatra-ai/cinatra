@@ -1,7 +1,6 @@
 import "server-only";
 
 import { createAgentBuilderPrimitiveHandlers } from "@cinatra-ai/agents/mcp-handlers";
-import { agentApprovalAccessPolicy } from "@cinatra-ai/agents/auth-policy-types";
 
 import type { ApprovalViewer, DecideInput, DecideResult } from "./sources/types";
 
@@ -88,6 +87,76 @@ export function classifyAgentDecideError(message: string): Refusal {
   return { ok: false, kind: "transient", code: "unknown", message };
 }
 
+/** The failure answer of the two agent-creation primitives that publish. */
+export type AgentPublishPrimitiveError = {
+  error: string;
+  code?: string;
+  /** Present ONLY when the approval is recorded and the publish then failed. */
+  request?: unknown;
+};
+
+/**
+ * The primitives' codes for a publish that is proven impossible, each with the
+ * refusal code to use when the approval is already recorded.
+ */
+const CODE_AFTER_APPROVAL_BY_BLOCKER: Record<string, string> = {
+  publish_credential_missing: "publish_no_credential",
+  publish_instance_unnamed: "publish_no_instance_name",
+  publish_settings_unusable: "publish_settings",
+};
+
+/** The decide primitive's codes for an approval its review report refuses. */
+const REVIEW_REFUSAL_CODES: ReadonlySet<string> = new Set(["review_blocked", "review_report_missing"]);
+
+/**
+ * Classifier for the decide and retry-publish primitives' failures
+ * (cinatra#6177). With a `request` in the answer the approval IS recorded, so
+ * the failure is the publish's and is never reported as an undecided request;
+ * without one it is an ordinary decide refusal.
+ */
+export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiveError): Refusal {
+  const { error, code, request } = failure;
+  const codeAfterApproval = code ? CODE_AFTER_APPROVAL_BY_BLOCKER[code] : undefined;
+  // cinatra#6302 — the review report refuses the approval; nothing is decided.
+  // The primitive's message names the blockers, so it is kept as it is.
+  if (!request && code && REVIEW_REFUSAL_CODES.has(code)) {
+    return { ok: false, kind: "refused", code, message: error };
+  }
+  if (!request) {
+    return code && codeAfterApproval
+      ? {
+          ok: false,
+          kind: "refused",
+          code,
+          message: `${error} The approval was not recorded. Approve again when this is solved.`,
+        }
+      : classifyAgentDecideError(error);
+  }
+  if (error.startsWith("package-name collision:")) return classifyAgentDecideError(error);
+  return {
+    ok: false,
+    kind: "refused",
+    code: codeAfterApproval ?? publishFailureCode(error),
+    message:
+      "The approval is recorded, but the agent is not published. " +
+      `Use Retry publish on the page of the request when the cause is solved. ${error}`,
+  };
+}
+
+function publishFailureCode(error: string): string {
+  if (/^agent_source_(write|write_files|compile): /.test(error)) return "publish_files";
+  if (!error.startsWith("agent_source_publish: ")) return "publish_failed";
+  if (/authorization required|not allowed to publish|registry request failed with 40[13]\b/i.test(error)) {
+    return "publish_refused";
+  }
+  if (
+    /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|registry request failed with 5\d\d\b/i.test(error)
+  ) {
+    return "publish_unreachable";
+  }
+  return "publish_failed";
+}
+
 type PrimitiveHandler = (r: {
   primitiveName: string;
   input: Record<string, unknown>;
@@ -150,33 +219,14 @@ export async function decideAgentCreationRequest(
   // target never publishes; fail-closed so a denial refuses the whole approve.
   // Runs for both the UI action and the MCP surface (both call this helper).
   if (action === "approve" && input.accessTarget) {
-    const targetActor = {
-      principalId: viewer.userId,
-      organizationId: viewer.orgId,
-      platformRole: (viewer.isAdmin ? "platform_admin" : "member") as
-        | "platform_admin"
-        | "member",
-    };
-    try {
-      const { assertTargetBelongsToActiveOrg, assertCanInstallAtTarget } =
-        await import("@cinatra-ai/agents/install-target-authz");
-      const { projectOwnership } = await assertTargetBelongsToActiveOrg(
-        targetActor,
-        input.accessTarget,
-        viewer.orgId,
-      );
-      await assertCanInstallAtTarget(targetActor, input.accessTarget, projectOwnership);
-    } catch (err) {
-      return {
-        ok: false,
-        kind: "forbidden",
-        code: "target_forbidden",
-        message:
-          err instanceof Error
-            ? err.message
-            : "You cannot grant access at the selected scope.",
-      };
-    }
+    const { agentApprovalAccessTargetRefusal } = await import("@cinatra-ai/agents/agent-approval-access");
+    const refusal = await agentApprovalAccessTargetRefusal({
+      userId: viewer.userId,
+      orgId: viewer.orgId,
+      isAdmin: viewer.isAdmin,
+      target: input.accessTarget,
+    });
+    if (refusal) return { ok: false, kind: "forbidden", code: refusal.code, message: refusal.message };
   }
 
   const handlers = createAgentBuilderPrimitiveHandlers() as Record<string, PrimitiveHandler>;
@@ -204,21 +254,23 @@ export async function decideAgentCreationRequest(
     },
     mode: "deterministic",
   })) as
-    | { error?: string; structuredContent?: { agentTemplateId?: string | null } }
+    | (Partial<AgentPublishPrimitiveError> & {
+        structuredContent?: { agentTemplateId?: string | null };
+      })
     | null
     | undefined;
 
   if (result?.error) {
-    return classifyAgentDecideError(result.error);
+    return classifyAgentPublishPrimitiveError({ ...result, error: result.error });
   }
 
   // cinatra#1327 — persist the chosen access scope through the SAME install path
   // the marketplace uses: setExtensionInstallAccess(kind "agent_template")
   // writes the canonical extension_access_policy AND (via the agent_template
   // hook's afterPolicyWrite) mirrors to agent_templates.agent_auth_policy — the
-  // column run enforcement actually reads. This runs in the APP layer because
-  // @cinatra-ai/agents cannot import @cinatra-ai/extensions (a package cycle).
-  // Ordering is publish-then-scope (the template row must exist first); until
+  // column run enforcement actually reads. The check above and this write are
+  // the agents package's one implementation, which an administrator's
+  // proposal outside the chat uses too (cinatra#6315). Ordering is publish-then-scope (the template row must exist first); until
   // this write lands the agent stays at its restrictive default — FAIL-CLOSED
   // (never over-broad).
   //
@@ -232,38 +284,16 @@ export async function decideAgentCreationRequest(
   // recourse is the agent's own Permissions page, so that is what the message
   // says. The agent is published either way and stays restricted.
   if (action === "approve" && input.accessTarget) {
-    const agentTemplateId = result?.structuredContent?.agentTemplateId ?? null;
-    if (!agentTemplateId) {
-      return {
-        ok: false,
-        kind: "refused",
-        code: "template_unresolved",
-        message:
-          "The agent was published, but its record could not be resolved, so the access scope was not applied. It stays at its restrictive default — set access on the agent's own Permissions page.",
-      };
-    }
-    try {
-      // Lazy import — the server-only extensions access-contract graph loads
-      // only when an approve actually succeeds, keeping the approvals nav/source
-      // static import graph light.
-      const { setExtensionInstallAccess } = await import(
-        "@cinatra-ai/extensions/install-access-contract"
-      );
-      await setExtensionInstallAccess({
-        kind: "agent_template",
-        resourceId: agentTemplateId,
-        policy: agentApprovalAccessPolicy(input.accessTarget),
-        installedByUserId: viewer.userId,
-      });
-    } catch {
-      return {
-        ok: false,
-        kind: "refused",
-        code: "access_persist_failed",
-        message:
-          "The agent was published, but applying the access scope failed, so the scope was not applied. It stays at its restrictive default — set access on the agent's own Permissions page.",
-      };
-    }
+    // Lazy import — the server-only extensions access-contract graph loads
+    // only when an approve actually succeeds, keeping the approvals nav/source
+    // static import graph light.
+    const { applyAgentApprovalAccess } = await import("@cinatra-ai/agents/agent-approval-access");
+    const refusal = await applyAgentApprovalAccess({
+      agentTemplateId: result?.structuredContent?.agentTemplateId,
+      target: input.accessTarget,
+      userId: viewer.userId,
+    });
+    if (refusal) return { ok: false, kind: "refused", code: refusal.code, message: refusal.message };
   }
 
   return { ok: true };

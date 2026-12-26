@@ -7,10 +7,11 @@ import type { InstanceIdentitySnapshot, VerdaccioConfig } from "../types";
 // `@cinatra-ai/registries/.../config` for symmetry with the async loader.
 import {
   InstanceNamespaceNotConfiguredError,
+  RegistrySettingsUnusableError,
   VerdaccioUnexpectedResponseError,
 } from "./errors";
 
-export { InstanceNamespaceNotConfiguredError, VerdaccioUnexpectedResponseError };
+export { InstanceNamespaceNotConfiguredError, RegistrySettingsUnusableError, VerdaccioUnexpectedResponseError };
 
 const DEFAULT_REGISTRY_URL = "http://127.0.0.1:4873";
 const DEFAULT_REGISTRY_UI_URL = "http://127.0.0.1:4873";
@@ -64,6 +65,18 @@ function normalizeUrl(rawValue: string, fieldName: string): string {
 
   parsed.hash = "";
   return parsed.toString().replace(/\/+$/, "");
+}
+
+/** True when a stored address names the (already normalised) `registryUrl`.
+ *  An absent or malformed stored address names no registry. */
+function isRegistryAddress(storedUrl: string | undefined, registryUrl: string): boolean {
+  const raw = storedUrl?.trim();
+  if (!raw) return false;
+  try {
+    return normalizeUrl(raw, "registryUrl") === registryUrl;
+  } catch {
+    return false;
+  }
 }
 
 function normalizeScope(rawValue: string): string {
@@ -138,8 +151,14 @@ const PROD_DEFAULT_REGISTRY_URL = "https://registry.cinatra.ai";
  *
  * Resolution order:
  *   1. If `CINATRA_AGENT_REGISTRY_URL` or `CINATRA_AGENT_REGISTRY_TOKEN` is
- *      set, fall back to the existing sync env-only `loadVerdaccioConfig()` —
- *      this preserves the branch-worktree dev override.
+ *      set, the sync `loadVerdaccioConfig()` decides the address, and its
+ *      credential (env token, then `~/.npmrc`) wins. Only when it has none is
+ *      the stored identity read: its credential is used when the address stored
+ *      with it equals the one in the environment after the same normalisation,
+ *      and is otherwise neither decrypted nor sent (cinatra#6177). The scope is
+ *      then always `"@" + instanceNamespace`, the namespace setup registered
+ *      that credential for. `CINATRA_AGENT_REGISTRY_SCOPE` describes the
+ *      credential in the environment and does not count for the stored one.
  *   2. Else `readIdentity()` is invoked. `null` → throw
  *      `InstanceNamespaceNotConfiguredError`.
  *   3. Else build the config:
@@ -164,14 +183,27 @@ export async function loadVerdaccioConfigAsync(
   if (envRegistryUrl || envToken) {
     // Re-tag the env-override path so malformed env vars surface with a clear
     // source hint instead of a confusing stack trace pointing at the sync loader.
+    let envConfig: VerdaccioConfig;
     try {
-      return loadVerdaccioConfig();
+      envConfig = loadVerdaccioConfig();
     } catch (e) {
-      throw new Error(
+      throw new RegistrySettingsUnusableError(
         `loadVerdaccioConfigAsync env-override path failed: ${e instanceof Error ? e.message : String(e)} ` +
           "(set or unset CINATRA_AGENT_REGISTRY_URL / CINATRA_AGENT_REGISTRY_TOKEN to fall back to identity-row source)",
+        { cause: e },
       );
     }
+    if (envConfig.token) return envConfig;
+
+    const stored = readIdentity();
+    if (!stored || !isRegistryAddress(stored.registryUrl, envConfig.registryUrl)) {
+      return envConfig;
+    }
+    return {
+      ...envConfig,
+      packageScope: "@" + stored.instanceNamespace,
+      token: decryptToken({ ciphertext: stored.tokenCiphertext, iv: stored.tokenIv }),
+    };
   }
 
   const identity = readIdentity();

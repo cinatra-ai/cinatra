@@ -91,7 +91,8 @@ function makeHarness(opts: {
     withGrantContext: async (_c, fn) => fn(),
     withGlobalLifecycleLock: async (fn) => fn(),
     withSagaOwnedFanout: async (_r, fn) => fn(),
-    triggerAgentRuntimeReload: vi.fn(async () => ({ ok: true as const })),
+    triggerAgentRuntimeReload: vi.fn(async () => ({ ok: false as const, reason: "no_base_url" as const })),
+    agentRuntimeNotLoaded: vi.fn(async () => null),
     plan: async (input): Promise<DependencyInstallPlan> => {
       events.push(`plan:rootAnchor=${input.rowOwnership?.organizationId ?? "(platform)"}`);
       return {
@@ -253,6 +254,28 @@ describe("cinatra#2696 — the executor consumes the planned per-member rowOwner
     expect(byName.get(AGENT_DEP)!.rowOwnership).toEqual(ORG_ANCHOR);
     // The batch itself stays stamped with the ACTOR's org (its own identity).
     expect(batch.orgId).toBe(ORG);
+  });
+
+  it("an unloaded org-anchored agent dep is a warning; every member stays installed at its own anchor (cinatra#5586)", async () => {
+    const h = makeHarness({ plan: MIXED_PLAN() });
+    const warning = "The agent is installed, but the flow runtime has not loaded it (test reason).";
+    const notLoaded = vi.fn(async (_reload: unknown, packageName: string) =>
+      packageName === AGENT_DEP ? { reason: "test reason", warning } : null,
+    );
+    h.deps.agentRuntimeNotLoaded = notLoaded;
+
+    const res = await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor, rowOwnership: WORKSPACE },
+      h.deps,
+    );
+
+    expect(res.warnings).toEqual([warning]);
+    // The report is read for the agent member only, once.
+    expect(notLoaded.mock.calls.map((c) => c[1])).toEqual([AGENT_DEP]);
+    expect(h.rowsAt(ROOT, null)).toHaveLength(1);
+    expect(h.rowsAt(ART_DEP, null)).toHaveLength(1);
+    expect(h.rowsAt(AGENT_DEP, ORG)).toHaveLength(1);
+    expect(h.compensationTargets).toEqual([]);
   });
 
   it("ROOT-ONLY fast path: a depless workspace root is still installed at the workspace anchor", async () => {

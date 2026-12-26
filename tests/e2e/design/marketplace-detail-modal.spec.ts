@@ -24,6 +24,11 @@
  * design-fixtures.spec.ts), so the spec is platform-portable.
  */
 import { test, expect, type Page } from "@playwright/test";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE_PATH = "/design-fixtures/marketplace-detail-modal";
 
@@ -48,6 +53,11 @@ async function openModal(page: Page, testId: string) {
   // The injected fixture loader resolves immediately; wait for the hero so
   // every assertion below runs against the loaded body, not the spinner.
   await expect(modal.locator(HERO)).toBeVisible();
+  // The stock dialog opens with a short zoom. Wait for it to end, so that
+  // each measurement reads the dialog at rest, as the user sees it.
+  await modal.evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+  });
   return modal;
 }
 

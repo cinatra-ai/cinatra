@@ -28,7 +28,7 @@
  * canonical store, the extension host context) cannot be mounted in a unit
  * test, and the claim being locked is a COMPOSITION claim.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 
@@ -45,19 +45,19 @@ const SHARING_SECTION = readFileSync(
 );
 
 /**
- * The Sharing TAB's body (cinatra#3374), offered by the SDK as ONE component
- * (cinatra#3385). The composition claim moved with the surface: the section
- * still resolves each panel's data, and this presentational component draws
- * the roll-up, the identity rows and the three conformance ids — so it is the
- * file that composes the sdk-ui primitives. It lives IN sdk-ui because a
- * connector that draws its own setup page has no seam for the app to inject a
- * tab into, so both pages draw this one component; the app page consumes it
- * from its dedicated subpath and keeps no copy of its own.
+ * The Sharing TAB's body (cinatra#3374) as ONE component (cinatra#3385). The
+ * composition claim moved with the surface: the section still resolves each
+ * panel's data, and this presentational component draws the roll-up, the
+ * identity rows and the three conformance ids — so it is the file that
+ * composes the sdk-ui primitives. Only the application draws the Sharing tab,
+ * so the component lives in the application (cinatra#5336) and the SDK no
+ * longer exports it. Read as empty text while the file is absent, so a missing
+ * file fails the assertions below instead of the file's load.
  */
-const SHARING_PANELS = readFileSync(
-  join(ROOT, "..", "packages", "sdk-ui", "src", "connector-sharing-panels.tsx"),
-  "utf8",
-);
+const SHARING_PANELS_FILE = join(ROOT, "components", "extensions", "connector-sharing-panels.tsx");
+const SHARING_PANELS = existsSync(SHARING_PANELS_FILE)
+  ? readFileSync(SHARING_PANELS_FILE, "utf8")
+  : "";
 
 describe("connector dispatch route — the §II error treatment has a PRODUCTION caller", () => {
   it("routes every degraded branch through ConnectorSetupColumns in the error state", () => {
@@ -94,18 +94,18 @@ describe("connector dispatch route — the §II error treatment has a PRODUCTION
 });
 
 describe("ConnectionSharingSection — the REAL consumer of the §II connection primitives", () => {
-  it("composes the shipped primitives, as their own sibling in sdk-ui", () => {
+  it("composes the shipped primitives from their sdk-ui subpaths", () => {
     expect(SHARING_PANELS).toContain(
-      'import { ConnectionsStatusCard } from "./connection-status-card"',
+      'import { ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card"',
     );
     expect(SHARING_PANELS).toContain(
-      'import { ConnectionsList, ConnectionRow } from "./connections-list"',
+      'import { ConnectionsList, ConnectionRow } from "@cinatra-ai/sdk-ui/connections-list"',
     );
     // …and the section still mounts them, through the panels component —
-    // imported from the SDK's dedicated subpath (cinatra#3385): the app page
-    // CONSUMES the one implementation and holds no second copy of it.
+    // the application's own module (cinatra#5336): the app page holds the one
+    // implementation and no second copy of it.
     expect(SHARING_SECTION).toContain(
-      'from "@cinatra-ai/sdk-ui/connector-sharing-panels"',
+      'from "@/components/extensions/connector-sharing-panels"',
     );
     expect(SHARING_SECTION).toContain("<ConnectorSharingPanels");
     expect(SHARING_SECTION).toContain("panels={panelViews}");
@@ -233,7 +233,7 @@ describe("the Sharing tab move — what it must NOT change", () => {
     // gets the controls instead of an empty slot (cinatra#3385).
     expect(SHARING_PANELS).not.toContain("<ExtensionPermissionsClient");
     expect(SHARING_PANELS).toContain("<PermissionsPanel {...panel.permissions} />");
-    // Nothing in the shared package reaches the app.
+    // The component reaches no other application module.
     expect(SHARING_PANELS).not.toContain('from "@/');
   });
 

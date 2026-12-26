@@ -206,6 +206,28 @@ describe("agent resolution consumes the SHARED S1 resolver", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("an UNKNOWN agent reference is logged once, naming the reference on one line", async () => {
+    await resolveAssignedSkillTier("not-\ninstalled", POPULATION, {
+      readAssignments: async () => [{ skillId: SKILL_A }],
+      resolveAssignability: realRevalidation,
+    });
+    const calls = vi.mocked(console.warn).mock.calls.filter((c) => String(c[0]).includes("NO installed agent"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe("not- installed");
+  });
+
+  it("an installed agent without assignments, an EMPTY reference and a call without a population are not logged as unresolved", async () => {
+    const deps = { readAssignments: async () => [], resolveAssignability: realRevalidation };
+    await resolveAssignedSkillTier("web-scrape-agent", POPULATION, deps);
+    await resolveAssignedSkillTier("   ", POPULATION, deps);
+    // The chat assistant asks without a population, on every turn.
+    await resolveAssignedSkillTier("@example-org/made-up-assistant", null, {
+      ...deps,
+      resolveAgentPackage: async () => ({ ok: false, reason: "unknown" }),
+    });
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining("NO installed agent"), expect.anything());
+  });
+
   it("an EMPTY reference is refused before any I/O", async () => {
     const read = vi.fn(async () => [{ skillId: SKILL_A }]);
     expect(

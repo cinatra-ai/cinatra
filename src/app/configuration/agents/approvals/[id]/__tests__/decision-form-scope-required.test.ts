@@ -51,6 +51,12 @@ describe("ApprovalDecisionForm access-scope step", () => {
     expect(SOURCE).toMatch(/disabled=\{\s*!canApprove\s*\}/);
   });
 
+  it("cinatra#6309: a review report that refuses the approval disables approve and says why", () => {
+    expect(SOURCE).toMatch(/approveRefusal\?: string/);
+    expect(SOURCE).toMatch(/const\s+canApprove\s*=\s*!approveRefusal\s*&&/);
+    expect(SOURCE).toMatch(/\{approveRefusal \? <p className="text-sm text-destructive">\{approveRefusal\}<\/p> : null\}/);
+  });
+
   it("carries the chosen scope on the approve form so the server persists it", () => {
     expect(SOURCE).toMatch(/name="accessTargetLevel"/);
     expect(SOURCE).toMatch(/name="accessTargetId"/);

@@ -33,7 +33,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { TriangleAlert } from "lucide-react";
 
-import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { MarketplaceReadmeMarkdownSection } from "@/components/marketplace-readme-section";
 import { VendorCredentialsMissingError } from "@/lib/marketplace-credentials";
 
@@ -123,7 +124,7 @@ function RegistryEntryDegradedSections({
   return (
     <>
       <MarketplaceReadmeMarkdownSection markdown={readmeMarkdown} />
-      <Alert variant="warning">
+      <StatusAlert tone="warning">
         <TriangleAlert />
         <AlertTitle>Install unavailable</AlertTitle>
         <AlertDescription>
@@ -141,7 +142,7 @@ function RegistryEntryDegradedSections({
             instance&rsquo;s marketplace connection.
           </p>
         </AlertDescription>
-      </Alert>
+      </StatusAlert>
     </>
   );
 }

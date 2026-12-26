@@ -43,6 +43,8 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunByTaskId: vi.fn(),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: vi.fn(async () => null),
   writeHitlPrompt: vi.fn(async () => undefined),
   transitionRunStatus: vi.fn(),
 }));
@@ -59,6 +61,7 @@ vi.mock("../run-pause-claim", () => ({
   },
   releasePauseClaim: async () => { lease.holder = null; return "released"; },
   settlePauseSend: async () => { lease.holder = null; return "settled"; },
+  keepSenderAlive: () => ({ stop: () => undefined }),
   PauseClaimReleaseError: class extends Error {},
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
@@ -118,7 +121,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 }));
 
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../execution", () => ({ handleWayflowTaskState }));
+vi.mock("../execution", () => ({ handleWayflowTaskState, handleResumedLegTaskState: handleWayflowTaskState }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
 

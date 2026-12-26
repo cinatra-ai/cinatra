@@ -3,13 +3,14 @@ import type {
   FieldRendererProps,
   FieldRendererContext,
 } from "@cinatra-ai/sdk-ui/field-renderer-props";
+import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 
 // ---------------------------------------------------------------------------
 // Public props contract (cinatra#1625, epic #1620 S8 — M3)
 // ---------------------------------------------------------------------------
 //
 // The normalized props every field renderer receives — `FieldRendererProps` and
-// its `FieldRendererContext` / `RendererMode` / `GmailSendAsAliasOption`
+// its `FieldRendererContext` / `RendererMode`
 // supporting types — now live in the design package as the stable PUBLIC MIRROR
 // (`@cinatra-ai/sdk-ui/field-renderer-props`), so a claiming extension can import
 // its renderer's props type through a first-party dep it is actually allowed to
@@ -22,7 +23,6 @@ export type {
   FieldRendererProps,
   FieldRendererContext,
   RendererMode,
-  GmailSendAsAliasOption,
 } from "@cinatra-ai/sdk-ui/field-renderer-props";
 
 // ---------------------------------------------------------------------------
@@ -42,7 +42,7 @@ export type FieldRendererCondition = (
 ) => boolean;
 
 export type FieldRendererEntry = {
-  id: string;                                 // unique, e.g. "gmail-sender"
+  id: string;                                 // unique, e.g. "@scope/agent:local-id"
   priority: number;                           // higher priority wins on ties
   condition: FieldRendererCondition;
   renderer: ComponentType<FieldRendererProps>;
@@ -55,6 +55,14 @@ export type FieldRendererEntry = {
    * and bindings without the flag.
    */
   midRunHitl?: boolean;
+  /**
+   * The A2UI mid-run translator kind the binding's `cinatra.fieldRenderers`
+   * entry declares (`a2uiTranslator`), when it declares one (cinatra#5444).
+   * A binding that declares one is a mid-run OUTPUT step; the HITL surfaces
+   * read this through orchestrator-mid-run-hitl.ts instead of an id suffix.
+   * Absent for host-internal entries and bindings without a translator.
+   */
+  a2uiTranslator?: string;
   /**
    * MAY THIS RENDERER BE MOUNTED WHERE THE READER HAS NO COOKIE SESSION?
    * (cinatra#2930, lifecycle-b W3; convergence.)
@@ -71,8 +79,8 @@ export type FieldRendererEntry = {
    * ABSENT MEANS UNSAFE, deliberately, and that is the whole value of putting
    * the answer HERE rather than in a list of renderer ids. A wire id does not
    * determine which component is mounted: manifest bindings map an arbitrary id
-   * (`@…/email-drafting-agent:output`) onto a host kind
-   * (`email-drafts-review`), and an extension binding loads a component this
+   * (`@scope/agent:output`) onto a host kind
+   * (`cta`), and an extension binding loads a component this
    * repository has never seen. Any predicate over the id is therefore guessing.
    * The flag travels with the ENTRY, so every binding of a kind inherits its
    * kind's answer and anything unrecognized stays unsafe by construction.
@@ -107,12 +115,53 @@ export type FieldRendererEntry = {
   drawsOwnSubmit?: boolean;
   /** cinatra#3035: this kind's component commits a pick as `userResponse`, and a gate drawn by it holds the card's Continue until a pick is made. */
   holdsContinueUntilPicked?: boolean;
+  /**
+   * The declaration this entry was made from, as one string (cinatra#5849).
+   * The caller knows it; the registry does not (a renderer made from it is a new
+   * function every time). The entry with this id from the same source again
+   * changes nothing: the mounted entry, and so its component, stays and no
+   * reader is told. A different or absent source replaces it.
+   */
+  source?: string;
 };
 
 class FieldRendererRegistryImpl {
   private entries: FieldRendererEntry[] = [];
+  // A screen that read the registry before a runtime binding arrived reads it
+  // again when it changes (cinatra#5849): every change moves the version, and a
+  // subscriber hears of it once per change burst, after the call that made it
+  // (never inside another component's render).
+  private version = 0;
+  private readonly listeners = new Set<() => void>();
+  private notifyQueued = false;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getVersion = (): number => this.version;
+
+  private changed(): void {
+    this.version += 1;
+    if (this.notifyQueued || this.listeners.size === 0) return;
+    this.notifyQueued = true;
+    queueMicrotask(() => {
+      this.notifyQueued = false;
+      for (const listener of [...this.listeners]) listener();
+    });
+  }
 
   register(entry: FieldRendererEntry): void {
+    // The same declaration again keeps the mounted entry (see `source`).
+    if (
+      entry.source !== undefined &&
+      this.entries.some((e) => e.id === entry.id && e.source === entry.source)
+    ) {
+      return;
+    }
     // Warn in development when the ID is not in @scope/package:local-id format.
     if (process.env.NODE_ENV !== "production" && !RENDERER_NAMESPACE_RE.test(entry.id)) {
       console.warn(
@@ -124,6 +173,7 @@ class FieldRendererRegistryImpl {
     this.entries = this.entries.filter((e) => e.id !== entry.id);
     this.entries.push(entry);
     this.entries.sort((a, b) => b.priority - a.priority);
+    this.changed();
   }
 
   resolve(
@@ -143,10 +193,63 @@ class FieldRendererRegistryImpl {
 
   clear(): void {
     this.entries = [];
+    this.changed();
   }
 }
 
 export const fieldRendererRegistry = new FieldRendererRegistryImpl();
+
+// ---------------------------------------------------------------------------
+// Kind facts (cinatra#5445)
+// ---------------------------------------------------------------------------
+//
+// What a step IS comes from the binding KIND its agent declares
+// (`cinatra.fieldRenderers[].kind`, validated against KNOWN_FIELD_RENDERER_KINDS
+// in scripts/extensions/agent-binding-kinds.mjs), never from the end of the
+// step's renderer id: an id is a name an extension chooses. The facts below
+// are host-neutral kind names and draw nothing, so the run panels and the gate
+// submit module read them without loading the renderer component table.
+
+/** The binding kinds whose step is a flow's setup form (cinatra#5445). */
+export const SETUP_FORM_BINDING_KINDS: ReadonlySet<string> = new Set(["wayflow-setup-form"]);
+
+// The declared kind of each binding that arrived at runtime (packages
+// installed after the build; see use-runtime-field-renderer-bindings.ts).
+// Build-time bindings are read from the generated map directly.
+const runtimeBindingKinds = new Map<string, string>();
+
+/**
+ * Record the declared kind of each runtime binding (cinatra#5445). Called with
+ * the same validated bindings the runtime registration receives; a later
+ * declaration of an id replaces the earlier one, like the registry does.
+ */
+export function noteFieldRendererBindingKinds(
+  bindings: ReadonlyArray<{ readonly id: string; readonly kind: string }>,
+): void {
+  for (const b of bindings) {
+    if (typeof b?.id === "string" && typeof b?.kind === "string") {
+      runtimeBindingKinds.set(b.id, b.kind);
+    }
+  }
+}
+
+/** The kind a binding declares for this exact renderer id, if any. */
+export function declaredBindingKind(xRenderer: string): string | undefined {
+  return (
+    runtimeBindingKinds.get(xRenderer) ??
+    GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.id === xRenderer)?.kind
+  );
+}
+
+/**
+ * Whether a binding declares this exact renderer id a setup form (cinatra#5445).
+ * Strict id equality, like the mid-run lookup: a bare alias and an id that only
+ * ends like a declared one do not count.
+ */
+export function hasSetupFormBinding(xRenderer: string): boolean {
+  const kind = declaredBindingKind(xRenderer);
+  return kind !== undefined && SETUP_FORM_BINDING_KINDS.has(kind);
+}
 
 /** Whether a gate's Continue still waits for a pick: its entry declares the hold and the buffered `userResponse` is not a non-empty string (cinatra#3035). */
 export function continueAwaitsAPick(

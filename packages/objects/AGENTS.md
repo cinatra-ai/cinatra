@@ -442,6 +442,28 @@ the same one every other project-scoped surface produces.
 unchanged. The in-process client is **not** a privileged path: it invokes the same
 handler and therefore the same gates.
 
+## Save only if absent, read by identity (cinatra#6285)
+
+`objects_save` takes an optional `ifAbsent: true`. The save then writes a record
+only when no record of the type with the same identity exists in the caller's
+organisation. When one exists, nothing is written and the answer is the stored
+record (`objectId`, `type`, `version`, `data`) with `isNew: false`. The answer is
+read as `objects_get` reads it and authorized as `object.read`, never as an
+update. The write itself is the ordinary one with the `collisionGuard` armed for
+"no row", so of two concurrent saves of one identity exactly one inserts: the
+other is blocked by the guard, re-reads the row and answers it. A tombstoned
+record is refused as before (`OBJECTS_COLLISION_ROW_DELETED`).
+
+| Code | Raised when |
+|---|---|
+| `OBJECTS_IF_ABSENT_NO_IDENTITY` | `ifAbsent: true` on data the type gives no identity, so there is no record it could be absent by |
+
+`objectIdForIdentity(type, data, orgId)` (from `@cinatra-ai/objects/mcp-handlers`)
+gives the id the save mints for an identity in an organisation. The flow-step read
+`objects_read` with `{ type, identity }` uses it and then reads the row through
+`objects_get` under the run's actor (`src/lib/extension-objects-port.ts`). The id
+grants nothing; every read goes through the same access checks.
+
 ## Memory sync — the ingest gates and the preflight (cinatra#1378, epic #1373)
 
 `memory sync` is the one-way bridge from a local `.memory` bundle into memory rows.

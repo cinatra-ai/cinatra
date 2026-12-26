@@ -92,8 +92,10 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
     why: "runFromRegistry server action — user-initiated, not chat/parent-bound.",
   },
   "packages/agents/src/mcp/handlers.ts": {
-    role: "top-level",
-    why: "the agent_run MCP tool — the top-level chat/API entry; agent-as-tool child dispatch goes through agent-tools-registry, not here.",
+    role: "child-dispatch",
+    why:
+      "the agent_run MCP tool — a chat/API entry with no starter is top-level; a start from a verified " +
+      "starter run threads that run's server-read persisted oboCeiling (cinatra#6285, the rule project dispatch carried).",
   },
   // cinatra#2928 — the coordinator's launch entry and the surfaces that reach it.
   // `packages/agents/src/trigger-service.ts` was classified here until
@@ -159,7 +161,9 @@ type Site = { file: string; args: string };
 /**
  * Every RUN-CREATION call site (not the definition/import) in the product tree.
  *
- * TWO NAMES SINCE cinatra#2928. Every producer now creates through the
+ * THREE NAMES: the coordinator's `launchAgentRun`, the store's `createAgentRun`
+ * and the launch-frame wrapper `createAgentRunForLaunchFrame` the agent_run
+ * tool calls (cinatra#6285). Two names since cinatra#2928. Every producer now creates through the
  * coordinator's `launchAgentRun`, which is the one caller of `createAgentRun`
  * left — so scanning only the old name would find the coordinator and NOTHING
  * ELSE, and this guard would go quietly vacuous over exactly the dispatch paths
@@ -170,7 +174,7 @@ type Site = { file: string; args: string };
 function findCreateAgentRunCallSites(): Site[] {
   const sites: Site[] = [];
   const files = SCAN_ROOTS.flatMap((r) => collectFiles(join(ROOT, r)));
-  const CALL = /(?:createAgentRun|launchAgentRun)\s*\(/g;
+  const CALL = /(?:createAgentRunForLaunchFrame|createAgentRun|launchAgentRun)\s*\(/g;
   for (const abs of files) {
     const src = readFileSync(abs, "utf8");
     const rel = abs.slice(ROOT.length + 1);
@@ -204,6 +208,11 @@ describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
     expect(
       sites.some((s) => s.file === "packages/agents/src/lifecycle-coordinator.ts"),
     ).toBe(true);
+    // …and the agent_run tool's launch through the launch-frame wrapper, so its
+    // parentOboCeiling is inspected like every other child dispatch.
+    expect(
+      sites.filter((s) => s.file === "packages/agents/src/mcp/handlers.ts").length,
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it("every createAgentRun call site is CLASSIFIED (a new dispatch path fails closed)", () => {

@@ -1,31 +1,45 @@
 /**
  * Hermetic validator coverage.
  *
- * Two test groups:
+ * Three test groups:
  *   1. POSITIVE: every authored `extensions/cinatra-ai/<slug>/cinatra/oas.json` in
  *      the repo must produce ZERO blocker findings. New agents are
  *      automatically covered.
  *   2. NEGATIVE: forge five deliberately-broken OAS shapes (one per
  *      invariant) and assert the scanner emits the expected code with a
  *      message that names the offending element.
+ *   3. PUBLISH GATES: for every pinned flow, the publishing steps the compiler
+ *      lists are the steps the flow runtime's loader puts a gate in front of
+ *      (cinatra#4853). Needs `python3`; see the last section of this file.
  */
 
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
 import type { ReviewFinding } from "../validate-agent-json";
+import { compileOasAgentJson } from "../oas-compiler";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+import { packCheckout, packFiles, pinnedPacks } from "../../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+import { FLOW_REL, forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
+
+// The compile of a flow with an optional step asks the running host whether a
+// connector registered the step's tool as a read. No connector is registered in
+// a test, so the answer is given here; the publish gate section at the end of
+// this file, the only one that compiles, does not judge that rule.
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read" }));
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // packages/agents/src/__tests__/ → cinatra repo root
@@ -1808,4 +1822,190 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
     (root.$referenced_components as Record<string, unknown>).child = child;
     expect(scanOasForRuntimeInvariantFindings(root).filter(f => f.code === "visible_input_setup_omission")).toEqual([]);
   });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#4853 — a pack marks the node that publishes; the compiler lists the
+// marked nodes (`publishingSteps`) and the flow runtime's loader puts one gate
+// in front of each. Both readings run here over the SAME flow of every pinned
+// pack, so a pin that moves to a flow the two read differently is red.
+//
+// What it reads: every pack of both extension locks and
+// `cinatra.devExtensions` at its pinned commit (git objects, not the working
+// tree). The files a mount or a compile of an agent reads (AGENT_FILES) are
+// written byte for byte, as git holds them, into a temporary agents folder, and
+// both sides read them there with the product's own readers. No flow passes
+// through a parse, a decoding or a re-serialisation of this test: each of those
+// hides something the product refuses (a byte that is no UTF-8, a placeholder
+// under a repeated key, a file above the loader's size limit).
+//
+// EVERY flow is compiled, one without a publishing step too: the compiler
+// refuses, for example, publish rows left behind on a node that lost its mark.
+// A refusal of either side fails, with the pack's name and the refusal.
+//
+// The loader's side is the loader's own code, not a copy of its rule: python3
+// imports docker/wayflow/agent_loader.py and does with that folder what its
+// start does: `_backfill_missing_markers`, `discover_agents`, `_mount_one_sync`.
+// The flow library is not needed: the object the mount hands the finished flow
+// text to keeps the text and ends the mount there. The web framework that file
+// imports at its top is replaced by empty modules. That the real runtime mounts
+// the text is the WayFlow mount guard's proof, not this one's.
+//
+// Which packs are on disk is the shared reader's judgement
+// (`forEachPinnedAgentFlow`): it refuses a missing pack of the required lock and
+// a folder that lacks its pinned commit, and names each pack pinned only for
+// development whose folder is absent. Here such packs may be absent only all
+// together: that is the tree the required-only job runs this file on. There the
+// flows present are compared.
+//
+// Not read: an agent without a flow (scripts/ci-validate-agents.mjs, in the same
+// workflow, accepts one only with a valid assistant declaration).
+// ---------------------------------------------------------------------------
+describe("publish gates of the pinned flows: compiler and runtime loader agree (cinatra#4853)", () => {
+  type GateReading = { gates: string[] } | { error: string };
+  const GATE_PREFIX = "cinatra_publish_gate__";
+
+  /** What a mount or a compile reads of an agent's folder. */
+  const AGENT_FILES = [FLOW_REL, "package.json", "cinatra.json", ".cinatra-published.json", ".cinatra-in-progress.json"];
+
+  /** The bytes of a file at a commit, undecoded. Only git objects are read, as in the shared reader. */
+  function pinnedBytes(dir: string, sha: string, rel: string): Buffer {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+    return execFileSync("git", ["--no-replace-objects", "-C", dir, "cat-file", "blob", `${sha}:${rel}`], {
+      env: { ...env, GIT_NO_LAZY_FETCH: "1" } as unknown as NodeJS.ProcessEnv,
+      maxBuffer: 64 << 20,
+    });
+  }
+
+  /** Writes every pinned agent below `agentsDir` as `<vendor>/<slug>` and gives their names. */
+  function writePinnedAgents(agentsDir: string): { names: string[]; fullTree: boolean } {
+    const agents = new Set<string>();
+    const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string) => {
+      agents.add(name);
+    }) as { notRead: string[] };
+
+    const pins = pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>;
+    if (notRead.length > 0) {
+      const lock = JSON.parse(readFileSync(join(REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8")) as {
+        packages: Array<{ packageName: string }>;
+      };
+      const required = new Set(lock.packages.map((p) => p.packageName));
+      const onDisk = pins.map((p) => p.name).filter((name) => !required.has(name) && !notRead.includes(name));
+      if (onDisk.length > 0) {
+        throw new Error(
+          `the tree is neither the full pinned set nor the required set alone; not checked out: ${notRead.join(", ")}; ` +
+            `checked out although not required: ${onDisk.join(", ")}; run \`node scripts/ci/sync-dev-extensions.mjs --pinned\``,
+        );
+      }
+    }
+
+    for (const { name, sha } of pins) {
+      if (notRead.includes(name)) continue;
+      const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
+      const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; link: boolean }>).map((e) => [e.rel, e]));
+      if (!agents.has(name)) {
+        // The loader mounts a flow whatever the kind of its pack, so one outside an agent may not go unread.
+        if (entries.has(FLOW_REL)) throw new Error(`${name} ships ${FLOW_REL} but is not of kind "agent"`);
+        continue;
+      }
+      for (const file of AGENT_FILES) {
+        const entry = entries.get(file);
+        if (!entry) continue;
+        if (entry.link) throw new Error(`${name}: ${file} is a link, not a file`);
+        const target = join(agentsDir, name.slice(1), file);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, pinnedBytes(dir, sha, file));
+      }
+    }
+    return { names: [...agents], fullTree: notRead.length === 0 };
+  }
+
+  const LOADER_PROGRAM = `
+import json, pathlib, sys, types
+
+class Empty(types.ModuleType):
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return type(name, (), {})
+
+for name in ("uvicorn", "starlette", "starlette.applications", "starlette.requests", "starlette.responses", "starlette.routing"):
+    sys.modules[name] = Empty(name)
+sys.modules["wayflowcore"] = None
+
+out, sys.stdout = sys.stdout, sys.stderr
+sys.path.insert(0, sys.argv[1])
+import agent_loader
+
+class FlowText(Exception):
+    pass
+
+class KeepText:
+    def load_json(self, text):
+        raise FlowText(text)
+
+agents_dir = pathlib.Path(sys.argv[2])
+agent_loader._backfill_missing_markers(agents_dir, marker_state_root=None)
+readings = {}
+for vendor, slug, oas_path, fingerprint in agent_loader.discover_agents(agents_dir, marker_state_root=None):
+    folder = oas_path.parent.parent
+    name = f"@{folder.parent.name}/{folder.name}"
+    try:
+        agent_loader._mount_one_sync(KeepText(), vendor, slug, oas_path, fingerprint, "http://localhost")
+        readings[name] = {"error": "the mount ended without loading a flow"}
+    except FlowText as mounted:
+        refs = [node.get("$component_ref") for node in json.loads(str(mounted))["nodes"]]
+        readings[name] = {"gates": [r for r in refs if isinstance(r, str) and r.startswith(agent_loader.PUBLISH_GATE_ID_PREFIX)]}
+    except Exception as e:
+        readings[name] = {"error": f"{type(e).__name__}: {e}"}
+json.dump(readings, out)
+`;
+
+  function gatesOfTheLoader(agentsDir: string, names: string[]): Record<string, GateReading> {
+    const run = spawnSync("python3", ["-B", "-c", LOADER_PROGRAM, join(REPO_ROOT, "docker", "wayflow"), agentsDir], {
+      encoding: "utf8",
+      maxBuffer: 64 << 20,
+    });
+    if (run.error) throw run.error;
+    expect(run.status, run.stderr).toBe(0);
+    const readings = JSON.parse(run.stdout) as Record<string, GateReading>;
+    for (const name of names) {
+      // An agent the discovery skips is only named in the loader's log.
+      if (!readings[name]) {
+        const log = run.stderr.split("\n").filter((line) => line.includes(`${name.slice(1)}/`) || line.includes(`${name.slice(1)}:`));
+        throw new Error(`${name}: the loader does not mount the flow:\n${log.join("\n")}`);
+      }
+    }
+    return readings;
+  }
+
+  it("the loader inserts a gate for exactly the steps the compiler lists, in the same order", async () => {
+    const temp = mkdtempSync(join(tmpdir(), "cinatra-4853-"));
+    try {
+      const agentsDir = join(temp, "agents");
+      const { names, fullTree } = writePinnedAgents(agentsDir);
+      expect(names.length).toBeGreaterThan(0);
+
+      const compiler: Record<string, GateReading> = {};
+      let publishing = 0;
+      for (const name of names) {
+        const oasSourcePath = join(agentsDir, name.slice(1), FLOW_REL);
+        const compiled = await compileOasAgentJson({
+          packageName: name,
+          oasSourcePath,
+          oasSource: readFileSync(oasSourcePath),
+          registryPath: join(temp, "no-shared-components.json"),
+        });
+        if (!compiled.ok) throw new Error(`${name}: ${compiled.error}`);
+        const steps = compiled.value.publishingSteps;
+        if (steps.length > 0) publishing += 1;
+        compiler[name] = { gates: steps.map((step) => `${GATE_PREFIX}${step}`) };
+      }
+      expect(gatesOfTheLoader(agentsDir, names)).toEqual(compiler);
+      // Only the required set alone may hold no publishing step.
+      if (fullTree) expect(publishing, "no pinned flow declares a publishing step").toBeGreaterThan(0);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

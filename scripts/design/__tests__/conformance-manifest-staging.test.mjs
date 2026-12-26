@@ -56,12 +56,15 @@ const STAGED = {
   // and its scope chips) are no longer declared.
   // Re-copied verbatim again at version 0.14.0 (design@104eaf3c, cinatra#4476): section XI draws
   // the Lifecycle operations page; nine surfaces are added and none is changed or removed.
+  // Re-copied verbatim again at version 0.15.0 (the design system's re-verification
+  // notice for the 2026-12-22 drift): the embedded webfonts and the brand gold changed
+  // the drawing's bytes, so only the embedded contentHash moves. No surface changes.
   // Unpinned because only one of its surfaces is in scope for that adoption; it
   // joins the pin gate when every surface of the drawing has a driver.
   "app-artifacts.json": {
     spec: "specs/app-artifacts.html",
-    manifestSha256: "37c230220c838855fcc25e17392ca42af0cb7bd6b6b65d7cf1bb4cfe7629d05b",
-    contentHash: "sha256:c4aac5f31aa873714c63891d69ecd41d3b92e387a8b5161798390d7840ddd9b3",
+    manifestSha256: "fe7f72d9069061e4f31c0f07a7300fdd5e9f9158e30c453af8d9df3e79bcd8f7",
+    contentHash: "sha256:1029daa6d1568bc08fa1494d3da8915ffebd4a1fe44a9543adc0e41ec3505dce",
   },
   // The lifecycle-cards drawing, staged by cinatra#3156 (the suggestion-chip wave).
   // Re-copied verbatim at design@f77ea323 (cinatra#3978): the copy carries the
@@ -74,10 +77,25 @@ const STAGED = {
   // bytes, so only the embedded contentHash moves. No surface changes.
   // Re-copied verbatim at design@3beff055 (design#247): the brand gold moved to #9c7434
   // in the drawing, so only the embedded contentHash moves. No surface changes.
+  // Re-copied verbatim at design@94d892de (design#253, cinatra#4366): the Drupal pointer
+  // is drawn as the generic floor, so drupal-pointer-never-a-review-target binds no field
+  // and no action and declares only error and kind:artifact. The copy also carries the
+  // nine publish-card surfaces the drawing gained at design#237; no wave drives them yet.
+  // Re-copied verbatim at design@cbf0faa5 (design#272, cinatra#3459, cinatra#3092): the
+  // review card's Download PDF control is declared (download-artifact -> file-downloaded on
+  // review-card-mixed-kind and review-card-slide-deck). The copy also carries what the drawing
+  // gained since design@94d892de: the declared-step kinds of the agent input card
+  // (hitl-declared-facts, hitl-declared-rows, hitl-declared-decision, design#243) and the
+  // publish card's Allow again state and rows (design#264, design#269). No wave drives those.
+  // Re-copied verbatim at design@69868e8f (design#273): the publish card's Allow waits for the
+  // items. Five surfaces are added (publish-card-items-shown, publish-card-items-failed,
+  // publish-allow-waits-failed, publish-allow-waits-refused, publish-allow-waits-empty) and the
+  // items-failed one declares retry-review-target-island -> reload. No existing surface changes
+  // in the manifest, and no wave drives the added ones.
   "app-lifecycle-cards.json": {
     spec: "specs/app-lifecycle-cards.html",
-    manifestSha256: "9289120d2a0ff812dce2af37b8f1c73d20d52c13dd9a02d74f9263ad2a2bb355",
-    contentHash: "sha256:234c532f2301b049026211df7b548903bc7eff7b67837a018e18c4195246574c",
+    manifestSha256: "33fe04490fe442ab6d6d649a141ca45eba8ee331e8bf4129f90b91b0a49433ba",
+    contentHash: "sha256:e0897cef222828a55a88ec34149ab79878bb6647f83ed5159e87a459afbb0fb4",
   },
   // The artifact-review drawing, staged by cinatra#3158 (the artifact-kind
   // display wave). First-time adoption: the drawing has never been committed
@@ -90,16 +108,103 @@ const STAGED = {
   // bytes, so only the embedded contentHash moves. No surface changes.
   // Re-copied verbatim at design@3beff055 (design#247): the brand gold moved to #9c7434
   // in the drawing, so only the embedded contentHash moves. No surface changes.
+  // Re-copied verbatim at design@94d892de (design#253, cinatra#4366): drupal-pointer-display
+  // is the generic floor (no field, no action, error and kind:artifact), the Drupal page is
+  // drawn as the page snapshot (drupal-page-display and drupal-page-continued-reading replace
+  // drupal-pointer-continued-reading). The copy also carries what the drawing changed at
+  // design#208 (run-list-step-loading, run-list-step-error) and design#237 (the three
+  // publish steps leave the run page); no wave drives any of those surfaces.
+  // Re-copied verbatim at design@cbf0faa5 (design#272, cinatra#3459, cinatra#3092): the
+  // mixed-kind and slide-deck displays declare download-artifact -> file-downloaded, and the
+  // CMS page display draws the changed excerpts and Open in the CMS with no frame of the page
+  // (no surface of that display changes). The copy also carries the cms-fields-display surface
+  // the drawing gained at design#267; no wave drives it.
+  // Re-copied verbatim at version 0.36.0 (the design system's re-verification notice
+  // for the 2026-12-22 drift): version 0.35.0 removes the three email gate fields the
+  // product no longer draws (email-gate-sender-field, email-gate-drafts-review-field,
+  // email-gate-recipients-review-field), and version 0.36.0 adds run-step-failed-skipped
+  // (a step that failed and was skipped). No other surface changes, and no wave or
+  // driver names any of those four surfaces.
   "app-artifact-review.json": {
     spec: "specs/app-artifact-review.html",
-    manifestSha256: "0eb04b2a30858e5f383559d90852ca2e3e74cca8c8a5e9d6c3cc497a14540465",
-    contentHash: "sha256:54d23e9cfae4ee2078901b8e64d60b9dab6ce82190e38ebdf745a86e730533ec",
+    manifestSha256: "b82f0c7a8e6d7aa3fddd7ec185a09f697b662294ab7d58ea88c181ba6616bf59",
+    contentHash: "sha256:1052a97a94811ebc116e78f2700a3d37f90870402d0acda2a8eb84636cb35192",
+  },
+  // The drawings of the default pack (cinatra#4728, cinatra#5614). The design
+  // system draws the default theme as the pack `shadcn-neutral`, the theme the
+  // application ships as `neutral` (scripts/design/pack-map.json): each drawing has
+  // the same surfaces, fields, actions and states as its retro drawing, and only the
+  // spec path, the pack and the content hash differ (the lifecycle-cards drawing
+  // also draws the confirmation card of a held action). Schema 1.1.0 with
+  // `pack: "shadcn-neutral"`. The copies are verbatim from the design system's main
+  // branch on 2026-12-21, one for each retro drawing committed here, so the
+  // functional-acceptance suite grades the same drawings in the default pack.
+  // Staged, not pinned: the design system has not published these manifests, and
+  // design-pin-drift fetches the published copy of every pin. They join the pin
+  // gate when they publish. They replace the copy of the design system's older
+  // pack `neutral` (manifests/neutral/app.json), which is not the default theme.
+  "shadcn-neutral/app.json": {
+    spec: "specs/shadcn-neutral/app.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "ef64047002a618ca4b03386064ef590f218c255196f1f04169b35f9d5d8951d2",
+    contentHash: "sha256:b75b0040852c25242b61cfda75f2c531723da719c229d45d2a6f8748f5307ce4",
+  },
+  "shadcn-neutral/app-components.json": {
+    spec: "specs/shadcn-neutral/app-components.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "b542f077b03ce1a60b3f4178a66d072d25108115aeae9ef13002f4f9e095035a",
+    contentHash: "sha256:684b53119e11f0c10d51596ccb3459a5d28021a84ace3ba1c7856e433fd54dd1",
+  },
+  "shadcn-neutral/app-extensions.json": {
+    spec: "specs/shadcn-neutral/app-extensions.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "c59f5f3ee17ad7fc15205eb1940608202e4e9528061f5458a2b8ab5983665ae5",
+    contentHash: "sha256:abd32f8f8d65c205d6ad0d4f6409e5fbc7eaaaa59464788e00d4c6f95142e2e5",
+  },
+  "shadcn-neutral/app-connectors.json": {
+    spec: "specs/shadcn-neutral/app-connectors.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "5e8f0f077c486b11b7bedf00cac90f81170631a14a5a300822403d18a77e36e8",
+    contentHash: "sha256:7e5a175722d007faf24639d725da62500911ef2da607e3bf99eb3a90c3adaf63",
+  },
+  "shadcn-neutral/app-notifications.json": {
+    spec: "specs/shadcn-neutral/app-notifications.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "71cd1ba76639129367dc4abb0fa6171ff58ffda698549d6ae536760a1794e95d",
+    contentHash: "sha256:8c9fbde922d50cfcd7ea6a50f8b65055d87076a1068b213b1bec0c0ca2429ef5",
+  },
+  "shadcn-neutral/app-artifacts.json": {
+    spec: "specs/shadcn-neutral/app-artifacts.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "7b806ac32ad0becb2b09546ae9232e4d6ee2de190467437626ac501d0abb0abb",
+    contentHash: "sha256:c76fb2608eee9a3361bc85cef500866c713f43391f085c7414c35e7d16cc873c",
+  },
+  "shadcn-neutral/app-lifecycle-cards.json": {
+    spec: "specs/shadcn-neutral/app-lifecycle-cards.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "48b48b94c1c35bbcf3db284cfe3d46d0c42421680f8f76f0dd5590638c105b53",
+    contentHash: "sha256:a36c4fffa13d1da7ef413c4a58e8f16771e9e7aff27649d10477aafa2f5d3e3a",
+  },
+  // Re-copied verbatim at version 0.36.0 with its retro drawing: it adds
+  // run-step-failed-skipped and changes no other surface.
+  "shadcn-neutral/app-artifact-review.json": {
+    spec: "specs/shadcn-neutral/app-artifact-review.html",
+    pack: "shadcn-neutral",
+    manifestSha256: "3ace20cc77dfd9e5387e81d72a6367ad1e597d73363bb2c8926c45a7ff1df1fa",
+    contentHash: "sha256:5171899540273f2a34104a491fbe08dabc2917c18a4ebd05663a11299db7b5ed",
   },
 };
 
 const pins = readJson(path.join(CONF_DIR, "..", "conformance-pins.json"));
 const pinnedFiles = new Set(pins.manifests.map((pin) => pin.file));
-const committedFiles = readdirSync(MANIFEST_DIR)
+// One level of pack folders, the way manifest-loader.ts lists the directory
+// (manifests/<pack>/<file>.json mirrors the design source's conformance/<pack>/).
+const committedFiles = readdirSync(MANIFEST_DIR, { withFileTypes: true })
+  .flatMap((entry) =>
+    entry.isDirectory()
+      ? readdirSync(path.join(MANIFEST_DIR, entry.name)).map((inner) => `${entry.name}/${inner}`)
+      : [entry.name],
+  )
   .filter((f) => f.endsWith(".json"))
   .sort();
 
@@ -141,7 +246,15 @@ describe.each(Object.entries(STAGED))("staged manifest %s", (file, expected) => 
     ).toBe(expected.manifestSha256);
 
     const manifest = JSON.parse(bytes.toString("utf8"));
-    expect(manifest.schemaVersion).toBe("1.0.0");
+    // Two shapes (design#277): a 1.0.0 manifest carries no pack and reads as
+    // retro; a 1.1.0 manifest names the pack the record expects.
+    if (expected.pack === undefined) {
+      expect(manifest.schemaVersion).toBe("1.0.0");
+      expect(manifest.pack).toBeUndefined();
+    } else {
+      expect(manifest.schemaVersion).toBe("1.1.0");
+      expect(manifest.pack).toBe(expected.pack);
+    }
     expect(manifest.spec).toBe(expected.spec);
     expect(
       manifest.contentHash,
@@ -233,11 +346,18 @@ describe("the lifecycle-cards drawing carries the continued readings inside the 
 describe("the shrink-only allowlist absorbs no staged surface", () => {
   it("names no surface of a staged manifest", () => {
     const allowlist = readJson(path.join(CONF_DIR, "allowlist.json")).allow;
+    // A pack twin of a pinned drawing (cinatra#5614) declares the surfaces of that
+    // pin. An allowlist entry for such a surface belongs to the pin, which owned it
+    // before the twin was staged, so it absorbs nothing of the staged drawing.
+    const pinnedSurfaces = new Set();
+    for (const pin of pins.manifests) {
+      for (const s of readJson(path.join(MANIFEST_DIR, pin.file)).surfaces) pinnedSurfaces.add(s.id);
+    }
     const stagedSurfaces = new Set();
     for (const file of Object.keys(STAGED)) {
       const abs = path.join(MANIFEST_DIR, file);
       if (!existsSync(abs)) continue;
-      for (const s of readJson(abs).surfaces) stagedSurfaces.add(s.id);
+      for (const s of readJson(abs).surfaces) if (!pinnedSurfaces.has(s.id)) stagedSurfaces.add(s.id);
     }
     const absorbed = allowlist.map((e) => e.surface).filter((s) => stagedSurfaces.has(s));
     expect(

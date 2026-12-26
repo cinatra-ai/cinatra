@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { Inter, Manrope, Geist, Archivo, JetBrains_Mono } from "next/font/google";
+import { cookies } from "next/headers";
+import localFont from "next/font/local";
 import { getGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { AppShell } from "@/components/app-shell";
 import { CrumbEpochProvider } from "@/components/crumb-epoch-context";
@@ -14,6 +15,11 @@ import { evaluateSetupGate, type SetupGateState } from "@/lib/setup-wizard";
 import { getUserAccentColor } from "@/lib/accent-color-store";
 import type { ExtensionAccent } from "@/lib/extension-accent";
 import { Providers } from "@/app/providers";
+import { STORED_MODE_MIGRATION_SCRIPT, THEME_PACK_COOKIE } from "@/lib/mode";
+import { BrandingProvider } from "@/components/branding-slot";
+import { readOperatorTheme } from "@/lib/theme/operator-theme-store";
+import { operatorIconsOf } from "@/lib/theme/operator-theme";
+import { OPERATOR_THEME_STYLE_ID, renderOperatorThemeCss, themePackOf } from "@/lib/theme/render-operator-theme";
 import "./globals.css";
 // drizzle-cube styles + Cinatra --dc-* overrides live inside
 // `@cinatra-ai/dashboards` (the only package that declares drizzle-cube as
@@ -28,47 +34,80 @@ import "./globals.css";
 // still override this locally with `export const dynamic = "force-static"`.
 export const dynamic = "force-dynamic";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-});
-
-const manrope = Manrope({
-  subsets: ["latin"],
-  variable: "--font-manrope",
-  display: "swap",
-});
-
-const geist = Geist({
-  subsets: ["latin"],
+// The fonts come from files in this repository (`src/app/fonts/`, each with
+// its licence), so neither the build nor a visitor sends a request to a font
+// host (cinatra#4729). Each family sets one variable on the root. The pack
+// picks the faces from these variables in `packages/design/src/fonts.css`:
+// the default pack sets Geist and Geist Mono, the retro pack sets Inter,
+// Archivo and JetBrains Mono. A component names a role (`font-sans`,
+// `font-display`, `font-mono`), never a face.
+//
+// Only the default pack's faces are preloaded. A browser downloads a retro
+// face only when the retro pack draws it.
+const geist = localFont({
+  src: "./fonts/geist/Geist-Variable.woff2",
+  weight: "100 900",
   variable: "--font-geist",
   display: "swap",
 });
 
-const archivo = Archivo({
-  subsets: ["latin"],
+const geistMono = localFont({
+  src: "./fonts/geist/GeistMono-Variable.woff2",
+  weight: "100 900",
+  variable: "--font-geist-mono",
+  display: "swap",
+});
+
+const inter = localFont({
+  src: "./fonts/inter/inter-latin-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--font-inter",
+  display: "swap",
+  preload: false,
+});
+
+const archivo = localFont({
+  src: "./fonts/archivo/archivo-latin-wght-normal.woff2",
+  weight: "100 900",
   variable: "--font-archivo",
   display: "swap",
+  preload: false,
 });
 
-// JetBrains Mono backs --font-mono for microcopy, IDs, and table headers.
-// The shared `archivo` font is also bound to `--font-display` in globals.css;
-// Inter stays on --font-sans.
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
+const jetbrainsMono = localFont({
+  src: "./fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2",
+  weight: "100 800",
   variable: "--font-jetbrains-mono",
   display: "swap",
+  preload: false,
 });
 
-export const metadata: Metadata = {
-  title: {
-    default: "Cinatra",
-    template: "%s | Cinatra",
-  },
-  description:
-    "Cinatra is The Open Source Agentic Teams Workspace. Orchestrate agents, workflows, data, content, connectors, and analytics from one shared workspace.",
+const DESCRIPTION =
+  "Cinatra is The Open Source Agentic Teams Workspace. Orchestrate agents, workflows, data, content, connectors, and analytics from one shared workspace.";
+
+/** The title as shipped. Tests read the template string from this source. */
+const DEFAULT_TITLE: Metadata["title"] = {
+  default: "Cinatra",
+  template: "%s | Cinatra",
 };
+
+/**
+ * The title carries the operator's product name when the branding slot holds
+ * one (cinatra#4730); the Cinatra name otherwise. The favicon of the slot
+ * becomes the icon of the page; without one, Next keeps the static Cinatra
+ * icons. The read is the same cached, never-throwing store read the layout
+ * body uses.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const branding = readOperatorTheme()?.branding;
+  const name = branding?.name;
+  const icons = operatorIconsOf(branding);
+  return {
+    title: name ? { default: name, template: `%s | ${name}` } : DEFAULT_TITLE,
+    description: DESCRIPTION,
+    ...(icons ? { icons } : {}),
+  };
+}
 
 export default async function RootLayout({
   children,
@@ -242,8 +281,36 @@ export default async function RootLayout({
   const setupGateIndeterminate = setupGate === "indeterminate";
   const googleEnabled = Boolean(googleOAuthSettings.clientId && googleOAuthSettings.clientSecret);
 
+  // The operator layer (cinatra#4730): the instance's validated override set,
+  // read once per request from the cached connector-config store (null when
+  // nothing is stored or the row does not pass the validator). Its CSS is
+  // rendered inline in <head> before first paint; with no override the style
+  // element is absent and the document is unchanged.
+  const operatorTheme = readOperatorTheme();
+  const operatorThemeCss = renderOperatorThemeCss(operatorTheme);
+  // The pack on the root (cinatra#4728): the person's own choice (a cookie, so
+  // the first paint already carries it), else the instance's stored pack, else
+  // the default pack, neutral.
+  const personThemePack = (await cookies()).get(THEME_PACK_COOKIE)?.value ?? null;
+
   return (
-    <html lang="en" className={`${inter.variable} ${manrope.variable} ${geist.variable} ${archivo.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={`${geist.variable} ${geistMono.variable} ${inter.variable} ${archivo.variable} ${jetbrainsMono.variable}`}
+      // The theme pack axis (cinatra#4727). The mode axis, `data-mode`, is
+      // written by the provider in <Providers>; the pack is the person's
+      // choice, else the instance's stored one (cinatra#4730), else neutral.
+      data-theme={themePackOf(operatorTheme, personThemePack)}
+      suppressHydrationWarning
+    >
+      <head>
+        {/* A stored `cinatra` preference reads as `light` (cinatra#4727). This
+            runs before next-themes' own inline script reads the key. */}
+        <script dangerouslySetInnerHTML={{ __html: STORED_MODE_MIGRATION_SCRIPT }} />
+        {operatorThemeCss ? (
+          <style id={OPERATOR_THEME_STYLE_ID} dangerouslySetInnerHTML={{ __html: operatorThemeCss }} />
+        ) : null}
+      </head>
       <body>
         {/* The viewer's platform-admin standing, published to the whole client
             tree (cinatra#2701). It wraps <Providers> deliberately: the command
@@ -252,6 +319,7 @@ export default async function RootLayout({
             non-admin. Discoverability only — the server-side gates on
             `/configuration` (S1, #2700) remain the boundary. */}
         <ViewerAdminProvider value={isAdmin}>
+        <BrandingProvider value={operatorTheme?.branding ?? {}}>
         <Providers googleEnabled={googleEnabled} signUpEnabled={signUpEnabled}>
           <CrumbEpochProvider value={crumbEpoch}>
           <AppShell
@@ -271,6 +339,7 @@ export default async function RootLayout({
           </AppShell>
           </CrumbEpochProvider>
         </Providers>
+        </BrandingProvider>
         </ViewerAdminProvider>
       </body>
     </html>

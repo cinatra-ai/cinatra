@@ -9,8 +9,9 @@
 // another theme, then reads the page's palette and the island's reported theme
 // on a fixed cadence until both report the theme, within a short bound.
 //
-// THE READINGS. The app's theme provider writes the palette on the document
-// root as a class: `cinatra` (light) or `dark`. The island document writes the
+// THE READINGS. The app's theme provider writes the mode on the document root
+// as the attribute `data-mode`: `light` or `dark` (cinatra#4728; before it the
+// root carried a class, `cinatra` or `dark`). The island document writes the
 // theme it applied on its wrapper, `data-island-color-scheme` on the island's
 // body (or on the empty island): `light` or `dark`. The island is every frame of
 // the page whose document is on `frameSrcPath`. Other readings: `unmarked` (no
@@ -29,8 +30,8 @@ const STEP = "switchTheme";
 
 /** The app's theme control, by its accessible name. */
 export const THEME_CONTROL_NAME = "Toggle theme";
-/** The class the app writes on the document root for each theme. */
-export const THEME_ROOT_CLASSES = Object.freeze({ light: "cinatra", dark: "dark" });
+/** The attribute the app writes on the document root for the mode: `light` or `dark`. */
+export const THEME_ROOT_ATTRIBUTE = "data-mode";
 /** The island's wrapper: its body, or the empty island a refusal draws. */
 export const ISLAND_THEME_SELECTOR =
   '[data-conformance-id="review-target-island-body"], [data-conformance-id="review-target-island-empty"]';
@@ -56,10 +57,9 @@ export const THEME_BOUNDS = Object.freeze({
 // These run IN THE PAGE (the first in the page, the second in the island's
 // document): nothing of this module may be used inside them.
 
-function readRootTheme({ light, dark }) {
-  const root = document.documentElement;
-  if (root.classList.contains(dark)) return "dark";
-  return root.classList.contains(light) ? "light" : "unmarked";
+function readRootTheme(attribute) {
+  const value = document.documentElement.getAttribute(attribute);
+  return value === "light" || value === "dark" ? value : "unmarked";
 }
 
 function readIslandTheme({ selector, attribute }) {
@@ -75,7 +75,7 @@ function readIslandTheme({ selector, attribute }) {
  * @returns {Promise<{ root: string, islands: string[] }>}
  */
 async function readThemes(page, frameSrcPath) {
-  const root = (await within(page.evaluate(readRootTheme, THEME_ROOT_CLASSES), READING_BOUND_MS)) ?? "unreadable";
+  const root = (await within(page.evaluate(readRootTheme, THEME_ROOT_ATTRIBUTE), READING_BOUND_MS)) ?? "unreadable";
   let frames = [];
   try {
     frames = page.frames().filter((frame) => pathOf(frame.url()) === frameSrcPath);

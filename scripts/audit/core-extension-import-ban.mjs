@@ -2,7 +2,7 @@
 // True-IoC boundary gate — the HOST(core) -> EXTENSION direction.
 //
 // The merged `extension-import-ban` gate bans extensions importing `@/`. This is
-// its mirror: ZERO-TOLERANCE on cinatra CORE (`src/`) importing a named
+// its mirror: ZERO-TOLERANCE on cinatra CORE (`src/` and `packages/<name>/src/`) importing a named
 // extension package (`@cinatra-ai/<x>-{connector,agent,artifact,skill,workflow}`).
 // Every such edge is static coupling that makes the system LESS extensible (core
 // knows a specific extension by name).
@@ -21,6 +21,18 @@
 //     check (fail-closed on unresolvable refs).
 // Zero is the floor AND the ceiling — there is no data path that can raise it.
 //
+// WHAT IT READS (cinatra#4531): every .ts/.tsx/.mts/.js/.mjs/.jsx file under
+// `src/` and under `packages/<name>/src/`, for the import forms matched by
+// PKG_IMPORT_RE (static `import ... from`, side-effect `import "x"`, dynamic
+// `import()`, `require()` and `export ... from`), after comments are stripped.
+// An "extension package" is a package name found in a manifest
+// `extensions/<scope>/<name>/package.json`.
+// WHAT IT DOES NOT READ (stated limits): files outside `src/` and
+// `packages/<name>/src/` (for example `scripts/`, `packages/<name>/` files
+// that are not under `src/`, the repository root); `node_modules`, `.next`;
+// package.json dependency fields; an import whose specifier is built at run
+// time; a relative or aliased path that leads into `extensions/`.
+//
 // Exempt (never counted):
 //   - the generated manifest tree — the EXPLICIT generator-emitted file list
 //     (shared GENERATED_MANIFEST_FILES; the one owner-ruled permanent-exempt
@@ -29,7 +41,8 @@
 //     hand-coupling); integrity is held by the fail-closed
 //     `generate-extension-manifest.mjs --check` CI step, and the list is
 //     explicit — a hand-added extra file under src/lib/generated/ is counted.
-//   - test/spec files.
+//   - test/spec files; under `packages/<name>/src/` also `tests`, `test`,
+//     `fixtures` and `__fixtures__` folders.
 //
 // CLASSIFICATION (shared taxonomy — scripts/audit/lib/
 // extension-reference-classification.mjs, counts published in
@@ -56,6 +69,7 @@ import { GENERATED_MANIFEST_FILES } from "../extensions/generated-manifest-files
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const SRC_ROOT = join(REPO_ROOT, "src");
+const PACKAGES_ROOT = join(REPO_ROOT, "packages");
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
 const BASELINE_PATH = join(__dirname, "core-extension-import-ban.baseline.json");
 
@@ -101,7 +115,7 @@ export function discoverExtensionNames(extRoot = EXTENSIONS_ROOT) {
 }
 
 // The generated-tree exemption is the EXPLICIT generator-emitted file list
-// (paths here are src/-relative — this gate scans src/ only), never a
+// (paths here are src/-relative; they apply to the `src/` tree only), never a
 // directory prefix: a hand-added extra file under src/lib/generated/ is
 // counted like any other source file (zero-tolerance integrity guard, #36).
 const EXEMPT_GENERATED_FILES = new Set(
@@ -115,6 +129,13 @@ function isExemptFile(rel) {
     /\/__tests__\//.test(rel) ||
     /\/__mocks__\//.test(rel)
   );
+}
+
+// Under `packages/<name>/src/` a test folder or a fixture folder is not core
+// product code; the same files under `src/` keep the narrower exemption above.
+function isExemptPackageFile(rel) {
+  const underSrc = `/${rel}`; // so a folder directly under `src/` also matches
+  return isExemptFile(underSrc) || /\/(tests?|fixtures|__fixtures__)\//.test(underSrc);
 }
 
 function walk(dir, acc) {
@@ -138,21 +159,38 @@ function walk(dir, acc) {
 // removal (the register's stated policy: a stripping correction that would
 // reveal edges lands only with the edges gone — cinatra#151 Stage 3).
 
-/** Returns { [coreFileRelToSrc]: sorted extension package names }. */
-export function scanCoreExtensionEdges(srcRoot = SRC_ROOT, extensionNames = discoverExtensionNames()) {
-  const files = walk(srcRoot, []);
+/**
+ * Returns { [repoRelativeFile]: sorted extension package names } for core code
+ * under `srcRoot` (keys `src/<rel>`) and under `<packagesRoot>/<name>/src`
+ * (keys `packages/<name>/src/<rel>`). Pass `packagesRoot = null` to skip packages.
+ */
+export function scanCoreExtensionEdges(
+  srcRoot = SRC_ROOT,
+  extensionNames = discoverExtensionNames(),
+  packagesRoot = PACKAGES_ROOT,
+) {
   const map = {};
-  for (const file of files) {
-    const rel = relative(srcRoot, file).split("\\").join("/");
-    if (isExemptFile(rel)) continue;
-    const code = stripComments(readFileSync(file, "utf8"));
-    const exts = new Set();
-    let m;
-    PKG_IMPORT_RE.lastIndex = 0;
-    while ((m = PKG_IMPORT_RE.exec(code)) !== null) {
-      if (extensionNames.has(m[1])) exts.add(m[1]);
+  const scanTree = (root, keyPrefix, exempt) => {
+    for (const file of walk(root, [])) {
+      const rel = relative(root, file).split("\\").join("/");
+      if (exempt(rel)) continue;
+      const code = stripComments(readFileSync(file, "utf8"));
+      const exts = new Set();
+      let m;
+      PKG_IMPORT_RE.lastIndex = 0;
+      while ((m = PKG_IMPORT_RE.exec(code)) !== null) {
+        if (extensionNames.has(m[1])) exts.add(m[1]);
+      }
+      if (exts.size) map[`${keyPrefix}/${rel}`] = [...exts].sort();
     }
-    if (exts.size) map[`src/${rel}`] = [...exts].sort();
+  };
+  scanTree(srcRoot, "src", isExemptFile);
+  if (packagesRoot && existsSync(packagesRoot)) {
+    for (const pkg of readdirSync(packagesRoot).sort()) {
+      const pkgSrc = join(packagesRoot, pkg, "src");
+      if (!existsSync(pkgSrc) || !statSync(pkgSrc).isDirectory()) continue;
+      scanTree(pkgSrc, `packages/${pkg}/src`, isExemptPackageFile);
+    }
   }
   return map;
 }

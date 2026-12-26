@@ -53,7 +53,7 @@ const mocks = vi.hoisted(() => {
     listAssistantTurns: vi.fn(),
     touchAssistantThread: vi.fn(),
     runAssistantTurn: vi.fn(),
-    buildCinatraAssistantRuntimeConfig: vi.fn(),
+    getCinatraAssistantRuntimeConfig: vi.fn(),
     resolveUserContextForUserId: vi.fn(),
     xaddRunEvent: vi.fn(),
     readRecentRunEventsReverse: vi.fn(),
@@ -83,7 +83,7 @@ vi.mock("@/lib/assistant-runtime/runtime", () => ({
 }));
 vi.mock("@/lib/assistant-runtime/cinatra-assistant-config", () => ({
   cinatraAssistantConfig: mocks.cinatraConfig,
-  buildCinatraAssistantRuntimeConfig: mocks.buildCinatraAssistantRuntimeConfig,
+  getCinatraAssistantRuntimeConfig: mocks.getCinatraAssistantRuntimeConfig,
 }));
 vi.mock("@/lib/auth-session", () => ({
   resolveUserContextForUserId: mocks.resolveUserContextForUserId,
@@ -208,7 +208,7 @@ beforeEach(() => {
   mocks.createAssistantThread.mockImplementation((input: Record<string, unknown>) =>
     thread({ id: "thread-new", ...input }),
   );
-  mocks.buildCinatraAssistantRuntimeConfig.mockReturnValue({
+  mocks.getCinatraAssistantRuntimeConfig.mockResolvedValue({
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: ["@cinatra-ai/chat:chat-assistant-core"],
     systemSkillId: "@cinatra-ai/chat:chat-assistant-core",
@@ -466,7 +466,7 @@ describe("runtime-config resolution", () => {
     // readAssistantConfigByPrincipalId -> null (default) => kind:none => built-in fallback.
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out.status).toBe("completed");
-    expect(mocks.buildCinatraAssistantRuntimeConfig).toHaveBeenCalledTimes(1);
+    expect(mocks.getCinatraAssistantRuntimeConfig).toHaveBeenCalledTimes(1);
   });
 
   it("P1.3 forward path: a NON-built-in principal with a valid LINKED config resolves (handle-generic, no reference fallback)", async () => {
@@ -484,7 +484,7 @@ describe("runtime-config resolution", () => {
     const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
     expect(out.status).toBe("completed");
     // The linked config drove the turn — the Cinatra reference builder was NOT used.
-    expect(mocks.buildCinatraAssistantRuntimeConfig).not.toHaveBeenCalled();
+    expect(mocks.getCinatraAssistantRuntimeConfig).not.toHaveBeenCalled();
     expect(mocks.runAssistantTurn).toHaveBeenCalledTimes(1);
   });
 

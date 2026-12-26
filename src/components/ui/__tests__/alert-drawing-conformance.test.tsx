@@ -22,7 +22,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
+
+import { RETRO_RULES, retroAdditiveOn, retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
+
+// The alert is the stock shadcn file (cinatra#5902): two variants, default
+// and destructive. The three status tones are host classes of `StatusAlert`.
+// The retro stylesheet gives the stock classes the values of the section.
+const DESTRUCTIVE = '[data-slot="alert"]:is(.text-destructive)';
 
 afterEach(cleanup);
 
@@ -30,13 +38,13 @@ type Variant = "default" | "destructive" | "warning" | "success" | "info";
 
 function renderAlert(variant?: Variant, withIcon = true) {
   const { container } = render(
-    <Alert variant={variant}>
+    <StatusAlert tone={variant}>
       {withIcon ? (
         <svg aria-hidden="true" data-testid="alert-icon" viewBox="0 0 24 24" />
       ) : null}
       <AlertTitle>Approval expired.</AlertTitle>
       <AlertDescription>The hold window closed at 15:30.</AlertDescription>
-    </Alert>,
+    </StatusAlert>,
   );
   const alert = container.querySelector('[data-slot="alert"]') as HTMLElement;
   return { container, alert };
@@ -51,8 +59,21 @@ describe('clause: "tinted bg + border"', () => {
       // The ground is the status colour at 10%, the stroke the same colour at
       // 30% — a tint plus a border, never a solid fill. The computed rgba pair
       // is read on the boot ("alert tint", primitive-wave-leg1.spec.ts).
+      if (variant === "destructive") {
+        // The stock destructive alert is on the card ground. The retro
+        // stylesheet gives it the tint and the border.
+        expect(cls.split(/\s+/)).toContain("bg-card");
+        expect(retroRemapOn(DESTRUCTIVE, "bg-card")).toBe(
+          "background-color: color-mix(in oklab, var(--destructive) 10%, transparent);",
+        );
+        expect(retroRemapOn(`${DESTRUCTIVE}:not([class*=" border-"])`, "border")).toBe(
+          "border-color: color-mix(in oklab, var(--destructive) 30%, transparent);",
+        );
+        return;
+      }
       expect(cls).toContain(`bg-${variant}/10`);
       expect(cls).toContain(`border-${variant}/30`);
+      expect(alert.getAttribute("data-tone")).toBe(variant);
     },
   );
 
@@ -94,15 +115,21 @@ describe('clause: "icon-led"', () => {
   it("opens an icon column the moment an icon is present", () => {
     const { alert } = renderAlert("info", true);
     expect(alert.querySelector('[data-testid="alert-icon"]')).not.toBeNull();
-    expect(alert.className).toContain(
-      "has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr]",
+    // The stock column is as wide as the icon. The retro stylesheet states
+    // the 16px of the section.
+    expect(alert.className.split(/\s+/)).toContain("has-[>svg]:grid-cols-[auto_1fr]");
+    expect(retroRemap("alert", "has-[>svg]:grid-cols-[auto_1fr]", ":has(> svg)")).toBe(
+      "grid-template-columns: calc(var(--spacing) * 4) 1fr;",
     );
   });
 
   it("collapses the icon column to zero when the caller leads with text", () => {
     const { alert } = renderAlert("info", false);
     expect(alert.querySelector("svg")).toBeNull();
-    expect(alert.className).toContain("grid-cols-[0_1fr]");
+    // Without an icon the stock alert has one column: no class opens a second one.
+    expect(alert.className).not.toMatch(/(^|\s)grid-cols-/);
+    // The retro stylesheet states the first column without a width.
+    expect(retroAdditiveOn('[data-slot="alert"]:not(:has(> svg))')).toBe("grid-template-columns: 0 1fr;");
   });
 
   it("puts the title and the description in the text column, beside the icon", () => {
@@ -111,8 +138,18 @@ describe('clause: "icon-led"', () => {
     const description = container.querySelector(
       '[data-slot="alert-description"]',
     ) as HTMLElement;
-    expect(title.className).toContain("col-start-2");
-    expect(description.className).toContain("col-start-2");
+    // The stock title names the second column when an icon is present. The
+    // stock description follows the icon because the icon spans two rows; the
+    // retro stylesheet names the column and gives the icon one row.
+    expect(title.className.split(/\s+/)).toContain("group-has-[>svg]/alert:col-start-2");
+    expect(description.className).not.toContain("col-start-2");
+    const column = RETRO_RULES.find((rule) =>
+      rule.selector.includes('[data-slot="alert"] > [data-slot="alert-description"]'),
+    );
+    expect(column?.selector).toContain('[data-slot="alert"] > [data-slot="alert-title"]');
+    expect(column?.declarations).toBe("grid-column-start: 2;");
+    const icon = RETRO_RULES.find((rule) => rule.selector.endsWith(".\\*\\:\\[svg\\]\\:row-span-2 > svg"));
+    expect(icon?.declarations).toBe("grid-row: auto;");
   });
 });
 
@@ -120,9 +157,11 @@ describe('clause: "destructive = red"', () => {
   it("colours the destructive alert's type, icon and stroke from the destructive token", () => {
     const { alert } = renderAlert("destructive");
     const cls = alert.className;
-    expect(cls).toContain("text-destructive");
-    expect(cls).toContain("[&>svg]:text-destructive");
-    expect(cls).toContain("border-destructive/30");
+    // The icon takes the colour of the text (`*:[svg]:text-current`), and the
+    // retro stylesheet draws the stroke from the destructive token.
+    expect(cls.split(/\s+/)).toContain("text-destructive");
+    expect(cls.split(/\s+/)).toContain("*:[svg]:text-current");
+    expect(retroRemapOn(`${DESTRUCTIVE}:not([class*=" border-"])`, "border")).toContain("var(--destructive) 30%");
   });
 });
 

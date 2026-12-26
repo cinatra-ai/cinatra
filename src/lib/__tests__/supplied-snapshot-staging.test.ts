@@ -29,6 +29,7 @@ async function withRoot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+// red-first-expect: to throw error matching
 describe("writeSuppliedSnapshot", () => {
   it("stages bytes the reader reads back unchanged", async () => {
     await withRoot(async () => {
@@ -36,12 +37,20 @@ describe("writeSuppliedSnapshot", () => {
       const name = await writeSuppliedSnapshot(DIGEST, bytes);
       expect(name).toBe(`${DIGEST}.tgz`);
       const read = await readSuppliedSnapshot({
-        type: "github",
+        type: "git",
         path: name,
         repo: "acme/pkg",
         resolvedSha: "b".repeat(40),
       });
       expect([...read]).toEqual([...bytes]);
+    });
+  });
+
+  it("refuses a git row that names no staged snapshot, by name (cinatra#5070)", async () => {
+    await withRoot(async () => {
+      await expect(
+        readSuppliedSnapshot({ type: "git", repo: "acme/pkg", resolvedSha: "b".repeat(40) }),
+      ).rejects.toThrow(/the git source for acme\/pkg@/);
     });
   });
 

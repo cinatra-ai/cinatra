@@ -1,6 +1,6 @@
 import { Check, CircleHelp, TriangleAlert } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import {
   Tooltip,
   TooltipContent,
@@ -83,10 +83,10 @@ export function ExtensionCompatBadge({
     // Self-contained provider so the badge renders correctly wherever it is
     // composed (the marketplace cards are handed to a client list, the detail
     // header renders server-side) without depending on an ancestor provider.
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Badge
+          <StatusBadge
             variant={variant}
             data-slot="extension-compat-badge"
             data-compat-state={state}
@@ -94,7 +94,7 @@ export function ExtensionCompatBadge({
           >
             <Icon aria-hidden="true" />
             {label}
-          </Badge>
+          </StatusBadge>
         </TooltipTrigger>
         <TooltipContent>{tooltip(declared)}</TooltipContent>
       </Tooltip>

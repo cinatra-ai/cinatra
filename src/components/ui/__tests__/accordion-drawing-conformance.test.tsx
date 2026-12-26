@@ -22,6 +22,9 @@
 // the palette the surface renders in — the method note this wave recorded on
 // 2026-09-01. What this file pins is the RECIPE that produces those values, so
 // a silent revert of the class is caught in the fast suite as well.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, fireEvent } from "@testing-library/react";
 
@@ -31,6 +34,11 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+
+import { retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+
+/** The selector part for an icon in an open row, as the retro stylesheet writes it. */
+const EXPANDED = ':is(:where(.group\\/accordion-trigger)[aria-expanded="true"] *)';
 
 afterEach(cleanup);
 
@@ -65,7 +73,9 @@ describe('clause: "navy hairline rows"', () => {
     // rgba is read on the boot (primitive-wave-leg1.spec.ts, "accordion row
     // hairline"); this pins the token the class resolves through.
     expect(items[0].className).toContain("not-last:border-b");
-    expect(items[0].className).toContain("not-last:border-line");
+    // The accordion is the stock shadcn file (cinatra#5902): the stock class
+    // draws the rule, and the retro stylesheet gives it the hairline colour.
+    expect(retroAdditive("accordion-item")).toBe("border-color: var(--line);");
   });
 
   it("draws the rule between rows — the last row carries no trailing stroke", () => {
@@ -84,9 +94,16 @@ describe('clause: "rotating chevron"', () => {
   it("renders one chevron per trigger", () => {
     const { triggers } = renderAccordion();
     for (const trigger of triggers) {
-      expect(
-        trigger.querySelectorAll('[data-slot="accordion-trigger-icon"]'),
-      ).toHaveLength(1);
+      // The stock file holds two icons and shows one of them: the down icon
+      // in a closed row, the up icon in an open row. The retro stylesheet
+      // keeps the up icon away in an open row too, so the retro row has the
+      // one chevron of the drawing, and it turns (the next test).
+      const icons = Array.from(trigger.querySelectorAll('[data-slot="accordion-trigger-icon"]'));
+      expect(icons).toHaveLength(2);
+      expect(icons[1].getAttribute("class")?.split(/\s+/)).toContain("hidden");
+      expect(retroRemap("accordion-trigger-icon", "group-aria-expanded/accordion-trigger:inline", EXPANDED)).toBe(
+        "display: none;",
+      );
     }
   });
 
@@ -105,8 +122,11 @@ describe('clause: "rotating chevron"', () => {
     const icon = closed.querySelector(
       '[data-slot="accordion-trigger-icon"]',
     ) as HTMLElement;
-    expect(icon.getAttribute("class")).toContain(
-      "group-aria-expanded/accordion-trigger:rotate-180",
+    // The stock down icon goes away in an open row. The retro stylesheet
+    // keeps it there and turns it over.
+    expect(icon.getAttribute("class")).toContain("group-aria-expanded/accordion-trigger:hidden");
+    expect(retroRemap("accordion-trigger-icon", "group-aria-expanded/accordion-trigger:hidden", EXPANDED)).toBe(
+      "display: block; rotate: 180deg;",
     );
   });
 });
@@ -117,8 +137,12 @@ describe('clause: "200ms ease"', () => {
     const icon = triggers[0].querySelector(
       '[data-slot="accordion-trigger-icon"]',
     ) as HTMLElement;
-    expect(icon.getAttribute("class")).toContain("transition-transform");
-    expect(icon.getAttribute("class")).toContain("duration-200");
+    // The stock icon has no transition. The retro stylesheet states it: the
+    // properties of `transition-transform`, the default curve, 200ms.
+    expect(icon.getAttribute("class")).not.toContain("transition");
+    expect(retroAdditive("accordion-trigger-icon")).toBe(
+      "transition-property: transform, translate, scale, rotate; transition-timing-function: var(--default-transition-timing-function); transition-duration: 200ms;",
+    );
   });
 
   it("opens and closes the panel on the same 200ms step", () => {
@@ -135,15 +159,16 @@ describe('clause: "200ms ease"', () => {
     // which is why the value is also read in the browser
     // ("200ms ease", primitive-wave-leg1.spec.ts) where the computed
     // `animation-duration` was 0s before this fix and is 0.2s after it.
-    expect(content.getAttribute("class")).toContain(
-      "data-[state=open]:animate-accordion-down",
-    );
-    expect(content.getAttribute("class")).toContain(
-      "data-[state=closed]:animate-accordion-up",
-    );
-    // The dead form must not come back.
-    expect(content.getAttribute("class")).not.toContain("data-open:animate");
-    expect(content.getAttribute("class")).not.toContain("data-closed:animate");
+    //
+    // Since cinatra#5902 the design package states `data-open` and
+    // `data-closed` as variants on `data-state`, so the stock form of the
+    // classes matches the element. The variant is read here; the browser case
+    // still reads the computed duration.
+    expect(content.getAttribute("class")).toContain("data-open:animate-accordion-down");
+    expect(content.getAttribute("class")).toContain("data-closed:animate-accordion-up");
+    const theme = readFileSync(join(process.cwd(), "packages/design/src/theme.css"), "utf8");
+    expect(theme).toMatch(/@custom-variant data-open \{\s*&:where\(\[data-state="open"\]/);
+    expect(theme).toMatch(/@custom-variant data-closed \{\s*&:where\(\[data-state="closed"\]/);
   });
 
   it("keys the animation off the state the underlying primitive actually writes", () => {

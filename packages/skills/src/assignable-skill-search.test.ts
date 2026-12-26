@@ -252,7 +252,7 @@ describe("listAssignableSkillCandidates — the population", () => {
   it("covers all FIVE chat successor packages", async () => {
     const successors: Array<[string, string]> = [
       ["chat-assistant-core-skill", "chat-assistant-core"],
-      ["extension-authoring-skill", "extension-authoring"],
+      // cinatra#6322: the extension-authoring skill left the chat namespace.
       ["automation-authoring-skill", "automation-authoring"],
       ["company-research-skill", "company-research"],
       ["blog-content-skill", "blog-content"],

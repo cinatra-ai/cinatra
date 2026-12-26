@@ -48,53 +48,29 @@ import "server-only";
 // Resolution pins ONE immutable ResolvedWidgetStreamGrant descriptor per
 // request; live authorization is RE-ASSERTED at every later side-effect
 // boundary (immediately before OBO-carrier agent_run creation on the relay
-// path, and immediately before widget-chat-tool factory invocation). A
-// revocation takes effect at the next such re-check: a request that already
-// passed its pre-side-effect re-check may complete that single bounded
+// path). A revocation takes effect at the next such re-check: a request that
+// already passed its pre-side-effect re-check may complete that single bounded
 // operation, and no NEW side effect starts after the revocation is observed.
 // Every check fails CLOSED (null/refuse), and a runtime-arm lookup error never
 // disturbs the build-time arm (mirrors the widget-auth-provider posture).
 //
-// GATED RUNTIME MODULE LOADING (widget-stream runtime trust, slice 3 — the
-// loader slice). `buildWidgetChatTool`, for a runtime grant, loads the approved
-// connector's `widget-chat-tool` module from its integrity-verified, anchor-
-// pinned store dir — but ONLY after the point-of-use re-assert (pinned grant
-// still approved at the same hash + rowVersion + ownership + trust — the
-// revocation linearization) AND an integrity re-verification against the
-// TRUSTED install anchor at the PINNED anchorDigest performed IMMEDIATELY before
-// the module read (an anchor that moved to a new digest, or a store dir that no
-// longer hashes to the trusted content, refuses — no read, no factory call).
-// The load re-resolves the approved `moduleExportKey` against the CURRENT
-// materialized `package.json` exports and realpath-binds the resolved entry
-// INSIDE the verified store dir (link-escape refused), mirroring the runtime
-// package loader's `importModule`.
-//
-// The W3 HOT-INSTALL PROHIBITION holds for everything OUTSIDE an approved +
-// serve-time-verified + point-of-use-re-asserted grant: a runtime entry's own
-// `load()` is a fail-closed backstop that refuses outright (the ONLY runtime
-// load path is the gated `buildWidgetChatTool` above), the resolver still
-// operates purely on the already-materialized, anchor-pinned store (never a hot
-// install/activation), and a build-time entry is unchanged baked host trust.
-// The relay stream route never loads (it is a relay, not an LLM), so runtime
-// relay widgets serve via the relay path while a runtime host-side widget-chat-
-// tool loads only through this gate.
+// NO WIDGET-CHAT-TOOL LOAD (cinatra#4530). The host no longer imports a
+// connector's `widget-chat-tool` module or builds a function tool from its
+// factory: the loader (`buildWidgetChatTool`) and the content-editor relay
+// target had no production caller and were removed. A runtime entry's own
+// `load()` stays a fail-closed backstop that refuses outright, so a runtime
+// module is never read (the W3 hot-install prohibition), and a build-time
+// entry's `load()` has no caller in the host.
 
-import type { LlmFunctionTool } from "@cinatra-ai/llm";
 import {
   GENERATED_WIDGET_STREAM_AGENTS,
   type GeneratedWidgetStreamAgentEntry,
 } from "@/lib/generated/extensions.server";
 import {
-  ExtensionModuleAbsentError,
-  isDegradedExtensionLoad,
-} from "@/lib/extension-load-guard";
-import {
   listApprovedWidgetStreamMetadataGrants,
-  parseJsonRejectingDuplicateKeys,
   readWidgetStreamMetadataClaimsFromStore,
   readWidgetStreamMetadataGrant,
   resolveApprovedWidgetStreamMetadataGrant,
-  resolveSingleStringExport,
   type OwnershipGrantDeps,
   type WidgetStreamMetadataGrantClaim,
   type WidgetStreamMetadataGrantDeps,
@@ -103,6 +79,11 @@ import { resolveWidgetStreamStoreOwner } from "@/lib/widget-stream-ownership-pro
 import type { InstallProvenanceDeps } from "@/lib/widget-auth-install-provenance";
 import { isPackageSignedActivated } from "@/lib/extension-capabilities-registry";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
+import {
+  consumesDeclarationOfStoreRecord,
+  declaredPrimitivesOf,
+  type ConsumesDeclaration,
+} from "@/lib/extension-declared-consumes";
 
 export type WidgetStreamAgent = GeneratedWidgetStreamAgentEntry;
 
@@ -157,8 +138,8 @@ export type ResolvedWidgetStreamGrant = {
   tokenConfigKey: string;
   /** The canon's `package.json` `exports` key for the widget-chat-tool module
    * (bound by `bindingHashV2`, so the serve-time hash equality pins it). The
-   * gated loader (`buildWidgetChatTool`, runtime branch) re-resolves EXACTLY
-   * this key against the CURRENT materialized package.json at load. */
+   * host loads no such module (cinatra#4530); the key is carried as part of
+   * the approved canon only. */
   moduleExportKey: string;
 };
 
@@ -176,6 +157,11 @@ export type ResolvedWidgetStreamAgent = {
 export type VerifiedWidgetStreamStoreDir = {
   storeDir: string;
   digest: string;
+  /** The declared `cinatra.consumes` (cinatra#4530) carried by the SAME store
+   * record that was integrity-verified: taken from that one reading, never
+   * looked up again after the verification. Absent or null = the record
+   * carries none. */
+  consumesDeclaration?: ConsumesDeclaration | null;
 };
 
 /**
@@ -214,24 +200,6 @@ export type WidgetStreamRuntimeResolveDeps = {
   /** Re-read the CURRENT on-disk widget-stream claims (default: the slice-1
    * strict canonicalizing reader — any invalid entry means NO claims). */
   readClaimsFromStore?: (storeDir: string) => Promise<WidgetStreamMetadataGrantClaim[]>;
-  /** Import the runtime widget-chat-tool module from the integrity-verified
-   * store dir. Default order (security contract): re-verify integrity at the
-   * pinned digest FIRST (the last store-content gate), then — bound to that
-   * verified snapshot — strict-parse the materialized package.json, re-resolve
-   * `moduleExportKey`, realpath-bind INSIDE the store dir rejecting link-escape,
-   * and `file://`-import. Nothing read before the gate determines the import.
-   * Injected in tests; production loads the real module. Any failure throws
-   * (fail loud — never a silent skip). */
-  importRuntimeModule?: (args: {
-    storeDir: string;
-    moduleExportKey: string;
-    packageName: string;
-    agentSlug: string;
-    /** Re-hash the store dir vs the trusted anchor at the pinned digest,
-     * IMMEDIATELY before the module read (closes the resolve-time TOCTOU
-     * window). Returns false on any drift/miss → the importer refuses. */
-    reverifyPinnedIntegrity: () => Promise<boolean>;
-  }) => Promise<unknown>;
 };
 
 async function defaultResolveInstallAnchor(
@@ -273,106 +241,13 @@ async function defaultResolveVerifiedStoreDir(
     trustedContentHash: anchor.contentHash,
   });
   if (!ok) return null;
-  return { storeDir: record.storeDir, digest: anchor.digest };
-}
-
-/**
- * Load the runtime widget-chat-tool module from an integrity-verified,
- * anchor-pinned store dir. The integrity re-verify runs FIRST, and EVERY
- * import-determining read is then bound to that verified snapshot — nothing
- * captured before the gate is reused.
- *
- * Sequence (fail-loud on every branch — a silently skipped tool would be
- * fail-open): (1) `reverifyPinnedIntegrity()` — the store dir's bytes re-hashed
- * against the trusted anchor at the pinned digest, the LAST store-content gate;
- * (2) on the now-verified store, re-read `<storeDir>/package.json` with the SAME
- * duplicate-key-REJECTING parser the record-time approval gate used (a last-wins
- * `JSON.parse` would accept a manifest shape — e.g. duplicate `exports` keys —
- * the gate refuses) and re-resolve the approved `moduleExportKey` to a single
- * plain contained string target; (3) realpath-bind the resolved entry INSIDE the
- * store dir (link-escape refused), mirroring the runtime package loader, and
- * `file://`-import it. Because the export target AND the realpaths are computed
- * ONLY after the gate, a store dir swapped-and-restored during an earlier read
- * can never leave a stale external path to import; the only residual window is
- * the gate -> import read itself (the irreducible one the runtime loader carries).
- */
-async function defaultImportRuntimeWidgetChatToolModule(args: {
-  storeDir: string;
-  moduleExportKey: string;
-  packageName: string;
-  agentSlug: string;
-  reverifyPinnedIntegrity: () => Promise<boolean>;
-}): Promise<unknown> {
-  const { storeDir, moduleExportKey, packageName, agentSlug, reverifyPinnedIntegrity } = args;
-  const { readFile, realpath } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const { pathToFileURL } = await import("node:url");
-  const { isContainedRealpath } = await import("@/lib/fs-safety");
-
-  // (1) FINAL integrity re-verify at the pinned digest FIRST — the LAST
-  // store-content gate. Every import-determining read below is bound to THIS
-  // verified snapshot; no path/target captured before the gate is reused.
-  if (!(await reverifyPinnedIntegrity())) {
-    throw new Error(
-      `[widget-stream:${agentSlug}] store integrity drifted between resolution and read for ` +
-        `${packageName} — refusing the runtime widget-chat-tool load (fail closed)`,
-    );
-  }
-
-  // (2) On the now-verified store: strict-parse package.json (duplicate-key-
-  // REJECTING, identical to the record-time gate) and re-resolve the approved
-  // export key to a single plain contained string target (conditional/patterned/
-  // missing mapping refused — never guessed).
-  let exportsField: unknown;
-  try {
-    const raw = await readFile(join(storeDir, "package.json"), "utf8");
-    const manifest = parseJsonRejectingDuplicateKeys(raw);
-    exportsField =
-      typeof manifest === "object" && manifest !== null
-        ? (manifest as { exports?: unknown }).exports
-        : undefined;
-  } catch (err) {
-    throw new Error(
-      `[widget-stream:${agentSlug}] cannot read/parse package.json for ${packageName} in the ` +
-        "verified store dir — refusing the runtime widget-chat-tool load (fail closed): " +
-        (err instanceof Error ? err.message : String(err)),
-    );
-  }
-  const target = resolveSingleStringExport(exportsField, moduleExportKey);
-  if (target === null) {
-    throw new Error(
-      `[widget-stream:${agentSlug}] moduleExportKey "${moduleExportKey}" no longer resolves in ` +
-        `${packageName} package.json exports to a single contained string target — refusing ` +
-        "the runtime widget-chat-tool load (fail closed)",
-    );
-  }
-
-  // (3) realpath-bind (mirrors runtime-package-loader.ts importModule) — the
-  // resolved entry must stay INSIDE the verified store dir even after following
-  // filesystem links. Computed AFTER the gate, so the imported path can never be
-  // one captured while the store was compromised.
-  const abs = join(storeDir, target);
-  let realAbs: string;
-  let realStore: string;
-  try {
-    [realAbs, realStore] = await Promise.all([realpath(abs), realpath(storeDir)]);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
-      throw new Error(
-        `[widget-stream:${agentSlug}] the widget-chat-tool entry "${target}" (or its store dir) ` +
-          `for ${packageName} is missing — the runtime store serves BUILT artifacts only; publish ` +
-          "a built ESM widget-chat-tool export and reinstall from the marketplace (fail closed)",
-      );
-    }
-    throw err;
-  }
-  if (!isContainedRealpath(realAbs, realStore)) {
-    throw new Error(
-      `[widget-stream:${agentSlug}] widget-chat-tool entry for ${packageName} resolves OUTSIDE its ` +
-        "verified store dir — refusing import (fail closed)",
-    );
-  }
-  return import(/* webpackIgnore: true */ /* @vite-ignore */ pathToFileURL(realAbs).href);
+  // The declared consumes (cinatra#4530) come from THIS record, the one just
+  // verified, so no second store lookup can swap in another reading.
+  return {
+    storeDir: record.storeDir,
+    digest: anchor.digest,
+    consumesDeclaration: consumesDeclarationOfStoreRecord(record),
+  };
 }
 
 type ResolvedRuntimeDeps = {
@@ -386,13 +261,6 @@ type ResolvedRuntimeDeps = {
     anchor: InstallTrustAnchor,
   ) => Promise<VerifiedWidgetStreamStoreDir | null>;
   readClaimsFromStore: (storeDir: string) => Promise<WidgetStreamMetadataGrantClaim[]>;
-  importRuntimeModule: (args: {
-    storeDir: string;
-    moduleExportKey: string;
-    packageName: string;
-    agentSlug: string;
-    reverifyPinnedIntegrity: () => Promise<boolean>;
-  }) => Promise<unknown>;
 };
 
 function withRuntimeDefaults(deps?: WidgetStreamRuntimeResolveDeps): ResolvedRuntimeDeps {
@@ -404,26 +272,22 @@ function withRuntimeDefaults(deps?: WidgetStreamRuntimeResolveDeps): ResolvedRun
     resolveInstallAnchor: deps?.resolveInstallAnchor ?? defaultResolveInstallAnchor,
     resolveVerifiedStoreDir: deps?.resolveVerifiedStoreDir ?? defaultResolveVerifiedStoreDir,
     readClaimsFromStore: deps?.readClaimsFromStore ?? readWidgetStreamMetadataClaimsFromStore,
-    importRuntimeModule: deps?.importRuntimeModule ?? defaultImportRuntimeWidgetChatToolModule,
   };
 }
 
 /** Build the servable entry for a serve-time-verified runtime claim. The
- * entry's own `load()` is a FAIL-CLOSED BACKSTOP that refuses outright: a
- * runtime widget-chat-tool module loads ONLY through the gated
- * `buildWidgetChatTool` path (point-of-use re-assert + integrity re-verify at
- * the pinned anchor digest immediately before the read), NEVER by a bare
- * `entry.load()` that would bypass those gates — that is the W3 hot-install
- * prohibition made structural (silently skipping the tool would be fail-open). */
+ * entry's own `load()` is a FAIL-CLOSED BACKSTOP that refuses outright: the
+ * host never reads a runtime widget-chat-tool module (cinatra#4530), so a bare
+ * `entry.load()` must not either — that is the W3 hot-install prohibition made
+ * structural. */
 function runtimeEntryFromClaim(claim: WidgetStreamMetadataGrantClaim): WidgetStreamAgent {
   const canon = claim.canon;
   return {
     resolution: "guardedOptional",
     load: async () => {
       throw new Error(
-        `[widget-stream:${canon.agentSlug}] a runtime widget-chat-tool module must load through ` +
-          "the gated buildWidgetChatTool path (point-of-use re-assert + integrity re-verify at the " +
-          "pinned anchor digest) — a direct entry.load() is refused (fail closed)",
+        `[widget-stream:${canon.agentSlug}] the host loads no runtime widget-chat-tool module ` +
+          "— a direct entry.load() is refused (fail closed)",
       );
     },
     packageName: canon.packageName,
@@ -486,13 +350,9 @@ async function resolveRuntimeWidgetStreamAgent(
     // never opt out of the fail-closed per-user-token 401.
     if (claim.canon.auth.requireUserToken !== true) return null;
 
-    // A relay-less runtime canon is still refused here (opaque 404). The gated
-    // loader below makes the host-LLM widget-tool path VERIFIABLE, but it has no
-    // production caller yet: the stream route is relay-only and returns a
-    // descriptive error for a relay-less resolved agent. Lifting this refusal is
-    // therefore COUPLED to wiring the host-LLM serving surface (a separate
-    // serving-surface slice) — lifting it alone would resolve a relay-less canon
-    // straight into that descriptive public error. Lift + serve land together.
+    // A relay-less runtime canon is still refused here (opaque 404): the host
+    // has no host-LLM widget-tool serving surface, so a relay-less resolved
+    // agent would only reach a descriptive public error.
     if (claim.canon.relayAgentPackage === null) return null;
 
     // (iii) ownership conjunction: the grant package must BE the currently-
@@ -556,9 +416,9 @@ async function resolveRuntimeWidgetStreamAgent(
 //     never the response.
 //
 // NOT THE AUTHZ BOUNDARY. The cache holds a RESOLUTION, never authorization to
-// act. Every side effect (OBO-carrier run creation, widget-chat-tool load) RE-
-// ASSERTS the pinned grant LIVE and uncached (isPinnedGrantStillAuthorized /
-// buildWidgetChatTool), so a grant revoked within the positive ttl still fails
+// act. Every side effect (OBO-carrier run creation) RE-ASSERTS the pinned
+// grant LIVE and uncached (isPinnedGrantStillAuthorized), so a grant revoked
+// within the positive ttl still fails
 // closed at point of use: the cache can only ever cause a self-healing liveness
 // blip (a briefly-stale, 404-eligible resolution), never serve a revoked widget.
 // The BUILD-TIME arm is NEVER cached / single-flighted / rate-limited — it is a
@@ -787,9 +647,9 @@ async function isPinnedGrantStillAuthorized(
     // fail, lost P5 declaration, P6 ambiguity) — after mint fails this re-assert
     // exactly as a revoked grant does. (The pinned ANCHOR DIGEST is NOT compared
     // here — for a provenance OR a granted owner; re-materialization to a new
-    // trusted digest keeps ownership. The digest pin is the LOAD-path gate in
-    // `buildWidgetChatTool`, so a module is only ever read from the pinned
-    // digest; this re-assert intentionally bites identically for both owner types.)
+    // trusted digest keeps ownership. The host reads no module from the store,
+    // so there is no load path to pin; this re-assert intentionally bites
+    // identically for both owner types.)
     const owner = await resolveWidgetStreamStoreOwner(
       { tokenConfigKey: grant.tokenConfigKey, orgId: null },
       { ownershipGrantDeps: deps.ownershipGrantDeps, installProvenanceDeps: deps.installProvenanceDeps },
@@ -828,205 +688,31 @@ export async function reassertWidgetStreamGrantBeforeOboRun(
   return true;
 }
 
-/**
- * Import the entry's widget-chat-tool module and build the function tool from
- * the recorded factory. The factory contract is `factory({ context })` →
- * LlmFunctionTool-shaped object (validated structurally here: the route gates
- * its `changes` SSE frame on this tool's `name`).
- *
- * POINT-OF-USE RE-ASSERT + GATED LOAD (runtime entries): BEFORE the module is
- * read or the factory invoked, the pinned grant is re-asserted live (approved +
- * same hash + same rowVersion + conjunction + trust — the revocation
- * linearization) PLUS the store integrity is re-verified against the trusted
- * anchor at the PINNED anchorDigest (an anchor that moved to a new digest
- * mid-request refuses — the next request re-resolves freshly). ONLY THEN is the
- * runtime widget-chat-tool module read — from the store dir JUST verified, via
- * the gated importer that re-resolves the approved `moduleExportKey` and
- * realpath-binds the entry inside that dir (never the runtime entry's own
- * fail-closed `load()` backstop). Any failure throws — no load, no factory
- * call, no partial tool. A revoked-but-still-module-cache-resident package can
- * therefore never be invoked. Build-time entries (`grant: null`) are unchanged
- * baked trust (the manifest's literal dynamic import via `entry.load()`).
- */
-export async function buildWidgetChatTool(
-  resolved: ResolvedWidgetStreamAgent,
-  context: Record<string, unknown>,
-  deps?: WidgetStreamRuntimeResolveDeps,
-): Promise<LlmFunctionTool> {
-  const { agentSlug, entry, grant } = resolved;
-  let loaded: unknown;
-  if (grant) {
-    const runtimeDeps = withRuntimeDefaults(deps);
-    // (a) REVOCATION LINEARIZATION: the pinned grant must STILL be approved at
-    // the exact hash + rowVersion, the ownership conjunction still hold, and the
-    // package still classify trusted-signed + activated. A revocation observed
-    // here refuses — no NEW side effect (no load, no factory) starts after it.
-    if (!(await isPinnedGrantStillAuthorized(grant, runtimeDeps))) {
-      throw new Error(
-        `[widget-stream:${agentSlug}] pre-factory grant re-assert failed — refusing to load ` +
-          "or invoke the widget-chat-tool (fail closed)",
-      );
-    }
-    // (b) the trusted anchor must still bind the SAME pinned digest (an anchor
-    // that moved to a new digest mid-request refuses).
-    const anchor = await runtimeDeps.resolveInstallAnchor(grant.packageName).catch(() => null);
-    if (!anchor || anchor.digest !== grant.anchorDigest) {
-      throw new Error(
-        `[widget-stream:${agentSlug}] pre-factory anchor re-check failed (anchor missing or ` +
-          "digest moved) — refusing to load or invoke the widget-chat-tool (fail closed)",
-      );
-    }
-    // (c) INTEGRITY RE-VERIFY the store bytes against the trusted anchor at the
-    // PINNED digest — IMMEDIATELY before the module read below, with no
-    // observation gap. Byte drift (a re-materialized store) fails here.
-    const verified = await runtimeDeps
-      .resolveVerifiedStoreDir(grant.packageName, anchor)
-      .catch(() => null);
-    if (!verified || verified.digest !== grant.anchorDigest) {
-      throw new Error(
-        `[widget-stream:${agentSlug}] pre-factory integrity re-verification failed — refusing ` +
-          "to load or invoke the widget-chat-tool (fail closed)",
-      );
-    }
-    // (d) GATED MODULE READ. The importer re-verifies integrity at the pinned
-    // digest via `reverifyPinnedIntegrity` FIRST, then binds every
-    // import-determining read (package.json, export target, realpath) to that
-    // verified snapshot — so no path/target captured while the store was
-    // compromised is ever reused (a swapped-and-restored store dir cannot leave a
-    // stale external path to import). A runtime widget-chat-tool loads ONLY here —
-    // the runtime entry's own entry.load() is a fail-closed backstop that is
-    // never taken (the W3 hot-install prohibition holds outside this gate).
-    loaded = await runtimeDeps.importRuntimeModule({
-      storeDir: verified.storeDir,
-      moduleExportKey: grant.moduleExportKey,
-      packageName: grant.packageName,
-      agentSlug,
-      reverifyPinnedIntegrity: async () => {
-        const rv = await runtimeDeps
-          .resolveVerifiedStoreDir(grant.packageName, anchor)
-          .catch(() => null);
-        return !!rv && rv.digest === grant.anchorDigest && rv.storeDir === verified.storeDir;
-      },
-    });
-  } else {
-    // Build-time entry (`grant: null`): unchanged baked host trust — the
-    // manifest's literal dynamic import, no point-of-use grant to re-assert.
-    loaded = await entry.load();
-  }
-  if (isDegradedExtensionLoad(loaded)) {
-    // cinatra#7: an absent optional widget-chat-tool module throws the
-    // TYPED absent error — the stream route catches it and responds with a
-    // defined degraded status (not a generic 500).
-    throw new ExtensionModuleAbsentError(loaded.specifier, loaded.reason);
-  }
-  const ns = loaded as Record<string, unknown>;
-  const factory = ns[entry.factory];
-  if (typeof factory !== "function") {
-    throw new Error(
-      `[widget-stream:${agentSlug}] manifest factory "${entry.factory}" is not an exported function of the widget-chat-tool module`,
-    );
-  }
-  const tool = (factory as (opts: { context: Record<string, unknown> }) => unknown)({ context });
-  const candidate = tool as
-    | { name?: unknown; description?: unknown; parameters?: unknown; execute?: unknown }
-    | null;
-  if (
-    !candidate ||
-    typeof candidate.name !== "string" ||
-    candidate.name.length === 0 ||
-    typeof candidate.description !== "string" ||
-    !candidate.parameters ||
-    typeof candidate.parameters !== "object" ||
-    typeof candidate.execute !== "function"
-  ) {
-    throw new Error(
-      `[widget-stream:${agentSlug}] factory "${entry.factory}" did not return a function tool ` +
-        "(name + description + parameters + execute required)",
-    );
-  }
-  return tool as LlmFunctionTool;
-}
-
-// ---------------------------------------------------------------------------
-// Content-editor relay targets (cinatra#246).
-//
-// The widget-stream route is a RELAY, not an LLM: it forwards the user's prompt
-// + trusted CMS context to the content-editor agent's A2A endpoint. THAT agent
-// is the single LLM with the cinatra MCP server injected, steered by its
-// SKILL.md to call the read/update primitives — the host runs no LLM and
-// exposes no function tool for this path. `agentPackageName` lets the host
-// pre-create the OBO-carrier agent_run (the agent_templates row is keyed by
-// package name) so the downstream CMS write authorizes via the real agent-run
-// OBO path; `agentUrl` is the WayFlow A2A endpoint (per-connector env override
-// with a localhost default, preserving the prior connector behavior).
-//
-// `agentPackageName` is data-driven from the connector's
-// `cinatra.widgetStream.relayAgentPackage` (carried through the generated
-// manifest OR the serve-time-verified approved runtime canon — NEVER the raw
-// on-disk manifest), so the host names NO specific extension instance
-// (core→extension instance-coupling ban); `agentUrl` is derived from that
-// package by convention, env-overridable per agent.
-export type ContentEditorRelayTarget = {
-  agentPackageName: string;
-  agentUrl: string;
-};
+/** An active in-admin CMS content-editor agent: compiled in (build-time map)
+ * or installed at run time and approved (a serve-time-verified grant). */
+type InAdminCmsContentEditorAgent = { packageName: string; runtime: boolean };
 
 /**
- * Per-agent env override key for the relay A2A URL, derived from the slug so no
- * extension-instance literal lives in core. e.g. `wordpress-content-editor` →
- * `CONTENT_EDITOR_A2A_URL__WORDPRESS_CONTENT_EDITOR`.
+ * The in-admin CMS content-editor agents (#1214) — every `relayAgentPackage`
+ * declared by a widget-stream agent entry, derived from the SAME union the
+ * serving surfaces resolve: the generated build-time map ∪ the
+ * approved-and-serve-time-verified runtime entries (full re-verification per
+ * approved grant — hash equality, ownership conjunction, trust, integrity; a
+ * build-colliding runtime row contributes nothing because build wins). NEVER
+ * the raw on-disk manifest. A runtime-arm enumeration failure logs and
+ * contributes nothing (the build-time set is never disturbed — same posture as
+ * the resolver arm). A package that is a build-time relay target stays
+ * build-time even when a runtime entry names it too.
  */
-function relayA2aUrlEnvKey(agentSlug: string): string {
-  return `CONTENT_EDITOR_A2A_URL__${agentSlug.replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase()}`;
-}
-
-/**
- * Resolve the relay target (agent package + A2A URL) for a RESOLVED
- * widget-stream agent. Takes the union-resolution result — NOT a slug — so the
- * relay package is read off the SAME pinned entry the request resolved
- * (build-time manifest or serve-time-verified approved runtime canon), never a
- * second observation of mutable state and never the raw on-disk manifest. The
- * A2A URL is derived from that package by convention (the live WayFlow route),
- * env-overridable per agent for dev. Returns null for an entry that is not a
- * relay-bearing widget-stream agent.
- */
-export function resolveContentEditorRelay(
-  resolved: ResolvedWidgetStreamAgent,
-): ContentEditorRelayTarget | null {
-  const agentPackageName = resolved.entry.relayAgentPackage;
-  if (!agentPackageName) return null;
-  // `@scope/name` → `http://localhost:3010/agents/<scope>/<name>/`. The trailing
-  // slash is REQUIRED — the A2A SDK card resolver drops the final path segment
-  // without it.
-  const [scope, name] = agentPackageName.replace(/^@/, "").split("/");
-  const defaultUrl = `http://localhost:3010/agents/${scope}/${name}/`;
-  return {
-    agentPackageName,
-    agentUrl: process.env[relayA2aUrlEnvKey(resolved.agentSlug)] ?? defaultUrl,
-  };
-}
-
-/**
- * The set of in-admin CMS content-editor agent packages (#1214) — every
- * `relayAgentPackage` declared by a widget-stream agent entry, derived from
- * the SAME union the serving surfaces resolve: the generated build-time map ∪
- * the approved-and-serve-time-verified runtime entries (full re-verification
- * per approved grant — hash equality, ownership conjunction, trust, integrity;
- * a build-colliding runtime row contributes nothing because build wins). NEVER
- * the raw on-disk manifest. Data-driven, so core names NO specific extension
- * instance (core→extension instance-coupling ban): an in-admin CMS content
- * editor IS, by definition, the relay target of an in-admin content-editor
- * widget. A runtime-arm enumeration failure logs and contributes nothing (the
- * build-time set is never disturbed — same posture as the resolver arm).
- */
-export async function inAdminCmsContentEditorAgentPackages(
-  deps?: WidgetStreamRuntimeResolveDeps,
-): Promise<ReadonlySet<string>> {
-  const packages = new Set<string>();
+async function listInAdminCmsContentEditorAgents(
+  runtimeDeps: ResolvedRuntimeDeps,
+): Promise<InAdminCmsContentEditorAgent[]> {
+  const agents = new Map<string, InAdminCmsContentEditorAgent>();
   for (const entry of Object.values(GENERATED_WIDGET_STREAM_AGENTS)) {
-    if (entry.relayAgentPackage) packages.add(entry.relayAgentPackage);
+    if (entry.relayAgentPackage) {
+      agents.set(entry.relayAgentPackage, { packageName: entry.relayAgentPackage, runtime: false });
+    }
   }
-  const runtimeDeps = withRuntimeDefaults(deps);
   try {
     const approved = await listApprovedWidgetStreamMetadataGrants(
       { orgId: null },
@@ -1035,8 +721,9 @@ export async function inAdminCmsContentEditorAgentPackages(
     for (const grant of approved) {
       if (lookupBuildWidgetStreamEntry(grant.agentSlug)) continue; // build wins
       const resolved = await resolveRuntimeWidgetStreamAgent(grant.agentSlug, runtimeDeps);
-      if (resolved?.entry.relayAgentPackage && resolved.grant?.packageName === grant.packageName) {
-        packages.add(resolved.entry.relayAgentPackage);
+      const relay = resolved?.entry.relayAgentPackage;
+      if (relay && resolved?.grant?.packageName === grant.packageName && !agents.has(relay)) {
+        agents.set(relay, { packageName: relay, runtime: true });
       }
     }
   } catch (err) {
@@ -1046,7 +733,68 @@ export async function inAdminCmsContentEditorAgentPackages(
       err instanceof Error ? err.message : err,
     );
   }
-  return packages;
+  return [...agents.values()];
+}
+
+/**
+ * The set of in-admin CMS content-editor agent packages (#1214): the packages
+ * of {@link listInAdminCmsContentEditorAgents}. Data-driven, so core names NO
+ * specific extension instance (core→extension instance-coupling ban): an
+ * in-admin CMS content editor IS, by definition, the relay target of an
+ * in-admin content-editor widget.
+ */
+export async function inAdminCmsContentEditorAgentPackages(
+  deps?: WidgetStreamRuntimeResolveDeps,
+): Promise<ReadonlySet<string>> {
+  const agents = await listInAdminCmsContentEditorAgents(withRuntimeDefaults(deps));
+  return new Set(agents.map((agent) => agent.packageName));
+}
+
+/**
+ * The cinatra self-MCP tools an in-admin CMS content-editor run is pinned to
+ * (#1214; cinatra#4530): the union of the tools the ACTIVE content-editor agents
+ * declare in their own `cinatra.consumes`, read through the host's readers of
+ * declared consumes (`declaredPrimitivesOf`):
+ *   - a build-time agent: the generated map the manifest generator writes;
+ *   - an agent installed and approved at run time (an approved,
+ *     serve-time-verified widget-stream grant names it): the store record of
+ *     its install, at the store dir its trusted install anchor binds and that
+ *     is integrity-verified against that anchor.
+ * Core names none of them.
+ *
+ * WHICH runs get this list is decided elsewhere and is not changed by it (the
+ * run-level carriers and `isInAdminCmsContentEditorPackage` in the bridge).
+ *
+ * Fail closed: an agent whose declaration is missing or unreadable adds
+ * nothing; a runtime agent that is not approved is not active and adds
+ * nothing; no content-editor agent gives NO tools (an empty list), never all
+ * tools.
+ */
+export async function inAdminCmsContentEditorDeclaredTools(
+  deps?: WidgetStreamRuntimeResolveDeps,
+): Promise<string[]> {
+  const runtimeDeps = withRuntimeDefaults(deps);
+  const tools = new Set<string>();
+  const agents = await listInAdminCmsContentEditorAgents(runtimeDeps);
+  for (const agent of [...agents].sort((a, b) => a.packageName.localeCompare(b.packageName))) {
+    try {
+      let declaration: ConsumesDeclaration | null | undefined;
+      if (agent.runtime) {
+        const anchor = await runtimeDeps.resolveInstallAnchor(agent.packageName);
+        const verified =
+          anchor && anchor.digest ? await runtimeDeps.resolveVerifiedStoreDir(agent.packageName, anchor) : null;
+        // From the verified record itself (one reading, no second lookup).
+        declaration = verified ? (verified.consumesDeclaration ?? null) : null;
+      }
+      for (const tool of (await declaredPrimitivesOf(agent.packageName, declaration)) ?? []) tools.add(tool);
+    } catch (err) {
+      console.error(
+        "[widget-stream] a content-editor agent's declared tools could not be read (it adds no tool):",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+  return [...tools];
 }
 
 /**

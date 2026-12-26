@@ -2,15 +2,24 @@ import "server-only";
 import { Redis } from "ioredis";
 import { xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgentUIAdapter } from "./adapter";
-import type { A2UiMessage } from "./a2ui-messages";
-import type { MidRunTranslator } from "./a2ui-translator";
+import {
+  A2UI_ENVELOPE_VERSION,
+  A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
+  a2uiSerialisedBytes,
+  type A2UiMessage,
+} from "./a2ui-messages";
+import { A2UI_DEFAULT_CATALOG_ID, type MidRunTranslator } from "./a2ui-translator";
+import { readGateDrawingHint } from "./events";
+import {
+  translateChoiceStepToA2Ui,
+  translateFormStepToA2Ui,
+  type ChoiceStepPause,
+  type FormStepReader,
+} from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
-  translateRecipientsOutputToA2Ui,
-  translateDraftsOutputToA2Ui,
-  translateFollowupsOutputToA2Ui,
-  translateSendOutputToA2Ui,
 } from "./a2ui-translator";
 
 // ---------------------------------------------------------------------------
@@ -19,7 +28,8 @@ import {
 // ---------------------------------------------------------------------------
 
 const GROUPED_SETUP_FORM_RENDERER_ID = "@cinatra-ai/agent-builder:grouped-setup-form";
-const HITL_SURFACE_PREFIX = ":hitl:";
+/** The host's generic schema form renderer (agent-builder-ids.ts SCHEMA_FIELD_FALLBACK_RENDERER_ID). */
+const SCHEMA_FIELD_FALLBACK_RENDERER_ID = "@cinatra-ai/agent-builder:schema-field-fallback";
 
 // ---------------------------------------------------------------------------
 // Mid-run xRenderer translator KINDS (cinatra#151 Stage 5).
@@ -31,14 +41,14 @@ const HITL_SURFACE_PREFIX = ":hitl:";
 // constructor (packages/agents/src/field-renderer-bindings.server.ts).
 // Each translator produces 3 A2UI messages
 // (createSurface + updateComponents + updateDataModel).
+//
+// THE TABLE IS EMPTY (cinatra#5849): core holds no component tree written for
+// one family's step. A step that asks a person is drawn from its own schema, its
+// declared choice or the presentation it emits. A binding may still carry an
+// `a2uiTranslator`; a name with no entry here publishes nothing.
 // ---------------------------------------------------------------------------
 
-export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {
-  "recipients-output": translateRecipientsOutputToA2Ui,
-  "drafts-output": translateDraftsOutputToA2Ui,
-  "followups-output": translateFollowupsOutputToA2Ui,
-  "send-output": translateSendOutputToA2Ui,
-};
+export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {};
 
 /** Resolver the host injects: full xRenderer ID -> mid-run translator. */
 export type MidRunTranslatorResolver = (
@@ -67,23 +77,39 @@ function getA2UiPublisher(): Redis {
   return sharedA2UiPublisher;
 }
 
+/** The run log entry of a frame: the frame with its channel. */
+function a2uiLogEntry(message: A2UiMessage): Record<string, unknown> {
+  return {
+    ...(message as unknown as Record<string, unknown>),
+    channel: "a2ui",   // always last — cannot be overwritten by message fields
+  };
+}
+
+/** True when the run log entry of `message` is above A2UI_FRAME_MAX_BYTES (cinatra#5680). */
+function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
+  return a2uiSerialisedBytes(JSON.stringify(a2uiLogEntry(message)), A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES;
+}
+
 /**
- * Publish a single A2UI v0.9 message to the Redis channel for `runId`.
+ * Publish a single A2UI message to the Redis channel for `runId`.
  *
  * Dual-write: durably appends to the unified Redis Streams event log
  * (channel: "a2ui") AND publishes to the A2UI pub/sub channel for
  * live delivery.
  *
  * XADD is best-effort (non-fatal). Redis pub/sub still runs regardless.
+ * A frame above the byte bound is refused (rejects) and nothing is written.
  */
 export async function publishA2UiEvent(
   runId: string,
   message: A2UiMessage,
 ): Promise<void> {
-  await xaddRunEvent(runId, {
-    ...(message as unknown as Record<string, unknown>),
-    channel: "a2ui",   // always last — cannot be overwritten by message fields
-  }).catch((err) => {
+  // cinatra#5680: a frame whose run log entry is above the byte bound is
+  // refused before anything is written, on the log and on the live channel.
+  if (isA2UiFrameAboveBound(message)) {
+    throw new Error(`[a2ui-adapter] refused an A2UI frame above ${A2UI_FRAME_MAX_BYTES} bytes for run ${runId}`);
+  }
+  await xaddRunEvent(runId, a2uiLogEntry(message)).catch((err) => {
     console.error("[a2ui-adapter] XADD failed for run %s: %o", runId, err);
   });
 
@@ -104,11 +130,12 @@ export async function __disconnectSharedA2UiPublisher(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// A2UiAdapter — implements AgentUIAdapter for A2UI v0.9 protocol.
+// A2UiAdapter — implements AgentUIAdapter for the A2UI protocol (a2ui-messages.ts).
 //
-// Only onRunStarted, onRunFinished, and onStateSnapshot do real work.
-// All other lifecycle methods are no-ops — A2UI is declarative, not
-// execution-trace streaming. HITL (onInterrupt/onResume) stays in AG-UI.
+// onRunStarted, onRunFinished, onStateSnapshot, onInterrupt and onResume do
+// real work; the text and tool methods are no-ops — A2UI is declarative, not
+// execution-trace streaming. A surface is created once per stream; a step's
+// surface is deleted when the step resumes, the run's when it finishes.
 //
 // CRITICAL: every `void this.publish(...)` call MUST have `.catch(() => {})`
 // to prevent unhandled promise rejections when Redis is unavailable.
@@ -126,25 +153,86 @@ export class A2UiAdapter implements AgentUIAdapter {
      * dispatch, identical to an ID that had no MID_RUN_TRANSLATORS entry.
      */
     private readonly resolveMidRunTranslator?: MidRunTranslatorResolver,
+    /**
+     * Injected reading of a paused step's form (cinatra#5649): the host
+     * decides whether the step's generic schema form asks exactly fields the
+     * catalogue draws, and which. Absent => no form surface is published.
+     */
+    private readonly readFormStep?: FormStepReader,
   ) {}
 
+  /**
+   * The surfaces this stream created and has not deleted. Spec 1.0
+   * (createSurface): "It is an error to try to create a surface with an
+   * existing ID without first deleting it"; its processor refuses it.
+   */
+  private readonly createdSurfaces = new Set<string>();
+
+  /**
+   * The messages of `messages` this stream may publish, in order, booking the
+   * surfaces they create and delete: a `createSurface` for a surface the
+   * stream already created is left out (its updates still go out, as updates
+   * of the existing surface), and a `deleteSurface` frees its id. Called
+   * synchronously before the publish, so a resume or retry that comes in
+   * while an earlier publish is still on its way already sees the surface.
+   */
+  private surfaceLifecycle(messages: readonly A2UiMessage[]): A2UiMessage[] {
+    const kept: A2UiMessage[] = [];
+    for (const msg of messages) {
+      if ("createSurface" in msg) {
+        if (this.createdSurfaces.has(msg.createSurface.surfaceId)) continue;
+        this.createdSurfaces.add(msg.createSurface.surfaceId);
+      } else if ("deleteSurface" in msg) {
+        this.createdSurfaces.delete(msg.deleteSurface.surfaceId);
+      }
+      kept.push(msg);
+    }
+    return kept;
+  }
+
+  /**
+   * Builds the messages, passes them through surfaceLifecycle and publishes
+   * them in order (each after the one before), fire-and-forget. A build that
+   * throws is logged and publishes nothing.
+   */
+  private publishInOrder(build: () => readonly A2UiMessage[], what: string): void {
+    let messages: A2UiMessage[];
+    try {
+      messages = this.surfaceLifecycle(build());
+    } catch (err) {
+      console.error(`[a2ui-adapter] ${what} publish failed`, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    if (messages.length === 0) return;
+    void (async () => {
+      for (const msg of messages) {
+        await this.publish(msg);
+      }
+    })().catch((err) => {
+      console.error(`[a2ui-adapter] ${what} publish failed`, err instanceof Error ? err.message : String(err));
+    });
+  }
+
   onRunStarted(): void {
-    void this.publish({
-      version: "v0.9",
+    for (const msg of this.surfaceLifecycle([{
+      version: A2UI_ENVELOPE_VERSION,
       createSurface: {
         surfaceId: this.runId,
-        // catalogId is required per A2UI v0.9 spec.
-        catalogId: "cinatra-default",
+        catalogId: A2UI_DEFAULT_CATALOG_ID,
         sendDataModel: true,
       },
-    }).catch(() => {});
+    }])) {
+      void this.publish(msg).catch(() => {});
+    }
   }
 
   onRunFinished(_status: "completed" | "failed" | "stopped", _error?: string): void {
-    void this.publish({
-      version: "v0.9",
+    for (const msg of this.surfaceLifecycle([{
+      version: A2UI_ENVELOPE_VERSION,
       deleteSurface: { surfaceId: this.runId },
-    }).catch(() => {});
+    }])) {
+      void this.publish(msg).catch(() => {});
+    }
   }
 
   onStateSnapshot(snapshot: unknown): void {
@@ -165,22 +253,41 @@ export class A2UiAdapter implements AgentUIAdapter {
     xRenderer: string,
     values: Record<string, unknown>,
     reviewTaskId: string,
+    _fieldName?: string,
+    choice?: ChoiceStepPause,
   ): void {
-    // The translator emits `createSurface` on every invocation. If this adapter
-    // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
-    // paths, retries), downstream A2UI consumers MUST dedupe by surfaceId — see
-    // the idempotency contract in translateSetupGroupToA2UiMessages docstring.
-    // The adapter itself does not dedupe: fire-and-forget is intentional.
-    const surfaceId = `${this.runId}${HITL_SURFACE_PREFIX}${reviewTaskId}`;
+    // The translators emit `createSurface` on every invocation. When this
+    // adapter is asked to emit for the same (runId, reviewTaskId) pair again
+    // (resume paths, retries), surfaceLifecycle leaves out the second
+    // `createSurface` (spec 1.0 refuses it) and the updates go to the surface
+    // the stream already created. onResume deletes the step's surface.
+    const surfaceId = a2uiGateSurfaceId(this.runId, reviewTaskId);
+
+    // cinatra#5666: a step that declares a choice gets the choice surface over
+    // the rows carried with the choice, published in order. For a declaration
+    // the compiler accepted, every rows value gives one of the picker, empty or
+    // error surfaces (translateChoiceStepToA2Ui); a step without a choice goes
+    // on below. A surface with a frame above the byte bound (cinatra#5680) is
+    // refused whole, and the step shows its error surface (a failed read).
+    if (choice) {
+      this.publishInOrder(() => {
+        const surface = translateChoiceStepToA2Ui(surfaceId, choice);
+        return surface.some(isA2UiFrameAboveBound)
+          ? translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null })
+          : surface;
+      }, "choice surface");
+      return;
+    }
 
     // ---------------------------------------------------------------------------
     // Presentation-first dispatch.
-    // When the gate embedded a PresentationHint in values.presentation (see
-    // packages/langgraph-agents/graphs/orchestrator_v1.py hitl_gate), use the
-    // generic translateHintToA2UiMessages and skip the per-xRenderer
-    // injected mid-run translator entirely. Fallback to the injected resolver when
-    // presentation is absent or malformed (defensive: null/non-object/array/
-    // object-without-type all fall through).
+    // When the pause carries a drawing hint, use the generic
+    // translateHintToA2UiMessages and skip the per-xRenderer injected mid-run
+    // translator entirely. The hint is read from the pause's own road, its
+    // schema under GATE_DRAWING_HINT (cinatra#5951), never from `values`: those
+    // carry the run's inputs and a step's data, keys an agent's author named.
+    // Fallback to the injected resolver when the hint is absent or malformed
+    // (defensive: null/non-object/array/object-without-type all fall through).
     //
     // translateHintToA2UiMessages emits 2 messages (updateComponents +
     // updateDataModel). We prepend createSurface here so downstream consumers
@@ -201,31 +308,22 @@ export class A2UiAdapter implements AgentUIAdapter {
     // arrays and shape-less objects fall through to the injected resolver instead
     // of entering the generic dispatcher with invalid input.
     // ---------------------------------------------------------------------------
-    const presentation = (values as { presentation?: unknown }).presentation;
-    if (
-      presentation !== null &&
-      typeof presentation === "object" &&
-      !Array.isArray(presentation) &&
-      typeof (presentation as { type?: unknown }).type === "string"
-    ) {
-      // Async IIFE: await createSurface, then publish the two translator
-      // messages. The outer .catch(() => {}) preserves the fire-and-forget
-      // discipline at the onInterrupt boundary; ordering is enforced inside.
-      void (async () => {
-        await this.publish({
-          version: "v0.9",
+    const presentation = readGateDrawingHint(schema);
+    if (presentation !== null) {
+      // createSurface first, then the two translator messages, each awaited
+      // before the next (publishInOrder); fire-and-forget at the onInterrupt
+      // boundary.
+      this.publishInOrder(() => [
+        {
+          version: A2UI_ENVELOPE_VERSION,
           createSurface: {
             surfaceId,
-            catalogId: "cinatra-default",
+            catalogId: A2UI_DEFAULT_CATALOG_ID,
             sendDataModel: true,
           },
-        });
-        for (const msg of translateHintToA2UiMessages(surfaceId, presentation)) {
-          await this.publish(msg);
-        }
-      })().catch((err) => {
-        console.error("[a2ui-adapter] presentation-hint publish failed", err instanceof Error ? err.message : String(err));
-      });
+        },
+        ...translateHintToA2UiMessages(surfaceId, presentation),
+      ], "presentation-hint");
       return;
     }
 
@@ -234,9 +332,24 @@ export class A2UiAdapter implements AgentUIAdapter {
     const midRunTranslator = this.resolveMidRunTranslator?.(xRenderer);
     if (midRunTranslator) {
       const messages = midRunTranslator(surfaceId, schema, values, reviewTaskId);
-      for (const msg of messages) {
+      for (const msg of this.surfaceLifecycle(messages)) {
         void this.publish(msg).catch(() => {});
       }
+      return;
+    }
+
+    // cinatra#5649: a step the host's generic schema form draws gets a form
+    // surface when the host's reader gives its form (a plain input step of the
+    // run whose generic form asks exactly fields the catalogue draws). Fields
+    // the builder does not draw whole publish nothing, and so does a surface
+    // with a frame above the byte bound: the step stays on the generic schema
+    // form, as before.
+    const formStep =
+      xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? (this.readFormStep?.({ schema, values, reviewTaskId }) ?? null) : null;
+    if (formStep !== null) {
+      const form = translateFormStepToA2Ui(surfaceId, formStep);
+      if (form === null || form.some(isA2UiFrameAboveBound)) return;
+      this.publishInOrder(() => form, "form surface");
       return;
     }
 
@@ -252,9 +365,22 @@ export class A2UiAdapter implements AgentUIAdapter {
       values,
       reviewTaskId,
     );
-    for (const msg of messages) {
+    for (const msg of this.surfaceLifecycle(messages)) {
       void this.publish(msg).catch(() => {});
     }
   }
-  onResume(): void {}
+
+  /**
+   * The paused step was resumed: its surfaces are done. Spec 1.0
+   * (deleteSurface) removes a surface the stream created; every surface of a
+   * step this stream created and has not deleted (all but the run's own
+   * surface) gets one. A resume with no such surface publishes nothing.
+   */
+  onResume(): void {
+    const steps = [...this.createdSurfaces].filter((id) => id !== this.runId);
+    this.publishInOrder(
+      () => steps.map((surfaceId) => ({ version: A2UI_ENVELOPE_VERSION, deleteSurface: { surfaceId } })),
+      "step surface delete",
+    );
+  }
 }

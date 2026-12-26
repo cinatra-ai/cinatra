@@ -4,6 +4,11 @@ import {
   LIFECYCLE_RESOLVE_PATH,
   lifecycleResolveAnswer,
 } from "../../../src/app/design-fixtures/conformance/lifecycle-resolve-fixture-data";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE_PATH = "/design-fixtures/run-step-rail";
 const RUN_ID = "review-ground-3242";
@@ -42,9 +47,9 @@ async function openReviewPalette(page: Page, theme: "cinatra" | "dark") {
   });
   await page.goto(FIXTURE_PATH, { waitUntil: "domcontentloaded" });
   await page.evaluate((value) => localStorage.setItem("theme", value), theme);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   await page.evaluate(() => document.fonts.ready);
-  await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
+  await expect(page.locator("html")).toHaveAttribute("data-mode", theme === "dark" ? "dark" : "light");
 }
 
 for (const theme of ["cinatra", "dark"] as const) {

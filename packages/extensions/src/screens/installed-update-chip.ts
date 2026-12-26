@@ -31,6 +31,7 @@ import {
   comparePluginVersions,
   isExactVersion,
 } from "@cinatra-ai/registries/src/version-compare";
+import { isSuppliedDigestSource, type InstalledExtension } from "../canonical-types";
 import { isDevVersion } from "../dev-version";
 
 /** The five render outcomes for the installed-card update affordance. */
@@ -53,7 +54,8 @@ export type DeriveInstalledUpdateChipInput = {
   /**
    * The RAW installed version from source provenance (registry semver, a
    * `0.0.0-dev.*` dev build, or `null` for a non-registry source such as a
-   * github ref / local install). Only an exact, non-dev semver is comparable.
+   * github ref / local install / uploaded package). Only an exact, non-dev
+   * semver is comparable.
    */
   installedVersion: string | null | undefined;
   /**
@@ -70,6 +72,17 @@ export type DeriveInstalledUpdateChipInput = {
    */
   stale: boolean;
 };
+
+/**
+ * The installed version a registry version may be compared with. An uploaded
+ * package has a version, but not one of a registry, so it has none here.
+ */
+export function registryComparableVersion(row: {
+  rawVersion: string | null;
+  canonical: InstalledExtension | null;
+}): string | null {
+  return isSuppliedDigestSource(row.canonical?.source) ? null : row.rawVersion;
+}
 
 /**
  * Derive the installed-card update chip state. Precedence:

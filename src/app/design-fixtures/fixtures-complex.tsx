@@ -60,7 +60,7 @@ export function ComplexPrimitives() {
       </PrimitiveRow>
 
       <PrimitiveRow name="Tooltip" spec="@/components/ui/tooltip" conformance="Navy ground · cream text · 200ms delay · 12px text.">
-        <TooltipProvider>
+        <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="outline" size="sm">Hover me</Button>

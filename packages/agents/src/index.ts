@@ -188,6 +188,7 @@ export type {
 } from "./trigger-infer-side-effects";
 // Trigger gate, schedule, and release job.
 export { runAgentRunTriggerReleaseJob } from "./trigger-release-job";
+export { dropOldWaitingConversations } from "./run-transition";
 export {
   scheduleTrigger,
   cancelTriggerSchedule,
@@ -238,7 +239,6 @@ export { compileWorkflow } from "./compiler";
 export {
   approveReviewTask,
   rejectReviewTask,
-  publishToRegistry,
   forkRegistryEntry,
   runFromRegistry,
   updateBindingPermission,
@@ -383,7 +383,6 @@ export { RollbackButton } from "./rollback-button";
 // `configuration/marketplace/[scope]/[name]/page.tsx`); none of the five had a
 // consumer left importing it from the bare specifier, so the re-export was
 // pure graph weight with nothing depending on it.
-export { PublishModal } from "./publish-modal";
 export {
   ASSISTANT_A2A_PUBLICATION_ERROR,
   assertNotAssistantPublication,
@@ -476,11 +475,6 @@ export type { AgentRunStatus, ChildRunHitlContext } from "./store";
 export { updateAgentType } from "./actions";
 export { ensureAgentPackage, ensureAgentPackageFromGitFile } from "./ensure-agent-package";
 export {
-  fetchCampaignRecipients,
-  removeEmailOutreachRecipient,
-  type StageRecipient,
-} from "./email-outreach-stage-actions";
-export {
   triggerAgentRun,
   createPendingRunForZeroInputTemplate,
   type TriggerAgentRunArgs,
@@ -526,7 +520,6 @@ export {
   type FieldRendererProps,
   type FieldRendererCondition,
   type FieldRendererContext,
-  type GmailSendAsAliasOption,
 } from "./field-renderer-registry";
 export { ensureDefaultFieldRenderersRegistered } from "./register-default-renderers";
 
@@ -587,14 +580,11 @@ export {
   resumeStoppedOrchestratorAction,
 } from "./orchestrator-actions";
 
-// ---------------------------------------------------------------------------
-// OrchestratorStepperPanel (state-driven Run tab UX)
-// ---------------------------------------------------------------------------
-export { OrchestratorStepperPanel } from "./orchestrator-stepper-panel";
-export type {
-  StepperStep,
-  OrchestratorStepperPanelProps,
-} from "./orchestrator-stepper-panel";
+// `OrchestratorStepperPanel` is NOT re-exported here (cinatra#6267, route-graph
+// ratchet), for the reason the five screens above are not: no consumer imports
+// it from this bare barrel (the run page reaches it through
+// `./instance-screens`), and the re-export put the stepper, and the step
+// surface mount it draws, on every route that imports anything from here.
 
 // ---------------------------------------------------------------------------
 // AgentAuthPolicy framework.
@@ -657,6 +647,7 @@ export {
   LLM_PROVIDERS,
   LLM_CAPABILITIES,
   ALLOWED_MODEL_IDS,
+  allowedModelIdsFor,
   DEFAULT_OPENAI_MODEL_ID,
   OasCinatraLlmSchema,
   canProviderSatisfyCapability,
@@ -669,10 +660,10 @@ export type {
   OasCinatraLlm,
 } from "./llm-provider-policy";
 
-// llm-providers S1 (#1712) — the versioned provider *declaration* model: the
-// build-known catalog projection (OAS/authoring validation) and the
+// llm-providers S1 (#1712) — the versioned provider *declaration* model and the
 // fail-closed live resolver (declaration ∩ activated surface ∩ adapter
-// readiness) that later slices inject into dispatch/preflight. Lives in
+// readiness). The readers above answer from the ACTIVATED declarations
+// (cinatra#5115). Lives in
 // `llm-provider-policy` (the pure policy leaf) so it adds no new module to a
 // route's reachable first-party graph.
 export {
@@ -680,7 +671,6 @@ export {
   NATIVE_MCP_STATUSES,
   MCP_APPROVAL_MODES,
   LlmProviderDeclarationSchema,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   declarationSatisfiesCapability,
   resolveEffectiveProviderCapability,
 } from "./llm-provider-policy";
@@ -785,18 +775,17 @@ export type {
   AgentCreationDispatchAbortCode,
 } from "./resolve-agent-creation-dispatch";
 
-// STRICT catalog resolver shared by `preflightAgentCreation` and
-// `runAuthorAgent`. Unlike `loadReviewerPrompt`'s tolerant fallback, this
-// RETHROWS catalog errors.
+// STRICT catalog resolver used by `preflightAgentCreation`. Unlike
+// `loadReviewerPrompt`'s tolerant fallback, this RETHROWS catalog errors.
 export { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
 export type { ResolvedLaneSkillSet } from "./resolve-required-creation-skill-ids";
 
-// `runAuthorAgent` dispatch helper. Wraps the @cinatra-ai/author-agent LLM
-// dispatch and strict AuthorDraft extractor typed-artifact gate. The assistant
-// NEVER reinterprets prose into authoring actions; callers receive a typed
-// AuthorDraft or a sentinel error.
-export { runAuthorAgent } from "./run-author-agent";
-export type { RunAuthorAgentInput } from "./run-author-agent";
+// The author agent's draft, filed as a proposal (cinatra#6322). The chat starts
+// the agent holding the `agent-author` role as a run; the run's last flow step
+// posts its draft through the passthrough, which hands it here. Only a run of
+// that role's package files, through the strict AuthorDraft gate.
+export { checkAuthorRunProposal, fileAuthorRunProposal } from "./author-run-proposal";
+export type { AuthorRunProposalCheck, AuthorRunProposalOutcome } from "./author-run-proposal";
 
 // The agent-creation-flow package set, derived from the creation skill-lane
 // definitions (reviewer lanes + author lane) — consumed by the chat

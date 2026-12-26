@@ -287,6 +287,51 @@ describe("resolveInstallEnvironment — topology B (shared-acl)", () => {
     );
   });
 
+  // Before cinatra#6316 the own scope was refused like any other:
+  // red-first-expect: instead of resolving
+  it("cinatra#6316: the instance's own scope installs from the instance's own registry; another scope still refuses", async () => {
+    vi.doMock("@/lib/deployment-registry-config", () => ({
+      loadDeploymentRegistryConfig: () => ({
+        ...TOPOLOGY_B_FIXTURE,
+        privateDestinationConfigured: false,
+        privateRegistryUrl: null,
+        privateDestinationId: null,
+      }),
+      DeploymentRegistryConfigNotAvailableError: class extends Error {},
+    }));
+    vi.doMock("@/lib/instance-identity-store", () => ({
+      readInstanceIdentity: () => ({ vendorName: "acme" }),
+    }));
+    vi.doMock("@/lib/instance-secrets", () => ({ decryptSecret: vi.fn(() => "tok") }));
+    vi.doMock("@/lib/extension-destinations-store", () => ({
+      readDestinationCredential: vi.fn(async () => null),
+    }));
+    vi.doMock("@cinatra-ai/agents/store", () => ({
+      readAgentTemplateOrigin: vi.fn(async () => PRIVATE_ORIGIN),
+    }));
+    // The instance's own registry, the one its private publish fell back to.
+    vi.doMock("@/lib/verdaccio-config", () => ({
+      loadVerdaccioConfigForServer: vi.fn(async () => ({
+        registryUrl: "http://verdaccio.local:4873",
+        token: "instance-token",
+        packageScope: "@acme",
+      })),
+    }));
+    try {
+      const { resolveInstallEnvironment, PublishDestinationNotConfiguredError } = await import(
+        "@cinatra-ai/extensions/destination-resolver"
+      );
+      await expect(resolveInstallEnvironment("@acme/test-agent")).resolves.toMatchObject({
+        registryUrl: "http://verdaccio.local:4873",
+      });
+      await expect(resolveInstallEnvironment("@other-vendor/test-agent")).rejects.toBeInstanceOf(
+        PublishDestinationNotConfiguredError,
+      );
+    } finally {
+      vi.doUnmock("@/lib/verdaccio-config");
+    }
+  });
+
   it("throws PublishDestinationNotConfiguredError when credential row absent", async () => {
     setupTopologyBMocks({ credential: null });
     const { resolveInstallEnvironment, PublishDestinationNotConfiguredError } = await import(

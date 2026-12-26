@@ -122,7 +122,7 @@ function drawModerationRow(eligibility?: ApprovalRow["eligibility"]): HTMLElemen
 }
 
 describe("the Notifications approval card draws the V.1 pending pill", () => {
-  it("draws Awaiting you as the hold status pill with the 7px dot", () => {
+  it("draws Awaiting you as the hold status pill with the dot", () => {
     const card = drawCard(cardVM({ actionable: true }));
     const [pill] = pills(card);
     expect(pill, "the card draws no status pill").toBeDefined();
@@ -130,11 +130,13 @@ describe("the Notifications approval card draws the V.1 pending pill", () => {
     expect(pill.getAttribute("data-glyph")).toBe("dot");
     expect(pill.textContent).toBe("Awaiting you");
     const dot = pill.querySelector('[data-slot="status-pill-dot"]');
-    expect(dot?.className).toContain("h-[7px]");
-    expect(dot?.className).toContain("w-[7px]");
+    // The dot of the status pill is round and takes the colour of the label.
+    // Its size is the size of the theme pack (the retro stylesheet draws 7px).
+    expect(dot?.className).toContain("rounded-full");
+    expect(dot?.className).toContain("bg-current");
   });
 
-  it("draws Awaiting others as the idle status pill with the 7px dot", () => {
+  it("draws Awaiting others as the idle status pill with the dot", () => {
     const card = drawCard(cardVM({ actionable: false, direction: "mine" }));
     const [pill] = pills(card);
     expect(pill, "the card draws no status pill").toBeDefined();
@@ -143,10 +145,15 @@ describe("the Notifications approval card draws the V.1 pending pill", () => {
     expect(pill.textContent).toBe("Awaiting others");
   });
 
-  it("draws no hand-built pill: no 6px dot span", () => {
+  it("draws no hand-built pill: each dot is the dot of a status pill", () => {
     for (const actionable of [true, false]) {
       const card = drawCard(cardVM({ actionable }));
-      expect(card.querySelector(".size-1\\.5")).toBeNull();
+      const dots = [...card.querySelectorAll(".rounded-full.bg-current")];
+      expect(dots.length).toBeGreaterThan(0);
+      for (const dot of dots) {
+        expect(dot.getAttribute("data-slot")).toBe("status-pill-dot");
+        expect(dot.closest('[data-slot="status-pill"]')).not.toBeNull();
+      }
       cleanup();
     }
   });

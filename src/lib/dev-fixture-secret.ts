@@ -56,6 +56,12 @@ export const DEV_FIXTURE_PASSWORD_ENV = "CINATRA_DEV_FIXTURE_PASSWORD";
 export const MIN_DEV_FIXTURE_PASSWORD_LENGTH = 24;
 
 /**
+ * The one folder of the fixture account's two handoff files, relative to the
+ * instance's working directory, under the local runtime data directory.
+ */
+const DEV_FIXTURE_ACCOUNT_DIR_RELATIVE = path.join("data", "dev-fixture-account");
+
+/**
  * Where this boot writes the fixture account's password, relative to the
  * instance's working directory.
  *
@@ -67,8 +73,7 @@ export const MIN_DEV_FIXTURE_PASSWORD_LENGTH = 24;
  * the log, and on a continuous-integration runner that is the public.
  */
 export const DEV_FIXTURE_PASSWORD_FILE_RELATIVE = path.join(
-  "data",
-  "dev-fixture-account",
+  DEV_FIXTURE_ACCOUNT_DIR_RELATIVE,
   "password",
 );
 
@@ -79,39 +84,37 @@ export function devFixturePasswordFilePath(cwd: string = process.cwd()): string 
 
 /**
  * Where a boot that wires the fixture account writes its IDENTITY (never its
- * password) for the end-to-end UAT suite's Playwright setup, relative to the
- * instance's working directory. The suite's own folder (gitignored `.uat/`)
- * is the core-owned integration harness; its setup reads the file there.
+ * password) for an end-to-end harness, relative to the instance's working
+ * directory. It sits beside the password file, under the local runtime data
+ * directory, and is written at mode 0600.
  */
-export const DEV_UAT_ACTOR_FILE_RELATIVE = path.join(
-  "tests",
-  "e2e",
-  "wp-drupal-uat",
-  ".uat",
-  "dev-actor.json",
+export const DEV_FIXTURE_IDENTITY_FILE_RELATIVE = path.join(
+  DEV_FIXTURE_ACCOUNT_DIR_RELATIVE,
+  "identity.json",
 );
 
+/** The absolute path of that file for a given instance working directory. */
+export function devFixtureIdentityFilePath(cwd: string = process.cwd()): string {
+  return path.join(cwd, DEV_FIXTURE_IDENTITY_FILE_RELATIVE);
+}
+
 /**
- * Write this boot's password where the operator, a harness or the command line
- * can read it. Returns the path written, or null when the instance could not
- * write it — a boot that cannot write the file still boots, and says so.
+ * THE ONE writer of the account's two handoff files, so the two cannot drift.
+ * Returns the path written, or null when the instance could not write it — a
+ * boot that cannot write the file still boots.
  *
- * THE VALUE IS NEVER WIDELY READABLE, not even for an instant, and it never
- * follows a link:
+ * THE CONTENT IS NEVER WIDELY READABLE, not even for an instant, and the write
+ * never follows a link:
  *   - the file is opened with `O_NOFOLLOW`, so a symbolic link an earlier run
  *     (or anybody else with write access to the directory) left in its place is
  *     refused rather than followed and overwritten;
  *   - the descriptor is narrowed to 0600 BEFORE a byte is written, so a file an
- *     earlier boot left behind at a wider mode cannot expose this boot's value
+ *     earlier boot left behind at a wider mode cannot expose this boot's content
  *     in the window between the write and a later `chmod`;
  *   - the directory is narrowed to 0700 on every boot, because the `mode` of
  *     `mkdirSync` applies only when the directory is CREATED.
  */
-export function writeDevFixturePasswordFile(
-  password: string,
-  cwd: string = process.cwd(),
-): string | null {
-  const file = devFixturePasswordFilePath(cwd);
+function writeOwnerOnlyHandoffFile(file: string, content: string): string | null {
   let fd: number | null = null;
   try {
     const dir = path.dirname(file);
@@ -126,7 +129,7 @@ export function writeDevFixturePasswordFile(
       0o600,
     );
     fchmodSync(fd, 0o600);
-    writeSync(fd, `${password}\n`);
+    writeSync(fd, content);
     return file;
   } catch {
     return null;
@@ -139,6 +142,33 @@ export function writeDevFixturePasswordFile(
       }
     }
   }
+}
+
+/**
+ * Write this boot's password where the operator, a harness or the command line
+ * can read it. Returns the path written, or null when the instance could not
+ * write it — a boot that cannot write the file still boots, and says so.
+ */
+export function writeDevFixturePasswordFile(
+  password: string,
+  cwd: string = process.cwd(),
+): string | null {
+  return writeOwnerOnlyHandoffFile(devFixturePasswordFilePath(cwd), `${password}\n`);
+}
+
+/**
+ * Write the fixture account's identity for a harness. Only the three fields
+ * named here are written, never a password. Returns the path written, or null
+ * when the instance could not write it.
+ */
+export function writeDevFixtureIdentityFile(
+  { userId, orgId, email }: { userId: string; orgId: string; email: string },
+  cwd: string = process.cwd(),
+): string | null {
+  return writeOwnerOnlyHandoffFile(
+    devFixtureIdentityFilePath(cwd),
+    JSON.stringify({ userId, orgId, email }, null, 2),
+  );
 }
 
 /**

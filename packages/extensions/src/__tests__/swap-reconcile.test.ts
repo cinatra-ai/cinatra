@@ -6,7 +6,7 @@ import {
   reconcileCanonicalVersionAfterNativeSwap,
   setSwapGenerationBumpHook,
 } from "../swap-reconcile";
-import type { ExtensionSource, InstalledExtension } from "../canonical-types";
+import { isExtensionSource, type ExtensionSource, type InstalledExtension } from "../canonical-types";
 
 // The lifecycle primitive is the only sanctioned provenance writer; mock its
 // sourceSwitchExtension so the reconcile is unit-testable without a DB.
@@ -74,11 +74,11 @@ describe("planCanonicalVersionFlip", () => {
   });
 
   it("no-ops for a non-verdaccio (github skill) source", () => {
-    const github = { type: "github", repo: "acme/foo", ref: "v1", resolvedSha: "abc" } as ExtensionSource;
+    const github = { type: "git", host: "git.example.test", repo: "acme/foo", ref: "v1", resolvedSha: "abc" } as ExtensionSource;
     const plan = planCanonicalVersionFlip(github, "1.1.0");
     expect(plan.flip).toBe(false);
     if (plan.flip) throw new Error("expected no flip");
-    expect(plan.reason).toMatch(/non-verdaccio-source:github/);
+    expect(plan.reason).toMatch(/non-verdaccio-source:git/);
   });
 
   it("no-ops (refuses) a non-concrete new version (moving tag / placeholder)", () => {
@@ -133,7 +133,7 @@ describe("reconcileCanonicalVersionAfterNativeSwap", () => {
   });
 
   it("no-ops (does not write) for a github-sourced skill", async () => {
-    const github = { type: "github", repo: "acme/foo-skill", ref: "v1", resolvedSha: "deadbeef" } as ExtensionSource;
+    const github = { type: "git", host: "git.example.test", repo: "acme/foo-skill", ref: "v1", resolvedSha: "deadbeef" } as ExtensionSource;
     const outcome = await reconcileCanonicalVersionAfterNativeSwap({
       row: row(github, { kind: "skill" }),
       newVersion: "1.2.0",
@@ -177,5 +177,15 @@ describe("reconcileCanonicalVersionAfterNativeSwap", () => {
     expect(outcome.reconciled).toBe(true);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+// cinatra#5070 — the rows this file builds for "some other provenance" are real
+// git sources: they carry their host and the validators accept them.
+describe("the git source fixtures of this file are real sources", () => {
+  it("a git source with its host is a source the validators accept; one without a host is not", () => {
+    const git = { type: "git", host: "git.example.test", repo: "acme/thing", ref: "main", resolvedSha: "0".repeat(40) };
+    expect(isExtensionSource(git)).toBe(true);
+    expect(isExtensionSource({ ...git, host: undefined })).toBe(false);
   });
 });

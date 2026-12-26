@@ -70,6 +70,38 @@ vi.mock("@/lib/primitive-handlers", async () => {
   };
 });
 
+// cinatra#3745: every passthrough call first prepares its arguments against the
+// run's verified executing source and the step's declared tools (pinned in
+// src/app/api/agents/passthrough/__tests__/passthrough-verified-step.test.ts and
+// passthrough-refusal-map-3745.test.ts). Here that check admits the call and
+// hands the tool its input unchanged. The guarded invocation reads the refusal
+// class it throws when the boundary refuses a call; the class is the host's shape.
+vi.mock("@/lib/extension-host-context", () => ({
+  prepareDeclaredRunToolArguments: async (_tool: string, input: unknown) => input,
+  OutwardActionRefusal: class OutwardActionRefusal extends Error {
+    constructor(readonly code: string) { super(code); this.name = "OutwardActionRefusal"; }
+  },
+}));
+
+// cinatra#5983: the real call check (publishCallAllowed) over its stores' doubles, for the stopped-run case below. The
+// template lists the calling step as publishing, its decision is released, and the run row the claim's lock reads has
+// the status `stopped.status` gives it.
+const stopped = vi.hoisted(() => ({ status: "running", claims: 0 }));
+vi.mock("../../../../../../packages/agents/src/store", () => ({
+  readAgentTemplateById: async () => ({ id: "tpl-1", publishingSteps: ["flow-step-node-1"] }),
+  readAgentRunById: async () => null,
+  readRunCoOwners: async () => [],
+  transitionRunStatus: async () => undefined,
+}));
+vi.mock("../../../../../../packages/agents/src/publish-decision-store", () => ({
+  withRunRowLock: async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
+    fn("the run-row lock's transaction", { orgId: "org-1", resetGeneration: 0, status: stopped.status }),
+  readDecisionForRunNode: async () => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "flow-step-node-1", status: "released", runGeneration: 0 }),
+  readRunBoundGraph: async () => null,
+  claimPublishCall: async () => { stopped.claims += 1; return true; },
+  endPublishCall: async () => undefined,
+}));
+
 import { POST } from "@/app/api/agents/passthrough/route";
 
 const ATTEST_KEY = "step-attest-key-under-test";
@@ -156,11 +188,54 @@ describe("the passthrough road refuses a publish the decision does not let throu
     }
   });
 
+  it("a served publishing call answers only after the release of its claim is written (cinatra#4762)", async () => {
+    const order: string[] = [];
+    let writeRelease!: () => void;
+    const releaseWritten = new Promise<void>((resolve) => { writeRelease = resolve; });
+    h.publishCallAllowed.mockImplementation((async (_run: unknown, _step: unknown, hold?: unknown) => {
+      if (typeof hold === "function") hold(async () => { await releaseWritten; order.push("released"); });
+      return true;
+    }) as never);
+    const answered = POST(makeReq(RUN_SCOPED_TOOL, stepHeaders())).then((res) => { order.push("answered"); return res; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual([]);
+    writeRelease();
+    expect((await answered).status).toBe(200);
+    expect(order).toEqual(["released", "answered"]);
+  });
+
   it("a call the decision lets through is served as before", async () => {
     const res = await POST(makeReq(RUN_SCOPED_TOOL, stepHeaders()));
     expect(res.status).toBe(200);
     expect(h.publishCallAllowed).toHaveBeenCalledTimes(1);
     expect(h.observed).toHaveLength(1);
+  });
+
+  // red-first-expect: publish_not_released
+  it("cinatra#5983: a stopped run's publishing call is refused by the real call check: nothing claimed, no tool run", async () => {
+    const actual = await vi.importActual<typeof import("../../../../../../packages/agents/src/publish-decision-actions")>(
+      "../../../../../../packages/agents/src/publish-decision-actions",
+    );
+    const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
+    seamSlot.__cinatraArtifactReviewGateSeam = {
+      listReviews: async () => [{ id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-11-01T00:00:00Z"),
+        runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }],
+      hasPendingProducedReview: async () => false,
+    };
+    try {
+      h.publishCallAllowed.mockImplementation(actual.publishCallAllowed as never);
+      stopped.status = "stopped";
+      stopped.claims = 0;
+      const res = await POST(makeReq(RUN_SCOPED_TOOL, stepHeaders()));
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe("publish_not_released");
+      expect(stopped.claims).toBe(0);
+      expect(h.observed).toHaveLength(0);
+    } finally {
+      stopped.status = "running";
+      seamSlot.__cinatraArtifactReviewGateSeam = previousSeam;
+    }
   });
 
   it("a call whose run binding fails is refused by the binding and not asked", async () => {
@@ -183,5 +258,6 @@ afterAll(() => {
   vi.doUnmock("@/lib/extension-scoped-tools");
   vi.doUnmock("@/lib/run-folder-tools");
   vi.doUnmock("@/lib/primitive-handlers");
+  vi.doUnmock("@/lib/extension-host-context");
   vi.resetModules();
 });

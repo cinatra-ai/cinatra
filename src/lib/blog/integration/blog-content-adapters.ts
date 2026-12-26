@@ -22,7 +22,6 @@ import {
   refreshWordPressDraftStatus,
   startLinkedInDraftCreation,
   stopLinkedInDraftGeneration,
-  publishLinkedInDraft,
 } from "../generation";
 import type {
   BlogProjectPort,
@@ -109,7 +108,6 @@ export function createBlogPublishingPort(): BlogPublishingPort {
         contentRepresentationRevisionId: input.contentRepresentationRevisionId,
       });
     },
-    publishLinkedInDraft: (input) => publishLinkedInDraft({ projectId: input.projectId, postId: input.postId, draftId: input.linkedinDraftId }) as any,
     stopLinkedInDraftPublish: async (projectId) => (await stopLinkedInDraftGeneration(projectId)) as any,
   };
 }

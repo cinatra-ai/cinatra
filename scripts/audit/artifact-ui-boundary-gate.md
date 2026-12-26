@@ -58,7 +58,11 @@ duplicate fingerprints fail; a hand-edited entry whose fingerprint no longer
 authenticates fails). With `ARTIFACT_UI_BOUNDARY_BASE` set (CI base ref) the
 committed baseline's fingerprint set must be a **subset** of the base branch's —
 it may only ever **shrink**; the introducing PR (no baseline at the base ref)
-carries no constraint; fail-closed on an unresolvable ref. The gate is wired into
+carries no constraint; fail-closed on an unresolvable ref. When the base moved
+after the change branched off and the change does not touch the baseline file, the
+comparison is with the merge base (`floorComparisonBase`). The base copy is read
+with `readBaseFloor` (`lib/floor-base-guard.mjs`): it is absent on the base, or
+an object with an array `entries`, or a problem that fails the gate. The gate is wired into
 `build-image.yml` with the SAME `steps.base.outputs.base` the sibling ratchet
 gates use (core-extension-import-ban, file-size-ratchet); the absolute checks
 (live == baseline, all-dispositioned, fingerprint authentication, no duplicates)

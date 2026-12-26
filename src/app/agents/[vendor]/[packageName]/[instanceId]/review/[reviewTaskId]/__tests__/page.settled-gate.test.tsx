@@ -35,7 +35,6 @@ const mocks = vi.hoisted(() => ({
   }),
   resolveReviewActorContext: vi.fn(),
   loadReviewGateSurface: vi.fn(),
-  loadPinnedCapturePair: vi.fn(() => null),
   readAgentRunById: vi.fn(async () => null),
   readAgentTemplateById: vi.fn(async () => null),
   buildRunStepperSteps: vi.fn(() => []),
@@ -53,7 +52,6 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("@/app/artifacts/[id]/review-gate-ports", () => ({
   loadReviewGateSurface: mocks.loadReviewGateSurface,
-  loadPinnedCapturePair: mocks.loadPinnedCapturePair,
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentRunById: mocks.readAgentRunById,
@@ -109,6 +107,12 @@ vi.mock("@cinatra-ai/agents/run-recommendation-chip-row", () => ({
 // page's test has no answer for.
 vi.mock("@cinatra-ai/agents/agent-hitl-screen-card", () => ({
   AgentHitlScreenCard: () => <div data-testid="agent-hitl-screen-card" />,
+}));
+// cinatra#4150: the page also mounts the publish card beside the hitl screen card. This suite mocks the card
+// runtime whole, so the card is stubbed the same way; with no open decision the real card draws nothing. The stub
+// names the card's file, which the page's package subpath resolves to, so this file also loads before that subpath.
+vi.mock("../../../../../../../../../packages/agents/src/publish-decision-card-view", () => ({
+  PublishDecisionCard: () => null,
 }));
 vi.mock("@cinatra-ai/agents/lifecycle-card-runtime", () => ({
   LifecycleCardSurfaceProvider: ({
@@ -391,5 +395,40 @@ describe("the PENDING composition is unchanged (cinatra#2904 regression floor)",
     mocks.loadReviewGateSurface.mockResolvedValue(READY);
     const html = await renderPage();
     expect(html).toContain('data-card-run="run-1"');
+  });
+});
+
+describe("a settled gate's audit reading draws the one core, no picture pair (cinatra#3862 leg 8)", () => {
+  // The audit reading reads the gate's record only for whether a reading
+  // exists; it reads nothing else from the review ports for a page-only
+  // adjunct, because the page draws none (lifecycle cards, section III). The
+  // ports module is stubbed with the gate surface loader alone, so a read of
+  // any other port fails this case.
+  // red-first-expect: export is defined on the "@/app/artifacts/[id]/review-gate-ports" mock
+  it("mounts the verification view from the gate's record and reads no other port", async () => {
+    mocks.readReviewGate.mockResolvedValue({ id: "gate-1" } as never);
+    mocks.readVerificationRecordForGate.mockResolvedValue({
+      reviewedTarget: { artifactId: "art-1", representationRevisionId: "rev-1" },
+      fieldDiff: [{ field: "subject", before: "a", after: "b", inScope: true }],
+      scopeManifest: { paths: [] },
+    } as never);
+    try {
+      const ui = (await AgentRunReviewPage({
+        params: Promise.resolve({
+          vendor: "cinatra-ai",
+          packageName: "blog-draft-writer-agent",
+          instanceId: "run-1",
+          reviewTaskId: "task-1",
+        }),
+        searchParams: Promise.resolve({ view: "verification" }),
+      })) as ReactElement;
+      const html = renderToStaticMarkup(ui);
+      expect(html).toContain('data-testid="verification-view"');
+      expect(html).not.toContain('data-testid="page-gate-blocked"');
+      expect(mocks.loadReviewGateSurface).not.toHaveBeenCalled();
+    } finally {
+      mocks.readReviewGate.mockResolvedValue(null);
+      mocks.readVerificationRecordForGate.mockResolvedValue(null);
+    }
   });
 });

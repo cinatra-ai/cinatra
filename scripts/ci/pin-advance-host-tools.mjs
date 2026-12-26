@@ -17,11 +17,32 @@
 // allowlist is read from this tree (in a pull request run, the merge ref), so a
 // change that adds a host tool together with the pin that needs it passes.
 //
+// A tool outside the allowlist that the route serves because its own
+// registration declares `passthroughStep` (cinatra#3745, the route's generic
+// road) is accepted when its name lies under a name prefix
+// (`cinatra.mcpPrimitivePrefixes`) of a connector the pack declares in
+// `cinatra.dependencies`, read from that connector's checkout in this tree; the
+// step-tools check reads a passthrough tool the same way (cinatra#6461). Stated
+// limit: the registration's `passthroughStep` itself is not read, so a name under
+// such a prefix that the connector does not declare for a flow step passes here
+// and is refused by the route.
+//
 // `extension_tool` is on the allowlist; its inner `input.name` is the pack's
 // own declared tool, dispatched against the calling extension's declaration
 // (src/lib/extension-scoped-tools.ts), and is NEVER compared with the host
 // list. A pack-declared name used DIRECTLY as `data.tool` is compared, and is
 // refused, because the route refuses it.
+//
+// What the flow reader reads (cinatra#4968): every `ApiNode` anywhere in a
+// pinned `cinatra/oas.json` whose `url` is exactly
+// `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts
+// as the passthrough (isHostPassthroughUrl, packages/agents/src/artifact-binding.ts;
+// the compile refuses every other written form of that path, cinatra#5542). Its
+// `data` is read as the product reads it: an object, or a string that parses once
+// to a JSON object; any other string is refused as unreadable, as the product
+// refuses it. Stated limits: a step written in another form is not read here (the
+// compile refuses it); a step at the model bridge (`/api/llm-bridge`) calls no
+// host tool by name and is not read here.
 //
 // The allowlist is read STATICALLY from the route's source, and every entry the
 // reader cannot resolve (a spread of a call, an unknown import, a non-literal)
@@ -39,6 +60,8 @@
 //
 // Usage:
 //   node scripts/ci/pin-advance-host-tools.mjs --base <rev>
+//     (also runs the flow-version check, scripts/ci/pin-advance-flow-version.mjs,
+//     cinatra#4903, in the same step; each reports its own findings)
 //   node scripts/ci/pin-advance-host-tools.mjs --flow <file> --package <name> --tip <sha>
 // Exit 0: no finding. Exit 1: at least one finding. Exit 2: a reader, lock or
 // argument error, with its reason.
@@ -47,6 +70,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { isPassthroughUrl, readStepData } from "./lib/passthrough-steps.mjs";
 
 // The counter is loaded guarded: loading it reads this tree's tsconfig.json, and
 // a failure there must reach the reading line, never the check's exit code.
@@ -61,13 +86,12 @@ try {
 export const ROUTE_FILE = "src/app/api/agents/passthrough/route.ts";
 export const ALLOWLIST_NAME = "ALLOWED_TOOLS";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-const PASSTHROUGH_PATH = "/api/agents/passthrough";
 const PREFIX = "pin-advance host-tool check:";
 const TOOL_NAME_RE = /^[A-Za-z0-9_.-]+$/;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const SHA_RE = /^[0-9a-f]{40}$/;
+export const SHA_RE = /^[0-9a-f]{40}$/;
 // The same package-name rule the pinned sync applies (packages/cli/src/cinatra-dev-extensions.mjs).
-const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+export const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const MODULE_SUFFIXES = ["", ".ts", ".tsx", ".mts", ".mjs", ".js", "/index.ts", "/index.tsx", "/index.mjs", "/index.js"];
 
 // ---------------------------------------------------------------------------
@@ -270,10 +294,19 @@ export function readPassthroughAllowlist(repoRoot, { readText = (abs) => readFil
 // ---------------------------------------------------------------------------
 // The flow reader.
 
+// A step calls the passthrough when its `url` is the one form the product counts
+// (isHostPassthroughUrl in packages/agents/src/artifact-binding.ts), and its `data`
+// is read as the product reads it: both come from the border check's step reader,
+// scripts/ci/lib/passthrough-steps.mjs, so the two checks of a flow read a step alike.
+// A test of each side feeds it the one table of URL forms,
+// packages/agents/src/__tests__/__fixtures__/host-passthrough-url-forms.json.
+export { isPassthroughUrl };
+
 /**
  * Every passthrough ApiNode of a flow: `{ nodeId, tool }`, or, when `data.tool`
- * is missing, not a string or a template, `{ nodeId, tool: null, unreadable }`.
- * The extension tool's inner `input.name` is never read.
+ * is missing, not a string or a template, or `data` is text that is not a JSON
+ * object, `{ nodeId, tool: null, unreadable }`. The extension tool's inner
+ * `input.name` is never read.
  */
 export function collectPassthroughHostTools(flow) {
   const calls = [];
@@ -286,13 +319,14 @@ export function collectPassthroughHostTools(flow) {
     if (!value || typeof value !== "object") return;
     if (
       value.component_type === "ApiNode" &&
-      typeof value.url === "string" &&
-      value.url.trim().endsWith(PASSTHROUGH_PATH)
+      isPassthroughUrl(value.url)
     ) {
       const nodeId = typeof value.id === "string" && value.id ? value.id : String(value.name ?? "(no id)");
-      const tool = value.data && typeof value.data === "object" ? value.data.tool : undefined;
+      const reading = readStepData(value.data);
+      const tool = reading.data ? reading.data.tool : undefined;
       let call;
-      if (typeof tool !== "string" || tool === "") call = { nodeId, tool: null, unreadable: "data.tool is missing or not a string" };
+      if (reading.text) call = { nodeId, tool: null, unreadable: "data is text that is not a JSON object" };
+      else if (typeof tool !== "string" || tool === "") call = { nodeId, tool: null, unreadable: "data.tool is missing or not a string" };
       else if (tool.includes("{{")) call = { nodeId, tool: null, unreadable: `data.tool is the template ${JSON.stringify(tool)}` };
       else call = { nodeId, tool };
       const key = `${nodeId}\u0000${call.tool}\u0000${call.unreadable ?? ""}`;
@@ -366,15 +400,38 @@ export function findingLine({ packageName, tip, nodeId, tool, unreadable }) {
  * Compare one pinned flow's passthrough calls with the allowlist. Returns the
  * sorted host-tool names it calls and one finding per offending node.
  */
-export function hostToolFindings({ packageName, tip, calls, allowlist }) {
+export function hostToolFindings({ packageName, tip, calls, allowlist, connectorPrefixes = [] }) {
   const tools = [...new Set(calls.filter((c) => c.tool !== null).map((c) => c.tool))].sort();
   const findings = [];
+  const underPrefix = (tool) => connectorPrefixes.some((p) => tool.length > p.length && tool.startsWith(p));
   for (const call of calls) {
     if (call.tool !== null && allowlist.has(call.tool)) continue;
+    if (call.tool !== null && underPrefix(call.tool)) continue;
     const finding = { packageName, tip, nodeId: call.nodeId, tool: call.tool, unreadable: call.unreadable };
     findings.push({ ...finding, line: findingLine(finding) });
   }
   return { packageName, tip, tools, findings };
+}
+
+/**
+ * The name prefixes (`cinatra.mcpPrimitivePrefixes`) of the connectors a pack
+ * declares (`cinatra.dependencies` entries of kind "connector"), each read from
+ * that connector's `package.json` in this tree's `extensions/` checkout. A
+ * connector that is not checked out, or declares no prefix, gives none.
+ */
+export function declaredConnectorPrefixes(repoRoot, pkg) {
+  const deps = Array.isArray(pkg?.cinatra?.dependencies) ? pkg.cinatra.dependencies : [];
+  const prefixes = new Set();
+  for (const dep of deps) {
+    if (dep?.kind !== "connector" || typeof dep.packageName !== "string" || !SAFE_SCOPED_PKG_RE.test(dep.packageName)) continue;
+    const [scope, name] = dep.packageName.slice(1).split("/");
+    const file = path.join(repoRoot, "extensions", scope, name, "package.json");
+    if (!existsSync(file)) continue;
+    const declared = readJson(readFileSync(file, "utf8"), `extensions/${scope}/${name}/package.json`)?.cinatra;
+    if (declared?.kind !== "connector" || !Array.isArray(declared.mcpPrimitivePrefixes)) continue;
+    for (const p of declared.mcpPrimitivePrefixes) if (typeof p === "string" && p.length > 0) prefixes.add(p);
+  }
+  return [...prefixes].sort();
 }
 
 /**
@@ -411,7 +468,7 @@ export function packRouteReading({ packageName, tip, routes }) {
 // ---------------------------------------------------------------------------
 // The command line.
 
-const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 function parseArgs(argv) {
   const args = {};
@@ -434,7 +491,7 @@ function parseArgs(argv) {
   return args;
 }
 
-function readJson(text, label) {
+export function readJson(text, label) {
   try {
     return JSON.parse(text);
   } catch (e) {
@@ -468,12 +525,17 @@ function runFlowForm(args, repoRoot, log) {
   return count === 0 ? 0 : 1;
 }
 
-function runBaseForm(args, repoRoot, log) {
+/**
+ * The base commit and the pins a tree moves against it: the commit `base`
+ * resolves to, and the changed, new, removed and unchanged pins of the lock files
+ * in this tree against that commit. Shared with the flow-version check.
+ */
+export function readPinMoves(base, repoRoot) {
   let baseSha;
   try {
-    baseSha = git(["rev-parse", "--verify", `${args.base}^{commit}`], repoRoot).trim();
+    baseSha = git(["rev-parse", "--verify", `${base}^{commit}`], repoRoot).trim();
   } catch {
-    throw new Error(`the base ${args.base} is not a commit in this checkout`);
+    throw new Error(`the base ${base} is not a commit in this checkout`);
   }
   const baseLocks = LOCK_FILES.map((f) => {
     let text;
@@ -485,7 +547,11 @@ function runBaseForm(args, repoRoot, log) {
     return readJson(text, `${f} at ${baseSha}`);
   });
   const headLocks = LOCK_FILES.map((f) => readJson(readFileSync(path.join(repoRoot, f), "utf8"), `${f} in this tree`));
-  const { changed, added, removed } = changedPins(baseLocks, headLocks);
+  return { baseSha, ...changedPins(baseLocks, headLocks) };
+}
+
+function runBaseForm(args, repoRoot, log) {
+  const { baseSha, changed, added, removed } = readPinMoves(args.base, repoRoot);
   const allowlist = readPassthroughAllowlist(repoRoot);
 
   const results = [];
@@ -534,7 +600,10 @@ function runBaseForm(args, repoRoot, log) {
       continue;
     }
     const flow = readJson(readFileSync(flowFile, "utf8"), `extensions/${scope}/${name}/cinatra/oas.json`);
-    results.push(hostToolFindings({ packageName, tip: to, calls: collectPassthroughHostTools(flow), allowlist }));
+    const pkgFile = path.join(dir, "package.json");
+    const pkg = existsSync(pkgFile) ? readJson(readFileSync(pkgFile, "utf8"), `extensions/${scope}/${name}/package.json`) : null;
+    const connectorPrefixes = declaredConnectorPrefixes(repoRoot, pkg);
+    results.push(hostToolFindings({ packageName, tip: to, calls: collectPassthroughHostTools(flow), allowlist, connectorPrefixes }));
   }
   for (const { packageName, from } of removed) log(`${PREFIX} ${packageName} (was ${from}) — removed from the lock, not checked`);
   const count = report(results, refusals, log);
@@ -546,10 +615,34 @@ function runBaseForm(args, repoRoot, log) {
   return count === 0 ? 0 : 1;
 }
 
-export function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.meta.url)), log = console.log } = {}) {
+/**
+ * The flow-version check (scripts/ci/pin-advance-flow-version.mjs) runs in the
+ * same step as the base form, after the host-tool check. Each reports its own
+ * findings; a failure or an error of one never hides the other. Exit 2 if either
+ * hit an error, else 1 if either has a finding, else 0.
+ */
+async function runBaseFormChecks(args, repoRoot, log) {
+  const codes = [];
+  try {
+    codes.push(runBaseForm(args, repoRoot, log));
+  } catch (e) {
+    console.error(`${PREFIX} error — ${e.message}`);
+    codes.push(2);
+  }
+  try {
+    const flowVersion = await import("./pin-advance-flow-version.mjs");
+    codes.push(flowVersion.runFlowVersionCheck(args.base, repoRoot, log));
+  } catch (e) {
+    console.error(`pin-advance flow-version check: error — ${e.message}`);
+    codes.push(2);
+  }
+  return codes.includes(2) ? 2 : codes.includes(1) ? 1 : 0;
+}
+
+export async function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.meta.url)), log = console.log } = {}) {
   try {
     const args = parseArgs(argv);
-    return args.base !== undefined ? runBaseForm(args, repoRoot, log) : runFlowForm(args, repoRoot, log);
+    return args.base !== undefined ? await runBaseFormChecks(args, repoRoot, log) : runFlowForm(args, repoRoot, log);
   } catch (e) {
     console.error(`${PREFIX} error — ${e.message}`);
     return 2;
@@ -557,5 +650,9 @@ export function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.me
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exitCode = main(process.argv.slice(2));
+  // Not a top-level await: the flow-version check imports this module, and an
+  // await here would wait on an import that waits on this module.
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }

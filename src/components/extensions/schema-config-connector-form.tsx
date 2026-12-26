@@ -37,6 +37,7 @@ import {
   Field,
   FieldContent,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
   FieldSet,
@@ -61,20 +62,22 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { StatusBadge, type StatusBadgeVariant } from "@/components/status-badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert, type StatusAlertTone } from "@/components/status-alert";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { HELP_TAB_ID } from "@/lib/extension-schema-config";
 import type {
   NamedActionField,
@@ -556,13 +559,9 @@ export function SchemaConfigConnectorForm({
                     Loading settings…
                   </p>
                 ) : conformanceState === "error" ? (
-                  <p
-                    data-slot="connector-config-tab-error"
-                    role="alert"
-                    className="text-sm text-destructive"
-                  >
+                  <FieldError data-slot="connector-config-tab-error">
                     These settings could not be loaded.
-                  </p>
+                  </FieldError>
                 ) : (
                   renderGroup(tab.fields)
                 )}
@@ -787,8 +786,8 @@ function NamedActionRow({
             <AlertDialogFooter>
               <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
               <AlertDialogAction
+                variant="default"
                 data-testid="named-action-confirm"
-                className={buttonVariants({ variant: "default" })}
                 disabled={pending}
                 aria-busy={pending}
                 onClick={(e) => {
@@ -953,7 +952,7 @@ function DisconnectButton({
           beside the red confirm, whose border is the red at 24% and whose
           unplug is 14px (the shared Button's own unsized-icon rule, set to
           size-3.5, so the glyph stays the same bare one the trigger draws). */}
-      <AlertDialogContent className="max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] sm:max-w-[400px]">
+      <AlertDialogContent className="data-[size=default]:max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] data-[size=default]:sm:max-w-[400px]">
         <div>
           {/* The drawing's 15px title and 13px text (cinatra#4123) are the
               named --text-confirm-title and --text-confirm-body roles. Each
@@ -979,15 +978,21 @@ function DisconnectButton({
           </div>
         </div>
         <AlertDialogFooter className="flex-row justify-end gap-2.5">
-          <AlertDialogCancel
-            disabled={pending}
-            className="border-line-strong bg-surface text-foreground dark:border-line-strong dark:bg-surface"
-          >
-            Cancel
+          {/* Each button holds the classes of this call site: a class on the
+              cancel or the action itself does not replace a class of the
+              variant. */}
+          <AlertDialogCancel asChild disabled={pending}>
+            <Button
+              variant="outline"
+              className="border-line-strong bg-surface text-foreground dark:border-line-strong dark:bg-surface"
+            >
+              Cancel
+            </Button>
           </AlertDialogCancel>
           <AlertDialogAction
+            asChild
+            variant="destructive"
             data-testid="connector-disconnect-confirm"
-            className="border-destructive/24 [&_svg:not([class*='size-'])]:size-3.5"
             disabled={pending}
             onClick={(e) => {
               // Keep the dialog mounted through the async action; we close it
@@ -996,8 +1001,13 @@ function DisconnectButton({
               void confirm();
             }}
           >
-            <Unplug />
-            {field.label}
+            <Button
+              variant="destructive"
+              className="border-destructive/24 [&_svg:not([class*='size-'])]:size-3.5"
+            >
+              <Unplug />
+              {field.label}
+            </Button>
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1112,20 +1122,20 @@ function SelectRow({
         <SelectTrigger id={field.key} aria-label={field.label}>
           <SelectValue placeholder={field.label} />
         </SelectTrigger>
-        <SelectContent>
+        <BoundedSelectContent>
           {visibleOptions.map((opt) => (
             <SelectItem key={opt.value} value={opt.value}>
               {opt.label}
             </SelectItem>
           ))}
-        </SelectContent>
+        </BoundedSelectContent>
       </Select>
       {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
     </Field>
   );
 }
 
-const BADGE_VARIANT_MAP: Record<RecordListBadgeVariant, React.ComponentProps<typeof Badge>["variant"]> = {
+const BADGE_VARIANT_MAP: Record<RecordListBadgeVariant, StatusBadgeVariant> = {
   outline: "outline",
   secondary: "secondary",
   destructive: "destructive",
@@ -1322,7 +1332,7 @@ function RecordListRow({
                         b.showsValue ? rowText(row, b.key).trim().length > 0 : rowTruthy(row, b.key),
                       )
                       .map((b) => (
-                        <Badge key={b.key} variant={BADGE_VARIANT_MAP[b.variant]}>
+                        <StatusBadge key={b.key} variant={BADGE_VARIANT_MAP[b.variant]}>
                           {b.showsValue ? (
                             <>
                               <span className="sr-only">{`${b.label}: `}</span>
@@ -1331,7 +1341,7 @@ function RecordListRow({
                           ) : (
                             b.label
                           )}
-                        </Badge>
+                        </StatusBadge>
                       ))}
                   </div>
                 </div>
@@ -1369,6 +1379,7 @@ function RecordListRow({
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
               <AlertDialogAction
+                variant="destructive"
                 data-testid="record-list-delete-confirm"
                 onClick={(e) => {
                   // Close it ourselves once the id is read (see confirmDelete).
@@ -1387,7 +1398,7 @@ function RecordListRow({
   );
 }
 
-const BANNER_TONE_TO_VARIANT: Record<BannerTone, React.ComponentProps<typeof Alert>["variant"]> = {
+const BANNER_TONE_TO_VARIANT: Record<BannerTone, StatusAlertTone> = {
   default: "default",
   destructive: "destructive",
   warning: "warning",
@@ -1422,10 +1433,10 @@ function AdvisoryRow({ field, installId }: { field: AdvisoryField; installId: st
   const ready = useAdvisoryReady(installId, field.probeActionId);
   if (ready === null) return null;
   return (
-    <Alert data-testid="schema-config-advisory" variant={BANNER_TONE_TO_VARIANT[field.tone]}>
+    <StatusAlert data-testid="schema-config-advisory" tone={BANNER_TONE_TO_VARIANT[field.tone]}>
       <AlertTitle>{field.label}</AlertTitle>
       <AlertDescription>{ready ? field.whenReady : field.whenNotReady}</AlertDescription>
-    </Alert>
+    </StatusAlert>
   );
 }
 
@@ -1614,13 +1625,13 @@ function DynamicSelectRow({
           <SelectTrigger id={field.key} aria-label={field.label}>
             <SelectValue placeholder={field.placeholder ?? field.label} />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {options.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       )}
       {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}

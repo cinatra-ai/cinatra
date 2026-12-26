@@ -61,6 +61,12 @@ def test_bridge_token_injects_header_when_env_set(monkeypatch):
 
     # Drive the patched method with an internal-host URL (matches CINATRA_BASE_URL).
     instance = FakeApiCallStep()
+    # As the loader records a node written `{{CINATRA_BASE_URL}}/api/llm-bridge`
+    # (cinatra#5686).
+    import agent_loader
+
+    instance.url = "http://host.docker.internal:3000/api/llm-bridge"
+    agent_loader._record_written_url(instance, "{{CINATRA_BASE_URL}}/api/llm-bridge")
     request: Dict[str, Any] = {
         "url": "http://host.docker.internal:3000/api/llm-bridge"
     }

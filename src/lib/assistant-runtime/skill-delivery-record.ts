@@ -70,17 +70,45 @@ export type TurnSkillDeliveryRow = {
 };
 
 /**
+ * Legacy vendor-named delivery modes → their transport names (cinatra#5111).
+ *
+ * These are the ONLY copies of the legacy strings in core: they are values
+ * already stored in `agent_run_skills_used.delivery_mode` and
+ * `assistant_turn_skill_delivery.delivery_mode`, and the deprecated members of
+ * the SDK `SkillDeliveryMode` union that an outside or older adapter may still
+ * return. This map may go after a data migration of the stored rows and the
+ * SDK major that removes the deprecated members (cinatra#5128).
+ */
+const LEGACY_DELIVERY_MODES: Readonly<Record<string, string>> = {
+  openai_shell: "hosted_shell",
+  gemini_inline: "system_prompt_inline",
+  anthropic_container: "provider_container",
+};
+
+/**
+ * Read a delivery mode under its transport name: a legacy vendor-named value
+ * maps to its transport name; every other value (the transport names,
+ * `personal_inline`, an unknown mode) passes through unchanged.
+ */
+export function normalizeDeliveryMode(mode: string): string {
+  return Object.prototype.hasOwnProperty.call(LEGACY_DELIVERY_MODES, mode)
+    ? LEGACY_DELIVERY_MODES[mode]
+    : mode;
+}
+
+/**
  * `SkillDeliveryMode` → vehicle. The mode is the authoritative per-skill signal
  * the delivery ABI already carries; this is a pure relabelling of it into the
- * operator-facing vocabulary the issue asks for.
+ * operator-facing vocabulary the issue asks for. A legacy vendor-named mode is
+ * read as its transport name first.
  */
 export function vehicleForDeliveryMode(mode: string): SkillDeliveryVehicle | null {
-  switch (mode) {
-    case "anthropic_container":
+  switch (normalizeDeliveryMode(mode)) {
+    case "provider_container":
       return "container-skills";
-    case "openai_shell":
+    case "hosted_shell":
       return "tool-mount";
-    case "gemini_inline":
+    case "system_prompt_inline":
     case "personal_inline":
       return "inline";
     default:
@@ -242,9 +270,11 @@ export function buildTurnSkillDeliveryRows(
       // ONE statement the constraint error would lose EVERY row for the turn,
       // not just this one. `unknown` is the honest value: there is no raw mode
       // to preserve, so nothing truthful is lost by naming it.
+      // A legacy vendor-named mode (an outside or older adapter) is stored
+      // under its transport name; any other mode is kept verbatim.
       const reportedMode =
         typeof entry.deliveryMode === "string" && entry.deliveryMode.trim() !== ""
-          ? entry.deliveryMode
+          ? normalizeDeliveryMode(entry.deliveryMode)
           : "unknown";
       const vehicle = vehicleForDeliveryMode(reportedMode);
       const ref = containerRefs.get(entry.skillId);

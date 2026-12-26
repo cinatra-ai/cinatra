@@ -28,22 +28,14 @@
 /** The props-contract ABI generation. Bump only on a breaking FieldRendererProps change. */
 export const FIELD_RENDERER_PROPS_API_VERSION = 1;
 
-export type GmailSendAsAliasOption = {
-  sendAsEmail: string;
-  displayName?: string;
-  isDefault?: boolean;
-  isPrimary?: boolean;
-};
-
 export type FieldRendererContext = {
   connectedApps: string[];                    // e.g. ["gmail", "apollo"]. Empty array is the default.
-  gmailAliases?: GmailSendAsAliasOption[];    // populated by server when Gmail is connected
   allFieldValues?: Record<string, unknown>;   // full current form state, for HITL renderers that need cross-field data
   runId?: string;                             // agent_run ID from /agents list — used by HITL renderers to look up the campaign without relying on ToolMessage extraction
   templateId?: string;
   // Agent template ID for HITL renderers POSTing to
   // the fill road (cinatra#2934). Optional because non-HITL
-  // renderers (gmail-sender, contact-source, etc.) do not need it.
+  // renderers do not need it.
   // HITL renderers do not subscribe to AI-assist structured actions;
   // suggestions flow through parent-provided props below.
   xRenderer?: string;                         // active x-renderer value; passed through context so renderers receive it even after the schema key is stripped to prevent recursion
@@ -72,6 +64,23 @@ export type FieldRendererProps = {
    * SetupWorkspace disables "Save & continue" while any field is busy.
    */
   onBusyChange?: (busy: boolean) => void;
+  /**
+   * Report whether the value the renderer holds may be sent. The host keeps
+   * this renderer's latest report with its gate: while a report for the gate on
+   * screen is `false`, its Continue is unavailable and a press sends nothing,
+   * and a send the renderer makes itself through `onChange` (its own submit, a
+   * grouped form's submit) sends nothing either.
+   * The report goes when this renderer unmounts or another takes its place, and
+   * no other renderer's report goes with it; a report made after that holds
+   * nothing. One exception: an extension-shipped component that throws while
+   * rendering is replaced by the host's floor, and its last report stays with
+   * the gate (a `false` keeps it held); a report it makes after the crash
+   * changes nothing. A gate of another review task gets a new renderer, which
+   * reports for itself. A renderer that never reports leaves the Continue as it
+   * was. Not every host reads the report yet: the conversation's screen card
+   * does not. Optional and additive, so the ABI generation stays 1.
+   */
+  onValidityChange?: (valid: boolean) => void;
   /**
    * Immediately persist the given value to the DB (bypasses the normal
    * "Save & continue" flow). Use for values that must survive a page reload,

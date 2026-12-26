@@ -220,6 +220,21 @@ describe("POST /api/a2a/resume", () => {
     expect(json.error).toBe("Review task not found or already resolved");
   });
 
+  // cinatra#5290: values whose picks the text sent to the flow does not carry reach the shared check untouched,
+  // and its refusal is the caller's to correct (422, with the reason).
+  it("hands a choice answer to the shared check untouched and answers its refusal with 422 and the reason", async () => {
+    authOk("user-abc");
+    const values = { approved: true, selected: [{ id: "q1", title: "Quill one" }], userResponse: "go on" };
+    (approveReviewTaskInternal as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("Choice answer rejected: the picks are not in the text the step receives."),
+    );
+    const res = await POST(makeReq({ reviewTaskId: "wayflow-task-1", values }));
+    expect((approveReviewTaskInternal as ReturnType<typeof vi.fn>).mock.calls[0]?.[2]).toEqual(values);
+    expect(res.status).toBe(422);
+    const json = await res.json();
+    expect(json.error).toBe("Choice answer rejected: the picks are not in the text the step receives.");
+  });
+
   it("returns 410 when approveReviewTaskInternal throws 'expired'", async () => {
     authOk();
     (approveReviewTaskInternal as ReturnType<typeof vi.fn>).mockRejectedValue(

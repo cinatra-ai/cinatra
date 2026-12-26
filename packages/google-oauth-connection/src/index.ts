@@ -274,9 +274,12 @@ export function clearGoogleOAuthNangoSyncMarker(): void {
   deleteConnectorConfig(NANGO_SYNC_MARKER_KEY);
 }
 
-/** INTERNAL (shared with ./disconnect): single-sourced writer for the stored
- * `google_oauth` settings row — not part of the public facade. */
-export function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
+/** INTERNAL (for ./disconnect): forget the stored client. */
+export function deleteStoredGoogleOAuthSettings(): void {
+  deleteConnectorConfig("google_oauth");
+}
+
+function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
   writeConnectorConfigToDatabase("google_oauth", value);
 }
 
@@ -479,8 +482,8 @@ export async function saveGoogleOAuthSettings(input: {
  *
  * The credential row IS the version: a save that no longer owns it is stale and
  * says nothing. This also stops an in-flight save from resurrecting a marker
- * that `clearGoogleOAuthConnection` just cleared, because disconnect rewrites
- * the row too.
+ * that `clearGoogleOAuthConnection` just cleared, because disconnect removes
+ * the row.
  *
  * Residual: this is a read-then-write, so a cross-process interleave can still
  * leave a marker stale or absent. Neither loses credentials, and a stale marker
@@ -639,11 +642,18 @@ export async function refreshGoogleOAuthAccessTokenIfNeeded(input?: { userId?: s
   };
 }
 
+/**
+ * `options.signal`, when given, rides on the Google request: a caller that
+ * limits its own work in time can cancel it (cinatra#5169). An already aborted
+ * signal starts neither the token refresh nor the request. Without a signal the
+ * request is unchanged.
+ */
 export async function googleApiFetch<T>(input: {
   url: string;
   method?: string;
   body?: unknown;
-}, options?: { userId?: string; connectorKey?: GoogleScopedConnectorKey }) {
+}, options?: { userId?: string; connectorKey?: GoogleScopedConnectorKey; signal?: AbortSignal }) {
+  options?.signal?.throwIfAborted();
   const settings = await refreshGoogleOAuthAccessTokenIfNeeded(options);
   const response = await fetch(input.url, {
     method: input.method ?? "GET",
@@ -653,8 +663,11 @@ export async function googleApiFetch<T>(input: {
     },
     body: input.body ? JSON.stringify(input.body) : undefined,
     cache: "no-store",
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
   const payload = (await response.json().catch(() => null)) as T & { error?: { message?: string } };
+  // An abort while the body was being read must not look like an empty answer.
+  options?.signal?.throwIfAborted();
   if (!response.ok) {
     throw new Error(payload?.error?.message ?? "Google API request failed.");
   }

@@ -52,9 +52,15 @@ import { Button } from "@/components/ui/button";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { AgentHitlScreenCard, type AgentHitlScreenCarry } from "../agent-hitl-screen-card";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 const RUN_ID = "run-3380";
-const X_RENDERER = "@cinatra-test/pick-agent:output";
+// A mid-run output step by its binding's declared translator (cinatra#5444).
+const X_RENDERER = "@cinatra-test/pick-agent:pick";
 const PICKED_JSON = JSON.stringify({ artifactId: "a-2" });
 const NO_PICK_JSON = JSON.stringify({ noPick: true });
 /** The `onChange` each mounted pick renderer was given, in mount order. */
@@ -116,6 +122,15 @@ type Box = { current: AgentHitlScreenCarry | null };
 /** A gate drawn through the generic dispatch renderer (a presentation hint). */
 function hintAsking(reviewTaskId: string) {
   const screen = asking(reviewTaskId, []);
+  // The step's own message carries the hint, so the host also hands it on on its
+  // own road, in the schema under GATE_DRAWING_HINT (cinatra#5951).
+  Object.assign(screen.gate.inputSchema, {
+    [GATE_DRAWING_HINT]: {
+      type: "card_list",
+      title: "Review ideas",
+      items: [{ title: "Idea one", description: "First" }],
+    },
+  });
   return {
     ...screen,
     gate: {
@@ -247,6 +262,7 @@ beforeEach(() => {
     condition: (_f, _s, ctx) => ctx.xRenderer === X_RENDERER,
     renderer: PickRenderer as never,
     credentialSafe: true,
+    a2uiTranslator: "drafts-output",
   });
   fieldRendererRegistry.register({
     id: "@cinatra-test/setup-agent:topic",

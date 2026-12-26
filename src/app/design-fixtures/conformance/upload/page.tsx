@@ -2,8 +2,6 @@ import type { Metadata } from "next";
 
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
-import { PageContent } from "@/components/page-content";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { UploadExtensionConformanceFixtures } from "../upload-extension-fixtures";
 
@@ -43,23 +41,15 @@ export default function UploadConformanceHarnessPage() {
         title="Upload Extension conformance harness"
         description="Internal — the three published Upload Extension surfaces on a route of their own."
       />
-      <PageContent className="flex flex-col gap-8 pb-12">
-        {/* The Upload Extension screen's three surfaces (design spec §VIII,
-            published with the app-extensions manifest adopted in cinatra#3546):
-            upload-extension-screen, upload-github-form and
-            upload-resolved-install-panel. */}
-        <Card className="border-line bg-surface backdrop-blur-none">
-          <CardHeader>
-            <CardTitle>
-              Upload Extension screen (surfaces: upload-extension-screen,
-              upload-github-form, upload-resolved-install-panel)
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <UploadExtensionConformanceFixtures />
-          </CardContent>
-        </Card>
-      </PageContent>
+      {/* The Upload Extension screen's three surfaces (design spec §VIII,
+          published with the app-extensions manifest adopted in cinatra#3546):
+          upload-extension-screen, upload-github-form and
+          upload-resolved-install-panel. They stand directly in the page shell,
+          as the shipped route draws the screen: a card and a second content
+          gutter around them made every one narrower than the product is. */}
+      <div className="pb-12">
+        <UploadExtensionConformanceFixtures />
+      </div>
     </Main>
   );
 }

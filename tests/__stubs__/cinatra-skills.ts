@@ -10,7 +10,7 @@ export async function listInstalledSkills(): Promise<
   return [];
 }
 
-// src/lib/mcp-instructions.ts + src/lib/openai-builder.ts import these from the
+// src/lib/mcp-instructions.ts imports these from the
 // bare specifier at module-load time (the MCP autodiscovery SKILL.md reader).
 // Faithful minimal re-implementation so dependent modules load in the sandbox.
 export function stripSkillFrontmatter(content: string): string {
@@ -90,4 +90,12 @@ export async function readSkillsCatalogSnapshot(): Promise<{
   skills: unknown[];
 }> {
   return { skillPackages: [], skills: [] };
+}
+
+// src/lib/assistant-runtime/cinatra-assistant-config.ts reads the assistant
+// package's declared skill dependencies through this (cinatra#1927). The stub
+// answers what every installation answers today: the package is not installed,
+// so the seam keeps the in-code skill bundle, silently.
+export async function resolveDeclaredSkillEdgesForPackage(): Promise<{ ok: false; reason: "consumer-not-found-or-ambiguous" }> {
+  return { ok: false, reason: "consumer-not-found-or-ambiguous" };
 }

@@ -57,7 +57,7 @@ function BrokenPortletsCard({
   return (
     <Card className="border-destructive/50 bg-surface backdrop-blur-none">
       <CardHeader>
-        <CardTitle className="text-base">
+        <CardTitle className="text-base/6">
           {allBroken
             ? "This dashboard can't be rendered"
             : `${broken.length} portlet${broken.length === 1 ? "" : "s"} can't be rendered`}
@@ -191,7 +191,7 @@ export function PortletHost({
             {!plain && (
               <CardHeader>
                 <div className="flex items-center justify-between gap-3">
-                  <CardTitle className="text-base">{p.instanceId}</CardTitle>
+                  <CardTitle className="text-base/6">{p.instanceId}</CardTitle>
                   <span className="font-mono text-xs text-muted-foreground">
                     {p.kind}@{p.version}
                   </span>

@@ -17,8 +17,7 @@
 // the version; it does not import React or any component, so importing it never
 // pulls a second copy of anything into a bundle. The IMPLEMENTATION is host-side
 // (`src/lib/artifacts/host-shared-primitives.ts`), built from the product's own
-// components under `src/components/ui/` — the same files
-// `scripts/extensions/vendor-extension-primitives.mjs` copies from.
+// components under `src/components/ui/`, the design registry's source.
 //
 // The constants live in the SDK leaf next to the React externals allowlist
 // (`./artifact-client-bundle`) because the allowlist gate, the publish-time

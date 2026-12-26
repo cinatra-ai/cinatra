@@ -1,3 +1,6 @@
+import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
+import type { StepToolReading } from "@cinatra-ai/agents/store";
 import "server-only";
 
 import * as path from "node:path";
@@ -11,10 +14,13 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveProviderAdapter,
   createLocalSkillShellTool,
+  deliverInjectedSkillsInline,
+  readPinnedSkillBody,
   buildLlmMcpServerToolForAgentRun,
   buildLlmMcpServerTool,
   PreferredProviderUnavailableError,
   type LlmTool,
+  type SkillExposureEntry,
 } from "@cinatra-ai/llm";
 import { resolveAgentRuntimeMountDir } from "@cinatra-ai/agents/agent-runtime-mount";
 import {
@@ -23,6 +29,7 @@ import {
   readSkillsCatalog,
   registerExtensionSkill,
   resolveDeclaredSkillEdgeForExtensionDir,
+  resolveDeclaredSkillEdgeForExtensionPackage,
 } from "@cinatra-ai/skills";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { readSkillLifecycleStates } from "@/lib/database";
@@ -36,6 +43,8 @@ import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revision
 import {
   resolveInjectedSkillSet,
   injectedPersonalDelta,
+  injectedSkillDrops,
+  isEmptyInjectedSkillSet,
   extractOneHopReferences,
   planInlineExpansion,
   resolveInlineSkillBudgetBytes,
@@ -44,6 +53,7 @@ import {
   type InjectionPersonalDelta,
   type InjectionResolverPorts,
   type InjectionSkillRef,
+  type ResolvedInjectedSkillSet,
 } from "@cinatra-ai/skills/injection";
 import { resolveSurfaceExecutionBinding } from "@/lib/execution/surface-execution-session";
 import {
@@ -72,13 +82,17 @@ import { resolveAgentRunCinatraMcpAllowedTools } from "@cinatra-ai/mcp-server/in
 // #1214 — WHICH agent packages are in-admin CMS content editors is resolved by
 // the host from the generated `relayAgentPackage` bindings (no extension
 // instance named in the mcp-server policy module — core→extension coupling ban).
-import { isInAdminCmsContentEditorPackage } from "@/lib/widget-stream-agents.server";
+import {
+  inAdminCmsContentEditorDeclaredTools,
+  isInAdminCmsContentEditorPackage,
+} from "@/lib/widget-stream-agents.server";
 // Bridge resolver ports support the WayFlow text-only user envelope.
 // resolveEntryAttachments() in the orchestration layer consumes the
 // ports; without the run.orgId we cannot scope cache/blob reads so
 // attachments degrade to the Decision-A manifest (turn proceeds).
 import { buildBridgeAttachmentResolverPorts } from "./attachment-resolver-ports";
 import { parseUserEnvelope, UserEnvelopeParseError } from "./user-envelope";
+import { isPlainSchema, readOpenOutputs, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
 import {
@@ -94,6 +108,10 @@ import {
   verifyRunToken,
   RUN_TOKEN_HEADER,
   verifyRunStepAttestation,
+  verifySourceBoundRunStep,
+  verifyRunStepPublishDecision,
+  RUN_PUBLISH_DECISION_HEADER, RUN_PUBLISH_DECISION_ATTESTATION_HEADER,
+  RUN_RAW_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER,
   RUN_STEP_NODE_HEADER,
   RUN_STEP_ATTESTATION_HEADER,
 } from "@/lib/agent-run-token";
@@ -119,13 +137,13 @@ import { withUsageAttribution } from "@cinatra-ai/llm/usage-metering";
 import {
   resolveCinatraLlmDispatch,
   inferMimeTypeFromUrlOrHeader,
-  GEMINI_MEDIA_MIME_ALLOWLIST,
   MEDIA_MAX_BYTES,
+  readMediaInputStatement,
   streamFetchWithSizeCap,
 } from "./_llm-dispatch";
 import {
   BridgeUrlError,
-  isYouTubeUrlStrict,
+  isUrlHostListed,
   validateExternalUrl,
 } from "./_url-validation";
 import { safeFetch } from "./_safe-fetch";
@@ -191,6 +209,15 @@ const RequestSchema = z.object({
   toolbox_ids: z.array(z.string()).optional(),
   // Structured output schema — passed through to the orchestration layer.
   output_schema: z.record(z.string(), z.unknown()).optional(),
+  // The same for a step with an output whose fields it does not name: described
+  // and checked here, enforced by no provider (_open-outputs.ts, cinatra#7092).
+  open_output_schema: z.record(z.string(), z.unknown()).optional(),
+  // The error codes that still end this step as COMPLETED. A step answers a
+  // failure with a non-empty top-level `error.code`; the bridge ends the step
+  // failed on such an answer (422 STEP_DECLARED_FAILURE, see
+  // readDeclaredStepFailure) unless the step's own data lists the code here —
+  // e.g. a write step whose update was saved and only its re-read failed.
+  completed_error_codes: z.array(z.string()).max(50).optional(),
   // Explicit SKILL.md path on the host filesystem. Must be under an allowed skill root
   // and end with SKILL.md (path traversal guard). When absent, the route
   // auto-discovers from agents/<agent_id>/skills/<agent_id>/SKILL.md.
@@ -204,27 +231,25 @@ const RequestSchema = z.object({
   // @cinatra-ai/agents/llm-provider-policy (single source of truth). When
   // undefined, dispatch remains backward-compatible.
   cinatra_llm: OasCinatraLlmSchema,
-  // Optional media payload for the Gemini media-input branch. `kind` uses
-  // z.preprocess to normalize "" and null to undefined because the OAS
-  // ApiNode renders `kind: '{{ kind }}'`, which evaluates to '' when the
-  // caller omits the field; the enum would otherwise 400 reject. Activated
-  // by the media branch in POST() only when:
+  // Optional media payload for the media-input branch. `kind` is accepted and
+  // never read: the OAS ApiNode renders `kind: '{{ kind }}'`, which is '' when
+  // the caller omits the field, and an older caller may send null or any
+  // string, so none of those values is refused. The route decides by the
+  // provider's declared media_input capability and the URL's host only.
+  // Activated by the media branch in POST() only when:
   //   dispatch.kind === "dispatch" &&
-  //   dispatch.effectiveProvider === "gemini" &&
-  //   body.cinatra_llm?.capabilityRequired === "media_input"
+  //   body.cinatra_llm?.capabilityRequired === "media_input" &&
+  //   the provider in play declares media_input
   // Otherwise the field is silently ignored for backward compatibility.
   media: z
     .object({
       url: z.string().url(),
-      kind: z.preprocess(
-        (v) => (v === "" || v === null ? undefined : v),
-        z.enum(["audio", "video", "youtube"]).optional(),
-      ),
+      kind: z.string().nullish(),
     })
     .strict()
     .optional(),
-  // Optional artifact attachments for the prompt turn. `media` (external-URL
-  // Gemini path) is left untouched. The text-only WayFlow resume path can
+  // Optional artifact attachments for the prompt turn. `media` (the
+  // external-URL media road) is left untouched. The text-only WayFlow resume path can
   // instead embed `{ text, attachments }` as a JSON string in `user`
   // (parsed downstream).
   attachments: z
@@ -255,7 +280,7 @@ const RequestSchema = z.object({
 // ---------------------------------------------------------------------------
 // resolveBridgeSkillContent
 //
-// Reads SKILL.md content as a plain string for the Gemini media branch's
+// Reads SKILL.md content as a plain string for the media branch's
 // `system` prompt. Mirrors the path-traversal guard logic used by the legacy
 // text-dispatch branch (allowed-skill-roots containment, realpathSync against
 // symlinks, *.md/SKILL.md suffix gate). Returns "" on any failure so the
@@ -263,7 +288,7 @@ const RequestSchema = z.object({
 //
 // Important: this helper does NOT replace the legacy `extraTools` SKILL
 // shell-tool injection — the text-dispatch path continues to use that.
-// This helper exists so the media branch (which goes direct to the Gemini
+// This helper exists so the media branch (which goes direct to the provider
 // adapter, NOT through runResolvedSkillAwareDeterministicLlmTask) can still
 // inject SKILL.md instructions via `system`.
 // ---------------------------------------------------------------------------
@@ -288,31 +313,58 @@ function isSafeMountSegment(s: string): boolean {
   );
 }
 
+// The agent's full package identity `@<vendor>/<slug>`, split into the two
+// segments of its projection `<root>/<vendor>/<slug>/`. Null for a name that is
+// not scoped or whose segments are not filesystem-safe.
+function splitAgentPackageName(packageName: string): { vendor: string; slug: string } | null {
+  const m = /^@([^/]+)\/([^/]+)$/.exec(packageName);
+  if (!m || !isSafeMountSegment(m[1]) || !isSafeMountSegment(m[2])) return null;
+  return { vendor: m[1], slug: m[2] };
+}
+
 // Conventional SKILL.md auto-discovery for an agent id (cinatra#793).
 //
-// Scope-derived multi-vendor (cinatra#1196): the request carries only the BARE
-// agent slug (never a `@vendor/slug` — the caller guard rejects any `/`), so the
-// vendor cannot be split off the name the way the sibling run-mount slice does.
-// Instead the vendor scope is DERIVED from the projection actually on disk: each
-// root is probed for the first-party `<root>/cinatra-ai/<slug>/skills/<slug>/
-// SKILL.md` FIRST (first-party precedence is byte-identical to the legacy
-// single-vendor probe), and only on a first-party miss do we consider the OTHER
-// vendor dirs projected under the mount (`<root>/<vendor>/<slug>/…`), each vendor
-// segment validated filesystem-safe. Because a bare slug cannot disambiguate two
-// vendors shipping the same slug, resolution FAILS CLOSED when 2+ vendor dirs
-// project the slug (returns the non-existent first-party path — the downstream
-// existsSync gate then rejects it, identical to a probe-miss). The legacy flat
-// `<root>/<slug>/…` fallback is preserved when no vendor projects the slug.
+// By the full package name (cinatra#5563): the request carries only the BARE
+// agent slug (the caller guard rejects any `/`), but a request bound to a
+// verified run knows the run's agent package `@<vendor>/<slug>` from the run's
+// own template row. When that name is given (and its slug is the requested
+// one), ONLY that vendor's projection is probed, in each root in order — the
+// runtime mount first, then the authoring tree — so two vendors that ship the
+// same slug each get their own skill, a first-party agent of the same slug
+// never shadows it, and another vendor's skill is never delivered in its place
+// (a miss stays a miss).
+//
+// Without a package name the scope is DERIVED from the projection on disk
+// (cinatra#1196): each root is probed for the first-party `<root>/cinatra-ai/
+// <slug>/skills/<slug>/SKILL.md` FIRST, and only on a first-party miss do we
+// consider the OTHER vendor dirs projected under the roots (`<root>/<vendor>/
+// <slug>/…`), each vendor segment validated filesystem-safe. A bare slug cannot
+// disambiguate two vendors shipping the same slug, so resolution FAILS CLOSED
+// when 2+ DISTINCT vendors project the slug (returns the non-existent
+// first-party path — the downstream existsSync gate then rejects it, identical
+// to a probe-miss). One vendor projected in BOTH roots (the in-product authoring
+// road writes the mount and the source tree) is one vendor, not an ambiguity:
+// the mount copy is taken. The legacy flat `<root>/<slug>/…` fallback is
+// preserved when no vendor projects the slug.
 // No registries import (the route-graph ratchet).
-function discoverBridgeSkillPath(agentId: string): string {
+function discoverBridgeSkillPath(agentId: string, agentPackageName?: string): string {
   // Defense-in-depth: a `.`-only / otherwise-unsafe slug (which the caller's
   // `..`/`/`/`\\` guard lets through) must not collapse into a probe path.
   if (!isSafeMountSegment(agentId)) return "";
 
+  const roots = [resolveAgentRuntimeMountDir(), path.join(process.cwd(), "extensions")];
+  const scoped = agentPackageName ? splitAgentPackageName(agentPackageName) : null;
+  if (scoped && scoped.slug === agentId) {
+    const own = roots.map((root) =>
+      path.join(root, scoped.vendor, agentId, "skills", agentId, "SKILL.md"),
+    );
+    return own.find((candidate) => existsSync(candidate)) ?? own[0];
+  }
+
   const firstPartyCandidates: string[] = [];
-  const vendorCandidates: string[] = [];
+  const vendorCandidates: Array<{ vendor: string; path: string }> = [];
   const flatCandidates: string[] = [];
-  for (const root of [resolveAgentRuntimeMountDir(), path.join(process.cwd(), "extensions")]) {
+  for (const root of roots) {
     firstPartyCandidates.push(
       path.join(root, "cinatra-ai", agentId, "skills", agentId, "SKILL.md"),
     );
@@ -331,9 +383,10 @@ function discoverBridgeSkillPath(agentId: string): string {
       // Root absent / unreadable — no additional vendors from this root.
     }
     for (const vendor of vendors) {
-      vendorCandidates.push(
-        path.join(root, vendor, agentId, "skills", agentId, "SKILL.md"),
-      );
+      vendorCandidates.push({
+        vendor,
+        path: path.join(root, vendor, agentId, "skills", agentId, "SKILL.md"),
+      });
     }
     flatCandidates.push(
       path.join(root, agentId, "skills", agentId, "SKILL.md"),
@@ -345,11 +398,12 @@ function discoverBridgeSkillPath(agentId: string): string {
     if (existsSync(candidate)) return candidate;
   }
   // Scope-derived multi-vendor: resolve ONLY when exactly one vendor projects
-  // the slug. 2+ = ambiguous (no vendor in the bare-slug request to pick one) →
-  // fail closed to the miss path below.
-  const vendorHits = vendorCandidates.filter((c) => existsSync(c));
-  if (vendorHits.length === 1) return vendorHits[0];
-  if (vendorHits.length === 0) {
+  // the slug (in one root or in both). 2+ vendors = ambiguous (no vendor in the
+  // bare-slug request to pick one) → fail closed to the miss path below.
+  const vendorHits = vendorCandidates.filter((c) => existsSync(c.path));
+  const hitVendors = new Set(vendorHits.map((c) => c.vendor));
+  if (hitVendors.size === 1) return vendorHits[0].path;
+  if (hitVendors.size === 0) {
     for (const candidate of flatCandidates) {
       if (existsSync(candidate)) return candidate;
     }
@@ -357,6 +411,48 @@ function discoverBridgeSkillPath(agentId: string): string {
   // Miss (or ambiguous multi-vendor): the first-party canonical path — the
   // downstream existsSync gate rejects it (identical to the legacy fallback).
   return firstPartyCandidates[0];
+}
+
+// The full package name of the agent a VERIFIED run executes (cinatra#5563),
+// read from the run's own template row. Returned only when its slug is the
+// requested bare `agent_id`, so a step that names another agent keeps the
+// bare-slug probe. Any read failure or an unscoped name yields undefined (the
+// bare-slug probe, as before). Takes the server-verified run only, never a
+// body id.
+async function readRunAgentPackageName(
+  run: { templateId?: string | null } | null | undefined,
+  agentId: string | undefined,
+): Promise<string | undefined> {
+  if (!run?.templateId || typeof agentId !== "string" || !isSafeMountSegment(agentId)) {
+    return undefined;
+  }
+  try {
+    const template = await readAgentTemplateById(run.templateId);
+    const name = template?.packageName;
+    if (typeof name !== "string") return undefined;
+    const scoped = splitAgentPackageName(name);
+    return scoped && scoped.slug === agentId ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The declared skill edge of the requesting agent (cinatra#2090 S3). With the
+// run's full package name the consumer is found by that name (cinatra#5563), so
+// two vendors' agents of the same slug each reach their own edge; without it
+// the bare directory slug is used, as before (ambiguous → none).
+async function resolveAgentDeclaredSkillEdge(
+  agentId: string,
+  agentPackageName: string | undefined,
+): Promise<Awaited<ReturnType<typeof resolveDeclaredSkillEdgeForExtensionDir>>> {
+  if (agentPackageName) {
+    try {
+      return await resolveDeclaredSkillEdgeForExtensionPackage(agentPackageName);
+    } catch {
+      return null;
+    }
+  }
+  return resolveDeclaredSkillEdgeForExtensionDir(agentId);
 }
 
 // Derive the extension package name from a RESOLVED SKILL.md path (cinatra#1196).
@@ -391,6 +487,25 @@ function deriveSkillPackageName(resolvedPath: string, skillSlug: string): string
     }
   }
   return skillSlug;
+}
+
+/**
+ * The package and the catalog id of the agent's own skill at a resolved
+ * SKILL.md path. A declared-edge mount already KNOWS its provider package and
+ * the catalog id that package's bundle registers under
+ * (`deriveSkillRegistration`), so it never goes through the path-shape
+ * derivation: that derivation reads the vendor from the path and the slug from
+ * the BUNDLE dir, which for a provider package (`@cinatra-ai/web-research-skill`
+ * shipping `skills/web-research/`) would invent `@cinatra-ai/web-research` and
+ * register a second, divergent catalog row for the same bytes.
+ */
+function bridgeSkillIdentity(
+  edge: Awaited<ReturnType<typeof resolveDeclaredSkillEdgeForExtensionDir>>,
+  resolvedPath: string,
+): { packageName: string; skillId: string } {
+  const skillSlug = path.basename(path.dirname(resolvedPath));
+  const packageName = edge?.packageName ?? deriveSkillPackageName(resolvedPath, skillSlug);
+  return { packageName, skillId: edge?.skillId ?? `${packageName}:${skillSlug}` };
 }
 
 function isInsideBridgeSkillRoots(resolvedPath: string): boolean {
@@ -430,8 +545,10 @@ function isBridgeSkillRuntimeDeliverable(skillId: string): boolean {
  * catalog custom skill (extension mount / dev tree) is derived → deliverable.
  * A catalog-read failure fails closed (the path could be a custom skill).
  */
-async function isBridgeSkillPathRuntimeDeliverable(resolvedPath: string): Promise<boolean> {
-  let skillId: string | undefined;
+async function resolveBridgeCatalogSkillAtPath(
+  resolvedPath: string,
+): Promise<{ deliverable: boolean; catalogSkillId: string | null }> {
+  let skillId: string | null = null;
   try {
     const catalog = await readSkillsCatalog();
     // Match the path to ANY catalog skill (personal OR team/org/project custom —
@@ -455,19 +572,59 @@ async function isBridgeSkillPathRuntimeDeliverable(resolvedPath: string): Promis
     }
   } catch {
     // Catalog unreadable ⇒ cannot rule out a non-deliverable skill ⇒ fail closed.
-    return false;
+    return { deliverable: false, catalogSkillId: null };
   }
   // The path is not a catalog skill at all (raw dev-tree file) ⇒ deliverable.
-  if (!skillId) return true;
+  if (!skillId) return { deliverable: true, catalogSkillId: null };
   // Otherwise gate on the owning skill's lifecycle_state (NULL/derived and
   // active/deprecated deliver; draft/archived/unknown are withheld, fail-closed).
-  return isBridgeSkillRuntimeDeliverable(skillId);
+  return { deliverable: isBridgeSkillRuntimeDeliverable(skillId), catalogSkillId: skillId };
 }
 
-async function resolveBridgeSkillContent(body: {
-  agent_id?: string;
-  skill_source_path?: string;
-}): Promise<string> {
+/**
+ * Every catalog id the agent's own skill can be assigned or chosen under, the
+ * matched catalog row first: an explicit path can name a catalog skill whose id
+ * is not the one its folder derives.
+ */
+function ownSkillIds(catalogSkillId: string | null, derivedSkillId: string): string[] {
+  return catalogSkillId && catalogSkillId !== derivedSkillId
+    ? [catalogSkillId, derivedSkillId]
+    : [derivedSkillId];
+}
+
+/**
+ * The SKILL.md text of the revision the run chose for the agent's own skill, or
+ * null when it chose none. The route delivers that skill itself and excludes it
+ * from the injected set, so the choice has to be kept here (cinatra#6534). A
+ * chosen revision that cannot be read throws, as it does for an injected skill.
+ */
+async function readChosenOwnSkillBody(
+  run: { id: string } | null,
+  skillIds: readonly string[],
+): Promise<string | null> {
+  if (!run) return null;
+  const chosen = await runSelectedSkills({ runId: run.id });
+  const pick = chosen.find((ref) => skillIds.includes(ref.skillId));
+  return pick ? readPinnedSkillBody(pick.skillId, pick.revisionId) : null;
+}
+
+/** The agent's own skill as the media road carries it. */
+type BridgeOwnSkill = {
+  /** The instruction text, "" when none is delivered. */
+  content: string;
+  /** The catalog ids it goes by, empty when no text is delivered. */
+  skillIds: readonly string[];
+  /** The declared skill edge it was found through, if any. */
+  declaredEdgeSkillId: string | null;
+};
+
+async function resolveBridgeSkillContent(
+  body: {
+    agent_id?: string;
+    skill_source_path?: string;
+  },
+  run: { id: string; templateId?: string | null } | null,
+): Promise<BridgeOwnSkill> {
   // Resolve a candidate path (explicit input OR conventional auto-discovery).
   const autoDiscoverSkillPath = discoverBridgeSkillPath;
   const agentIdLooksLikePath =
@@ -475,25 +632,36 @@ async function resolveBridgeSkillContent(body: {
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
+  // cinatra#5563: the verified run's full agent package name, when known.
+  const agentPackageName =
+    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
+      ? await readRunAgentPackageName(run, body.agent_id)
+      : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
-      ? autoDiscoverSkillPath(body.agent_id)
+      ? autoDiscoverSkillPath(body.agent_id, agentPackageName)
       : "";
   // Declared-edge projection (cinatra#2090 S3): an extension that no longer
   // EMBEDS its bundle names the skill extension it depends on. Consulted only
   // when the co-located probe missed, so an agent that still ships its own
   // bundle resolves byte-identically to before.
+  let edge: Awaited<ReturnType<typeof resolveAgentDeclaredSkillEdge>> = null;
   if (
     !body.skill_source_path &&
     body.agent_id &&
     !agentIdLooksLikePath &&
     !existsSync(candidateSkillPath)
   ) {
-    const edge = await resolveDeclaredSkillEdgeForExtensionDir(body.agent_id);
+    edge = await resolveAgentDeclaredSkillEdge(body.agent_id, agentPackageName);
     if (edge) candidateSkillPath = edge.sourcePath;
   }
-  if (!candidateSkillPath) return "";
+  const undelivered: BridgeOwnSkill = {
+    content: "",
+    skillIds: [],
+    declaredEdgeSkillId: edge?.skillId ?? null,
+  };
+  if (!candidateSkillPath) return undelivered;
 
   // Path-traversal guard: must resolve under an allowed skill root (the dev
   // tree OR the agent runtime mount) AND end with SKILL.md.
@@ -508,16 +676,21 @@ async function resolveBridgeSkillContent(body: {
     !isInsideBridgeSkillRoots(resolvedPath) ||
     !existsSync(resolvedPath)
   ) {
-    return "";
+    return undelivered;
   }
 
   // A3 (cinatra#1363): an EXPLICIT skill_source_path can resolve to a custom/
   // personal skill's SKILL.md — withhold it when its lifecycle_state is not
   // runtime-deliverable (archived/draft/unknown). Auto-discovered paths resolve
   // only the extension/agent mount (derived) and skip the catalog lookup.
-  if (body.skill_source_path && !(await isBridgeSkillPathRuntimeDeliverable(resolvedPath))) {
-    return "";
+  let catalogSkillId: string | null = null;
+  if (body.skill_source_path) {
+    const matched = await resolveBridgeCatalogSkillAtPath(resolvedPath);
+    if (!matched.deliverable) return undelivered;
+    catalogSkillId = matched.catalogSkillId;
   }
+  const skillIds = ownSkillIds(catalogSkillId, bridgeSkillIdentity(edge, resolvedPath).skillId);
+  const chosenBody = await readChosenOwnSkillBody(run, skillIds);
 
   // Read the router + its ONE-HOP references. cinatra#2091 S4: the media branch
   // is the ONE place a skill reaches an INLINE-mechanism provider (Gemini) as
@@ -528,9 +701,9 @@ async function resolveBridgeSkillContent(body: {
   // budget, whole-skill drop on overflow), so the two inline paths cannot drift.
   let routerBody: string;
   try {
-    routerBody = await readFile(resolvedPath, "utf8");
+    routerBody = chosenBody ?? (await readFile(resolvedPath, "utf8"));
   } catch {
-    return "";
+    return undelivered;
   }
   const skillDir = path.dirname(resolvedPath);
   const budgetBytes = resolveInlineSkillBudgetBytes(process.env);
@@ -579,7 +752,12 @@ async function resolveBridgeSkillContent(body: {
         `${resolvedPath}: ${plan.dropped.map((d) => d.reason).join(", ")}`,
     );
   }
-  return plan.systemContext;
+  if (!plan.systemContext) return undelivered;
+  return {
+    ...undelivered,
+    content: plan.systemContext,
+    skillIds,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -781,6 +959,298 @@ export function buildAgentRunInjectionPorts(
   };
 }
 
+/**
+ * The skills of one model step: those chosen when the run was started, else
+ * those a person assigned, with the declared dependency and the personal
+ * delta, ranked and capped. The ONE resolution of this route: the text road and
+ * the media road (cinatra#6800) both call it. `run` is the run this request
+ * proved it owns, never one a body field claims.
+ */
+async function resolveBridgeInjectedSkills(input: {
+  agentId: string | undefined;
+  run: Awaited<ReturnType<typeof readAgentRunById>>;
+  declaredEdgeSkillId: string | null;
+  alreadyDeliveredSkillIds: ReadonlySet<string>;
+}): Promise<ResolvedInjectedSkillSet> {
+  const { agentId, run, declaredEdgeSkillId, alreadyDeliveredSkillIds } = input;
+  const injectionPorts = buildAgentRunInjectionPorts({
+    run: run
+      ? {
+          id: run.id,
+          runBy: run.runBy ?? null,
+          orgId: run.orgId ?? null,
+          assignmentScopeSnapshot: run.assignmentScopeSnapshot ?? null,
+        }
+      : null,
+    agentId: agentId ?? "",
+    // The S3 declared-edge projection was ALREADY resolved by the caller to
+    // find the agent's own skill, so it is handed over rather than re-scanned.
+    // A bundle the caller delivers itself (mounted on the text road, as text on
+    // the media road) is EXCLUDED: injecting it again would double-deliver the
+    // bytes and burn a second cap slot. When the caller did not deliver it (a
+    // registration failure; the shell-incompatible-model skip is retired,
+    // cinatra#2094 F11) the edge is still delivered, through the contract, at
+    // declared-dependency rank.
+    declaredDependencySkillIds: declaredEdgeSkillId
+      ? [declaredEdgeSkillId]
+      : [],
+    // Excluded from EVERY rank (an assignment can name the same id), so the
+    // own bundle is delivered exactly once and counted once.
+    alreadyDeliveredSkillIds,
+    // #1401 — a TRUSTWORTHY actor derived from the SAME vetted run handle, so
+    // ownership-scoped (team/project/org/workspace) assignments reach the run.
+    // Fail-closed: an unverifiable identity yields `undefined` and the resolver
+    // falls back to EXACTLY today's actor-less delivery, never more.
+    resolveAssignedSkillIds: async (actorUserId) => {
+      if (!agentId) return [];
+      const assignedSkillsActor = actorUserId
+        ? await resolveAssignedSkillsActorForRun(run)
+        : undefined;
+      // cinatra#2815 S3 — the FROZEN scopes ride the same vetted handle. An
+      // unattributable dispatch (no run) carries no snapshot, and the chain
+      // then resolves the sole legacy fallback rather than the package-wide
+      // set: strictly less than the run-bound path, exactly as the owner axis
+      // above already is.
+      const runScope = {
+        snapshot: run?.assignmentScopeSnapshot ?? undefined,
+        durableOrgId: run?.orgId ?? null,
+      };
+      return assignedSkillsActor
+        ? getAssignedSkillIdsForAgent(agentId, assignedSkillsActor, runScope)
+        : getAssignedSkillIdsForAgent(agentId, undefined, runScope);
+    },
+    // A3 (cinatra#1363): a personal delta whose lifecycle_state is not
+    // runtime-deliverable (archived/draft/unknown) is withheld, fail-closed.
+    isPersonalDeltaDeliverable: (skillId) =>
+      isBridgeSkillRuntimeDeliverable(skillId),
+  });
+  return resolveInjectedSkillSet(
+    {
+      kind: "agent-run",
+      agentId: agentId ?? "",
+      ...(run?.id ? { runId: run.id } : {}),
+      ...(typeof run?.runBy === "string" && run.runBy.length > 0
+        ? { userId: run.runBy }
+        : {}),
+    },
+    injectionPorts,
+  );
+}
+
+/**
+ * S10 efficacy loop (cinatra#1368). Record a step's skill exposure +
+ * attributable invocations against the vetted run. ONLY a server-resolved run
+ * (the same handle that scopes personal-delta delivery and OBO minting) keys
+ * the ledger; an unattributable call records nothing. Personal deltas (skill
+ * id === the resolved delta's id) are kind 'custom'; every other delivered
+ * skill is an installed catalog skill. Best-effort: ledger writes must never
+ * fail a bridge run.
+ */
+function recordBridgeSkillUse(input: {
+  run: { id: string } | null;
+  injectedSkills: ResolvedInjectedSkillSet;
+  exposures: readonly SkillExposureEntry[];
+  invokedSkillIds: readonly string[];
+  drops: readonly InjectedSkillDrop[];
+}): void {
+  const { run } = input;
+  if (run?.id) {
+    const runId = run.id;
+    // The delta's identity now comes from the injected SET, not from a
+    // separately-resolved row: it is a first-class member of the contract.
+    const personalDeltaId =
+      injectedPersonalDelta(input.injectedSkills)?.skillId ?? null;
+    try {
+      const exposures = input.exposures.map((e) => ({
+        skillId: e.skillId,
+        skillKind: (e.skillId === personalDeltaId ? "custom" : "installed") as SkillKind,
+        deliveryMode: e.deliveryMode,
+        invocationAttributable: e.invocationAttributable,
+      }));
+      if (exposures.length > 0) {
+        recordSkillExposure({ runId, exposures });
+      }
+      // invokedSkillIds are attributable hosted shell reads — installed
+      // catalog skills, always hosted_shell.
+      for (const skillId of input.invokedSkillIds) {
+        incrementSkillInvocation({
+          runId,
+          skillId,
+          skillKind: "installed",
+          deliveryMode: "hosted_shell",
+        });
+      }
+      // cinatra#2091 S4: a skill the contract RESOLVED but did not deliver
+      // (cap truncation, inline-budget overflow) is recorded with its reason
+      // so the efficacy surface can tell "never delivered" apart from
+      // "delivered and ignored".
+      if (input.drops.length > 0) {
+        recordSkillInjectionDrops({
+          runId,
+          drops: input.drops.map((d) => ({
+            skillId: d.skillId,
+            skillKind: (d.skillId === personalDeltaId
+              ? "custom"
+              : "installed") as SkillKind,
+            reason: d.reason,
+          })),
+        });
+      }
+    } catch (err) {
+      console.warn(
+        `[llm-bridge] skill-efficacy ledger write failed for run ${runId}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+}
+
+// The bridge's answer to a step that answered a failure. WayFlow's ApiCallStep
+// fails a step on any non-2xx answer; the runtime's loader reads this code and
+// fails the step at once, without the retries it gives other non-2xx answers
+// (docker/wayflow/agent_loader.py, _patch_api_call_step_bridge_token).
+const STEP_DECLARED_FAILURE = "STEP_DECLARED_FAILURE";
+// The step's code is cut at this many Unicode code points (the loader's count).
+const STEP_FAILURE_CODE_MAX = 200;
+// The caller's agent id is only a label in the log line, cut at this length
+// (in code points).
+const STEP_FAILURE_LOG_LABEL_MAX = 120;
+
+/**
+ * `value` cut after `max` Unicode code points. The runtime's loader counts code
+ * points (python slices a string by code point), but `String.prototype.slice`
+ * counts UTF-16 code units, so a cut that falls inside a character outside the
+ * BMP would leave a lone high surrogate. A surrogate pair counts as ONE code
+ * point and a lone surrogate counts as one, as python counts the same text once
+ * it is decoded from JSON.
+ */
+function cutCodePoints(value: string, max: number): string {
+  let end = 0;
+  for (let counted = 0; counted < max && end < value.length; counted += 1) {
+    end += (value.codePointAt(end) ?? 0) > 0xffff ? 2 : 1;
+  }
+  return value.slice(0, end);
+}
+
+/**
+ * A caller-given value as it may stand in a log line: cut at `max` code points
+ * and JSON-escaped, so it stays ONE bounded quoted token on ONE line and can
+ * neither flood the log nor forge another entry. JSON.stringify escapes the
+ * quote, the backslash, every control character below U+0020 and a lone
+ * surrogate; the DEL and C1 controls and the separators U+2028 and U+2029,
+ * which it leaves raw, are escaped here as well.
+ */
+function logToken(value: string, max: number): string {
+  return JSON.stringify(cutCodePoints(value, max)).replace(
+    /[\u007f-\u009f\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/**
+ * The label of a media-input call that names no agent (`agent_id` absent).
+ * It names what core does here, the media road of this route, and is used for
+ * the usage record, the provider log label and the declared-failure log line.
+ * A call that names its agent keeps that name.
+ */
+const UNNAMED_MEDIA_CALLER_LABEL = "llm-bridge-media";
+
+/**
+ * A step's answer that ends the step FAILED, or null.
+ *
+ * A bridge step answers a failure in its own declared `error` output: an object
+ * whose `code` is a non-empty string. That answer ends the step failed unless
+ * the step's data lists the code in `completed_error_codes`. A successful answer
+ * carries no `error`, a null one, or one with an empty `code` (a strict
+ * structured-output schema makes every declared output appear, so a success
+ * answers `error: { code: "", message: "" }`). Only the TOP-LEVEL `error` of an
+ * object answer is read: an `error` nested in another output, and every answer
+ * that is not a JSON object, are passed on unchanged as before. Only the code is
+ * read, cut at STEP_FAILURE_CODE_MAX code points: the model's `message` is never
+ * read.
+ */
+function readDeclaredStepFailure(
+  parsed: unknown,
+  completedCodes: readonly string[] | undefined,
+): { code: string } | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const error = (parsed as { error?: unknown }).error;
+  if (!error || typeof error !== "object" || Array.isArray(error)) return null;
+  const { code } = error as { code?: unknown };
+  if (typeof code !== "string" || code.trim() === "") return null;
+  if (completedCodes?.includes(code)) return null;
+  return { code: cutCodePoints(code, STEP_FAILURE_CODE_MAX) };
+}
+
+/**
+ * The step's code as the 422 body carries it: JSON-escaped without the quotes,
+ * and every character outside printable ASCII written as a \uXXXX escape, so
+ * it is ONE line of printable ASCII. This is the escape the runtime's loader
+ * gives the code (docker/wayflow/agent_loader.py, StepDeclaredFailureError:
+ * json.dumps, then DEL), for every string: a character outside the BMP is
+ * written as the escapes of its surrogate pair, a lone surrogate as its own
+ * escape, and U+2028 and U+2029 as escapes. The caller cuts the code first, by
+ * code points, as the loader does (cutCodePoints).
+ */
+function stepCodeText(code: string): string {
+  return JSON.stringify(code)
+    .slice(1, -1)
+    .replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/**
+ * The body of the 422 STEP_DECLARED_FAILURE answer, members in this order. It
+ * holds NO model text: a fixed sentence, the fixed code and the step's own code
+ * (cut and escaped by stepCodeText). The model's message is never part of it.
+ */
+type DeclaredStepFailureBody = {
+  error: string;
+  code: string;
+  stepErrorCode: string;
+};
+
+/**
+ * The ONE outcome rule for a model's answer, read at EVERY branch of this route
+ * that calls a model (the text path and both media-input paths): the body of
+ * the 422 STEP_DECLARED_FAILURE answer when the answer `text` is a JSON object
+ * whose top-level `error` declares a failure the step does not list as
+ * completed (readDeclaredStepFailure), else null and the branch answers as
+ * before. Text that is not JSON (a transcript, prose) is never a declared
+ * failure. The log line names the bounded code and the caller's agent label,
+ * each as one cut, JSON-escaped token (logToken). Neither the log line nor the
+ * body names the model's message.
+ *
+ * The helper hands back a plain body, never a response: each branch returns it
+ * itself as NextResponse.json(body, { status: 422 }), so every answer of this
+ * route is built at the place that returns it.
+ */
+function declaredStepFailureBody(
+  text: string,
+  completedCodes: readonly string[] | undefined,
+  agentLabel: string,
+): DeclaredStepFailureBody | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const declaredFailure = readDeclaredStepFailure(parsed, completedCodes);
+  if (!declaredFailure) return null;
+  console.warn(
+    `[llm-bridge] step answered the error code ` +
+      `${logToken(declaredFailure.code, STEP_FAILURE_CODE_MAX)} ` +
+      `(agent=${logToken(agentLabel, STEP_FAILURE_LOG_LABEL_MAX)}); ` +
+      `its data does not list the code ` +
+      `as completed, so the step ends failed (422 ${STEP_DECLARED_FAILURE}).`,
+  );
+  return {
+    error: "The step answered a failure",
+    code: STEP_DECLARED_FAILURE,
+    stepErrorCode: stepCodeText(declaredFailure.code),
+  };
+}
+
 function toPersonalDelta(
   skill: unknown,
   isDeliverable?: (skillId: string) => boolean,
@@ -799,7 +1269,49 @@ function toPersonalDelta(
 }
 
 
+/**
+ * cinatra#3745: the source read that comes before EVERY provider call of a run
+ * (the text road and each media road). It proves that a run-bound call's
+ * verified executing source is still current: a run re-dispatched since the
+ * entry check is refused, and any failure of that read (a refusal, a store
+ * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
+ * text. Such a call keeps the default offer: a step's tool list in the flow
+ * (`metadata.cinatra.tools`) is not read, the agent decides which tools it
+ * uses (cinatra#6459). The one exception is a model step inside an optional
+ * step: the optional-step check admitted it as read-only on its list, so it is
+ * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
+ * same statement; a failed read is the same 403). A run-bound call without a
+ * verified executing source is offered no tool; a call with no resolved run is
+ * not restricted.
+ */
+async function readRunPolicyBeforeProvider(
+  run: { id: string; orgId?: string | null } | null,
+  verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
+): Promise<{ refused: Response; stepToolPolicy?: undefined } | { refused: null; stepToolPolicy: StepToolReading | undefined }> {
+  if (!run) return { refused: null, stepToolPolicy: undefined };
+  if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
+  try {
+    return { refused: null, stepToolPolicy: readTrustedOptionalStepToolLimit((await readCurrentRunStepToolPolicy(run.id,
+      run.orgId!, verifiedExecutedSource)).source, verifiedExecutedSource.stepId) };
+  } catch {
+    return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
+  }
+}
+
+/** cinatra#4762: a publishing call holds its released decision until its answer is built, whatever it is
+ *  (publishCallAllowed), so no output or review of its run is written while its effect runs. The release is awaited
+ *  before the answer goes back: the run's next node cannot write while it is still pending. A release that cannot be
+ *  written is logged and the answer still goes back, since the call's effect has already happened. */
 export async function POST(req: Request): Promise<Response> {
+  const releases: Array<() => Promise<void>> = [];
+  try {
+    return await handleBridge(req, (release) => { releases.push(release); });
+  } finally {
+    for (const release of releases) await release();
+  }
+}
+
+async function handleBridge(req: Request, holdRelease: (release: () => Promise<void>) => void): Promise<Response> {
   // Dual auth: bridge token (WayFlow TS) OR Bearer JWT (Python containers).
   let bridgeActorContext: ActorContext | undefined;
   const isBridgeAuthorized = isAuthorizedBridgeRequest(req);
@@ -842,7 +1354,7 @@ export async function POST(req: Request): Promise<Response> {
   // #1193 RUN-IDENTITY GATE — runs BEFORE dispatch resolution, the media branch,
   // skill loading and any provider call.
   //
-  // Placement is load-bearing. The Gemini media-input branch below RETURNS a
+  // Placement is load-bearing. The media-input branch below RETURNS a
   // response of its own, so an identity check placed after it would never run for
   // those requests: a caller could claim `agent_run_id` with no credential, have
   // the provider actually execute, and receive 200 with the claim silently
@@ -999,25 +1511,89 @@ export async function POST(req: Request): Promise<Response> {
   // dedicated key. The step is read only on a call whose run token resolved a
   // run (a bridge-authorized call) and whose context-id header names that same
   // run, and only from the runtime's signed pair, verified with that context
-  // id. The body and every other header are never read for a step. An absent
-  // or unverified pair gives no step and changes nothing else.
-  const verifiedStepId =
+  // id. The body and every other header are never read for a step. Without
+  // source headers, an absent or unverified `s1` pair gives no step and changes
+  // nothing else. A call that carries any source header (the attempt header
+  // included) must have a run token that resolved a run and must present an
+  // `s2` pair over the step, the attempt the calling task was sent under and
+  // the executing source that verifies, with the context id naming that run,
+  // and the run must be running under that attempt, the one that source is
+  // bound to; otherwise it is refused (403 `run_source_mismatch`, a fixed
+  // sentence) before any provider is reached, and the step is the proof's. A
+  // call with source headers and without a resolved run (no run token, a run
+  // token that resolves no run, or a bearer caller) is refused the same way:
+  // the runtime sends source headers only with the run token, as on the
+  // passthrough road, where every source-header call is verified.
+  // A blank key is no key (cinatra#4154), for `s1` and `s2`, as on the passthrough road.
+  const attestKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  const stepAttestKey = attestKey && attestKey.trim() !== "" ? attestKey : null;
+  let verifiedStepId =
     runFromToken && a2aContextId && runFromContextId?.id === runFromToken.id
       ? (verifyRunStepAttestation({
-          key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+          key: stepAttestKey,
           contextId: a2aContextId,
           node: req.headers.get(RUN_STEP_NODE_HEADER),
           attestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER),
         }) ?? undefined)
       : undefined;
 
+  let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
+  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
+  // takes a claim below must name it (cinatra#6042).
+  let verifiedPublishDecisionId: string | undefined;
+  if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
+      req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
+    const sourceAttestation = verifySourceBoundRunStep({ key: stepAttestKey,
+      contextId: a2aContextId, node: req.headers.get(RUN_STEP_NODE_HEADER),
+      executionAttemptId: req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER),
+      attestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER),
+      sourceSha256: req.headers.get(RUN_RAW_SOURCE_HEADER),
+      executedSourceSha256: req.headers.get(RUN_EXECUTED_SOURCE_HEADER),
+      declarationSourceSha256: req.headers.get(RUN_DECLARATION_SOURCE_HEADER) });
+    try {
+      if (!runFromToken || !sourceAttestation || !runFromToken.orgId || runFromContextId?.id !== runFromToken.id) throw new Error("source_binding_invalid");
+      verifiedExecutedSource = await verifyRunExecutedSource(runFromToken.id, runFromToken.orgId, sourceAttestation);
+      verifiedStepId = verifiedExecutedSource.stepId;
+      // A call that names a publish decision must carry its valid signature over this same pair; else it is refused.
+      if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null || req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
+        const decision = verifyRunStepPublishDecision({ key: stepAttestKey, proof: sourceAttestation,
+          publishDecisionId: req.headers.get(RUN_PUBLISH_DECISION_HEADER),
+          attestation: req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER),
+          stepAttestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER) });
+        if (decision === null) throw new Error("publish_decision_invalid");
+        verifiedPublishDecisionId = decision;
+      }
+    } catch {
+      return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
+    }
+  } else if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
+      req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
+    // A decision is signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
+    // and is refused as a bad signature is, never served as a call that names none.
+    return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
+  }
+
   // cinatra#4150 — no publish without a released decision, enforced at the call,
   // before any provider is reached. The run is the one the token proved, else the
   // one the context-id header names; the step is the verified step above, or none.
   const publishRun = runFromToken ?? runFromContextId;
-  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId))) {
+  let claimedDecisionId: string | undefined;
+  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, (release, claim) => {
+    holdRelease(release);
+    claimedDecisionId = claim?.decisionId;
+  }))) {
     return NextResponse.json(
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
+      { status: 403 },
+    );
+  }
+  // cinatra#6042 — a call that took a claim is a publishing step's call. It must carry the verified decision of
+  // exactly that claim, as on the passthrough road, with the same answers; POST releases the claim.
+  if (claimedDecisionId && verifiedPublishDecisionId !== claimedDecisionId) {
+    return NextResponse.json(
+      verifiedPublishDecisionId === undefined
+        ? { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" }
+        : { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
       { status: 403 },
     );
   }
@@ -1051,19 +1627,22 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   // ---------------------------------------------------------------------------
-  // Media-input dispatch (Gemini-only, skill-aware,
-  // telemetry-emitting). Activates ONLY when all four gates are true:
+  // Media-input dispatch (skill-aware, telemetry-emitting). Activates ONLY
+  // when all four gates are true:
   //   - dispatch.kind === "dispatch"  (caller declared cinatra_llm)
-  //   - dispatch.effectiveProvider === "gemini"
   //   - body.cinatra_llm?.capabilityRequired === "media_input"
+  //   - the provider in play DECLARES media_input (cinatra#5113: the gate
+  //     asks what the provider can do, never which provider it is; under the
+  //     build-known catalog only one provider declares it, so this is
+  //     behaviour-identical to the former provider-id check)
   //   - body.media !== undefined
   // When any gate fails, body.media is silently ignored — the legacy text
   // dispatch handles the request via body.user.
   // ---------------------------------------------------------------------------
   const wantsMediaInput =
     dispatch.kind === "dispatch" &&
-    dispatch.effectiveProvider === "gemini" &&
     body.cinatra_llm?.capabilityRequired === "media_input" &&
+    canProviderSatisfyCapability(dispatch.effectiveProvider, "media_input") &&
     body.media !== undefined;
 
   if (wantsMediaInput && dispatch.kind === "dispatch" && body.media) {
@@ -1083,49 +1662,87 @@ export async function POST(req: Request): Promise<Response> {
       throw err;
     }
     try {
-    // SKILL.md content reaches Gemini via `system`. SKILL goes first
+    // The provider's adapter, resolved ONCE before any decision or fetch
+    // (cinatra#5113): its own statement says which media types it accepts by
+    // file and which hosts' URLs it reads itself. An adapter that is not
+    // available is refused here, before the media is fetched.
+    const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
+    if (!adapter) {
+      return NextResponse.json(
+        {
+          error: "preferred_provider_unavailable",
+          code: "PREFERRED-PROVIDER-UNAVAILABLE",
+          requestedProvider: dispatch.effectiveProvider,
+        },
+        { status: 503 },
+      );
+    }
+    // Fails closed: an adapter that states nothing accepts no media type and
+    // reads no URL itself.
+    const mediaInput = readMediaInputStatement(adapter);
+
+    // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
-    const skillContent = await resolveBridgeSkillContent(body);
-    const combinedSystem = [skillContent, body.system ?? ""]
+    const ownSkill = await resolveBridgeSkillContent(body, runFromToken);
+    // cinatra#6800: the skills chosen at run start or assigned by a person, by
+    // the text road's own resolution. A media call runs no tool loop and
+    // `generateFromMediaFile` takes text only, so they arrive as instruction
+    // text: the delivery the text road uses for an inline provider, within the
+    // one per-request budget the agent's own skill has already drawn on.
+    const injectedSkills = await resolveBridgeInjectedSkills({
+      agentId: body.agent_id,
+      run: runFromToken,
+      declaredEdgeSkillId: ownSkill.declaredEdgeSkillId,
+      alreadyDeliveredSkillIds: new Set(ownSkill.skillIds),
+    });
+    const injected = isEmptyInjectedSkillSet(injectedSkills)
+      ? null
+      : await deliverInjectedSkillsInline({
+          set: injectedSkills,
+          budgetBytes: Math.max(
+            0,
+            resolveInlineSkillBudgetBytes(process.env) -
+              Buffer.byteLength(ownSkill.content, "utf8"),
+          ),
+        });
+    const recordMediaSkillUse = () =>
+      recordBridgeSkillUse({
+        run: runFromToken,
+        injectedSkills,
+        exposures: injected?.exposure ?? [],
+        invokedSkillIds: [],
+        drops: [...injectedSkillDrops(injectedSkills), ...(injected?.dropped ?? [])],
+      });
+    const combinedSystem = [ownSkill.content, body.system ?? "", injected?.systemContext ?? ""]
       .filter((s) => s && s.length > 0)
       .join("\n\n");
 
     const dispatchPreferredModel = dispatch.preferredModel;
     const dispatchRequestedProvider = dispatch.requestedProvider;
     // What the metering seam cannot infer for this branch: which agent is
-    // spending, and that the dispatcher asked for gemini and got it.
+    // spending, and which provider the dispatcher resolved.
+    const mediaCallerLabel = body.agent_id ?? UNNAMED_MEDIA_CALLER_LABEL;
     const mediaUsageAttribution = {
-      agentLabel: body.agent_id ?? "media-transcript-agent",
-      skillLabel: null,
+      agentLabel: mediaCallerLabel,
+      skillLabel: injected?.exposure[0]?.skillId ?? null,
       // Passed through UNCHANGED. A caller that set `capabilityRequired`
       // without `preferredProvider` expressed no preference, and defaulting the
-      // column to "gemini" would record one — inflating the requested-vs-
+      // column to the effective provider would record one — inflating the requested-vs-
       // effective honor rate the column exists to measure.
       requestedProvider: dispatchRequestedProvider,
-      effectiveProvider: "gemini",
+      effectiveProvider: dispatch.effectiveProvider,
     } as const;
 
-    // Host-allowlist only: do not trust `kind === "youtube"` by itself.
-    // Uses `isYouTubeUrlStrict` from `_url-validation.ts`, whose explicit
-    // allowlist includes `youtube-nocookie.com`. The test suite covers this
-    // helper directly.
-    const isYouTube = isYouTubeUrlStrict(body.media.url);
+    // Decided by the URL's host only, never by the caller's `kind`: a host the
+    // adapter states it reads itself (`isUrlHostListed`, an exact comparison).
+    const isNativelyRead = isUrlHostListed(body.media.url, mediaInput.urlHosts);
 
-    if (isYouTube) {
-      // YouTube branch — Gemini handles native ingestion of YouTube URLs
-      // via the text adapter.generate path.
-      const adapter = await resolveProviderAdapter("gemini");
-      if (!adapter) {
-        return NextResponse.json(
-          {
-            error: "preferred_provider_unavailable",
-            code: "PREFERRED-PROVIDER-UNAVAILABLE",
-            requestedProvider: "gemini",
-          },
-          { status: 503 },
-        );
-      }
+    if (isNativelyRead) {
+      // Native-URL branch — the URL goes unread to the provider's text
+      // adapter.generate path, which reads it itself.
+      const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      if (nativeUrlRead.refused) return nativeUrlRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generate({
           system: combinedSystem,
@@ -1134,10 +1751,18 @@ export async function POST(req: Request): Promise<Response> {
           maxSteps: 1,
         }),
       );
-      return NextResponse.json({ text: result.text ?? "" });
+      recordMediaSkillUse();
+      const nativeUrlText = result.text ?? "";
+      const nativeUrlFailure = declaredStepFailureBody(
+        nativeUrlText,
+        body.completed_error_codes,
+        mediaCallerLabel,
+      );
+      if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
+      return NextResponse.json({ text: nativeUrlText });
     }
 
-    // Non-YouTube file branch — fetch + stream-count + upload + transcribe.
+    // File branch — fetch + stream-count + upload + transcribe.
     // Use safeFetch (undici dispatcher with validated DNS lookup callback).
     // The lookup that validates IS the lookup the socket uses, closing the
     // validate-then-fetch TOCTOU window.
@@ -1206,38 +1831,40 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
 
-    // Derive the MIME and require it appear in the Gemini allowlist.
+    // Derive the MIME and require it to be one the adapter states it accepts.
     const mimeType = inferMimeTypeFromUrlOrHeader(
       body.media.url,
       fetched.headers.get("content-type"),
+      mediaInput.mimeTypes,
     );
-    if (!mimeType || !GEMINI_MEDIA_MIME_ALLOWLIST.has(mimeType)) {
+    if (!mimeType || !mediaInput.mimeTypes.has(mimeType)) {
       return NextResponse.json(
         {
           error: "unsupported_media_type",
           code: "MEDIA-MIME-UNSUPPORTED",
           contentType: fetched.headers.get("content-type"),
           inferredMimeType: mimeType ?? null,
-          allowlist: Array.from(GEMINI_MEDIA_MIME_ALLOWLIST),
+          allowlist: Array.from(mediaInput.mimeTypes),
         },
         { status: 400 },
       );
     }
 
     // Upload → generate → emit telemetry → best-effort delete.
-    const adapter = await resolveProviderAdapter("gemini");
-    if (!adapter || !adapter.uploadFile || !adapter.generateFromMediaFile) {
+    if (!adapter.uploadFile || !adapter.generateFromMediaFile) {
       return NextResponse.json(
         {
           error: "preferred_provider_unavailable",
           code: "PREFERRED-PROVIDER-UNAVAILABLE",
-          requestedProvider: "gemini",
+          requestedProvider: dispatch.effectiveProvider,
         },
         { status: 503 },
       );
     }
     const filename =
       body.media.url.split("/").pop()?.split("?")[0] || "media-input";
+    const uploadRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+    if (uploadRead.refused) return uploadRead.refused;
     const fileRef = await adapter.uploadFile({
       content: streamResult.bytes,
       filename,
@@ -1245,18 +1872,28 @@ export async function POST(req: Request): Promise<Response> {
     });
 
     try {
-      // uploadResult.id is the Gemini File resource path "files/abc";
-      // the Gemini SDK accepts this resource-path form as a fileUri.
+      // fileRef.id is the provider's own file reference from uploadFile;
+      // the same adapter's generateFromMediaFile accepts it as mediaFileUri.
+      const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      if (fileRead.refused) return fileRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generateFromMediaFile!({
           system: combinedSystem,
           mediaFileUri: fileRef.id,
           mimeType,
           model: dispatchPreferredModel,
-          logLabel: body.agent_id ?? "media-transcript-agent",
+          logLabel: mediaCallerLabel,
         }),
       );
-      return NextResponse.json({ text: result.text ?? "" });
+      recordMediaSkillUse();
+      const fileText = result.text ?? "";
+      const fileFailure = declaredStepFailureBody(
+        fileText,
+        body.completed_error_codes,
+        mediaCallerLabel,
+      );
+      if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
+      return NextResponse.json({ text: fileText });
     } finally {
       if (adapter.deleteFile) {
         adapter
@@ -1358,10 +1995,16 @@ export async function POST(req: Request): Promise<Response> {
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
+  // cinatra#5563: the verified run's full agent package name, when known — the
+  // step skill is then found by that identity, not by the bare slug alone.
+  const agentPackageName =
+    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
+      ? await readRunAgentPackageName(runFromToken, body.agent_id)
+      : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
-      ? autoDiscoverSkillPath(body.agent_id)
+      ? autoDiscoverSkillPath(body.agent_id, agentPackageName)
       : "";
   // Declared-edge projection (cinatra#2090 S3, epic #2086). The separation rule
   // moves a genuine knowledge bundle OUT of the producing extension into its own
@@ -1381,7 +2024,7 @@ export async function POST(req: Request): Promise<Response> {
     !agentIdLooksLikePath &&
     !existsSync(candidateSkillPath)
   ) {
-    declaredSkillEdge = await resolveDeclaredSkillEdgeForExtensionDir(body.agent_id);
+    declaredSkillEdge = await resolveAgentDeclaredSkillEdge(body.agent_id, agentPackageName);
     if (declaredSkillEdge) candidateSkillPath = declaredSkillEdge.sourcePath;
   }
 
@@ -1402,10 +2045,11 @@ export async function POST(req: Request): Promise<Response> {
     // custom/personal skill's SKILL.md — an archived/draft skill's bytes are
     // never shell-injected. Auto-discovered mount paths are derived; the `||`
     // short-circuits so the common path adds no catalog read.
-    const bridgeShellPathAllowed =
-      !body.skill_source_path || (await isBridgeSkillPathRuntimeDeliverable(resolvedPath));
+    const matched = body.skill_source_path
+      ? await resolveBridgeCatalogSkillAtPath(resolvedPath)
+      : { deliverable: true, catalogSkillId: null };
     if (
-      bridgeShellPathAllowed &&
+      matched.deliverable &&
       candidateSkillPath.endsWith("SKILL.md") &&
       isInsideBridgeSkillRoots(resolvedPath) &&
       existsSync(resolvedPath)
@@ -1422,8 +2066,7 @@ export async function POST(req: Request): Promise<Response> {
       // S2's singular-native-shell rule, cinatra#1707). So no `type:"shell"` can
       // reach such a model, and gating here only produced a SILENT
       // no-delivery — the agent ran without its SKILL.md while reporting
-      // success. The capability leaf (@cinatra-ai/llm/openai-model-capabilities)
-      // stays the single source of truth for the ADAPTER's choice.
+      // success.
       {
         // Bridge-side preflight: register the auto-discovered SKILL.md into
         // the catalog so its on-disk copy lives under the default
@@ -1436,17 +2079,7 @@ export async function POST(req: Request): Promise<Response> {
         // substring. First-party canonical paths still yield `@cinatra-ai/<slug>`
         // byte-identically; an operator/third-party `<mount>/<vendor>/<slug>/…`
         // now yields `@<vendor>/<slug>` instead of collapsing to a bare slug.
-        // A declared-edge mount already KNOWS its provider package and the
-        // catalog id that package's bundle registers under
-        // (`deriveSkillRegistration`), so it never goes through the
-        // path-shape derivation — that derivation reads the vendor from the
-        // path and the slug from the BUNDLE dir, which for a provider package
-        // (`@cinatra-ai/web-research-skill` shipping `skills/web-research/`)
-        // would invent `@cinatra-ai/web-research` and register a second,
-        // divergent catalog row for the same bytes.
-        const packageName =
-          declaredSkillEdge?.packageName ?? deriveSkillPackageName(resolvedPath, skillSlug);
-        const skillId = declaredSkillEdge?.skillId ?? `${packageName}:${skillSlug}`;
+        const { packageName, skillId } = bridgeSkillIdentity(declaredSkillEdge, resolvedPath);
         let mountedSourcePath = resolvedPath;
         let mountedDirectoryPath = skillDirPath;
         try {
@@ -1463,17 +2096,21 @@ export async function POST(req: Request): Promise<Response> {
             (err as Error).message,
           );
         }
-        bridgeMountedSkillIds.add(skillId);
+        const mountedSkillIds = ownSkillIds(matched.catalogSkillId, skillId);
+        for (const id of mountedSkillIds) bridgeMountedSkillIds.add(id);
+        const chosenBody = await readChosenOwnSkillBody(runFromToken, mountedSkillIds);
         extraTools.push(
           createLocalSkillShellTool({
             mountedSkills: [
               {
-                id: skillSlug,
+                // cinatra#6456: the catalog id (attribution and exposure), not the folder slug.
+                id: mountedSkillIds[0]!,
                 name: skillSlug,
                 slug: skillSlug,
                 description: "Agent skill instructions",
                 sourcePath: mountedSourcePath,
                 directoryPath: mountedDirectoryPath,
+                ...(chosenBody !== null ? { pinnedBody: chosenBody } : {}),
               },
             ],
           }),
@@ -1543,6 +2180,9 @@ export async function POST(req: Request): Promise<Response> {
   // durable run-token-keyed binding below is now the only run-context channel
   // the bridge writes; the per-run OBO token is the other (verified) channel.
   const durableBindingKeys: string[] = [];
+  // The model answered: it may have acted through its tools, so nothing that
+  // goes wrong from here on may have the runtime ask it again (cinatra#7092).
+  let answered = false;
 
   try {
     // Typed injection contract (cinatra#2091, epic #2086 S4). The bridge no
@@ -1557,68 +2197,12 @@ export async function POST(req: Request): Promise<Response> {
     // dispatcher-signed binding), so the personal delta and the scope-aware
     // assignment actor derive SOLELY from that vetted handle and an intent that
     // claims any other run is refused outright.
-    const injectionPorts = buildAgentRunInjectionPorts({
-      run: runForPorts
-        ? {
-            id: runForPorts.id,
-            runBy: runForPorts.runBy ?? null,
-            orgId: runForPorts.orgId ?? null,
-            assignmentScopeSnapshot: runForPorts.assignmentScopeSnapshot ?? null,
-          }
-        : null,
-      agentId: body.agent_id ?? "",
-      // The S3 declared-edge projection was ALREADY resolved above for the mount
-      // probe, so it is handed over rather than re-scanned. A bundle this route
-      // mounts itself is EXCLUDED: it already reaches the model through the
-      // shell channel, and injecting it again would double-deliver the bytes and
-      // burn a second cap slot. When the mount did not happen (a registration
-      // failure; the shell-incompatible-model skip is retired — cinatra#2094 F11)
-      // the edge is still delivered — through the contract, at
-      // declared-dependency rank.
-      declaredDependencySkillIds: declaredSkillEdge
-        ? [declaredSkillEdge.skillId]
-        : [],
-      // Excluded from EVERY rank (an assignment can name the same id), so the
-      // shell-mounted bundle is delivered exactly once and counted once.
+    const injectedSkills = await resolveBridgeInjectedSkills({
+      agentId: body.agent_id,
+      run: runForPorts,
+      declaredEdgeSkillId: declaredSkillEdge?.skillId ?? null,
       alreadyDeliveredSkillIds: bridgeMountedSkillIds,
-      // #1401 — a TRUSTWORTHY actor derived from the SAME vetted run handle, so
-      // ownership-scoped (team/project/org/workspace) assignments reach the run.
-      // Fail-closed: an unverifiable identity yields `undefined` and the resolver
-      // falls back to EXACTLY today's actor-less delivery, never more.
-      resolveAssignedSkillIds: async (actorUserId) => {
-        if (!body.agent_id) return [];
-        const assignedSkillsActor = actorUserId
-          ? await resolveAssignedSkillsActorForRun(runForPorts)
-          : undefined;
-        // cinatra#2815 S3 — the FROZEN scopes ride the same vetted handle. An
-        // unattributable dispatch (no run) carries no snapshot, and the chain
-        // then resolves the sole legacy fallback rather than the package-wide
-        // set: strictly less than the run-bound path, exactly as the owner axis
-        // above already is.
-        const runScope = {
-          snapshot: runForPorts?.assignmentScopeSnapshot ?? undefined,
-          durableOrgId: runForPorts?.orgId ?? null,
-        };
-        return assignedSkillsActor
-          ? getAssignedSkillIdsForAgent(body.agent_id, assignedSkillsActor, runScope)
-          : getAssignedSkillIdsForAgent(body.agent_id, undefined, runScope);
-      },
-      // A3 (cinatra#1363): a personal delta whose lifecycle_state is not
-      // runtime-deliverable (archived/draft/unknown) is withheld, fail-closed.
-      isPersonalDeltaDeliverable: (skillId) =>
-        isBridgeSkillRuntimeDeliverable(skillId),
     });
-    const injectedSkills = await resolveInjectedSkillSet(
-      {
-        kind: "agent-run",
-        agentId: body.agent_id ?? "",
-        ...(runForPorts?.id ? { runId: runForPorts.id } : {}),
-        ...(typeof runForPorts?.runBy === "string" && runForPorts.runBy.length > 0
-          ? { userId: runForPorts.runBy }
-          : {}),
-      },
-      injectionPorts,
-    );
     // Structured drops (cap truncation + inline-budget overflow) land here and
     // are written to the exposure/efficacy ledger below.
     let injectionDrops: readonly InjectedSkillDrop[] = [];
@@ -1628,13 +2212,22 @@ export async function POST(req: Request): Promise<Response> {
     // preferredProvider. When kind === "passthrough", we pass NO
     // preferredProvider / preferredModel so the orchestration helper takes
     // the backward-compatible path.
+    // cinatra#3745: a run-bound model call's source is proven current here,
+    // just before the provider is reached (readRunPolicyBeforeProvider; the
+    // media roads above read it the same way before each of their provider
+    // calls). A verified call keeps the default offer, except a model step
+    // inside an optional step, which keeps its list (cinatra#6459).
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource);
+    if (policyRead.refused) return policyRead.refused;
+    const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
       dispatch.kind === "dispatch"
         ? {
+            ...(stepToolPolicy ? { stepToolPolicy } : {}),
             preferredProvider: dispatch.effectiveProvider,
             preferredModel: dispatch.preferredModel,
           }
-        : {};
+        : { ...(stepToolPolicy ? { stepToolPolicy } : {}) };
 
     // Telemetry only. requested_provider captures what
     // metadata.cinatra.llm.preferredProvider asked for (NULL when no
@@ -1647,6 +2240,9 @@ export async function POST(req: Request): Promise<Response> {
       dispatch.kind === "dispatch"
         ? dispatch.effectiveProvider
         : resolvedRuntimeProvider;
+    // A schema the step wrote itself wins, as in the flow loader.
+    const openOutputSchema =
+      !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
     let result;
     try {
       // Partition the caller's `toolbox_ids` into MCP IDs vs built-in
@@ -1710,13 +2306,15 @@ export async function POST(req: Request): Promise<Response> {
         });
       }
       // Build the cinatra-mcp delegated-token override ONLY when the
-      // bridge has resolved a real agent_run row with both an `orgId`
-      // and a `runBy`. The resolver does a LIVE platform-role +
-      // membership check at mint time — a demoted user gets `null` and
-      // the override falls back to the machine `client_credentials`
-      // Bearer it now mints itself (same authz outcome as pre-fix, will
-      // fail at `enforceMcpBoundary` with `not_org_member`, never an
-      // elevation).
+      // bridge has resolved a real agent_run row with an `orgId` and
+      // either a `runBy` or a verified executing source (cinatra#3745: a
+      // source proof alone installs the override, which answers null when
+      // no on-behalf-of actor is possible). The resolver does a LIVE
+      // platform-role + membership check at mint time — a demoted user
+      // gets `null` and, without a source, the override falls back to the
+      // machine `client_credentials` Bearer it now mints itself (same authz
+      // outcome as pre-fix, will fail at `enforceMcpBoundary` with
+      // `not_org_member`, never an elevation).
       //
       // The provider gate keys on the provider the task actually RUNS on
       // (#1195 codex round-1): a `cinatra_llm` dispatch overrides the
@@ -1732,7 +2330,7 @@ export async function POST(req: Request): Promise<Response> {
           : resolvedRuntimeProvider;
       const cinatraMcpToolOverride =
         runForPorts?.orgId &&
-        runForPorts?.runBy &&
+        (runForPorts?.runBy || verifiedExecutedSource) &&
         runForPorts?.id &&
         // cinatra#2910: no effective PROVIDER (the scripted test runtime) ⇒ no
         // native-MCP OBO mint. Nothing is elevated and nothing is skipped that
@@ -1761,7 +2359,17 @@ export async function POST(req: Request): Promise<Response> {
               // NO run attribution (an unattributed write, never a misattributed
               // one; a forged x-cinatra-run-id claim is refused at the MCP
               // transport).
+              //
+              // cinatra#3745: a source-bound step NEVER gets a machine bearer.
+              // The bearer outlives its binding (cleared at the end of this
+              // request, 300s TTL), and once the binding is gone the MCP reader
+              // can only read the bearer as an ordinary caller without the
+              // proof. Such a step gets the cinatra tool only through the
+              // on-behalf-of token, which carries the proof itself; when that
+              // road is unavailable the tool is withheld (null is authoritative:
+              // nothing falls back underneath).
               const buildMachineToolWithDurableBinding = async () => {
+                if (verifiedExecutedSource) return null;
                 // Byte-equivalence with the orchestration fallback this
                 // replaces requires the EFFECTIVE provider (the gate above
                 // already keys on it): registry.ts would have minted the
@@ -1803,6 +2411,9 @@ export async function POST(req: Request): Promise<Response> {
                 }
                 return machineTool;
               };
+              // cinatra#3745: an actor-less run is here only with a verified
+              // source; it has no on-behalf-of actor, so the tool is withheld.
+              if (!runForPorts.runBy) return buildMachineToolWithDurableBinding();
               const actor = await resolveAgentRunMcpActor({
                 runId: runForPorts.id,
                 runBy: runForPorts.runBy!,
@@ -1846,25 +2457,46 @@ export async function POST(req: Request): Promise<Response> {
               // editor cannot reach the neighbouring WordPress primitives that
               // remain direct-REST-backed (status/list/delete/media/draft/meta).
               // Any other agent run resolves to `null` (unrestricted, unchanged).
+              // cinatra#4530: the run selection below is unchanged; only the
+              // pinned list's source moved, from a list kept in core to the
+              // declared `consumes` of the active content-editor agents, the
+              // build-time ones and the ones installed and approved at run
+              // time (an agent whose declaration cannot be read adds no tool;
+              // none readable gives no tool, never all tools).
+              const isInAdminCmsContentEditorRun =
+                // RUN-LEVEL STICKY PIN first (widget-stream runtime trust,
+                // slice 2): a `public_site_widget` carrier run IS an
+                // in-admin CMS content-editor relay by construction, so it
+                // stays CMS-pinned for its whole lifetime — a runtime grant
+                // revoked/drifted AFTER run creation (or a transient
+                // runtime-arm lookup failure) can never widen a live
+                // widget-carrier run to unrestricted self-MCP access. The
+                // async package-membership check (the widget-stream UNION:
+                // build map ∪ approved runtime grants) covers the
+                // non-widget dispatch surfaces of the same relay agents.
+                runForPorts.sourceType === "public_site_widget" ||
+                  // ...same construction argument for the headless/legacy
+                  // content-editor carrier discriminator.
+                  runForPorts.sourceType === "content_editor_dispatch" ||
+                  (await isInAdminCmsContentEditorPackage(
+                    template?.packageName,
+                  ));
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
-                  // RUN-LEVEL STICKY PIN first (widget-stream runtime trust,
-                  // slice 2): a `public_site_widget` carrier run IS an
-                  // in-admin CMS content-editor relay by construction, so it
-                  // stays CMS-pinned for its whole lifetime — a runtime grant
-                  // revoked/drifted AFTER run creation (or a transient
-                  // runtime-arm lookup failure) can never widen a live
-                  // widget-carrier run to unrestricted self-MCP access. The
-                  // async package-membership check (the widget-stream UNION:
-                  // build map ∪ approved runtime grants) covers the
-                  // non-widget dispatch surfaces of the same relay agents.
-                  runForPorts.sourceType === "public_site_widget" ||
-                    // ...same construction argument for the headless/legacy
-                    // content-editor carrier discriminator.
-                    runForPorts.sourceType === "content_editor_dispatch" ||
-                    (await isInAdminCmsContentEditorPackage(
-                      template?.packageName,
-                    )),
+                  isInAdminCmsContentEditorRun,
+                  // cinatra#4150: a step that keeps a tool list (only a model step
+                  // inside an optional step, cinatra#6459) gets the tool list the
+                  // server serves this run, so the offer filter keeps the server
+                  // with the listed names it serves. A failed read is no tool (fail
+                  // closed); every other step keeps null.
+                  stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
+                    ? await import("@/lib/mcp-server")
+                        .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
+                        .catch(() => [])
+                    : null,
+                  isInAdminCmsContentEditorRun
+                    ? await inAdminCmsContentEditorDeclaredTools()
+                    : [],
                 );
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",
@@ -1889,6 +2521,9 @@ export async function POST(req: Request): Promise<Response> {
                   ...(runForPorts.connectorInstanceBinding
                     ? { connectorInstancePin: runForPorts.connectorInstanceBinding }
                     : {}),
+                  ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
+                  // `pdc` claim (cinatra#3745): the call's verified publish decision, only beside its proof.
+                  ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
                 },
                 issueAgentRunMcpActorToken,
                 cinatraMcpAllowedTools,
@@ -1898,7 +2533,12 @@ export async function POST(req: Request): Promise<Response> {
               if (oboTool) return oboTool;
               return buildMachineToolWithDurableBinding();
             }
-          : undefined;
+          : // cinatra#3745: a source-bound step on a provider without the
+            // on-behalf-of road still gets an authoritative override, so the
+            // orchestration never mints its own machine bearer for it.
+            verifiedExecutedSource
+            ? async () => null
+            : undefined;
 
       // exec-plane S3 A2 (cinatra#1708 §1.1): resolve the run's DECLARED L1
       // environment into a mountable layer + broker executor, or REFUSE a
@@ -1908,8 +2548,11 @@ export async function POST(req: Request): Promise<Response> {
       // `disabled` and no current agent declares an environment, so this stays a
       // no-op L0 until the service is `ready` + a declared env lands.
       let runEnvBinding: Awaited<ReturnType<typeof resolveRunExecutionBinding>> | undefined;
+      // cinatra#6956: a person switched execution off for this agent on its settings page.
+      let agentExecutionOff = false;
       if (runForPorts?.templateId) {
         const envTemplate = await readAgentTemplateById(runForPorts.templateId);
+        agentExecutionOff = envTemplate?.executionEnabled === false;
         runEnvBinding = await resolveRunExecutionBinding({
           liveTemplateEnvironment: envTemplate?.executionEnvironment,
           // cinatra#1708 slice B: the per-agent execution posture authored on
@@ -2017,6 +2660,19 @@ export async function POST(req: Request): Promise<Response> {
         // boot-wired broker executor. Rollout flag off ⇒ an empty spread ⇒
         // byte-identical dispatch.
         ...runExecutionBinding,
+        // cinatra#6956: switched off for this agent, the model call is offered no
+        // sandbox. Switched on, or without a setting, the call is unchanged.
+        ...(agentExecutionOff ? { executionAvailability: "disabled" as const } : {}),
+        // cinatra#7092: no provider gets the schema of a step with an open output;
+        // only the scripted test runtime, which is none, shapes its answer from
+        // it. Like every step with declared outputs it is offered no sandbox.
+        ...(openOutputSchema
+          ? {
+              system: systemWithOpenOutputs(body.system, openOutputSchema),
+              outputSchema: telemetryEffectiveProvider === null ? openOutputSchema : undefined,
+              executionAvailability: "disabled" as const,
+            }
+          : {}),
         // exec-plane S3 A2 (cinatra#1708): supply the broker executor + opaque
         // mount ONLY when a declared environment resolved to a signed layer; the
         // broker re-verifies the signed provenance fail-closed before every
@@ -2049,64 +2705,17 @@ export async function POST(req: Request): Promise<Response> {
       throw err;
     }
 
-    const text = result.text ?? "";
+    answered = true;
+    const openOutputs = openOutputSchema ? readOpenOutputs(result.text ?? "", openOutputSchema) : null;
+    const text = openOutputs?.text ?? result.text ?? "";
 
-    // S10 efficacy loop (cinatra#1368). Record this step's skill exposure +
-    // attributable invocations against the vetted run. ONLY a server-resolved
-    // run (`runForPorts`) — the same handle that scopes personal-delta delivery
-    // and OBO minting — keys the ledger; an unattributable call records nothing.
-    // Personal deltas (skill id === the resolved delta's id) are kind 'custom';
-    // every other delivered skill is an installed catalog skill. Best-effort:
-    // ledger writes must never fail a bridge run.
-    if (runForPorts?.id) {
-      const runId = runForPorts.id;
-      // The delta's identity now comes from the injected SET, not from a
-      // separately-resolved row: it is a first-class member of the contract.
-      const personalDeltaId =
-        injectedPersonalDelta(injectedSkills)?.skillId ?? null;
-      try {
-        const exposures = (result.skillExposure ?? []).map((e) => ({
-          skillId: e.skillId,
-          skillKind: (e.skillId === personalDeltaId ? "custom" : "installed") as SkillKind,
-          deliveryMode: e.deliveryMode,
-          invocationAttributable: e.invocationAttributable,
-        }));
-        if (exposures.length > 0) {
-          recordSkillExposure({ runId, exposures });
-        }
-        // invokedSkillIds are attributable OpenAI shell reads — installed
-        // catalog skills, always openai_shell.
-        for (const skillId of result.invokedSkillIds ?? []) {
-          incrementSkillInvocation({
-            runId,
-            skillId,
-            skillKind: "installed",
-            deliveryMode: "openai_shell",
-          });
-        }
-        // cinatra#2091 S4: a skill the contract RESOLVED but did not deliver
-        // (cap truncation, inline-budget overflow) is recorded with its reason
-        // so the efficacy surface can tell "never delivered" apart from
-        // "delivered and ignored".
-        if (injectionDrops.length > 0) {
-          recordSkillInjectionDrops({
-            runId,
-            drops: injectionDrops.map((d) => ({
-              skillId: d.skillId,
-              skillKind: (d.skillId === personalDeltaId
-                ? "custom"
-                : "installed") as SkillKind,
-              reason: d.reason,
-            })),
-          });
-        }
-      } catch (err) {
-        console.warn(
-          `[llm-bridge] skill-efficacy ledger write failed for run ${runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-      }
-    }
+    recordBridgeSkillUse({
+      run: runForPorts,
+      injectedSkills,
+      exposures: result.skillExposure ?? [],
+      invokedSkillIds: result.invokedSkillIds ?? [],
+      drops: injectionDrops,
+    });
 
     // Visible, non-silent surfacing of the general-path rank-and-truncate
     // decision. Set ONLY when the Anthropic delivery actually dropped
@@ -2116,9 +2725,33 @@ export async function POST(req: Request): Promise<Response> {
     if (skillSelection) {
       console.warn(
         `[llm-bridge] general-path Anthropic skill rank-and-truncate ` +
-          `(agent=${body.agent_id ?? "wayflow"}): ` +
+          `(agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}): ` +
           `dropped=[${skillSelection.droppedSkillIds.join(",")}] — ` +
           `${skillSelection.selectionReason}`,
+      );
+    }
+
+    const declaredFailure = declaredStepFailureBody(
+      openOutputs?.said ?? text,
+      body.completed_error_codes,
+      body.agent_id ?? "wayflow",
+    );
+    if (declaredFailure) return NextResponse.json(declaredFailure, { status: 422 });
+    if (openOutputs?.removed.length) {
+      console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(openOutputs.removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
+    }
+    if (openOutputs?.mismatch) {
+      console.warn(
+        `[llm-bridge] ${openOutputs.mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
+          `(422 ${STEP_OUTPUT_MISMATCH})`,
+      );
+      return NextResponse.json(
+        {
+          error: "The step's answer does not hold its declared outputs",
+          code: STEP_OUTPUT_MISMATCH,
+          message: openOutputs.mismatch,
+        },
+        { status: 422 },
       );
     }
 
@@ -2140,6 +2773,17 @@ export async function POST(req: Request): Promise<Response> {
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);
+    if (answered) {
+      // The runtime tries a 500 three times; this answer stops the step at once.
+      return NextResponse.json(
+        {
+          error: "The step's answer could not be handed on",
+          code: STEP_OUTPUT_MISMATCH,
+          message: "The step stopped: its answer could not be handed on.",
+        },
+        { status: 422 },
+      );
+    }
     return NextResponse.json({ error: "Internal server error", detail: message }, { status: 500 });
   } finally {
     // #1195 — clear exactly the durable bindings this request wrote (keys are

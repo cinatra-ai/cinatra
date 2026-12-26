@@ -751,6 +751,24 @@ async function runTheLaunch(
         );
   created.id = run.id;
 
+  // AN IDEMPOTENT REPLAY STARTS NOTHING. `createAgentRun` answers a key it has
+  // already seen with the FIRST run, whose id is not the one this call minted.
+  // That run already had its own launch: deciding a moment for it again could
+  // release a run its first launch parked, so this call returns the run as it
+  // stands. One repair only, the rule the project dispatch already applies: a
+  // run still `queued` may have lost its job to a crash before the enqueue, so
+  // it is enqueued again; the worker's queued -> running compare-and-set keeps
+  // a second job from running it twice.
+  if (create.kind === "full" && create.input.idempotencyKey && run.id !== create.input.id) {
+    if (dispatch.kind === "enqueue" && run.status === "queued") {
+      await enqueueAgentRun(
+        { runId: run.id },
+        typeof dispatch.options === "function" ? dispatch.options(run) : dispatch.options,
+      );
+    }
+    return { carrier: { kind: "run", run }, status: run.status, moment: null };
+  }
+
   if (dispatch.kind === "await_trigger") {
     // Created and left pre-dispatch on purpose. The moments that apply at a
     // run's start are decided when it starts, and for this shape that is the

@@ -391,6 +391,7 @@ export function CinatraDashboardToolbar() {
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleteBusy}>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={(event) => {
                 // Keep the dialog open until the server confirms, so a failure
                 // can surface inline rather than closing on an unfinished op.

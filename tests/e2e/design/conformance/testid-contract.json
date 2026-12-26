@@ -181,7 +181,7 @@
             "data-conformance-id=\"review-gate-placeholder\"",
             "aria-busy=\"true\"",
             "Agentic Run Progress",
-            "import { Button, Spinner } from \"@/components/ui/button\";",
+            "import { Spinner } from \"@/components/ui/spinner\";",
             "<Spinner",
             "className=\"size-[22px] text-indigo-ink\"",
             "strokeWidth={2.4}",
@@ -189,11 +189,12 @@
           ]
         },
         {
-          "file": "src/components/ui/button.tsx",
+          "file": "src/components/ui/spinner.tsx",
           "literals": [
             "import { Loader2Icon } from \"lucide-react\"",
             "<Loader2Icon",
-            "className={cn(\"size-4 animate-spin text-primary\", className)}",
+            "data-slot=\"spinner\"",
+            "className={cn(\"size-4 animate-spin\", className)}",
             "{...props}"
           ]
         }
@@ -535,7 +536,7 @@
       "selector": "[data-conformance-id=\"connector-sharing\"][data-state] \u2014 one panel per owned connection on the Sharing tab: the identity row ([data-slot=\"connection-row\"], name + mono line, no badge and no action) over the shared access picker and ownership card the SDK draws ([role=\"combobox\"] for the scope picker, the \"Search by name or email\u2026\" field, the per-owner \"Remove {name}\" buttons and the one right-aligned \"Save changes\"). Loading variant: [data-slot=\"connector-sharing-loading\"].",
       "requires": [
         {
-          "file": "packages/sdk-ui/src/connector-sharing-panels.tsx",
+          "file": "src/components/extensions/connector-sharing-panels.tsx",
           "literals": [
             "data-conformance-id=\"connector-sharing\"",
             "data-state=\"loading\"",
@@ -553,7 +554,7 @@
       "selector": "[data-conformance-id=\"connector-sharing-rollup\"] \u2014 the roll-up card above the panel list: the Connections status card ([data-slot=\"connection-status-card\"][data-variant=\"multi\"]) with one count badge per status in play and NO action slot (no Check, no All connections link).",
       "requires": [
         {
-          "file": "packages/sdk-ui/src/connector-sharing-panels.tsx",
+          "file": "src/components/extensions/connector-sharing-panels.tsx",
           "literals": ["data-conformance-id=\"connector-sharing-rollup\""]
         },
         {
@@ -567,7 +568,7 @@
       "selector": "[data-conformance-id=\"connector-sharing-locked\"][data-variant] \u2014 a panel whose connector constrains its scope: data-variant=\"locked\" (every out-of-ceiling option [role=\"option\"][aria-disabled=\"true\"] carrying the reason, and the same sentence under the picker with a lock) or data-variant=\"recommended\" (the recommendation line, nothing shared until Save changes).",
       "requires": [
         {
-          "file": "packages/sdk-ui/src/connector-sharing-panels.tsx",
+          "file": "src/components/extensions/connector-sharing-panels.tsx",
           "literals": [
             "data-conformance-id=\"connector-sharing-locked\"",
             "data-variant={panel.scopeConstraint}"
@@ -651,7 +652,7 @@
         },
         {
           "file": "src/components/ui/alert.tsx",
-          "literals": ["data-slot='alert'"]
+          "literals": ["data-slot=\"alert\""]
         }
       ]
     },
@@ -676,7 +677,7 @@
         },
         {
           "file": "src/components/ui/alert.tsx",
-          "literals": ["data-slot='alert'"]
+          "literals": ["data-slot=\"alert\""]
         }
       ]
     },
@@ -929,7 +930,7 @@
         },
         {
           "file": "src/components/ui/select.tsx",
-          "literals": ["data-slot='select-trigger'", "data-slot='select-content'"]
+          "literals": ["data-slot=\"select-trigger\"", "data-slot=\"select-content\""]
         }
       ]
     },
@@ -971,7 +972,7 @@
         },
         {
           "file": "src/components/ui/tabs.tsx",
-          "literals": ["data-slot='tabs'", "data-slot='tabs-list'", "data-slot='tabs-trigger'"]
+          "literals": ["data-slot=\"tabs\"", "data-slot=\"tabs-list\"", "data-slot=\"tabs-trigger\""]
         }
       ]
     },
@@ -1069,7 +1070,7 @@
         },
         {
           "file": "src/components/ui/form.tsx",
-          "literals": ["data-slot='form-item'", "data-slot='form-label'", "data-slot='form-control'"]
+          "literals": ["data-slot=\"form-item\"", "data-slot=\"form-label\"", "data-slot=\"form-control\""]
         }
       ]
     },
@@ -1083,7 +1084,7 @@
         },
         {
           "file": "src/components/ui/checkbox.tsx",
-          "literals": ["data-slot='checkbox'"]
+          "literals": ["data-slot=\"checkbox\""]
         }
       ]
     },
@@ -1097,7 +1098,7 @@
         },
         {
           "file": "src/components/ui/alert.tsx",
-          "literals": ["data-slot='alert'"]
+          "literals": ["data-slot=\"alert\""]
         }
       ]
     },
@@ -1243,7 +1244,7 @@
     },
     "combobox": {
       "manifest": "app-components",
-      "selector": "[data-surface-id=\"combobox\"] on the conformance harness mounts the shipped Combobox, closed, whose trigger the driver presses to read the open content on the page before Escape closes it; the driver reads the primitive's own [data-slot=\"combobox-trigger\"], [data-slot=\"combobox-content\"] inside the mount.",
+      "selector": "[data-surface-id=\"combobox\"] on the conformance harness mounts the shipped Combobox, closed, whose trigger the driver presses to read the open content on the page before Escape closes it; the driver reads the primitive's own [data-slot=\"input-group-control\"], [data-slot=\"input-group-button\"] and [data-slot=\"combobox-content\"]. The open button is the input group button of the registry combobox.",
       "requires": [
         {
           "file": "src/app/design-fixtures/conformance/component-surface-fixtures.tsx",
@@ -1251,7 +1252,7 @@
         },
         {
           "file": "src/components/ui/combobox.tsx",
-          "literals": ["data-slot=\"combobox-trigger\"", "data-slot=\"combobox-content\""]
+          "literals": ["data-slot=\"input-group-button\"", "data-slot=\"combobox-content\""]
         }
       ]
     },
@@ -1279,7 +1280,7 @@
         },
         {
           "file": "src/components/ui/input-otp.tsx",
-          "literals": ["data-slot='input-otp'", "data-slot='input-otp-slot'"]
+          "literals": ["data-slot=\"input-otp\"", "data-slot=\"input-otp-slot\""]
         }
       ]
     },
@@ -1352,13 +1353,13 @@
     },
     "chat-composer-field": {
       "manifest": "app-lifecycle-cards",
-      "selector": "[data-surface-id=\"chat-composer-primary-field\"] [data-conformance-id=\"chat-composer-primary\"] \u2014 the REAL PromptField, the one component the conversation column and the embedded widget both mount as the conversation's chat box, carrying the two declarations the column makes on it: `primary`, which is what gives it the heavier `border-line-strong` edge a card's subordinate note field never takes, and the conformance id naming the role it plays. The surface declares no field, action or state: \u00a7I's contract here is the input's STANDING, not what it sends.",
+      "selector": "[data-surface-id=\"chat-composer-primary-field\"] [data-conformance-id=\"chat-composer-primary\"] \u2014 the REAL PromptField, the one component the conversation column and the embedded widget both mount as the conversation's chat box, carrying the two declarations the column makes on it: `primary`, which is what draws it as the filled field primitive (`bg-input/50`, no visible edge at rest) that a card's subordinate note field never takes, and the conformance id naming the role it plays. The surface declares no field, action or state: \u00a7I's contract here is the input's STANDING, not what it sends.",
       "requires": [
         {
           "file": "packages/sdk-ui/src/prompt-field.tsx",
           "literals": [
             "conformanceId?: string;",
-            "primary ? \"border-line-strong\" : \"border-line\""
+            "primary ? \"rounded-2xl border border-transparent bg-input/50 "
           ]
         },
         {
@@ -1444,8 +1445,8 @@
             "data-conformance-id=\"review-decision-bar\"",
             "data-conformance-id=\"review-decision-disabled\"",
             "data-action=\"comment-review -> annotated\"",
-            "data-action=\"approve-review -> resolved\"",
-            "data-action=\"reject-review -> resolved\""
+            "data-action=\"regenerate-review -> successor-gate-opened\"",
+            "data-action=\"continue-review -> resolved\""
           ]
         }
       ]

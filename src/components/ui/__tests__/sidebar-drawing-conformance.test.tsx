@@ -27,6 +27,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
+import { retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+
 import {
   Sidebar,
   SidebarContent,
@@ -144,7 +146,9 @@ describe('clause: "active = indigo 6%" / "Active item is indigo bg at 6% alpha"'
     // re-read on the boot in both palettes ("sidebar active",
     // primitive-wave-leg1.spec.ts).
     const { active } = renderSidebar();
-    expect(active.className).toContain("data-[active=true]:bg-sidebar-accent");
+    // The component is the stock shadcn file (cinatra#5902): it writes the
+    // state as `data-active:`, and the design package defines that variant.
+    expect(active.className).toContain("data-active:bg-sidebar-accent");
   });
 
   it("leaves the resting item without a ground, so the active one is the only filled row", () => {
@@ -157,15 +161,19 @@ describe('clause: "active = indigo 6%" / "Active item is indigo bg at 6% alpha"'
 describe('clause: "Inter · 600 · 10px" / "letter-spacing 0.18em" / "uppercase · slate"', () => {
   it("sets the group label at 10px, weight 600, uppercased", () => {
     const { label } = renderSidebar();
-    expect(label.className).toContain("text-[10px]");
-    expect(label.className).toContain("font-semibold");
-    expect(label.className).toContain("uppercase");
+    // The stock label is `text-xs font-medium`. The retro stylesheet gives the
+    // values of the clause for those classes and adds the uppercase.
+    expect(label.className).toMatch(/(^|\s)text-xs(\s|$)/);
+    expect(label.className).toMatch(/(^|\s)font-medium(\s|$)/);
+    expect(retroRemap("sidebar-group-label", "text-xs")).toBe("font-size: 10px; line-height: inherit;");
+    expect(retroRemap("sidebar-group-label", "font-medium")).toBe("font-weight: 600;");
+    expect(retroAdditive("sidebar-group-label")).toContain("text-transform: uppercase;");
   });
 
   it("tracks it out to the stated 0.18em", () => {
-    // `tracking-kicker` resolves through --tracking-kicker to
-    // --kicker-tracking = 0.18em, the clause's value exactly.
-    expect(renderSidebar().label.className).toContain("tracking-kicker");
+    // The retro stylesheet reads --kicker-tracking = 0.18em, the clause's
+    // value exactly.
+    expect(retroAdditive("sidebar-group-label")).toContain("letter-spacing: var(--kicker-tracking);");
   });
 
   it("draws it in the muted slate rather than the full-strength ink", () => {
@@ -176,11 +184,13 @@ describe('clause: "Inter · 600 · 10px" / "letter-spacing 0.18em" / "uppercase 
 
 describe('clause: "padding 8px 12px 4px"', () => {
   it("pads the label exactly as stated — 8 top, 12 sides, 4 bottom", () => {
-    // `pt-2` = 8px, `px-3` = 12px, `pb-1` = 4px.
+    // `px-3` = 12px is the stock class. The retro stylesheet adds the 8px
+    // above and the 4px below.
     const { label } = renderSidebar();
-    expect(label.className).toContain("pt-2");
     expect(label.className).toContain("px-3");
-    expect(label.className).toContain("pb-1");
+    const added = retroAdditive("sidebar-group-label");
+    expect(added).toContain("padding-top: calc(var(--spacing) * 2);");
+    expect(added).toContain("padding-bottom: calc(var(--spacing) * 1);");
   });
 });
 
@@ -233,8 +243,15 @@ describe('FIXED IN LEG 2: clause "collapses to 56px rail"', () => {
     // FOLLOW-UP: leg 2 takes SIDEBAR_WIDTH_ICON to "3.5rem" and re-reads the
     // inset variant, which computes its own width as
     // `calc(var(--sidebar-width-icon) + spacing(4))` and so moves with it.
+    //
+    // THE STOCK FILE (cinatra#5902). The stock file sets the stock rail of
+    // "3rem" in the style attribute of the wrapper, which the default pack
+    // shows. The retro stylesheet sets the 56px rail on the wrapper with an
+    // important declaration: nothing else wins against a style attribute. The
+    // rendered width is read on the boot (primitive-wave-leg2.spec.ts).
     const { wrapper } = renderSidebar();
-    expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("3.5rem");
+    expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("3rem");
+    expect(retroAdditive("sidebar-wrapper")).toBe("--sidebar-width-icon: 3.5rem !important;");
   });
 
   it("drives the rail from a single token, so the follow-up is a one-line change", () => {

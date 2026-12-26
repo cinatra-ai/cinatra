@@ -30,10 +30,10 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "SOCIAL_POST_CAPABILITY",
   "CRM_PROVIDER_CAPABILITY",
   "PM_PROVIDER_CAPABILITY",
+  "BLOG_PROVIDER_CAPABILITY",
   "PM_WORK_STORE_CAPABILITY",
   "EMAIL_SEND_CAPABILITY",
   "OBJECT_TYPE_REGISTRAR_CAPABILITY",
-  "CRM_SYNC_BOOTSTRAP_CAPABILITY",
   "CRM_POINTER_WRITER_CAPABILITY",
   "DEV_TUNNEL_STATUS_CAPABILITY",
   "BLOG_SYSTEM_CAPABILITY",
@@ -47,11 +47,14 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "EMAIL_SENDER_IDENTITIES_CAPABILITY_ID",
   "APPOINTMENT_SCHEDULES_CAPABILITY_ID",
   "NANGO_SYSTEM_CAPABILITY",
+  "CONNECTION_SERVICE_SETUP_CAPABILITY",
+  "SIGN_IN_CLIENT_CAPABILITY",
+  "MODEL_PRICE_LIST_CAPABILITY",
 ] as const;
 
 // A capability-id constant follows one of these naming shapes. Catches any
 // FUTURE host capability-id accidentally re-exported through the public root,
-// not just the 20 known ones above.
+// not just the 23 known ones above.
 const CAPABILITY_KEY_PATTERN =
   /(?:_CAPABILITY|_CAPABILITY_ID)$|^HOST_CONNECTOR_SERVICE_CAPABILITIES$/;
 
@@ -77,7 +80,7 @@ function reachableValueKeys(mod: Record<string, unknown>): string[] {
 }
 
 describe("@cinatra-ai/sdk-extensions public surface fence", () => {
-  it("does not expose any of the 20 fenced host capability-id constants on the root (incl. under any namespace)", () => {
+  it("does not expose any of the 23 fenced host capability-id constants on the root (incl. under any namespace)", () => {
     const keys = new Set(reachableValueKeys(publicRoot as Record<string, unknown>));
     const leaked = FENCED_CAPABILITY_CONSTANTS.filter((name) => keys.has(name));
     expect(leaked).toEqual([]);
@@ -110,7 +113,7 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(publicRoot.HOST_PORT_NAMES).toBeTruthy();
     expect(typeof publicRoot.defineExtension).toBe("function");
     expect(typeof publicRoot.isSdkAbiRangeSatisfied).toBe("function");
-    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.5.0");
+    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.17.0");
   });
 
   it("KEEPS the ABI-evolution policy metadata reachable on the root (HOST_PORT_TIER et al.)", () => {

@@ -39,9 +39,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -189,10 +189,10 @@ export function TeamMembersSection({
                       >
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
+                      <BoundedSelectContent>
                         <SelectItem value="member">Member</SelectItem>
                         <SelectItem value="admin">Admin</SelectItem>
-                      </SelectContent>
+                      </BoundedSelectContent>
                     </Select>
                   ) : (
                     <span className="text-xs text-muted-foreground">
@@ -305,6 +305,7 @@ export function TeamMembersSection({
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 const target = removalTarget;
                 if (!target) return;

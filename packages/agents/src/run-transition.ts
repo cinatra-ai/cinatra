@@ -37,10 +37,11 @@ import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 // above — packages/agents already reaches into src/lib/org-write/* directly.
 import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-authority-mint";
 import { db } from "./db";
-import { agentRuns } from "./schema";
+import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
-import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
-import type { AgentRunStatus, PauseFence, PauseEndMark } from "./run-status";
+import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
+import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
+import { assertSendFence, sendFenceLost, sendFenceHolds } from "./run-send-fence";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
 // transaction; the required `authority` param is the compile-time ratchet that
@@ -253,6 +254,13 @@ export async function updateAgentRunStatusConditional(
   tx: GuardedRunTx,
   pause?: PauseSeamFields,
   gate?: ResumeGateIdentity,
+  runningAttempt?: string,
+  resetGeneration?: number,
+  attemptGeneration?: number,
+  /** cinatra#5961: called with the number of the leg a won edge into `running`
+   *  started. The guarded transaction may still roll back after it; a caller
+   *  uses the number only once the transition returned. */
+  onLegStarted?: (leg: number) => void,
 ): Promise<boolean> {
   assertPauseSeamFields(id, expectedStatus, nextStatus, pause);
   if (expectedStatus === "pending_approval" && nextStatus === "running" && pause?.pauseFence === undefined) {
@@ -304,6 +312,9 @@ export async function updateAgentRunStatusConditional(
             // a re-dispatch keeps the run's FIRST start, and a reset that cleared
             // the column (`clearAgentRunFailureMetadata`) legitimately re-stamps.
             startedAt: sql`COALESCE(${agentRuns.startedAt}, now())`,
+            // cinatra#4150: the publish rows of the plan THIS dispatch runs, when the dispatcher states them; a dispatch
+            // that states none (a resume of the same flow) keeps the rows of the attempt it continues.
+            ...(dispatch.publishRows !== undefined ? { dispatchPublishRows: dispatch.publishRows } : {}),
           }
         : {}),
       // cinatra#1938: durable in-attempt wait marker (rationale on the agent_runs
@@ -312,6 +323,14 @@ export async function updateAgentRunStatusConditional(
         ? { humanWaitAttemptId: expectedStatus === "running" ? sql`${agentRuns.executionAttemptId}` : null }
         : {}),
       ...pauseClaimSet(nextStatus, pause),
+      // cinatra#4150: a retry's reset starts a new attempt: the generation it read, plus 1.
+      ...(resetGeneration !== undefined ? { resetGeneration: resetGeneration + 1 } : {}),
+      // cinatra#5961: every edge into `running` starts a leg of the run's
+      // execution. Its number is raised here, in the CAS itself, and the record
+      // that the previous leg ended is cleared, so no leg starts without both.
+      ...(nextStatus === "running"
+        ? { executionLeg: sql`COALESCE(${agentRuns.executionLeg}, 0) + 1`, executionLegEndedAt: null }
+        : {}),
     })
     .where(
       and(
@@ -335,10 +354,60 @@ export async function updateAgentRunStatusConditional(
                 : eq(agentRuns.executionAttemptId, gate.executionAttemptId),
             ]
           : []),
+        // cinatra#3745: an edge out of `running` bound to one execution attempt.
+        ...(runningAttempt !== undefined ? [eq(agentRuns.executionAttemptId, runningAttempt)] : []),
+        // cinatra#4150: a reset lands only on the attempt its caller read.
+        ...(resetGeneration !== undefined ? [eq(agentRuns.resetGeneration, resetGeneration)] : []),
+        // cinatra#4762: an edge of one attempt lands only while the run is still at that attempt's generation.
+        ...(attemptGeneration !== undefined ? [eq(agentRuns.resetGeneration, attemptGeneration)] : []),
       ),
     )
-    .returning({ id: agentRuns.id });
+    .returning({ id: agentRuns.id, executionLeg: agentRuns.executionLeg });
+  // cinatra#5961: the leg this edge started, handed to the caller that drives it.
+  if (result.length === 1 && nextStatus === "running" && onLegStarted) {
+    onLegStarted(Number(result[0]!.executionLeg));
+  }
   return result.length === 1;
+}
+
+/**
+ * cinatra#5961 — record that the handling of leg `leg` of run `runId` has ended:
+ * the runtime answered its task in a final state (`taskStateEndsExecutionLeg`)
+ * and the leg's handler returned, its produced work written and its status move
+ * decided (work it started without awaiting, such as the skill autosave, is not
+ * covered; see the column comment in ./schema.ts). ONE caller only: the
+ * leg handler in execution.ts, for the worker's first dispatch and the three resume
+ * roads on which one handler runs per leg (see the column comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
+ * it never marks a later leg, and cleared again by the next edge into `running`.
+ * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
+ * not the start of the guarded transaction. Best-effort: a failure is logged and
+ * leaves the record empty, which reads as "not verifiably ended"; it never fails
+ * the leg. The repair completer reads the record (`runExecutionIsOver`,
+ * ./run-status.ts).
+ */
+export async function recordExecutionLegEnded(
+  input: { runId: string; orgId: string; leg: number },
+  authority: OrgWriteAuthority | undefined,
+): Promise<boolean> {
+  const { runId, orgId, leg } = input;
+  try {
+    let written = false;
+    await guardedRunWrite(authority, { orgId, runId, capability: "run.execute" }, async (guardedTx) => {
+      const dtx = guardedTx as unknown as typeof db;
+      const rows = await dtx
+        .update(agentRuns)
+        .set({ executionLegEndedAt: sql`clock_timestamp()` })
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg)))
+        .returning({ id: agentRuns.id });
+      written = rows.length === 1;
+    });
+    return written;
+  } catch (err) {
+    console.warn(
+      `[run-transition] run ${runId}: the end of execution leg ${leg} was not recorded (${err instanceof Error ? err.name : typeof err})`,
+    );
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -349,16 +418,19 @@ export async function updateAgentRunStatusConditional(
 // own row (core__0126; the claim writers are ./run-pause-claim). The rules sit in
 // the ONE status compare-and-set, so no status writer that goes through it can
 // skip them:
-//   1. every status change clears the claim (token, phase, expiry), except the
-//      fence (rule 3);
+//   1. every status change clears the claim (token, phase, expiry) and the
+//      sender's alive time (cinatra#5983), except the fence (rule 3);
 //   2. every entry into `pending_approval` raises `pause_generation` by 1, and
 //      writes `a2a_task_id` when the caller names the pause's task;
 //   3. the fence: `pending_approval → running` requires `pauseFence` and lands
 //      only under the live `claimed` lease of that token at that generation; it
 //      sets the phase `sending`, raises the generation by 1, keeps the token
-//      and sets the send lease;
+//      and sets the send lease; it starts the sender's alive time when the
+//      sender keeps it (`keepsSenderAlive`) and clears it otherwise (cinatra#5983);
 //   4. no `→ stopped` edge lands while a live `sending` lease holds the row
-//      (transitionRunStatus then throws `pause_resume_in_flight`);
+//      (transitionRunStatus then throws `pause_resume_in_flight`), except the
+//      stop of the sender that owns the lease: its `sendFence` names the token
+//      the row must hold (cinatra#5983);
 //   5. `pauseEndMark` on `→ stopped` lands only while the pause carries the
 //      change-request end mark at that generation.
 // Every expiry is compared with the database clock (`now()`). The other inline
@@ -373,6 +445,9 @@ export type PauseSeamFields = {
   readonly pauseEndMark?: PauseEndMark;
   /** Rule 2: the pause's A2A task id, legal only on `→ pending_approval`. */
   readonly pauseTaskId?: string;
+  /** cinatra#5983: an edge out of `running` that handles a sender's reply lands only while the run still holds that
+   *  sender's token in phase `sending` (run-send-fence.ts). Legal only on an edge out of `running`. */
+  readonly sendFence?: SendFence;
 };
 
 /** A misplaced control field is a programmer error, as the dispatch guard's. */
@@ -405,6 +480,14 @@ function assertPauseSeamFields(
       throw new Error(`updateAgentRunStatusConditional: malformed pauseEndMark on run ${id}`);
     }
   }
+  if (pause.sendFence !== undefined) {
+    if (expectedStatus !== "running") {
+      throw new Error(
+        `updateAgentRunStatusConditional: sendFence supplied for ${expectedStatus}→${nextStatus} on run ${id}; it is legal only on an edge out of running`,
+      );
+    }
+    assertSendFence(id, pause.sendFence);
+  }
   if (pause.pauseTaskId !== undefined) {
     if (nextStatus !== "pending_approval") {
       throw new Error(
@@ -427,12 +510,16 @@ function pauseClaimSet(
       pauseClaimPhase: "sending",
       pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
       pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})`,
+      // cinatra#5983: the alive time belongs to THIS token's send: started here for a sender that keeps it, else
+      // cleared, so an earlier send's time never stands for this one.
+      pauseSendAliveAt: pause.pauseFence.keepsSenderAlive === true ? sql`clock_timestamp()` : null,
     };
   }
   return {
     pauseClaimToken: null,
     pauseClaimPhase: null,
     pauseClaimExpiresAt: null,
+    pauseSendAliveAt: null,
     ...(nextStatus === "pending_approval"
       ? {
           pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
@@ -453,11 +540,12 @@ function pauseClaimWhere(nextStatus: string, pause: PauseSeamFields | undefined)
       sql`${agentRuns.pauseClaimExpiresAt} > now()`,
     );
   }
-  if (nextStatus === "stopped") {
+  if (nextStatus === "stopped" && !pause?.sendFence) {
     // NULL-safe: a row with no claim has phase NULL, and `NOT (NULL AND x)`
     // would be NULL and refuse every ordinary stop.
     where.push(sql`(${agentRuns.pauseClaimPhase} IS DISTINCT FROM 'sending' OR ${agentRuns.pauseClaimExpiresAt} <= now())`);
   }
+  if (pause?.sendFence) where.push(...sendFenceHolds(pause.sendFence));
   if (pause?.pauseEndMark) {
     where.push(
       sql`${agentRuns.pauseClaimPhase} = 'changes_requested'`,
@@ -480,6 +568,10 @@ async function heldBySend(tx: GuardedRunTx, runId: string, orgId: string): Promi
 export type AgentRunDispatchFields = {
   /** Fresh per-dispatch id — mint with crypto.randomUUID() at each dispatch. */
   attemptId: string;
+  /** cinatra#3745: a resume's dispatch carries the run's bound step-tool graph to `attemptId` in THIS transaction (carryRunStepToolPolicyInTx). */
+  carryBoundStepToolPolicy?: true;
+  /** cinatra#4150: the publish rows map of the template object this dispatch runs, as JSON text (agent_runs.dispatch_publish_rows). */
+  publishRows?: string;
 };
 
 /**
@@ -509,6 +601,18 @@ async function settleLeaseInTx(
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
+  // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
+  await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+}
+
+/** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
+ *  Here and not in waiting-conversation-store.ts: the job registry is on every route's module graph, this file too. */
+export async function dropOldWaitingConversations(): Promise<number> {
+  const rows = await db
+    .delete(agentRunWaitingConversations)
+    .where(sql`${agentRunWaitingConversations.createdAt} < now() - make_interval(days => ${WAITING_CONVERSATION_MAX_AGE_DAYS})`)
+    .returning({ runId: agentRunWaitingConversations.runId });
+  return rows.length;
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +754,32 @@ function assertResumeGateEdge(runId: string, from: AgentRunStatus, to: AgentRunS
 // handler then writes carries `resumeLeg` (that task, that attempt) in its CAS.
 // An old answer finds no row and changes nothing.
 
+/** Pre-guard: the attempt key is legal only on an edge out of `running`, with a named attempt, alone among the CAS keys. */
+function assertRunningAttemptEdge(
+  runId: string,
+  from: AgentRunStatus,
+  to: AgentRunStatus,
+  meta: { runningAttempt?: unknown; resumeGate?: unknown; resumeLeg?: unknown; derivationOutbox?: unknown },
+): void {
+  const why =
+    from !== "running"
+      ? `runningAttempt is not legal on ${from} → ${to}`
+      : typeof meta.runningAttempt !== "string" || meta.runningAttempt === ""
+        ? "runningAttempt must name an attempt"
+        : meta.resumeGate !== undefined || meta.resumeLeg !== undefined || meta.derivationOutbox !== undefined
+          ? "runningAttempt is not legal with resumeGate, resumeLeg or derivationOutbox"
+          : null;
+  if (why !== null) {
+    throw new RunTransitionError({
+      code: "illegal_transition",
+      runId,
+      from,
+      to,
+      message: `transitionRunStatus(${runId}) illegal_transition: ${why}`,
+    });
+  }
+}
+
 /** Pre-guard: the leg key is legal only on an edge out of `running`, alone among the CAS keys. */
 function assertResumeLegEdge(
   runId: string,
@@ -684,6 +814,8 @@ function assertResumeLegEdge(
  * left that claim (stopped, failed, retried under a fresh attempt, or moved on
  * by another driver), and nothing was written. A database error is thrown: the
  * caller writes nothing more, and the run stays `running`.
+ * cinatra#5983: with `sendFence` the row must also still hold that sender's
+ * token in phase `sending`; a lost token is logged as a skipped write.
  */
 export async function bindResumeLegToTask(input: {
   runId: string;
@@ -691,6 +823,7 @@ export async function bindResumeLegToTask(input: {
   claimed: ResumeGateIdentity;
   taskId: string;
   contextId?: string | null;
+  sendFence?: SendFence;
 }): Promise<boolean> {
   const { runId, orgId, claimed, taskId } = input;
   if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
@@ -709,9 +842,11 @@ export async function bindResumeLegToTask(input: {
             claimed.executionAttemptId === null
               ? isNull(agentRuns.executionAttemptId)
               : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
           ),
         )
         .returning({ id: agentRuns.id });
+      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
       return rows.length === 1;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
@@ -759,6 +894,95 @@ async function clearOtherResumeClaimsInTx(
 // use transitionRunStatus. updateAgentRunStatus is still the correct call for
 // the narrow meta-only case handled by updateAgentRunMeta below (now tx-scoped).
 
+// ---------------------------------------------------------------------------
+// THE RESET GENERATION (cinatra#4150)
+// ---------------------------------------------------------------------------
+//
+// A retry's reset (`failed -> pending_input`) is the one edge that ends an
+// attempt and starts the next. It names the run's reset_generation G its caller
+// read (`resetGeneration`); the compare-and-set lands only while the row is
+// still `failed` at G and sets G + 1, and, in the same guarded transaction, the
+// run's publish decisions still open from generation G or earlier close
+// run_ended with no person. A publish decision belongs to the run's current
+// attempt only while its run_generation equals the run's generation, so the
+// settled decisions of G stop counting at the same commit. A reset that lost
+// (another reset moved the run on, so a newer failure has a newer G), or that
+// the org-write kernel refused (an archived org), writes nothing.
+
+/** Pre-guard: the generation is legal only on `failed -> pending_input`, which always names one (a safe integer >= 0). */
+function assertResetGenerationEdge(runId: string, from: AgentRunStatus, to: AgentRunStatus, generation: unknown): void {
+  const isReset = from === "failed" && to === "pending_input";
+  const why =
+    isReset && generation === undefined
+      ? "a reset must name the reset generation it read"
+      : !isReset && generation !== undefined
+        ? `resetGeneration is not legal on ${from} → ${to}`
+        : isReset && !(Number.isSafeInteger(generation) && (generation as number) >= 0)
+          ? "resetGeneration must be a safe integer >= 0"
+          : null;
+  if (why !== null) {
+    throw new RunTransitionError({
+      code: "illegal_transition",
+      runId,
+      from,
+      to,
+      message: `transitionRunStatus(${runId}) illegal_transition: ${why}`,
+    });
+  }
+}
+
+/** Inside the reset's guarded transaction, after its compare-and-set: the run's decisions still open from generation
+ *  `generation` or earlier, or with no generation (written by code older than the column), close run_ended with no
+ *  person; then every row with no generation is stamped `generation`, so it belongs to the attempt this reset ended. */
+async function endResetAttemptDecisionsInTx(tx: GuardedRunTx, runId: string, generation: number): Promise<void> {
+  const d = agentRunPublishDecisions;
+  await (tx as unknown as typeof db)
+    .update(d)
+    .set({ status: "run_ended", decidedBy: null, decidedAt: sql`now()`, decisionNote: null })
+    .where(and(eq(d.runId, runId), eq(d.status, "parked"), sql`coalesce(${d.runGeneration}, ${generation}) <= ${generation}`));
+  await (tx as unknown as typeof db)
+    .update(d)
+    .set({ runGeneration: generation })
+    .where(and(eq(d.runId, runId), sql`${d.runGeneration} is null`));
+}
+
+/** Inside the guarded transaction of an edge that ends an attempt (cinatra#4762), after its compare-and-set won at
+ *  `generation`: the run's decisions still parked from that generation or earlier, or with no generation, close
+ *  run_ended with no person, so no parked row outlives the attempt the edge ended. */
+async function endAttemptParkedDecisionsInTx(tx: GuardedRunTx, runId: string, generation: number): Promise<void> {
+  const d = agentRunPublishDecisions;
+  await (tx as unknown as typeof db)
+    .update(d)
+    .set({ status: "run_ended", decidedBy: null, decidedAt: sql`now()`, decisionNote: null })
+    .where(and(eq(d.runId, runId), eq(d.status, "parked"), sql`coalesce(${d.runGeneration}, ${generation}) <= ${generation}`));
+}
+
+/** Pre-guard (cinatra#4762): `attemptGeneration` names the generation of the attempt an edge belongs to (a safe
+ *  integer >= 0). It is not legal on the reset, which names its own, nor with derivationOutbox, whose delegate runs its
+ *  own compare-and-set. `endParkedDecisions` is legal only with it, on an edge that ends the attempt (to stopped or
+ *  failed). */
+function assertAttemptGenerationEdge(
+  runId: string,
+  from: AgentRunStatus,
+  to: AgentRunStatus,
+  meta: { attemptGeneration?: unknown; resetGeneration?: unknown; derivationOutbox?: unknown; endParkedDecisions?: unknown },
+): void {
+  const g = meta.attemptGeneration;
+  const why =
+    meta.endParkedDecisions !== undefined && (g === undefined || meta.endParkedDecisions !== true || (to !== "stopped" && to !== "failed"))
+      ? "endParkedDecisions is legal only as true, with attemptGeneration, on an edge to stopped or failed"
+      : g === undefined
+        ? null
+        : !(Number.isSafeInteger(g) && (g as number) >= 0)
+          ? "attemptGeneration must be a safe integer >= 0"
+          : meta.resetGeneration !== undefined || meta.derivationOutbox !== undefined
+            ? "attemptGeneration is not legal with resetGeneration or derivationOutbox"
+            : null;
+  if (why !== null) {
+    throw new RunTransitionError({ code: "illegal_transition", runId, from, to, message: `transitionRunStatus(${runId}) illegal_transition: ${why}` });
+  }
+}
+
 /**
  * The CONTROL keys of transitionRunStatus's meta: `dispatch` and `pauseTaskId`
  * are written BY the status compare-and-set, `pauseFence` and `pauseEndMark`
@@ -773,9 +997,15 @@ const CONTROL_META_KEYS = [
   "pauseFence",
   "pauseEndMark",
   "pauseTaskId",
+  "sendFence",
   "resumeIntentLease",
   "resumeGate",
   "resumeLeg",
+  "runningAttempt",
+  "resetGeneration",
+  "attemptGeneration",
+  "endParkedDecisions",
+  "onLegStarted",
 ] as const;
 
 /**
@@ -810,12 +1040,31 @@ export async function transitionRunStatus(
         pauseEndMark?: PauseEndMark;
         /** cinatra#4245 pause claim rule 2: the pause's A2A task id, written with a `→ pending_approval` edge. Written by the CAS, stripped from the meta write. */
         pauseTaskId?: string;
+        /** cinatra#5983: the edge handles a sender's reply and lands only while the run still holds that sender's token in phase `sending`, in the CAS. Legal only on an edge out of `running`, not with derivationOutbox. Not a DB column. */
+        sendFence?: SendFence;
         /** cinatra#3745: the resume delivery's lease. The edge lands only while the intent row is `delivering` under this token, in the same transaction (fenceResumeIntentLeaseInTx); legal only on the delivery's four edges. Not a DB column. */
         resumeIntentLease?: ResumeIntentLease;
         /** cinatra#3745: the gate a resume claim (`pending_approval -> running`) or its release (`running -> pending_approval`) is bound to, in the CAS; the claim reports the park it cleared and the release puts it back. Legal only on those two edges. Not a DB column. */
         resumeGate?: ResumeGate;
         /** cinatra#3745: the claimed resume leg an edge out of `running` belongs to (the task its answer named, in the claim's execution attempt), in the CAS, so an old answer never moves a newer execution. Legal only on an edge out of `running`, not with `resumeGate` or `derivationOutbox`. Not a DB column. */
         resumeLeg?: ResumeGateIdentity;
+        /** cinatra#3745: the edge out of `running` lands only while the run runs under this execution attempt, in the CAS, so the compensation of one dispatch claim never moves a newer one. Legal only on an edge out of `running`, alone among the CAS keys. Not a DB column. */
+        runningAttempt?: string;
+        /** cinatra#4150: REQUIRED on `failed -> pending_input` (a retry's reset), legal only there: the reset_generation the caller read. The CAS lands only at it and sets it + 1; the run's decisions still open from it close run_ended in the same transaction. Not a meta column. */
+        resetGeneration?: number;
+        /** cinatra#4762: the reset_generation of the attempt this edge belongs to. The CAS lands only while the run is
+         *  still at it, so a callback of an attempt a retry's reset ended writes nothing on the next attempt's row. Not
+         *  legal on the reset or with derivationOutbox. Not a meta column. */
+        attemptGeneration?: number;
+        /** cinatra#4762: with attemptGeneration, on an edge to stopped or failed: the run's decisions still parked from
+         *  that generation close run_ended in the same transaction, so a stopped attempt leaves no parked row. Not a
+         *  meta column. */
+        endParkedDecisions?: true;
+        /** cinatra#5961: on an edge into `running`, called with the number of the
+         *  execution leg the edge started (raised in the CAS). The worker's first
+         *  dispatch and three resume roads ask for it, and hand it to the end record
+         *  (`recordExecutionLegEnded`). Not a meta column. */
+        onLegStarted?: (leg: number) => void;
       }
     | undefined,
   // cinatra#1939 wave 2 — REQUIRED host-minted authority (the compile-time
@@ -844,6 +1093,9 @@ export async function transitionRunStatus(
   if (meta?.resumeIntentLease) assertResumeIntentLeaseEdge(runId, from, to);
   if (meta?.resumeGate) assertResumeGateEdge(runId, from, to, meta.resumeGate);
   if (meta?.resumeLeg) assertResumeLegEdge(runId, from, to, meta);
+  if (meta?.runningAttempt !== undefined) assertRunningAttemptEdge(runId, from, to, meta);
+  assertResetGenerationEdge(runId, from, to, meta?.resetGeneration);
+  if (meta?.attemptGeneration !== undefined || meta?.endParkedDecisions !== undefined) assertAttemptGenerationEdge(runId, from, to, meta);
   // (2) Fail-closed: every status transition requires a host-minted authority.
   // The org (lock + CAS scope) is the authority's org — a wrong-org authority
   // fails closed as `stale_from_status` via the §1d org-scoped CAS.
@@ -885,7 +1137,7 @@ export async function transitionRunStatus(
   if (meta?.derivationOutbox) {
     // cinatra#4245: the pause claim control fields ride only the plain CAS
     // below; the outbox delegate (→completed) clears the claim itself (rule 1).
-    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined) {
+    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined) {
       throw new Error(
         `transitionRunStatus: pause claim fields supplied with derivationOutbox for ${from}→${to} on run ${runId}`,
       );
@@ -921,6 +1173,12 @@ export async function transitionRunStatus(
   }
 
   await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+    // cinatra#3745: the binding moves with the dispatch CAS or not at all;
+    // the prior attempt is the run row locked inside, never a caller value.
+    if (meta?.dispatch?.carryBoundStepToolPolicy && from === "queued" && to === "running") {
+      const { carryRunStepToolPolicyInTx } = await import("./agent-run-serde");
+      await carryRunStepToolPolicyInTx(guardedTx, { orgId, runId, executionAttemptId: meta.dispatch.attemptId });
+    }
     const resumeGate = meta?.resumeGate;
     const casGate = resumeGate ?? meta?.resumeLeg;
     const won = await updateAgentRunStatusConditional(
@@ -929,22 +1187,38 @@ export async function transitionRunStatus(
         pauseFence: meta?.pauseFence,
         pauseEndMark: meta?.pauseEndMark,
         pauseTaskId: meta?.pauseTaskId,
+        sendFence: meta?.sendFence,
       },
       casGate ? { a2aTaskId: casGate.a2aTaskId, executionAttemptId: casGate.executionAttemptId } : undefined,
+      meta?.runningAttempt,
+      meta?.resetGeneration,
+      meta?.attemptGeneration,
+      meta?.onLegStarted,
     );
     if (!won) {
       // Rolls back the guarded tx; the meta write below never runs and the
       // post-commit side-effects never fire (codex #2 — the transition did not
       // commit, so no waiter wakeup / stream expiry). cinatra#4245 rule 4: a stop
-      // refused by a live send says so; every other lost CAS is a stale read.
-      if (to === "stopped" && (await heldBySend(guardedTx, runId, orgId))) {
+      // refused by a live send says so; every other lost CAS is a stale read. A stop that carries its own sender's
+      // token (cinatra#5983) is never refused by a lease, only by a lost token: a stale read.
+      if (to === "stopped" && !meta?.sendFence && (await heldBySend(guardedTx, runId, orgId))) {
         throw new RunTransitionError({ code: "pause_resume_in_flight", runId, from, to });
       }
+      // cinatra#5983: a reply's edge that lost its sender's token is logged as a skipped write (no token, no value).
+      if (meta?.sendFence) sendFenceLost(runId, meta.sendFence, `the move ${from} → ${to}`);
       throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
     }
     // cinatra#3745: no lease, no edge — a lost lease rolls the CAS back with it.
     if (meta?.resumeIntentLease) {
       await fenceResumeIntentLeaseInTx(guardedTx, { runId, from, to, lease: meta.resumeIntentLease });
+    }
+    // cinatra#4150: the reset won at its generation; the attempt it ended leaves no open publish decision.
+    if (meta?.resetGeneration !== undefined) {
+      await endResetAttemptDecisionsInTx(guardedTx, runId, meta.resetGeneration);
+    }
+    // cinatra#4762: the edge ended its attempt; that attempt leaves no parked publish decision.
+    if (meta?.endParkedDecisions === true && meta.attemptGeneration !== undefined) {
+      await endAttemptParkedDecisionsInTx(guardedTx, runId, meta.attemptGeneration);
     }
     if (to === "running") {
       await clearOtherResumeClaimsInTx(guardedTx, { runId, keepGateId: meta?.resumeIntentLease?.gateId ?? null });
@@ -955,7 +1229,7 @@ export async function transitionRunStatus(
     // CAS — and `humanWaitGate` — not a DB column) are stripped first: only
     // genuine DB meta reaches the delegated write (cinatra#4245 adds the three
     // pause keys: the CAS reads or writes them, none is a meta column;
-    // cinatra#3745 adds `resumeIntentLease`, `resumeGate` and `resumeLeg`).
+    // cinatra#3745 adds `resumeIntentLease`, `resumeGate`, `resumeLeg` and `runningAttempt`).
     const dbMeta: NonNullable<typeof meta> = { ...(meta ?? {}) };
     for (const key of CONTROL_META_KEYS) delete dbMeta[key];
     const hasDelegatedMeta =

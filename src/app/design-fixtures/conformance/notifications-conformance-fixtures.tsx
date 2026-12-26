@@ -355,7 +355,7 @@ function FilterChip({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "inline-flex h-[30px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium",
+        "inline-flex h-[30px] items-center gap-1.5 rounded-full border px-[0.75rem] text-xs font-medium",
         active
           ? "border-primary bg-primary font-semibold text-primary-foreground hover:bg-primary hover:text-primary-foreground"
           : "border-line-strong bg-surface-strong text-foreground hover:bg-surface",

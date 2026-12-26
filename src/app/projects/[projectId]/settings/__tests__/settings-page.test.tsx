@@ -77,8 +77,8 @@ const userOwnedProject = {
 // components drawing (specs/app-components.html, the entity page header
 // example) gives it the status roster's Archived pill with the archive box.
 // The grey cross is the Extensions lifecycle mark and never shows here.
-const BOX_GLYPH_A = "M21 8v13H3V8";
-const BOX_GLYPH_B = "M1 3h22v5H1z";
+const BOX_GLYPH_A = "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8";
+const BOX_GLYPH_B = '<rect width="20" height="5" x="2" y="3" rx="1">';
 const CROSS_GLYPH_A = "M18 6 6 18";
 
 // Returns the markup of the one Archived lifecycle pill, from its opening

@@ -16,6 +16,8 @@ import {
 } from "../skills-store";
 // Catalog read/rebuild split (cinatra#1364): list/lookup handlers use the PURE
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
+// A read tool passes `{ snapshot: true }` to every registry and assignment read
+// it makes, so it writes no row and queues no job (cinatra#6471).
 import { readSkillsCatalogSnapshot, rebuildSkillsCatalog } from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
@@ -213,7 +215,7 @@ export const recommendForTaskSchema = z.object({
   agentId: z.string().min(1).describe("Agent packageId to recommend skills for."),
   promptText: z.string().optional().describe("The task / prompt text the run will act on — the run intent scored against."),
   declaredProducedTypes: z.array(z.string()).optional().describe("Artifact types the run declares it will produce."),
-  targetArtifactKind: z.string().optional().describe("Target artifact kind when known (e.g. 'wordpress:post')."),
+  targetArtifactKind: z.string().optional().describe("Target artifact kind when known (free text; its words are scored against each candidate skill's words)."),
   restrictToSkillIds: z.array(z.string()).optional().describe("Restrict candidates to these skill ids (e.g. the agent's assigned set)."),
 });
 
@@ -433,7 +435,7 @@ export function createSkillsPrimitiveHandlers() {
         request.actor as PrimitiveActorContext,
         orgId,
       );
-      const packages = await listInstalledSkillPackages();
+      const packages = await listInstalledSkillPackages({ snapshot: true });
       return packages
         .map((pkg) => {
           const visibleSkills = (pkg.skills ?? []).filter((s) => {
@@ -481,65 +483,69 @@ export function createSkillsPrimitiveHandlers() {
       const { snapshotSkillPackageIds } = await import(
         "@/lib/anthropic-skill-config-service"
       );
-      const packageIdsBeforeInstall = snapshotSkillPackageIds();
-      const result = await installSkillPackageFromGitHub(repoRef, connectionId);
+      const { withGlobalExtensionLifecycleLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+      const { result, uploadConsent } = await withGlobalExtensionLifecycleLock(async () => {
+        const packageIdsBeforeInstall = snapshotSkillPackageIds();
+        const result = await installSkillPackageFromGitHub(repoRef, connectionId);
 
-      // Explicit lifecycle rebuild (cinatra#1364): merge the newly-installed
-      // package into the catalog NOW instead of on some later implicit read.
-      await rebuildSkillsCatalog({ reason: "mcp-skill-package-install" });
+        // Explicit lifecycle rebuild (cinatra#1364): merge the newly-installed
+        // package into the catalog NOW instead of on some later implicit read.
+        await rebuildSkillsCatalog({ reason: "mcp-skill-package-install" });
 
-      // cinatra#2092 (S5) — FAIL-CLOSED headless consent. Without an explicit
-      // `consentToAnthropicUpload: true` no consent row is written, so the
-      // derived projection keeps the installed skills upload-INELIGIBLE and
-      // nothing egresses. The outcome is RECORDED on the response either way.
-      let uploadConsent: {
-        granted: boolean;
-        reason: string;
-        outcome: string;
-        scopeKeys: string[];
-      };
-      try {
-        const { resolveInstalledClosure, recordSkillInstallConsent } = await import(
-          "@/lib/anthropic-skill-config-service"
-        );
-        const rootPackageId =
-          typeof (result as { packageId?: unknown })?.packageId === "string"
-            ? (result as { packageId: string }).packageId
-            : "";
-        const recorded = recordSkillInstallConsent({
-          consent:
-            consentToAnthropicUpload === true ? { granted: true } : null,
-          closure: resolveInstalledClosure({
-            before: packageIdsBeforeInstall,
-            rootPackageId,
-          }),
-          grantedBy:
-            typeof (request.actor as { userId?: unknown })?.userId === "string"
-              ? ((request.actor as { userId: string }).userId)
-              : null,
-          // Programmatic: no confirmation surface rendered the closure, so the
-          // explicit parameter alone is the act (no digest check).
-          interactive: false,
-        });
-        uploadConsent = {
-          granted: recorded.grant,
-          reason: recorded.reason,
-          outcome: recorded.outcome,
-          scopeKeys: recorded.granted,
+        // cinatra#2092 (S5) — FAIL-CLOSED headless consent. Without an explicit
+        // `consentToAnthropicUpload: true` no consent row is written, so the
+        // derived projection keeps the installed skills upload-INELIGIBLE and
+        // nothing egresses. The outcome is RECORDED on the response either way.
+        let uploadConsent: {
+          granted: boolean;
+          reason: string;
+          outcome: string;
+          scopeKeys: string[];
         };
-      } catch (err) {
-        console.warn(
-          "[skills/mcp] Anthropic upload consent recording failed (skills stay upload-ineligible):",
-          err instanceof Error ? err.message : err,
-        );
-        uploadConsent = {
-          granted: false,
-          reason: "consent-record-failed",
-          outcome:
-            "The upload consent could not be recorded — the installed skills stay excluded from upload.",
-          scopeKeys: [],
-        };
-      }
+        try {
+          const { resolveInstalledClosure, recordSkillInstallConsent } = await import(
+            "@/lib/anthropic-skill-config-service"
+          );
+          const rootPackageId =
+            typeof (result as { packageId?: unknown })?.packageId === "string"
+              ? (result as { packageId: string }).packageId
+              : "";
+          const recorded = recordSkillInstallConsent({
+            consent:
+              consentToAnthropicUpload === true ? { granted: true } : null,
+            closure: resolveInstalledClosure({
+              before: packageIdsBeforeInstall,
+              rootPackageId,
+            }),
+            grantedBy:
+              typeof (request.actor as { userId?: unknown })?.userId === "string"
+                ? ((request.actor as { userId: string }).userId)
+                : null,
+            // Programmatic: no confirmation surface rendered the closure, so the
+            // explicit parameter alone is the act (no digest check).
+            interactive: false,
+          });
+          uploadConsent = {
+            granted: recorded.grant,
+            reason: recorded.reason,
+            outcome: recorded.outcome,
+            scopeKeys: recorded.granted,
+          };
+        } catch (err) {
+          console.warn(
+            "[skills/mcp] Anthropic upload consent recording failed (skills stay upload-ineligible):",
+            err instanceof Error ? err.message : err,
+          );
+          uploadConsent = {
+            granted: false,
+            reason: "consent-record-failed",
+            outcome:
+              "The upload consent could not be recorded — the installed skills stay excluded from upload.",
+            scopeKeys: [],
+          };
+        }
+        return { result, uploadConsent };
+      });
 
       // Fan out one inline re-evaluation job per newly-installed skill.
       // Failures here MUST NOT abort the install; log and continue. BullMQ
@@ -582,55 +588,58 @@ export function createSkillsPrimitiveHandlers() {
       await requireAdminActor(request.actor as PrimitiveActorContext);
       const { packageId } = uninstallPackageSchema.parse(request.input);
 
-      // Enumerate the skill IDs BEFORE calling uninstallSkillPackage, which
-      // removes them from the catalog. Failures in cleanup MUST NOT abort the
-      // uninstall; log and continue.
-      const catalogBefore = await readSkillsCatalogSnapshot();
-      const skillIdsForCleanup = catalogBefore.skills
-        .filter((s) => s.packageId === packageId)
-        .map((s) => s.id);
+      const { withGlobalExtensionLifecycleLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+      return withGlobalExtensionLifecycleLock(async () => {
+        // Enumerate the skill IDs BEFORE calling uninstallSkillPackage, which
+        // removes them from the catalog. Failures in cleanup MUST NOT abort the
+        // uninstall; log and continue.
+        const catalogBefore = await readSkillsCatalogSnapshot();
+        const skillIdsForCleanup = catalogBefore.skills
+          .filter((s) => s.packageId === packageId)
+          .map((s) => s.id);
 
-      const removed = await uninstallSkillPackage(packageId);
+        const removed = await uninstallSkillPackage(packageId);
 
-      if (removed) {
-        // cinatra#2092 (S5): revoke the package identity's upload consent
-        // BEFORE the rebuild, so a later re-install must ask again instead of
-        // inheriting the old grant. The rebuild's own transaction schedules the
-        // delayed GC row at grace-window expiry, reclaiming the remote copies
-        // with no manual step. Never fatal to the uninstall.
-        try {
-          const { revokeSkillPackageUploadConsent } = await import(
-            "@/lib/anthropic-skill-config-service"
-          );
-          revokeSkillPackageUploadConsent({ packageId, revokedBy: null });
-        } catch (err) {
-          console.warn(
-            "[skills/mcp] upload-consent revoke on uninstall failed:",
-            err instanceof Error ? err.message : err,
-          );
-        }
-        // Explicit lifecycle rebuild (cinatra#1364) — reconcile the catalog
-        // after the uninstall's disk + row removal; never abort the uninstall.
-        try {
-          await rebuildSkillsCatalog({ reason: "mcp-skill-package-uninstall" });
-        } catch (err) {
-          console.warn(
-            "[skills/mcp] catalog rebuild after uninstall failed:",
-            err instanceof Error ? err.message : err,
-          );
-        }
-        for (const skillId of skillIdsForCleanup) {
+        if (removed) {
+          // cinatra#2092 (S5): revoke the package identity's upload consent
+          // BEFORE the rebuild, so a later re-install must ask again instead of
+          // inheriting the old grant. The rebuild's own transaction schedules the
+          // delayed GC row at grace-window expiry, reclaiming the remote copies
+          // with no manual step. Never fatal to the uninstall.
           try {
-            await cleanupForSkill(skillId);
+            const { revokeSkillPackageUploadConsent } = await import(
+              "@/lib/anthropic-skill-config-service"
+            );
+            revokeSkillPackageUploadConsent({ packageId, revokedBy: null });
           } catch (err) {
             console.warn(
-              `[skills/mcp] cleanupForSkill failed for ${skillId}:`,
+              "[skills/mcp] upload-consent revoke on uninstall failed:",
               err instanceof Error ? err.message : err,
             );
           }
+          // Explicit lifecycle rebuild (cinatra#1364) — reconcile the catalog
+          // after the uninstall's disk + row removal; never abort the uninstall.
+          try {
+            await rebuildSkillsCatalog({ reason: "mcp-skill-package-uninstall" });
+          } catch (err) {
+            console.warn(
+              "[skills/mcp] catalog rebuild after uninstall failed:",
+              err instanceof Error ? err.message : err,
+            );
+          }
+          for (const skillId of skillIdsForCleanup) {
+            try {
+              await cleanupForSkill(skillId);
+            } catch (err) {
+              console.warn(
+                `[skills/mcp] cleanupForSkill failed for ${skillId}:`,
+                err instanceof Error ? err.message : err,
+              );
+            }
+          }
         }
-      }
-      return { ok: removed };
+        return { ok: removed };
+      });
     },
 
     "skills_library_list": async (request: PrimitiveInvocationRequest<unknown>) => {
@@ -677,7 +686,7 @@ export function createSkillsPrimitiveHandlers() {
 
     "skills_installed_get": async (request: PrimitiveInvocationRequest<unknown>) => {
       const { skillId } = installedSkillIdSchema.parse(request.input);
-      let skill = await getInstalledSkillById(skillId);
+      let skill = await getInstalledSkillById(skillId, { snapshot: true });
       if (!skill) return null;
 
       // Gate on actor visibility before returning content.
@@ -722,25 +731,9 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      // Migrate old DB-only entries that have content but no sourcePath.
-      // upsertSkill writes the file to disk and updates the catalog record with sourcePath.
-      if (!skill.sourcePath && skill.content) {
-        try {
-          const migrated = await upsertSkill({
-            skillId: skill.id,
-            type: skill.level ?? "team",
-            packageName: skill.packageName,
-            name: skill.name,
-            description: skill.description,
-            content: skill.content,
-            basedOnSkillId: skill.basedOnSkillId,
-          });
-          skill = { ...skill, ...migrated };
-        } catch {
-          // Migration failed (fs unavailable, etc.) — return the existing record as-is.
-        }
-      }
-
+      // A row without a sourcePath is answered from its stored content. Every
+      // catalog writer records a sourcePath, so such a row gets one the next
+      // time it is saved; a read never saves it.
       // If sourcePath is set, re-read content from disk so it's always
       // authoritative (also handles stale inline DB content). Routed through
       // `readSkillContent` so the read goes through the SkillSource-aware
@@ -777,7 +770,7 @@ export function createSkillsPrimitiveHandlers() {
       );
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
 
-      const allSkills = await listInstalledSkills();
+      const allSkills = await listInstalledSkills({ snapshot: true });
       // Resolve package inheritance once for the whole page (W4).
       const installedSkillPackages = (await readSkillsCatalogSnapshot()).skillPackages ?? [];
       // A3 (cinatra#1363): batch-read lifecycle once so the default listing
@@ -864,7 +857,9 @@ export function createSkillsPrimitiveHandlers() {
         request.actor as PrimitiveActorContext,
         orgId,
       );
-      const rawSkillIds = await getAssignedSkillIdsForAgent(agentId, actorCtx);
+      const rawSkillIds = await getAssignedSkillIdsForAgent(agentId, actorCtx, undefined, {
+        snapshot: true,
+      });
       // getAssignedSkillIdsForAgent unconditionally unions all
       // `level === "system"` skill ids, so non-admin chat OBO callers could
       // enumerate admin-hidden system skill ids via this resolver. Content
@@ -873,7 +868,7 @@ export function createSkillsPrimitiveHandlers() {
       // surface. Fetch the catalog once and gate every id; drop any id whose
       // owning skill rejects access.
       const skillById = new Map(
-        (await listInstalledSkills()).map((entry) => [entry.id, entry] as const),
+        (await listInstalledSkills({ snapshot: true })).map((entry) => [entry.id, entry] as const),
       );
       // Resolve package inheritance once for the id-surface filter (W4).
       const resolveSkillPackages = (await readSkillsCatalogSnapshot()).skillPackages ?? [];
@@ -903,7 +898,7 @@ export function createSkillsPrimitiveHandlers() {
       // leaked.
       let customSkillContent: string | undefined;
       if (customSkillId) {
-        const skill = await getInstalledSkillById(String(customSkillId).trim());
+        const skill = await getInstalledSkillById(String(customSkillId).trim(), { snapshot: true });
         if (skill) {
           try {
             // Use the auth-policy resource-ref builder for consistent scope.
@@ -1062,6 +1057,7 @@ export function createSkillsPrimitiveHandlers() {
           targetArtifactKind: input.targetArtifactKind,
         },
         restrictToSkillIds: input.restrictToSkillIds,
+        snapshot: true,
       });
       return {
         agentId: input.agentId,

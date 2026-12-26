@@ -99,7 +99,9 @@ export function resolveSkillPackageSource(ref: PackageRef): ResolvedSkillPackage
       declared: true,
     };
   }
-  if (declaredType === "github") {
+  // A git-hosted supplied skill keeps the skills store's repository backend
+  // (the backend id `github:` is the store's own, not the provenance kind).
+  if (declaredType === "git") {
     return { kind: "github", packageId: `github:${ref.packageName}`, declared: true };
   }
   if (declaredType === "local") {

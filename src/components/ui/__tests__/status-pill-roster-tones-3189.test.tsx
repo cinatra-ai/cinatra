@@ -17,19 +17,21 @@
 //   Declined   a trash can (M3 6h18, M8 6V4..., M19 6v14...), apart from
 //              Failed's cross
 //
-// Both StatusPill copies are read: the application's and the SDK's ABI copy
-// (packages/sdk-ui), which the SDK exports to extensions.
+// The SDK's ABI copy is read (packages/sdk-ui), which the SDK exports to
+// extensions.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { StatusPill as AppPill } from "@/components/ui/status-pill";
 import { StatusPill as SdkPill } from "../../../../packages/sdk-ui/src/status-pill";
 
 afterEach(cleanup);
 
-type Pill = typeof AppPill | typeof SdkPill;
+// The application's StatusPill is a composite of the stock badge now
+// (cinatra#5902): its retro recipe is a set of rules of the retro stylesheet,
+// and `status-pill-stock-and-retro.test.tsx` holds it. This file holds the
+// SDK's copy, which draws the roster with its own classes.
+type Pill = typeof SdkPill;
 const COPIES: Array<[string, Pill]> = [
-  ["the application's StatusPill", AppPill],
   ["the SDK's StatusPill", SdkPill],
 ];
 

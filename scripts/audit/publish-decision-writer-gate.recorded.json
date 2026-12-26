@@ -1,0 +1,6 @@
+{
+  "note": "The writes of a publish decision table outside its one writer, on main when the guard landed (cinatra#6424; see scripts/audit/extension-coupling-gates.md). run-transition.ts closes a run's parked decisions as run_ended inside the transaction of an edge that ends the run's attempt, and stamps the attempt's generation on rows without one. This list only shrinks: a write not on it fails, a listed write that is gone fails until its entry is removed, and against the base branch a new entry fails.",
+  "writes": [
+    {"file": "packages/agents/src/run-transition.ts", "table": "agent_run_publish_decisions", "issue": "cinatra#6424"}
+  ]
+}

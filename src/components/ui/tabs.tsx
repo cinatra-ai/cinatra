@@ -1,36 +1,54 @@
 "use client"
 
-import * as React from 'react'
-import { Tabs as TabsPrimitive } from 'radix-ui'
-import { cn } from '@/lib/utils'
-import { Separator } from '@/components/ui/separator'
+import * as React from "react"
+import { cva, type VariantProps } from "class-variance-authority"
+import { cn } from "@/lib/utils"
+import { Tabs as TabsPrimitive } from "radix-ui"
 
 function Tabs({
   className,
+  orientation = "horizontal",
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Root>) {
   return (
     <TabsPrimitive.Root
-      data-slot='tabs'
-      className={cn('flex flex-col gap-2', className)}
+      data-slot="tabs"
+      data-orientation={orientation}
+      className={cn(
+        "group/tabs flex gap-2 data-horizontal:flex-col",
+        className
+      )}
       {...props}
     />
   )
 }
 
-// Underline tabs only; no pill tabs. Active uses a 2px indigo
-// (--primary) underline; inactive labels are slate (--muted-foreground).
+const tabsListVariants = cva(
+  "group/tabs-list inline-flex w-fit items-center justify-center rounded-2xl p-[3px] text-muted-foreground group-data-horizontal/tabs:h-8 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col group-data-vertical/tabs:p-1 data-[variant=line]:rounded-none",
+  {
+    variants: {
+      variant: {
+        default: "bg-muted",
+        line: "gap-1 bg-transparent",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+    },
+  }
+)
+
 function TabsList({
   className,
+  variant = "default",
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.List>) {
+}: React.ComponentProps<typeof TabsPrimitive.List> &
+  VariantProps<typeof tabsListVariants>) {
   return (
     <TabsPrimitive.List
-      data-slot='tabs-list'
-      className={cn(
-        'inline-flex w-fit items-center justify-start gap-4 border-b border-line text-muted-foreground',
-        className
-      )}
+      data-slot="tabs-list"
+      data-variant={variant}
+      className={cn(tabsListVariants({ variant }), className)}
       {...props}
     />
   )
@@ -42,16 +60,12 @@ function TabsTrigger({
 }: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
   return (
     <TabsPrimitive.Trigger
-      data-slot='tabs-trigger'
+      data-slot="tabs-trigger"
       className={cn(
-        // Face: the drawing sets its tab labels in its sans face, Archivo, the
-        // "UI chrome" face (specs/app-components.html, Tabs and `--font-sans`);
-        // the app's Archivo token is `--font-display` (cinatra#3189).
-        'relative inline-flex items-center gap-1.5 whitespace-nowrap px-1 py-2 font-display text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50',
-        // 2px indigo underline on the active state (offset to live just below
-        // the row baseline so the click target stays compact).
-        'data-[state=active]:text-primary after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-px after:h-[2px] after:bg-transparent data-[state=active]:after:bg-primary',
-        "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-transparent! px-1.5 py-0.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:px-3 group-data-vertical/tabs:py-0.5 hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 dark:text-muted-foreground dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent dark:group-data-[variant=line]/tabs-list:data-active:border-transparent dark:group-data-[variant=line]/tabs-list:data-active:bg-transparent",
+        "data-active:bg-background data-active:text-foreground dark:data-active:border-input dark:data-active:bg-input/30 dark:data-active:text-foreground",
+        "after:absolute after:bg-foreground after:opacity-0 after:transition-opacity group-data-horizontal/tabs:after:inset-x-0 group-data-horizontal/tabs:after:bottom-[-5px] group-data-horizontal/tabs:after:h-0.5 group-data-vertical/tabs:after:inset-y-0 group-data-vertical/tabs:after:-right-1 group-data-vertical/tabs:after:w-0.5 group-data-[variant=line]/tabs-list:data-active:after:opacity-100",
         className
       )}
       {...props}
@@ -65,55 +79,11 @@ function TabsContent({
 }: React.ComponentProps<typeof TabsPrimitive.Content>) {
   return (
     <TabsPrimitive.Content
-      data-slot='tabs-content'
-      className={cn('flex-1 outline-none', className)}
+      data-slot="tabs-content"
+      className={cn("flex-1 text-sm outline-none", className)}
       {...props}
     />
   )
 }
 
-// design-system.html §Tabs — when tabs sit directly under a PageHeader,
-// the etched paired-line rule begins to the right of the last tab and
-// stretches to the page edge. Use TabsListRow in place of TabsList for
-// that row; pair with `<PageHeader divider={false}>` so the rule does
-// not stack with the header rule above (spec §Dividers).
-//
-// cinatra#3216 — "IMMEDIATELY to the right of the last tab" (spec
-// §Dividers), so the grid carries NO column gap. It used to carry
-// `gap-7` (28px), which punched a visible hole between the last tab and
-// the start of the rule, so the row read as two separate marks instead
-// of one continuous line. Neither §Dividers nor §Tabs allows a gap.
-//
-// cinatra#3228 — `trailingRule={false}` omits the rule. Spec §Toolbar: "The
-// toolbar sits directly below the page header and replaces the section rule
-// for that view — never stack a toolbar and the etched paired rule." A view
-// that mounts a Toolbar directly beneath this row hands the rule's place to
-// the toolbar; every other view keeps the rule (the default).
-function TabsListRow({
-  className,
-  children,
-  trailingRule = true,
-  ...props
-}: React.ComponentProps<typeof TabsPrimitive.List> & {
-  /** Draw the trailing etched rule (default). Pass false when a Toolbar is
-   *  mounted directly beneath the row and takes the rule's place. */
-  trailingRule?: boolean
-}) {
-  return (
-    <div className='grid grid-cols-[auto_1fr] items-end'>
-      <TabsList className={cn('border-b-0', className)} {...props}>
-        {children}
-      </TabsList>
-      {/* cinatra#3106 — the rule this row carries REPLACES the plain list's
-          own `border-b`, which paints on the list's bottom edge, so it has to
-          sit on that same edge: end-aligned in the grid with NO bottom offset.
-          The former `mb-[11px]` lifted it eleven pixels clear of the row
-          baseline, so it read as a second horizontal mark floating above the
-          active tab's underline instead of continuing it. Position only — the
-          etched paired-line paint is unchanged. */}
-      {trailingRule ? <Separator major decorative className='self-end' /> : null}
-    </div>
-  )
-}
-
-export { Tabs, TabsList, TabsListRow, TabsTrigger, TabsContent }
+export { Tabs, TabsList, TabsTrigger, TabsContent, tabsListVariants }

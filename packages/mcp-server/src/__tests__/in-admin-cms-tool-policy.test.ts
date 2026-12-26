@@ -1,92 +1,81 @@
 import { describe, it, expect } from "vitest";
-import {
-  IN_ADMIN_CMS_MCP_ALLOWED_TOOLS,
-  isInAdminCmsMcpToolAllowed,
-  resolveAgentRunCinatraMcpAllowedTools,
-} from "../in-admin-cms-tool-policy";
+import { resolveAgentRunCinatraMcpAllowedTools } from "../in-admin-cms-tool-policy";
+import { isCoreDelegatedChatAdmitted } from "../core-delegated-chat-surface";
+import { isDelegatedWidgetMcpToolAllowed } from "../delegated-widget-tool-policy";
 
 // #1214 boundary gap: the in-admin CMS content-editor agents must reach the CMS
 // ONLY via the MCP integration. This policy pins their cinatra self-MCP access
-// to the MCP-backed primitives. A false-allow re-opens the direct-REST reach
-// (the exact violation #1214 closes); a false-deny breaks the ratified in-admin
-// edit path. Pin both directions + fail-closed on unknowns.
+// to the tools they declare. A false-allow re-opens the direct-REST reach (the
+// exact violation #1214 closes); a false-deny breaks the ratified in-admin edit
+// path. Pin both directions + fail-closed on a missing list.
+//
+// cinatra#4530: the policy keeps no tool list of its own. The HOST reads the
+// content-editor agents' declared consumes and passes the list in (that reading
+// and its equality with the former list on the pinned agents are covered by
+// src/lib/__tests__/in-admin-cms-declared-tools.test.ts). Here the resolver
+// takes the already-decided boolean and the already-read list.
+const EDITOR_TOOLS = ["editor_read", "editor_write", "editor_list"];
 
-describe("in-admin CMS tool policy — allowlist membership", () => {
-  it("allows exactly the MCP-backed CMS primitives each content-editor agent uses", () => {
-    // WordPress: the generic, governed connector-instance invoker primitives
-    // (cinatra-ai/cinatra#2022 S7 deleted the old named per-operation tools —
-    // wordpress_post_get/wordpress_post_update no longer exist in any form).
-    // Drupal: drupal-agent's full tool set, all via drupal/mcp_tools.
-    const expected = [
-      "wordpress_site_tool_call",
-      "wordpress_site_tools_list",
-      "drupal_node_get",
-      "drupal_node_create_draft_revision",
-      "drupal_node_update",
-      "drupal_node_publish",
-    ];
-    expect([...IN_ADMIN_CMS_MCP_ALLOWED_TOOLS].sort()).toEqual(
-      [...expected].sort(),
-    );
-    for (const name of expected) {
-      expect(isInAdminCmsMcpToolAllowed(name)).toBe(true);
-    }
+describe("resolveAgentRunCinatraMcpAllowedTools", () => {
+  it("returns the host's declared list for a content-editor run, null otherwise", () => {
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, null, EDITOR_TOOLS)).toEqual(EDITOR_TOOLS);
+    // Unrestricted (unchanged) for every other agent run, whatever list is passed.
+    expect(resolveAgentRunCinatraMcpAllowedTools(false)).toBeNull();
+    expect(resolveAgentRunCinatraMcpAllowedTools(false, null, EDITOR_TOOLS)).toBeNull();
   });
 
-  it("DENIES the deleted named WordPress tools (cinatra-ai/cinatra#2022 S7 — they no longer exist in any form)", () => {
-    for (const name of [
-      "wordpress_post_get",
-      "wordpress_post_update",
-      "wordpress_post_status",
-      "wordpress_posts_list",
-      "wordpress_pages_list",
-      "wordpress_post_get_latest",
-      "wordpress_post_delete",
-      "wordpress_media_upload",
-      "wordpress_post_create_draft",
-      "wordpress_post_update_meta",
-      "wordpress_status",
-      "wordpress_instances_list",
-    ]) {
-      expect(isInAdminCmsMcpToolAllowed(name)).toBe(false);
-    }
+  // red-first-expect: AssertionError: expected [ 'wordpress_site_tool_call', …(6) ] to deeply equal []
+  it("fails closed: a content-editor run without a list gets no tool, never all tools", () => {
+    expect(resolveAgentRunCinatraMcpAllowedTools(true)).toEqual([]);
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, null)).toEqual([]);
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, null, [])).toEqual([]);
   });
 
-  it("fails closed on unknown / new / unrelated tools (deny-by-default)", () => {
-    for (const name of [
-      "agent_run",
-      "objects_list",
-      "permissions_grant",
-      "wordpress_site_tool_call_v2",
-      "drupal_node_delete",
-      "",
-      "WORDPRESS_SITE_TOOL_CALL", // case-sensitive: not the registered tool name
-    ]) {
-      expect(isInAdminCmsMcpToolAllowed(name)).toBe(false);
-    }
+  it("returns a fresh mutable copy each call, each tool once (no shared-array aliasing)", () => {
+    const a = resolveAgentRunCinatraMcpAllowedTools(true, null, EDITOR_TOOLS);
+    const b = resolveAgentRunCinatraMcpAllowedTools(true, null, EDITOR_TOOLS);
+    expect(a).not.toBe(b);
+    expect(a).not.toBe(EDITOR_TOOLS);
+    a!.push("mutated");
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, null, EDITOR_TOOLS)).not.toContain("mutated");
+    expect(EDITOR_TOOLS).not.toContain("mutated");
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, null, ["editor_read", "editor_read"])).toEqual([
+      "editor_read",
+    ]);
   });
 });
 
-// NOTE: WHICH agent packages are in-admin CMS content editors is resolved by
-// the HOST from the generated `relayAgentPackage` bindings (core→extension
-// instance-coupling ban — this policy module names no extension). That
-// predicate + its data-driven binding are covered by
-// src/lib/__tests__/widget-stream-agents-content-editor.test.ts. Here the
-// resolver takes the already-decided boolean.
-describe("resolveAgentRunCinatraMcpAllowedTools", () => {
-  it("returns the explicit allowlist for a content-editor run, null otherwise", () => {
-    expect(resolveAgentRunCinatraMcpAllowedTools(true)).toEqual([
-      ...IN_ADMIN_CMS_MCP_ALLOWED_TOOLS,
-    ]);
-    // Unrestricted (unchanged) for every other agent run.
-    expect(resolveAgentRunCinatraMcpAllowedTools(false)).toBeNull();
+describe("a served tool list for a step that declares tools (cinatra#4150)", () => {
+  const SERVED = ["artifact_get", "editor_read", "editor_list", "artifact_get"];
+
+  it("an ordinary run gets exactly the served list", () => {
+    expect(resolveAgentRunCinatraMcpAllowedTools(false, SERVED)).toEqual(["artifact_get",
+      "editor_read", "editor_list"]);
+    expect(resolveAgentRunCinatraMcpAllowedTools(false, [])).toEqual([]);
   });
 
-  it("returns a fresh mutable copy each call (no shared-array aliasing)", () => {
-    const a = resolveAgentRunCinatraMcpAllowedTools(true);
-    const b = resolveAgentRunCinatraMcpAllowedTools(true);
-    expect(a).not.toBe(b);
-    a!.push("mutated");
-    expect(resolveAgentRunCinatraMcpAllowedTools(true)).not.toContain("mutated");
+  it("an in-admin CMS editor run gets the intersection, never a tool outside either list", () => {
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, SERVED, EDITOR_TOOLS)).toEqual(["editor_read",
+      "editor_list"]);
+    expect(resolveAgentRunCinatraMcpAllowedTools(true, [], EDITOR_TOOLS)).toEqual([]);
+  });
+});
+
+// cinatra#3745: the connector splits the proxy, and every ability other than a
+// read moves to `wordpress_site_tool_write`. "write" is a denied verb token on
+// the chat perimeter and the host declares no chat class for it, so the write
+// tool stays off chat and off the widget perimeter. It reaches the in-admin
+// content editor's agent run only, where its outward declaration holds it.
+const WRITE = "wordpress_site_tool_write";
+
+describe("the write tool of the split proxy stays off every delegated perimeter (cinatra#3745)", () => {
+  it("delegated-chat perimeter denies it", () => {
+    expect(isCoreDelegatedChatAdmitted(WRITE)).toBe(false);
+  });
+
+  it("delegated-widget perimeter (both kinds) denies it", () => {
+    for (const kind of ["wordpress", "drupal"] as const) {
+      expect(isDelegatedWidgetMcpToolAllowed(kind, WRITE), kind).toBe(false);
+    }
   });
 });

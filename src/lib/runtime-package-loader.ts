@@ -17,12 +17,13 @@ import "server-only";
 // TRUST ROOT (vendor-agnostic): a package is activated in-process
 // ONLY when a TRUSTED install record (the installer flow's DB record — OUTSIDE the
 // writable store) resolves for it AND the vendor-agnostic classifier passes
-// (integrity verified + persisted decision + resolved host ∈ trustedActivationHosts
-// + a verified signature OR marketplace-bootstrap during the transition). Scope is
+// (integrity verified + persisted decision + a signature verified against a
+// host-trusted key, whichever registry served the package (cinatra#5565), OR an
+// unsigned package the classifier admits by its origin). Scope is
 // NEVER a trust factor. Without a trusted record the loader FAILS CLOSED — the
 // in-store sidecar is informational, never the root of trust. the runtime loader
 // ships the seam with a deny-all default; the installer flow injects the DB-backed
-// resolver. Untrusted isolation (subprocess/container) is untrusted isolation.
+// resolver. There is no sandbox: admitted code runs in the application process.
 
 import { pathToFileURL } from "node:url";
 import { realpath } from "node:fs/promises";
@@ -35,7 +36,12 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import { discoverStoreRecordsV2, realStoreFs, type PackageStoreRecordV2 } from "@/lib/extension-store-io";
 import { isExtensionStoreKind } from "@/lib/extension-package-store-core";
-import { createExtensionHostContext, createNonDefaultVersionHostContext } from "@/lib/extension-host-context";
+import {
+  createExtensionHostContext,
+  createNonDefaultVersionHostContext,
+  storeCopyRefusal,
+} from "@/lib/extension-host-context";
+import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consumes";
 // TYPE-ONLY (erased): the version-keyed sink handle threaded from makeContext to
 // the per-record settle hook. The VALUE import is dynamic (see the wiring below)
 // so the serving registry stays off the locked routes' static graphs.
@@ -56,6 +62,11 @@ import {
   // cinatra#2762: which implementation is in service. Descriptive only —
   // co-located in that registry so it costs no new route-graph module.
   recordServingImplementation,
+  // cinatra#3745: the loaded identity of a verified install.
+  promoteLoadedExtensionIdentity,
+  recordLoadedExtensionIdentity,
+  retireLoadedExtensionIdentity,
+  type LoadedExtensionIdentity,
 } from "@/lib/extension-capabilities-registry";
 
 /**
@@ -270,6 +281,13 @@ export async function loadRuntimePackageExtensions(
   const bootstrapTrust = allowMarketplaceBootstrapTrust();
   const refused: string[] = [];
   for (const [packageName, recs] of byName) {
+    // A pinned extension runs from the image only (cinatra#6790): its store copy
+    // is refused here, before any import, so the image copy stays as it registered.
+    const pinned = storeCopyRefusal(packageName, recs.find((r) => r.serverEntry)?.serverEntry);
+    if (pinned) {
+      refused.push(pinned);
+      continue;
+    }
     const anchors = await resolveAnchors(packageName);
     if (anchors.length === 0) {
       refused.push(`${packageName}: no trusted install record`);
@@ -543,6 +561,30 @@ export async function loadRuntimePackageExtensions(
   // object to makeContext and to onRegisterSettled (typed LoaderRecord there —
   // a structural supertype of the store record, hence the `object` key type).
   const pendingSinks = new Map<object, VersionKeyedRegistrationSink>();
+  // cinatra#3745: the loaded identity each attempt stamped, by the same record
+  // object identity, so a failure retires only its own stamp. A stamp is
+  // PENDING (never current) until its record fully activated: a non-default
+  // record at its successful register settle, a default record only after its
+  // bootstrap passed too (`bootstrapOrder`, resolved after the pass). An
+  // outward tool of a half-activated extension therefore never has a current
+  // identity, and the boundary refuses its call.
+  const stampedIdentities = new Map<object, LoadedExtensionIdentity>();
+  // Every default record whose register settled successfully, in settle order,
+  // with its stamp (null: an unpinned load). The SDK driver bootstraps exactly
+  // these records, one each, in this order, after the register pass, and
+  // reports each bootstrap result by package name only; the order is what
+  // binds a result to its record (several default records of one package are
+  // permitted, see `servingVersionByPackage`).
+  const bootstrapOrder: Array<{
+    record: { packageName: string; version?: string | null };
+    stamped: LoadedExtensionIdentity | null;
+  }> = [];
+  // The one retire path of a failed attempt, for a register failure AND a
+  // bootstrap failure: compare-and-delete of this attempt's own stamp.
+  const retireAttemptIdentity = (
+    record: { packageName: string; version?: string | null },
+    stamped: LoadedExtensionIdentity,
+  ) => retireLoadedExtensionIdentity(record.packageName, record.version, stamped);
 
   // cinatra#2762 (round-5 convergence): the version of the DEFAULT record whose
   // register pass ACTUALLY SETTLED SUCCESSFULLY, captured at the settle hook
@@ -632,8 +674,43 @@ export async function loadRuntimePackageExtensions(
       // the edge-bound consume seams must bind this row's edges, never a
       // same-shape sibling's). Absent on legacy anchors → identity-less
       // consult semantics (composite alias / package-level derivation).
-      const installId =
-        anchorByIdentity.get(identityKey(packageName, record.version))?.installId ?? null;
+      const anchor = anchorByIdentity.get(identityKey(packageName, record.version));
+      const installId = anchor?.installId ?? null;
+      // cinatra#3745: the loaded identity of this verified install (the driver
+      // verified the bytes against this anchor before the import). Only an
+      // anchor with an install id and a digest stamps one; any other load keeps
+      // none, so an outward run action of it is refused. The stamp is kept
+      // per attempt, so the settle below retires only this attempt's stamp.
+      if (anchor?.installId && anchor.digest && record.version) {
+        try {
+          stampedIdentities.set(
+            record,
+            recordLoadedExtensionIdentity(
+              {
+                packageName,
+                version: record.version,
+                installId: anchor.installId,
+                digest: anchor.digest,
+              },
+              { pending: true },
+            ),
+          );
+        } catch {
+          // A malformed field stamps nothing: this attempt loads unpinned.
+        }
+      }
+      // cinatra#3745: the stamp rides into the ctx, so each MCP tool this attempt
+      // registers carries it beside its handler (never looked up again later).
+      const loadedIdentity = stampedIdentities.get(record) ?? null;
+      // cinatra#4894: this record's own manifest `cinatra.consumes` (read at
+      // discovery), so `ctx.mcp.callPrimitive` refuses what this version does
+      // not declare. A record without the reading hands over `null`: refused.
+      const consumesDeclaration = consumesDeclarationOfStoreRecord(record);
+      // cinatra#5115: this record's own manifest `cinatra.llmProvider` block
+      // (read at discovery; `null` = the manifest declares none), so the host
+      // records the declaration of the connector this version activates.
+      const llmProviderDeclaration =
+        (record as { llmProviderDeclaration?: unknown }).llmProviderDeclaration ?? null;
       if (record.isDefault === false) {
         let sink: VersionKeyedRegistrationSink | undefined;
         if (record.version) {
@@ -645,14 +722,28 @@ export async function loadRuntimePackageExtensions(
           grantedPorts,
           { envOverrides: record.envOverrides },
           sink,
-          { installId, version: record.version ?? null, isDefault: false },
+          {
+            installId,
+            version: record.version ?? null,
+            isDefault: false,
+            loadedIdentity,
+            consumesDeclaration,
+            llmProviderDeclaration,
+          },
         );
       }
       return createExtensionHostContext(
         packageName,
         grantedPorts,
         { envOverrides: record.envOverrides },
-        { installId, version: record.version ?? null, isDefault: true },
+        {
+          installId,
+          version: record.version ?? null,
+          isDefault: true,
+          loadedIdentity,
+          consumesDeclaration,
+          llmProviderDeclaration,
+        },
       );
     },
     // Per-record settle (cinatra#1392 Gap 1 / S8): commit a fully-successful
@@ -667,6 +758,21 @@ export async function loadRuntimePackageExtensions(
       // must not claim a half-activated version is serving.
       if (registered && record.isDefault !== false) {
         servingVersionByPackage.set(record.packageName, record.version ?? null);
+      }
+      // cinatra#3745: a failed attempt retires only the identity it stamped
+      // (compare-and-delete), never a newer one of a concurrent attempt. A
+      // successful load without a stamp now owns the version unpinned, so any
+      // older identity is retired and no owner is attributed to that install.
+      // A registered default record still has its bootstrap ahead: its stamp
+      // waits for that result; a non-default record has no bootstrap.
+      const stamped = stampedIdentities.get(record);
+      stampedIdentities.delete(record);
+      if (!registered) {
+        if (stamped) retireAttemptIdentity(record, stamped);
+      } else {
+        if (!stamped) retireLoadedExtensionIdentity(record.packageName, record.version);
+        if (record.isDefault !== false) bootstrapOrder.push({ record, stamped: stamped ?? null });
+        else if (stamped) promoteLoadedExtensionIdentity(stamped);
       }
       const sink = pendingSinks.get(record);
       if (!sink) return;
@@ -694,6 +800,11 @@ export async function loadRuntimePackageExtensions(
     // attempts are untouched (abort is ownership-guarded anyway).
     for (const sink of pendingSinks.values()) sink.abort();
     pendingSinks.clear();
+    // cinatra#3745: a stamp the driver never settled stays pending; retire it.
+    for (const [record, stamped] of stampedIdentities) {
+      retireAttemptIdentity(record as { packageName: string; version?: string | null }, stamped);
+    }
+    stampedIdentities.clear();
   });
 
   // engineering#534 S1 — publish the SUCCESSFULLY-ACTIVATED `trusted-signed`
@@ -726,6 +837,31 @@ export async function loadRuntimePackageExtensions(
       .filter((r) => r.status === "failed" && r.reason === "bootstrap-threw")
       .map((r) => r.packageName),
   );
+  // cinatra#3745: resolve each registered default's pending identity by ITS OWN
+  // bootstrap outcome, never by the package name (two default records of one
+  // package can differ). The driver returns the bootstrap results last, one per
+  // record of `bootstrapOrder`, in that order; each position must name that
+  // record's package and be a bootstrap result, or no stamp of this pass is
+  // promoted (fail closed). A bootstrap failure retires the stamp through the
+  // same retire path as a register failure; only a fully activated default
+  // becomes current.
+  const bootstrapResults = activationResults.slice(activationResults.length - bootstrapOrder.length);
+  const bootstrapAligned =
+    activationResults.length >= bootstrapOrder.length &&
+    bootstrapResults.every(
+      (r, i) =>
+        r.packageName === bootstrapOrder[i]!.record.packageName &&
+        (r.status === "bootstrapped" ||
+          (r.status === "skipped" && r.reason === "no-bootstrap") ||
+          (r.status === "failed" && r.reason === "bootstrap-threw")),
+    );
+  bootstrapOrder.forEach(({ record, stamped }, i) => {
+    if (!stamped) return;
+    const outcome = bootstrapResults[i];
+    if (bootstrapAligned && outcome && outcome.status !== "failed") promoteLoadedExtensionIdentity(stamped);
+    else retireAttemptIdentity(record, stamped);
+  });
+  bootstrapOrder.length = 0;
   // cinatra#2762: the version of each INSTALL that actually registered, so a
   // request-time surface can tell "the installed version is serving" from "the
   // row is live but the image's copy is what serves". The version comes from

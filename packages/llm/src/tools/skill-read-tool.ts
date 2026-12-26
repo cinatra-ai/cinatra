@@ -9,7 +9,7 @@
  * (cat/head/tail over catalog-resolved skill snapshots), never to the
  * execution plane.
  *
- * Kept as a tiny dependency-free leaf (mirroring `openai-model-capabilities`)
+ * Kept as a tiny dependency-free leaf
  * so the adapter, the orchestration barrel, and app-side surfaces share ONE
  * name without dragging provider SDK imports — and so test mocks of the
  * provider modules never have to stub it.

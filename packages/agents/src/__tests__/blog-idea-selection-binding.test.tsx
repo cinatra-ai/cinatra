@@ -2,18 +2,22 @@
 /**
  * The blog-pipeline idea-selection binding
  * (`@cinatra-ai/blog-pipeline-agent:idea-selection`, kind
- * "blog-idea-selection").
+ * "blog-idea-selection") is RETIRED at the pinned pipeline: the idea step is a
+ * one-pick choice that Cinatra draws, declared in the flow
+ * (`metadata.cinatra.choice`, cinatra-ai/blog-pipeline-agent#97), and the pack
+ * ships no screen of its own.
  *
- * The chooser component is shipped by the pipeline pack itself; the host no
- * longer carries one (cinatra#3380). The KIND stays in the host table on the
- * schema floor, so a build without the pack's component degrades to the floor
- * and never blanks.
+ * The KIND stays in the host table on the schema floor, so a binding of the
+ * kind that an older pack installed at runtime still declares degrades to the
+ * floor and never blanks.
  *
  * Asserts:
- *   - the binding id resolves at priority 80 to the component the pinned pack
- *     ships (not to the host's floor), and classifies as a mid-run HITL gate;
+ *   - the pinned pipeline declares the idea step as a choice and ships no
+ *     field renderer; its former binding id resolves to nothing and is no
+ *     mid-run gate of its own;
  *   - the kind stays in the host vocabulary, like the other migrated kinds;
- *   - strict-id: the retired shared reviewer binding resolves to nothing.
+ *   - strict-id: the retired shared reviewer binding resolves to nothing;
+ *   - a binding of the kind from an older pack keeps the kind's hold and floor.
  */
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -47,57 +51,44 @@ import {
 
 const CTX: FieldRendererContext = { connectedApps: [] };
 const BINDING_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
-// The binding carries params, so registration wraps whichever component it
-// picks; the wrapper's displayName names the component inside it. The pack's
-// branch mounts the extension wrapper for this id, the floor branch would mount
-// the host floor instead, so this name tells the two apart.
-const PACK_RENDERER_NAME = `WithBindingParams(ExtensionFieldRenderer(${BINDING_ID}))`;
 const rendererName = (renderer: unknown): string | undefined =>
   (renderer as ComponentType & { displayName?: string }).displayName;
 
-describe("blog-pipeline idea-selection binding — resolution + mid-run classification", () => {
+describe("blog-pipeline idea step: retired binding, declared choice", () => {
   beforeAll(() => {
     ensureDefaultFieldRenderersRegistered();
   });
 
-  it("the dedicated binding id resolves at priority 80 to the component the pinned pipeline pack ships", () => {
-    // The pinned pipeline pack declares its own component for this binding, so the
-    // build map carries it and the binding mounts the pack's chooser; the host's
-    // schema floor stays the kind's fallback for a build without the pack's component.
-    expect(hasFieldRendererComponent(BINDING_ID)).toBe(true);
-    const entry = fieldRendererRegistry.resolve(
-      "selectedIdeaJson",
-      { "x-renderer": BINDING_ID },
-      CTX as never,
-    );
-    expect(entry).toBeTruthy();
-    expect(entry!.priority).toBe(80);
-    expect(rendererName(entry!.renderer)).toBe(PACK_RENDERER_NAME);
+  it("the pinned pipeline declares the idea step as a one-pick choice and ships no field renderer", () => {
+    const pack = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
+    const oas = JSON.parse(readFileSync(join(pack, "cinatra", "oas.json"), "utf8")) as {
+      $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: Record<string, unknown> } } }>;
+    };
+    const choice = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice;
+    expect(choice).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
+    const manifest = JSON.parse(readFileSync(join(pack, "package.json"), "utf8")) as {
+      cinatra?: { fieldRenderers?: unknown };
+    };
+    expect(manifest.cinatra?.fieldRenderers).toBeUndefined();
+  });
+
+  it("the former binding id has no component in the build, resolves to nothing and is no mid-run gate of its own", () => {
+    expect(hasFieldRendererComponent(BINDING_ID)).toBe(false);
+    expect(
+      fieldRendererRegistry.resolve("selectedIdeaJson", { "x-renderer": BINDING_ID }, CTX as never),
+    ).toBeFalsy();
+    expect(hasMidRunHitlBinding(BINDING_ID)).toBe(false);
   });
 
   it("the kind stays in the host vocabulary (its floor keeps a not-in-build binding from blanking)", () => {
     expect(knownFieldRendererKinds()).toContain("blog-idea-selection");
   });
 
-  it("classifies as a mid-run HITL gate (parity with the retired :output-suffix classification)", () => {
-    expect(hasMidRunHitlBinding(BINDING_ID)).toBe(true);
-    expect(classifyMidRunHitl(BINDING_ID)).toBe(true);
-  });
-
-  it("strict-id: the dedicated id owns the chooser and the RETIRED shared binding resolves to nothing", () => {
-    const dedicated = fieldRendererRegistry.resolve(
-      "selectedIdeaJson",
-      { "x-renderer": BINDING_ID },
-      CTX as never,
-    );
-    expect(dedicated).toBeTruthy();
-    expect(rendererName(dedicated!.renderer)).toBe(PACK_RENDERER_NAME);
+  it("strict-id: the RETIRED shared reviewer binding resolves to nothing", () => {
     // cinatra#1796 teardown: the shared reviewer binding the chooser relocated
-    // OFF is gone — its package is retired, its kind is out of the vocabulary
-    // and its dispatcher is deleted. Reconstructed here from parts so this file
-    // holds no live reference to the retired identity (the same technique the
-    // retirement-identity gate uses on itself). Strict-id means the dedicated
-    // chooser must NOT pick the orphaned id up.
+    // OFF is gone. Reconstructed here from parts so this file holds no live
+    // reference to the retired identity (the same technique the
+    // retirement-identity gate uses on itself).
     const RETIRED_SHARED_ID = ["@cinatra-ai/", "reviewer", "-agent:output"].join("");
     const orphaned = fieldRendererRegistry.resolve(
       "selectedIdeaJson",
@@ -106,21 +97,18 @@ describe("blog-pipeline idea-selection binding — resolution + mid-run classifi
     );
     expect(orphaned).toBeFalsy();
   });
+
+  it("a binding of the kind from an older pack installed at runtime classifies as a mid-run gate", () => {
+    const id = "@example/ideas:mid-run-pick";
+    registerFieldRendererBindings([{ id, kind: "blog-idea-selection", priority: 80, midRunHitl: true }]);
+    expect(hasMidRunHitlBinding(id)).toBe(true);
+    expect(classifyMidRunHitl(id)).toBe(true);
+  });
 });
 
 describe("the idea step's Continue waits for a pick (cinatra#3035)", () => {
   beforeAll(() => {
     ensureDefaultFieldRenderersRegistered();
-  });
-
-  it("the pack-drawn binding carries the kind's hold, so its Continue waits with no pick", () => {
-    const entry = fieldRendererRegistry.resolve(
-      "selectedIdeaJson",
-      { "x-renderer": BINDING_ID },
-      CTX as never,
-    );
-    expect(entry!.holdsContinueUntilPicked).toBe(true);
-    expect(continueAwaitsAPick(entry, {})).toBe(true);
   });
 
   it("continueAwaitsAPick holds only a held entry with no non-empty string pick", () => {
@@ -146,14 +134,6 @@ describe("the floor commits no pick, so a floor-drawn idea step does not hold it
     cleanup();
     __resetFieldRendererComponentMapForTests();
     vi.restoreAllMocks();
-  });
-
-  it("the real binding with its component holds until a userResponse pick and releases on one", () => {
-    const entry = resolveId(BINDING_ID);
-    expect(rendererName(entry!.renderer)).toBe(PACK_RENDERER_NAME);
-    expect(continueAwaitsAPick(entry, {})).toBe(true);
-    expect(continueAwaitsAPick(entry, { selectedIdeaJson: PICK })).toBe(true);
-    expect(continueAwaitsAPick(entry, { selectedIdeaJson: PICK, userResponse: PICK })).toBe(false);
   });
 
   it("a binding of the kind with no component in the build draws the floor and does not hold", () => {
@@ -214,11 +194,19 @@ describe("the floor commits no pick, so a floor-drawn idea step does not hold it
     const card = src("agent-hitl-screen-card.tsx");
     expect(card).toMatch(/<RendererFloorReportContext\.Provider value=\{setRendererFloored\}>\s*<AgentHitlScreenFields\b/);
     expect(card).toContain("awaitsPick={!rendererFloored && continueAwaitsAPick(resolveHitlGateEntry(runId, gate), activeBuffered)}");
+    // The run panel and the stepper mount their renderer through its validity
+    // owner (cinatra#3562). The floor report wraps that owner, and the owner
+    // draws the renderer as its own child, so the renderer still reports its floor.
+    const floorWrapsOwner =
+      /<RendererFloorReportContext\.Provider value=\{setRendererFloored\}>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<GateValidityOwner\s+renderer=\{RendererComponent\}/;
+    const ownerDrawsRenderer = "return <Renderer {...props} onValidityChange=";
     const panel = src("agentic-run-panel.tsx");
-    expect(panel).toMatch(/<RendererFloorReportContext\.Provider value=\{setRendererFloored\}>\s*<RendererComponent\b/);
+    expect(panel).toMatch(floorWrapsOwner);
+    expect(panel).toContain(ownerDrawsRenderer);
     expect(panel).toContain("(!rendererFloored && continueAwaitsAPick(hitlRendererEntry?.entry, bufferedHitlValue))");
     const stepper = src("orchestrator-stepper-panel.tsx");
-    expect(stepper).toMatch(/<RendererFloorReportContext\.Provider value=\{setRendererFloored\}>\s*<RendererComponent\b/);
+    expect(stepper).toMatch(floorWrapsOwner);
+    expect(stepper).toContain(ownerDrawsRenderer);
     expect(stepper).toContain("(!rendererFloored && continueAwaitsAPick(entry, bufferedHitlValue))");
     // No state is kept by binding id any more.
     expect(src("extension-field-renderer.tsx")).not.toMatch(/new Set<string>\(\)/);

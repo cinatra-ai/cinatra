@@ -146,21 +146,21 @@ export type InjectedSkillDrop = {
 // ---------------------------------------------------------------------------
 
 /**
- * The reviewer lanes the creation-review orchestration may bind. The lane is
- * ALWAYS bound server-side by the orchestration; it is never read off a request
- * payload.
+ * A reviewer lane the creation-review orchestration may bind: the lane id an
+ * agent declares in its manifest (`cinatra.newAgentReview`, kebab case, 1 to
+ * 64 characters). The lane is ALWAYS bound server-side by the orchestration;
+ * it is never read off a request payload.
  */
-export const REVIEWER_LANES = [
-  "security-reviewer",
-  "code-reviewer",
-  "planner",
-] as const;
-export type ReviewerLane = (typeof REVIEWER_LANES)[number];
+export type ReviewerLane = string;
+
+const REVIEWER_LANE_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function isReviewerLane(value: unknown): value is ReviewerLane {
   return (
     typeof value === "string" &&
-    (REVIEWER_LANES as readonly string[]).includes(value)
+    value.length >= 1 &&
+    value.length <= 64 &&
+    REVIEWER_LANE_PATTERN.test(value)
   );
 }
 
@@ -357,17 +357,32 @@ export type RankAndCapResult = {
  * Dedupe by skill id, keeping the FIRST occurrence. Runs across the whole
  * candidate list (delta first, then dependencies, then recommendations) so a
  * skill that is both a declared dependency and a recommendation occupies ONE
- * slot at its stronger rank rather than two.
+ * slot at its stronger rank rather than two. A dependency ref carries no
+ * revision, so when the same catalog skill is also a chosen recommendation the
+ * retained member takes that recommendation's pinned revision (cinatra#6534).
  */
 function dedupeByFirstSeen(
   candidates: readonly InjectedSkillMember[],
 ): InjectedSkillMember[] {
-  const seen = new Set<string>();
+  const at = new Map<string, number>();
   const out: InjectedSkillMember[] = [];
   for (const member of candidates) {
-    if (seen.has(member.skillId)) continue;
-    seen.add(member.skillId);
-    out.push(member);
+    const index = at.get(member.skillId);
+    if (index === undefined) {
+      at.set(member.skillId, out.length);
+      out.push(member);
+      continue;
+    }
+    const retained = out[index];
+    if (
+      member.rank === "recommendation" &&
+      member.deliveryMode === "catalog" &&
+      retained.deliveryMode === "catalog" &&
+      typeof member.revisionId === "string" &&
+      member.revisionId !== ""
+    ) {
+      out[index] = { ...retained, revisionId: member.revisionId };
+    }
   }
   return out;
 }
@@ -463,54 +478,114 @@ export function rankAndCapInjectedMembers(
 }
 
 // ===========================================================================
-// 3. Provider -> mechanism
+// 3. Declared transport -> mechanism
 // ===========================================================================
 
 export type SkillDeliveryMechanism =
-  /** Skills are MOUNTED as a tool the model reads on demand (OpenAI shell). */
+  /** Skills are MOUNTED as a hosted shell tool the model reads on demand. */
   | "tool-mount"
-  /** Skill bodies are merged into the system context by CORE (Gemini). */
+  /** Skill bodies are merged into the system context by CORE. */
   | "inline"
-  /** Skills are referenced as pre-synced container skills (Anthropic). */
+  /** Skills are referenced as pre-synced provider container skills. */
   | "container";
 
 /**
- * The map. Keyed by the `LlmProvider` string values without importing the
- * provider union — this leaf stays free of the LLM package so
+ * The provider-keyed entries left in core. Only the container transport keeps
+ * one, until its skill sync moves into the connector (cinatra#5117); every
+ * other provider's mechanism comes from the transport its connector declares
+ * (cinatra#5112). Keyed by the `LlmProvider` string values without importing
+ * the provider union — this leaf stays free of the LLM package so
  * `@cinatra-ai/skills/injection` is importable from it.
  */
 export const PROVIDER_SKILL_DELIVERY_MECHANISM: Readonly<
   Record<string, SkillDeliveryMechanism>
 > = Object.freeze({
-  openai: "tool-mount",
-  gemini: "inline",
   anthropic: "container",
 });
 
-/** Thrown when a provider has no declared skill-delivery mechanism. */
-export class UnknownSkillDeliveryMechanismError extends Error {
-  constructor(provider: string) {
-    super(
-      `No skill-delivery mechanism is declared for provider "${provider}". ` +
-        `A new provider must declare one in PROVIDER_SKILL_DELIVERY_MECHANISM ` +
-        `before it can receive skills.`,
-    );
-    this.name = "UnknownSkillDeliveryMechanismError";
+/** The mechanism of a provider that declares no transport and has no entry. */
+export const DEFAULT_SKILL_DELIVERY_MECHANISM: SkillDeliveryMechanism = "inline";
+
+/**
+ * A skill delivery transport a provider connector declares in its
+ * `cinatra.llmProvider` block (`skillDeliveryTransport`, cinatra#5112). The
+ * names are the SDK's transport names (`LLM_SKILL_DELIVERY_TRANSPORTS`); this
+ * leaf restates them because it does not depend on the SDK.
+ */
+export type DeclaredSkillDeliveryTransport =
+  | "hosted_shell"
+  | "system_prompt_inline"
+  | "provider_container";
+
+/** Each declared transport's mechanism. Keyed by transport, never by provider. */
+const TRANSPORT_SKILL_DELIVERY_MECHANISM: Readonly<
+  Record<DeclaredSkillDeliveryTransport, SkillDeliveryMechanism>
+> = Object.freeze({
+  hosted_shell: "tool-mount",
+  system_prompt_inline: "inline",
+  provider_container: "container",
+});
+
+/**
+ * What the host knows about a provider's declared transport (cinatra#5112):
+ * a declared transport, nothing declared, or a declaration the host REFUSED.
+ * "None" and "refused" are kept apart so a refused declaration can never be
+ * read as an absent one.
+ */
+export type SkillDeliveryTransportDeclaration =
+  | { readonly kind: "declared"; readonly transport: DeclaredSkillDeliveryTransport }
+  | { readonly kind: "none" }
+  | { readonly kind: "refused"; readonly reason: string };
+
+/** Thrown when a provider's declared skill delivery transport cannot be used. */
+export class RefusedSkillDeliveryTransportError extends Error {
+  constructor(provider: string, reason: string) {
+    super(`Skill delivery for provider "${provider}" is refused: ${reason}.`);
+    this.name = "RefusedSkillDeliveryTransportError";
   }
 }
 
-/** Resolve a provider's mechanism, failing closed on an undeclared provider. */
+/**
+ * Resolve a provider's mechanism. A transport the provider's connector
+ * DECLARES wins (cinatra#5112); with nothing declared (or no declaration
+ * given), the provider's container entry answers when it has one, else the
+ * transport is inline. A refused declaration, a declared value outside the
+ * transport names and an answer of any other kind fail closed, never falling
+ * back.
+ */
 export function resolveSkillDeliveryMechanism(
   provider: string,
+  declaration?: SkillDeliveryTransportDeclaration,
 ): SkillDeliveryMechanism {
-  const mechanism = PROVIDER_SKILL_DELIVERY_MECHANISM[provider];
-  if (!mechanism) throw new UnknownSkillDeliveryMechanismError(provider);
-  return mechanism;
+  if (declaration !== undefined && declaration.kind !== "none") {
+    if (declaration.kind === "refused") {
+      throw new RefusedSkillDeliveryTransportError(provider, declaration.reason);
+    }
+    const transport = declaration.kind === "declared" ? declaration.transport : undefined;
+    const declared =
+      transport !== undefined &&
+      Object.prototype.hasOwnProperty.call(TRANSPORT_SKILL_DELIVERY_MECHANISM, transport)
+        ? TRANSPORT_SKILL_DELIVERY_MECHANISM[transport]
+        : undefined;
+    if (!declared) {
+      throw new RefusedSkillDeliveryTransportError(
+        provider,
+        `it declares an unknown skill delivery transport ${JSON.stringify(transport ?? declaration)}`,
+      );
+    }
+    return declared;
+  }
+  return Object.prototype.hasOwnProperty.call(PROVIDER_SKILL_DELIVERY_MECHANISM, provider)
+    ? PROVIDER_SKILL_DELIVERY_MECHANISM[provider]!
+    : DEFAULT_SKILL_DELIVERY_MECHANISM;
 }
 
 /** True when core must expand and inline the skill bodies itself. */
-export function isInlineSkillMechanism(provider: string): boolean {
-  return resolveSkillDeliveryMechanism(provider) === "inline";
+export function isInlineSkillMechanism(
+  provider: string,
+  declaration?: SkillDeliveryTransportDeclaration,
+): boolean {
+  return resolveSkillDeliveryMechanism(provider, declaration) === "inline";
 }
 
 // ---------------------------------------------------------------------------
@@ -794,6 +869,23 @@ export function injectedCatalogSkillIds(
   return set.members
     .filter((m) => m.deliveryMode === "catalog")
     .map((m) => m.skillId);
+}
+
+/**
+ * The pinned revision of each CATALOG member that carries one, by skill id: the
+ * revision a delivery way must deliver instead of the skill's current one
+ * (cinatra#6534). A member without a pinned revision is absent.
+ */
+export function injectedCatalogSkillRevisions(
+  set: ResolvedInjectedSkillSet,
+): ReadonlyMap<string, string> {
+  const pins = new Map<string, string>();
+  for (const m of set.members) {
+    if (m.deliveryMode === "catalog" && typeof m.revisionId === "string" && m.revisionId !== "") {
+      pins.set(m.skillId, m.revisionId);
+    }
+  }
+  return pins;
 }
 
 /** The personal delta member, when one survived the cap. */

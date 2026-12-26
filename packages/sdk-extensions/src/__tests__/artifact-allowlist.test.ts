@@ -45,6 +45,7 @@ describe("ARTIFACT_ALLOWED_CINATRA_KEYS", () => {
         "apiVersion",
         "artifact",
         "dashboardContribution",
+        "declaredTables",
         "dependencies",
         "displayName",
         "fieldRenderers",

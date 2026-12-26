@@ -92,13 +92,13 @@ vi.mock("../../../a2a/src/event-log", async (orig) => ({
     return ctl.latest;
   }),
   rememberLatestWayflowGateTask: vi.fn(async () => undefined),
-  rememberAnsweredGateSubmission: vi.fn(async () => undefined),
 }));
 // The run re-parks at the next task through the real seam.
 const handle = vi.hoisted(() => vi.fn());
 vi.mock("../execution", async (orig) => ({
   ...(await orig<typeof import("../execution")>()),
   handleWayflowTaskState: handle,
+  handleResumedLegTaskState: handle,
 }));
 vi.mock("../resume-run-from-setup-approval", () => ({ resumeRunFromSetupApproval: vi.fn(async () => undefined) }));
 vi.mock("@/lib/background-jobs", () => ({
@@ -178,7 +178,6 @@ async function answer(reviewTaskId: string, userResponse?: string) {
 const promptRows = async (id: string) =>
   Number((await pool(`SELECT count(*)::int AS n FROM "${q(TEST_SCHEMA)}"."agent_run_hitl_prompts" WHERE run_id=$1`, [id])).rows[0].n);
 const redis = async () => import("../../../a2a/src/event-log") as unknown as Promise<{
-  rememberAnsweredGateSubmission: ReturnType<typeof vi.fn>;
   rememberLatestWayflowGateTask: ReturnType<typeof vi.fn>;
 }>;
 const refused = async (p: Promise<unknown>) => {
@@ -279,7 +278,7 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — Continue under the pause cla
     expect(sendTask).toHaveBeenCalledTimes(2);
   });
 
-  it("spec-rev1 MF3: an abandoned answer writes no answered-gate record, no latest task and no prompt row", async () => {
+  it("spec-rev1 MF3: an abandoned answer writes no latest task and no prompt row", async () => {
     const s = await seed();
     const held = (ctl.mint = gate());
     const a = answer(s.gate, JSON.stringify({ pick: "abandoned" }));
@@ -291,21 +290,16 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — Continue under the pause cla
     await refused(a);
     expect(sendTask).toHaveBeenCalledTimes(1);
     const r = await redis();
-    expect(r.rememberAnsweredGateSubmission.mock.calls).toEqual([[s.runId, s.task, live]]);
     expect(r.rememberLatestWayflowGateTask.mock.calls).toEqual([[s.runId, s.task]]);
     expect(await promptRows(s.runId)).toBe(1);
   });
 
-  it("spec-rev1 MF3: the digest write fails after the fence: the gate is put back, nothing is sent, no digest or prompt row is recorded, and the latest-task key was re-asserted to this gate's own task", async () => {
+  it("spec-rev1 MF3: the latest-task write fails after the fence: the gate is put back, no prompt row or send follows, and the gate takes a new answer", async () => {
     const s = await seed();
     const r = await redis();
-    r.rememberAnsweredGateSubmission.mockRejectedValueOnce(new Error("redis is down"));
+    r.rememberLatestWayflowGateTask.mockRejectedValueOnce(new Error("redis is down"));
     await expect(answer(s.gate, JSON.stringify({ pick: "one" }))).rejects.toThrow("redis is down");
     expect(sendTask).not.toHaveBeenCalled();
-    // The first write succeeded: it re-asserts the task the run already waits at,
-    // which the put-back below keeps. The second write is the one that failed.
-    expect(r.rememberLatestWayflowGateTask.mock.calls).toEqual([[s.runId, s.task]]);
-    expect(r.rememberAnsweredGateSubmission).toHaveBeenCalledTimes(1);
     expect(await statusOf(s.runId)).toBe("pending_approval");
     const back = (await pool(`SELECT a2a_task_id, pause_claim_token FROM ${RUNS} WHERE id=$1`, [s.runId])).rows[0];
     expect(back).toEqual({ a2a_task_id: s.task, pause_claim_token: null });
@@ -314,23 +308,10 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — Continue under the pause cla
     expect(sendTask).toHaveBeenCalledTimes(1);
   });
 
-  it("spec-rev1 MF3: the latest-task write fails after the fence: the gate is put back, and no digest, prompt row or send follows", async () => {
-    const s = await seed();
-    const r = await redis();
-    r.rememberLatestWayflowGateTask.mockRejectedValueOnce(new Error("redis is down"));
-    await expect(answer(s.gate, JSON.stringify({ pick: "one" }))).rejects.toThrow("redis is down");
-    expect(r.rememberAnsweredGateSubmission).not.toHaveBeenCalled();
-    expect(sendTask).not.toHaveBeenCalled();
-    expect(await statusOf(s.runId)).toBe("pending_approval");
-    const back = (await pool(`SELECT a2a_task_id, pause_claim_token FROM ${RUNS} WHERE id=$1`, [s.runId])).rows[0];
-    expect(back).toEqual({ a2a_task_id: s.task, pause_claim_token: null });
-    expect(await promptRows(s.runId)).toBe(0);
-  });
-
   it("a Redis failure and a failed put-back: the error says both, nothing was sent", async () => {
     const s = await seed();
     const r = await redis();
-    r.rememberAnsweredGateSubmission.mockRejectedValueOnce(new Error("redis is down"));
+    r.rememberLatestWayflowGateTask.mockRejectedValueOnce(new Error("redis is down"));
     // The put-back fails in the database itself (a trigger on this run's
     // running → pending_approval edge), so the failure reaches the store's real
     // write. The earlier module mock of the store never failed the put-back: the
@@ -364,7 +345,7 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — Continue under the pause cla
     const r = await redis();
     // Another writer moves the run off `running` (through the real store) between
     // the fence and the put-back, so the put-back's compare-and-set commits nothing.
-    r.rememberAnsweredGateSubmission.mockImplementationOnce(async () => {
+    r.rememberLatestWayflowGateTask.mockImplementationOnce(async () => {
       await store.transitionRunStatus(s.runId, "running", "failed", { error: "another writer" }, SESSION);
       throw new Error("redis is down");
     });
@@ -386,7 +367,7 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — Continue under the pause cla
         throw new Error("the cause cannot be read");
       },
     });
-    r.rememberAnsweredGateSubmission.mockRejectedValueOnce(hostile);
+    r.rememberLatestWayflowGateTask.mockRejectedValueOnce(hostile);
     const fn = `"${q(TEST_SCHEMA)}"."t4245_fail_put_back_2"`;
     await pool(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'db blip'; END $f$`);
     await pool(

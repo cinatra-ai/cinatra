@@ -13,13 +13,9 @@ import {
   type ProjectInstanceRecord,
 } from "@cinatra-ai/agents/project-instance-store";
 import { acquireProjectLease } from "@cinatra-ai/agents/project-lease-store";
-import {
-  materializeProjectTemplate,
-  readyItems,
-  PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR,
-} from "@cinatra-ai/sdk-extensions/project-template-contract";
+import { PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR } from "@cinatra-ai/sdk-extensions/project-template-contract";
 import { instantiateProject } from "@/lib/project-instantiation";
-import { dispatchProjectWorker } from "@/lib/project-dispatch";
+import { dispatchProjectWorker, materializeProjectTemplate, readyItems } from "@/lib/project-dispatch";
 import { resolveInstalledProjectTemplate } from "@/lib/project-template-resolve";
 import { resolvePersistedPmWorkStore } from "@/lib/pm-work-store-selection";
 
@@ -138,7 +134,7 @@ export const PROJECT_SEAM_FORBIDDEN_FIELDS = [
 const TOOL_META = {
   project_instantiate: {
     description:
-      "Instantiate (or idempotently re-resolve) a PM project and materialize its template into the configured PM work store. You supply { projectRef, templatePackage, anchorDate, projectId?, configuredProviderId? }; the host derives orgId + the PM seat (this run's own agent package). The host enforces the PM-seat kind gate, sticky fail-closed provider selection, and template authority — never pass orgId or pmAgentPackage. Returns { status: 'instantiated' | 'already_instantiated' | 'rejected' | 'failed', code, providerId, ... }; both instantiated and already_instantiated are success.",
+      "Instantiate (or re-resolve) a PM project and materialize its template into the configured PM work store. You supply { projectRef, templatePackage, anchorDate, projectId?, configuredProviderId? }; the host derives orgId + the PM seat (this run's own agent package). The host enforces the PM-seat kind gate, sticky fail-closed provider selection, and template authority — never pass orgId or pmAgentPackage. Returns { status: 'instantiated' | 'already_instantiated' | 'rejected' | 'failed', code, providerId, ... }; both instantiated and already_instantiated are success. A repeat for a project that already exists is not a no-op: it writes the template's title, body, dates (computed from the anchorDate of this call) and dependencies over the existing work items, also over edits made since, and creates template items that are missing; it leaves the status, assignees and comments of existing work items as they are.",
     inputSchema: instantiateSchema,
   },
   project_tick_context: {
@@ -375,7 +371,9 @@ async function handleInstantiate(input: unknown) {
     }
 
     // instantiated | already_instantiated — deterministic materialization into
-    // the persisted provider's PmWorkStore (find-or-create, idempotent).
+    // the persisted provider's PmWorkStore: find-or-create, where an item that
+    // exists gets the template-derived fields again and keeps its status,
+    // assignees and comments (the rule of `PmWorkStore.createWorkItem`).
     const materialized = await materializeInstance(outcome.instance, anchorDate);
     if (!materialized.ok) {
       return failed("MATERIALIZATION_FAILED", materialized.message, {
@@ -400,7 +398,9 @@ async function handleInstantiate(input: unknown) {
 }
 
 /** Materialize the instance's pinned template into the persisted provider's
- *  PmWorkStore (find-or-create per natural key — safe to re-run). Never throws:
+ *  PmWorkStore (find-or-create per natural key). A re-run rewrites only the
+ *  template-derived fields of an item that exists; the store keeps its status,
+ *  assignees and comments, whatever the draft says. Never throws:
  *  a provider outage / unresolved template / write fault is a structured miss. */
 async function materializeInstance(
   instance: ProjectInstanceRecord,

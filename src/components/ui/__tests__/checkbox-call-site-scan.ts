@@ -175,6 +175,7 @@ import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import ts from "typescript";
+import { countHolds } from "../../../../scripts/extensions/generated-readings.mjs";
 
 export const SCAN_ROOTS = ["src", "packages"] as const;
 
@@ -1814,8 +1815,20 @@ function namesAttribute(t: string, attribute: string): boolean {
 /**
  * The problems between the recorded readings and the scanned tree; [] means
  * every in-scope file and every site has exactly one true reading.
+ *
+ * `partial(file)` true marks a file whose reading may hold more than the file
+ * does (cinatra#5324: a generated file written again for fewer extensions). For
+ * such a file the reading is a ceiling: the file may be gone from the scan, its
+ * token and load counts may not exceed the recorded ones, a recorded site may
+ * be absent, and every site the scan finds must be one a reading names. Every
+ * other file needs its exact reading.
  */
-export function readingProblems(readings: FileReading[], tree: ScannedTree, fileText: (file: string) => string): string[] {
+export function readingProblems(
+  readings: FileReading[],
+  tree: ScannedTree,
+  fileText: (file: string) => string,
+  partial: (file: string) => boolean = () => false,
+): string[] {
   const problems: string[] = [...tree.parseErrors.map((e) => `${e}: the file does not parse, so it cannot be read`)];
   for (const at of tree.defaultExports) {
     problems.push(`${at}: exports a checkbox as its default export, which no name follows: export it by name`);
@@ -1836,19 +1849,22 @@ export function readingProblems(readings: FileReading[], tree: ScannedTree, file
   }
   for (const r of readings) {
     const s = byFile.get(r.file);
+    const ceiling = partial(r.file);
+    if (!s && ceiling) continue;
     if (!s) {
       problems.push(`${r.file}: has a recorded reading but no longer refers to a checkbox (or is gone)`);
       continue;
     }
-    if (s.tokens !== r.tokens) {
+    if (!countHolds(s.tokens, r.tokens, ceiling)) {
       problems.push(`${r.file}: holds ${s.tokens} checkbox token(s), the reading was recorded at ${r.tokens}: read the file again`);
     }
     if (s.loads.length > 0 && r.loads === undefined) {
       problems.push(`${r.file}: loads ${s.loads.length} module(s) outside the tree without a binding, which the reading must name in loads`);
     }
     if (r.loads !== undefined) {
-      if (s.loads.length === 0) problems.push(`${r.file}: the reading records loads, the file loads no module outside the tree without a binding`);
-      else if (r.loads.count !== s.loads.length) {
+      if (s.loads.length === 0) {
+        if (!ceiling) problems.push(`${r.file}: the reading records loads, the file loads no module outside the tree without a binding`);
+      } else if (!countHolds(s.loads.length, r.loads.count, ceiling)) {
         problems.push(`${r.file}: loads ${s.loads.length} module(s) outside the tree without a binding, the reading was recorded at ${r.loads.count}: read the file again`);
       }
       let pattern: RegExp | undefined;
@@ -1866,7 +1882,7 @@ export function readingProblems(readings: FileReading[], tree: ScannedTree, file
       problems.push(`${r.file}: a file with no site must say in a sentence what its tokens are`);
     }
     if (r.mentions !== undefined && r.sites.length > 0) problems.push(`${r.file}: mentions is only for a file with no site`);
-    if (s.sites.length !== r.sites.length) {
+    if (!countHolds(s.sites.length, r.sites.length, ceiling)) {
       problems.push(`${r.file}: ${s.sites.length} checkbox site(s) found, ${r.sites.length} recorded`);
     }
     const used = new Set<number>();
@@ -1876,6 +1892,7 @@ export function readingProblems(readings: FileReading[], tree: ScannedTree, file
         continue;
       }
       const hits = s.sites.map((f, i) => [f, i] as const).filter(([f]) => f.openingTag.includes(site.anchor));
+      if (ceiling && hits.length === 0) continue;
       if (hits.length !== 1) {
         problems.push(`${r.file}: anchor ${JSON.stringify(site.anchor)} stands in ${hits.length} site(s), not one`);
         continue;
@@ -1925,6 +1942,11 @@ export function readingProblems(readings: FileReading[], tree: ScannedTree, file
       }
       if (site.staysBecause !== undefined && shortSentence(site.staysBecause)) problems.push(`${at}: the reason it stays is not a sentence`);
       if (shortSentence(site.reading)) problems.push(`${at}: the reading is not a sentence`);
+    }
+    if (ceiling) {
+      s.sites.forEach((found, i) => {
+        if (!used.has(i)) problems.push(`${r.file}:${found.line}: a checkbox site that no reading names`);
+      });
     }
   }
   return problems;

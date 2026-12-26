@@ -25,6 +25,8 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 
+import { retroRemap } from "../ui/__tests__/retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 /**
@@ -39,6 +41,9 @@ afterEach(cleanup);
  * still went green, which is exactly what it exists to prevent.
  */
 const STYLESHEETS = [
+  // The one token source (the design package, cinatra#4726) comes first:
+  // globals.css imports it and carries no @theme block of its own.
+  "packages/design/src/theme.css",
   "src/app/globals.css",
   "node_modules/tailwindcss/theme.css",
 ].map((rel) => readFileSync(path.join(process.cwd(), rel), "utf8"));
@@ -58,13 +63,20 @@ function classesOf(slot: string): string[] {
   return (el.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
 }
 
-/** The step a class list carries, e.g. `text-sm` out of `text-sm/relaxed`. */
-function stepOf(classes: string[]): string | null {
-  for (const c of classes) {
-    const m = /^text-(xs|sm|base|lg|xl)(\/[\w.-]+)?$/.exec(c);
-    if (m) return `text-${m[1]}`;
-  }
-  return null;
+/** The text class of a class list, e.g. `text-sm/relaxed`. */
+function textClassOf(classes: string[]): string | null {
+  return classes.find((c) => /^text-(xs|sm|base|lg|xl)(\/[\w.-]+)?$/.test(c)) ?? null;
+}
+
+/**
+ * The step that the retro pack draws for a slot. The component is the stock
+ * shadcn file (cinatra#5902): the drawing's step is the rule of the retro
+ * stylesheet for the stock text class of the slot.
+ */
+function stepOf(slot: string): string | null {
+  const stock = textClassOf(classesOf(slot));
+  if (!stock) return null;
+  return /font-size: var\(--(text-[a-z]+)\);/.exec(retroRemap(slot, stock))?.[1] ?? null;
 }
 
 describe("the shared Empty state carries the drawing's own two type steps (#2807)", () => {
@@ -89,22 +101,22 @@ describe("the shared Empty state carries the drawing's own two type steps (#2807
   it("sets the headline at the drawing's 14px step", () => {
     mount();
     expect(screen.getByText("No runs yet.")).toBeTruthy();
-    const step = stepOf(classesOf("empty-title"));
+    const step = stepOf("empty-title");
     expect(step).not.toBeNull();
     expect(stepPx(step!)).toBe(14);
   });
 
   it("sets the helper at the drawing's 12px step", () => {
     mount();
-    const step = stepOf(classesOf("empty-description"));
+    const step = stepOf("empty-description");
     expect(step).not.toBeNull();
     expect(stepPx(step!)).toBe(12);
   });
 
   it("never renders the headline and the helper at the same step", () => {
     mount();
-    const headline = stepOf(classesOf("empty-title"));
-    const helper = stepOf(classesOf("empty-description"));
+    const headline = stepOf("empty-title");
+    const helper = stepOf("empty-description");
     expect(headline).not.toBe(helper);
     expect(stepPx(headline!) - stepPx(helper!)).toBe(2);
   });

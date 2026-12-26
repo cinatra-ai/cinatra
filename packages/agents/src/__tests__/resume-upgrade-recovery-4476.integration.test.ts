@@ -106,7 +106,7 @@ beforeEach(async () => {
   sendTaskSpy.mockReset();
   sendTaskSpy.mockImplementation(async () => ({ id: "wf-task", status: { state: "completed" } }));
   handleWayflowTaskStateSpy.mockReset();
-  handleWayflowTaskStateSpy.mockImplementation(async () => undefined);
+  pauseAgainOnResume();
   // cinatra#4312 (review 8, finding 4) — each case judges only its own run. The file
   // shares one database, and an intent an earlier case left pending (a carrier among
   // them) would be sent by a later case's sweep. So every run an earlier case left
@@ -258,22 +258,59 @@ function resumesOf(p: Pipeline) {
     .filter((req) => req.message.contextId === p.contextId);
 }
 
+/** The exact text the delivery sends for the stored answer `text`: its bytes, with the
+ * one part cinatra#6846 adds at the end of `review`, read from the store and not from
+ * the sent text. */
+async function wireTextOf(p: Pipeline, text: string): Promise<string> {
+  const { readReviewedArtifacts } = await import("../declared-review-decisions");
+  const artifacts = await readReviewedArtifacts({ runId: p.runId, reviewTaskId: p.step });
+  expect(artifacts.length).toBeGreaterThan(0);
+  expect(text.endsWith("}}")).toBe(true);
+  return `${text.slice(0, -2)},"artifacts":${JSON.stringify(artifacts)}}}`;
+}
+
 /** The run goes on: exactly one resume into the run's context, carrying `text`. */
-function expectResumedWith(p: Pipeline, text: string) {
+async function expectResumedWith(p: Pipeline, text: string) {
   const sent = resumesOf(p);
   expect(sent).toHaveLength(1);
-  expect(sent[0].message.parts[0].text).toBe(text);
+  expect(sent[0].message.parts[0].text).toBe(await wireTextOf(p, text));
   const handled = handleWayflowTaskStateSpy.mock.calls.filter((c) => (c[0] as { runId: string }).runId === p.runId);
   expect(handled).toHaveLength(1);
-  expect(handled[0][0]).toMatchObject({ runId: p.runId, fromStatus: "pending_approval" });
+  // cinatra#3745: the delivery claims the run (pending_approval -> running) before it
+  // sends, so the handler lands the answer from `running`.
+  expect(handled[0][0]).toMatchObject({ runId: p.runId, fromStatus: "running" });
+}
+
+/** cinatra#3745: the stand-in every case starts with. The delivery holds the run
+ * `running` when it calls the replaced task-state handler, and the handler decides
+ * where the run goes from there. This one pauses the run again on the same base task
+ * id: it writes what the status compare-and-set writes on an entry into
+ * `pending_approval` (the pause claim cleared, the pause generation raised by one). A
+ * later intent of that pause then claims the run again and sends. */
+function pauseAgainOnResume() {
+  handleWayflowTaskStateSpy.mockImplementation(async (args: unknown) => {
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."agent_runs"
+          SET status='pending_approval', pause_generation = pause_generation + 1,
+              pause_claim_token = NULL, pause_claim_phase = NULL, pause_claim_expires_at = NULL
+        WHERE id=$1 AND status='running'`,
+      [(args as { runId: string }).runId],
+    );
+  });
 }
 
 /** cinatra#4312 — a resume moves the run off its pause, as the replaced task-state
- * handler does: later intents of that pause then find it advanced and send nothing. */
+ * handler does: later intents of that pause then find it advanced and send nothing.
+ * cinatra#3745: the delivery holds the run `running` when the handler is called, and a
+ * later intent that finds the run `running` waits for its driver. So the stand-in ends
+ * the run, as the handler does on the completed task the resume returns here: a later
+ * intent then reads a run that left the gate and is closed without a send. */
 function advanceRunsOnResume() {
   handleWayflowTaskStateSpy.mockImplementation(async (args: unknown) => {
     await pool(
-      `UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='running' WHERE id=$1 AND status='pending_approval'`,
+      `UPDATE "${q(TEST_SCHEMA)}"."agent_runs"
+          SET status='completed', pause_claim_token = NULL, pause_claim_phase = NULL, pause_claim_expires_at = NULL
+        WHERE id=$1 AND status='running'`,
       [(args as { runId: string }).runId],
     );
   });
@@ -657,7 +694,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
     const row = await fullIntentOf(pictureGateId);
     expect(row).toMatchObject({ status: "done", attempts: 26, max_attempts: 45, dead_lettered_at: null });
     // A user reads this text in the Last error cell of the stuck releases card: plain words, no issue reference.
@@ -669,9 +706,9 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
   it("ONCE, EVER: after the re-armed intent is delivered and the run pauses again on the same base task id, and after the row is dead-lettered again, no later pass writes for that pause", async () => {
     const { p, pictureText, pictureGateId } = await mainExhaustedPause();
     await upgradeNow();
-    await sweep(); // handler mocked: the run stays pending_approval, as on a same-base pause
+    await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(pictureText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, pictureText));
     expect(await runStatus(p.runId)).toBe("pending_approval");
     expect(await recoverFor(p.runId)).toEqual([]);
     await pool(
@@ -701,7 +738,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
     expect(await fullIntentOf(pictureGateId)).toMatchObject({ status: "done", attempts: 21, max_attempts: 40 });
   });
 
@@ -712,7 +749,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     await upgradeNow();
     advanceRunsOnResume();
     await sweep();
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
     expect(await fullIntentOf(pictureGateId)).toMatchObject({ status: "done", dead_lettered_at: null, max_attempts: 45 });
   });
 
@@ -734,7 +771,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 1: the upgrade re-arms the newe
     expect(await markerOf(p.runId)).toEqual([{ base_review_task_id: p.step, road: "rearm", gate_id: pictureGateId }]);
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, pictureText);
+    await expectResumedWith(p, pictureText);
   });
 
   it("TWO PASSES AT ONCE: two passes that both read the pause as a candidate wait for the run row; one re-arms the row and writes the marker, the other then reads the marker (already-recovered)", async () => {
@@ -1023,7 +1060,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     advanceRunsOnResume();
     const summary = await sweep();
     expect(summary.failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await recoverFor(p.runId)).toEqual([]);
   });
 
@@ -1032,9 +1069,9 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     const reopen = await oldWritersNoteOnTheReopenSlot(pressed.repairId, successor, p.runId, "escalated");
     await nameWrittenBeforeTheFix(successor.gateId, reopen);
     await upgradeNow();
-    await sweep(); // handler mocked: the run stays pending_approval
+    await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(postText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, postText));
     const intentsAfter = await intentsOfRun(p.runId);
     expect(await recoverFor(p.runId)).toEqual([]);
     await sweep();
@@ -1068,7 +1105,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     await expectCarrier(reopen, p.leg2, postText);
     advanceRunsOnResume();
     await sweep();
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await markerOf(p.runId)).toEqual([]);
   });
 
@@ -1148,7 +1185,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     await upgradeNow();
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await fullIntentOf(postGateId)).toMatchObject({ status: "done", attempts: 26, max_attempts: 45, dead_lettered_at: null });
     // The dead-letter pass took the row first: the re-arm keeps the error it wrote.
     expect((await fullIntentOf(postGateId))!.last_error).toBe(
@@ -1172,7 +1209,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     expect(await markerOf(p.runId)).toEqual([{ base_review_task_id: p.step, road: "carry", gate_id: reopen }]);
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
   });
 
   it("A DECISION SENT AFTER THE OLD WRITER'S ATTEMPT IS NEVER CARRIED: the post was continued after the old writer's escalated attempt on the named reopen gate closed the picture's lineage; the worker sent it and the run paused again on the same base task id; its row was marked done after every leg was resolved, so nothing proves it was set aside: the pause is listed for ops (maybe-delivered) and nothing is written", async () => {
@@ -1187,10 +1224,10 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — state 2: an old writer's attempt on t
     const postText = await approve(p.runId, p.step);
     await upgradeNow();
     // The post's intent is live, so the recovery passes the pause over and the claim sends
-    // it (handler mocked: the run stays pending_approval, as on a same-base pause).
+    // it (the handler's stand-in pauses the run again on the same base task id).
     expect((await sweep()).failed).toBe(0);
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(postText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, postText));
     expect((await fullIntentOf(await gateIdOf(p.runId, p.step)))?.status).toBe("done");
     expect(await intentOf(reopen)).toBeUndefined();
     const before = await intentsOfRun(p.runId);
@@ -1510,7 +1547,7 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — what the recovery leaves alone, and w
     await expectCarrier(reopen, p.leg2, postText);
     advanceRunsOnResume();
     expect((await sweep()).failed).toBe(0);
-    expectResumedWith(p, postText);
+    await expectResumedWith(p, postText);
     expect(await markerOf(p.runId)).toEqual([]);
   });
 
@@ -1532,9 +1569,9 @@ describe.skipIf(!HAS_DB)("cinatra#4476 — what the recovery leaves alone, and w
     const p = await pausedPipeline(false);
     const pictureGateId = await escalatedOn(p, p.leg2, p.picture); // closes at once; the post is pending, nothing carried
     const postText = await approve(p.runId, p.step);
-    await sweep(); // handler mocked: the run stays pending_approval, as on a same-base pause
+    await sweep(); // the handler's stand-in pauses the run again on the same base task id
     expect(resumesOf(p)).toHaveLength(1);
-    expect(resumesOf(p)[0].message.parts[0].text).toBe(postText);
+    expect(resumesOf(p)[0].message.parts[0].text).toBe(await wireTextOf(p, postText));
     expect(await intentOf(pictureGateId)).toBeUndefined();
     const before = await intentsOfRun(p.runId);
     expect(before.every((i) => i.status === "done")).toBe(true);

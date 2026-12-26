@@ -109,7 +109,7 @@ export {
   THEME_CONTROL_BOUND_MS,
   THEME_CONTROL_NAME,
   THEME_POLL_MS,
-  THEME_ROOT_CLASSES,
+  THEME_ROOT_ATTRIBUTE,
   switchTheme,
 } from "./switch-theme.mjs";
 export {

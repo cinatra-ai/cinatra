@@ -117,9 +117,9 @@ export default async function ConnectAuthorizePage({ searchParams }: Props) {
             <CardTitle>Connect {clientLabel} to this Cinatra instance</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+            <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
                 <p>
                   Only approve if you just clicked Connect on your own site.
                   Approving sends this site a credential for this Cinatra

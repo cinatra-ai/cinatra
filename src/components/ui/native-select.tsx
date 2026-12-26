@@ -1,40 +1,61 @@
-import * as React from "react";
+import * as React from "react"
+import { cn } from "@/lib/utils"
+import { ChevronDownIcon } from "lucide-react"
 
-import { cn } from "@/lib/utils";
 
-/**
- * NativeSelect — the platform `<select>` element, wrapped as a design-system
- * primitive.
- *
- * The Radix-based `<Select>` (./select) is the default picker, but it is a
- * client-only popover that needs hydration before it can open or submit a
- * form value. NativeSelect exists for the cases the Radix one cannot serve
- * without a behavior/appearance regression:
- *
- *   - Server-rendered `<form method="get|post">` controls that must submit
- *     WITHOUT client JavaScript (progressive enhancement). The OS dropdown
- *     and native form-value collection are the contract there.
- *   - Pre-hydration form controls where the OS-native dropdown look is the
- *     intended, accessible affordance.
- *
- * It renders the raw `<select>` (allowed here — this dir is the design-system
- * carve-out for the raw-JSX lint) and forwards every prop, including the call
- * site's full `className`. It deliberately adds NO opinionated default styling:
- * its whole job is to be the lint-sanctioned seam for native `<select>` while
- * keeping each call site's existing markup pixel-identical (these are
- * behavior- and appearance-preserving conversions, not restyles).
- */
-function NativeSelect({
-  className,
-  ...props
-}: React.ComponentProps<"select">) {
-  return (
-    <select
-      data-slot="native-select"
-      className={cn(className)}
-      {...props}
-    />
-  );
+type NativeSelectProps = Omit<React.ComponentProps<"select">, "size"> & {
+  size?: "sm" | "default"
 }
 
-export { NativeSelect };
+function NativeSelect({
+  className,
+  size = "default",
+  ...props
+}: NativeSelectProps) {
+  return (
+    <div
+      className={cn(
+        "group/native-select relative w-fit has-[select:disabled]:opacity-50",
+        className
+      )}
+      data-slot="native-select-wrapper"
+      data-size={size}
+    >
+      <select
+        data-slot="native-select"
+        data-size={size}
+        className="h-8 w-full min-w-0 appearance-none rounded-2xl border border-transparent bg-input/50 py-1 pr-8 pl-2.5 text-sm transition-[color,box-shadow] duration-200 outline-none select-none selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:pointer-events-none disabled:cursor-not-allowed aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-[size=sm]:h-7 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
+        {...props}
+      />
+      <ChevronDownIcon className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground select-none" aria-hidden="true" data-slot="native-select-icon" />
+    </div>
+  )
+}
+
+function NativeSelectOption({
+  className,
+  ...props
+}: React.ComponentProps<"option">) {
+  return (
+    <option
+      data-slot="native-select-option"
+      className={cn("bg-[Canvas] text-[CanvasText]", className)}
+      {...props}
+    />
+  )
+}
+
+function NativeSelectOptGroup({
+  className,
+  ...props
+}: React.ComponentProps<"optgroup">) {
+  return (
+    <optgroup
+      data-slot="native-select-optgroup"
+      className={cn("bg-[Canvas] text-[CanvasText]", className)}
+      {...props}
+    />
+  )
+}
+
+export { NativeSelect, NativeSelectOptGroup, NativeSelectOption }

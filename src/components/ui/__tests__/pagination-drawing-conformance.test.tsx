@@ -18,9 +18,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
+import { PaginationCaption } from "@/components/pagination-caption";
+import { RETRO_DARK, retroAdditive, retroAdditiveOn, retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
 import {
   Pagination,
-  PaginationCaption,
   PaginationContent,
   PaginationEllipsis,
   PaginationItem,
@@ -28,6 +29,9 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from "@/components/ui/pagination";
+
+const ACTIVE_KEY = '[data-slot="pagination-link"]:is([data-variant="outline"])';
+const OTHER_KEY = '[data-slot="pagination-link"]:is([data-variant="ghost"])';
 
 afterEach(cleanup);
 
@@ -74,10 +78,14 @@ describe('clause: "mono 13px"', () => {
   it("sets every page link in mono at 13px", () => {
     const { links } = renderPagination();
     expect(links.length).toBeGreaterThan(0);
+    // The pagination is the stock shadcn file (cinatra#5902). A link has the
+    // stock text class, and the retro stylesheet states the mono face and
+    // the 13px of the section.
     for (const link of links) {
-      expect(link.className).toContain("font-mono");
-      expect(link.className).toContain("text-[13px]");
+      expect(link.className.split(/\s+/)).toContain("text-sm");
     }
+    expect(retroAdditive("pagination-link")).toContain("font-family: var(--font-mono);");
+    expect(retroRemap("pagination-link", "text-sm")).toContain("font-size: 13px;");
   });
 });
 
@@ -88,8 +96,17 @@ describe('clause: "active = ink fill" / "Active page is ink-filled"', () => {
     // are re-read on the boot in both palettes ("pagination active",
     // primitive-wave-leg1.spec.ts).
     const { active } = renderPagination();
-    expect(active.className).toContain("bg-foreground");
-    expect(active.className).toContain("text-background");
+    // The stock link of the current page is the outline button. The retro
+    // stylesheet fills it with the ink and gives it the paper as text colour.
+    expect(active.getAttribute("data-variant")).toBe("outline");
+    expect(active.className.split(/\s+/)).toContain("bg-background");
+    expect(retroRemapOn(ACTIVE_KEY, "bg-background")).toBe("background-color: var(--foreground);");
+    expect(retroRemapOn(ACTIVE_KEY, "dark:bg-transparent", RETRO_DARK)).toBe(
+      "background-color: var(--foreground);",
+    );
+    expect(retroAdditiveOn('[data-slot="pagination-link"][data-active="true"]')).toBe(
+      "color: var(--background);",
+    );
   });
 
   it("marks the current page for assistive tech, not only visually", () => {
@@ -102,6 +119,11 @@ describe('clause: "surrounding pages are line-bordered on white"', () => {
     const { inactive } = renderPagination();
     expect(inactive.getAttribute("data-active")).not.toBe("true");
     expect(inactive.className).not.toContain("bg-foreground");
+    // The stock link to another page is the ghost button. The retro
+    // stylesheet draws the border of the outline button on the page ground.
+    expect(inactive.getAttribute("data-variant")).toBe("ghost");
+    expect(retroRemapOn(OTHER_KEY, "border-transparent")).toBe("border-color: var(--border);");
+    expect(retroAdditive("pagination-link")).toContain("background-color: var(--background);");
   });
 
   it("leaves no aria-current on a page that is not the current one", () => {

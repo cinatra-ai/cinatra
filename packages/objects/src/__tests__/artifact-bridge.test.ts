@@ -436,6 +436,41 @@ describe("registerArtifactExtensions — descriptor bridge", () => {
       objectTypeRegistry.getTypesForPackage("@acme-vendor/competitor-teardown-artifact"),
     ).toEqual(["@acme-vendor/competitor-teardown-artifact:teardown"]);
   });
+
+  // cinatra#5466: the kind of a package is the one its manifest declares, never
+  // the ending of its name or of its directory.
+  // red-first-pin: skips a made-up package whose name ends in -artifact when its manifest declares another kind
+  function madeUpPack(dir: string, name: string, kind: string): void {
+    writeExt(root, path.join("example-org", dir), {
+      name,
+      version: "0.0.1",
+      cinatra: {
+        kind,
+        artifact: {
+          accepts: { file: { mimeTypes: ["text/markdown"] } },
+          objectTypes: [{ type: `${name}:note`, claim: "dedicated", schema: { type: "object" } }],
+        },
+      },
+    });
+  }
+
+  it("registers a made-up artifact package whose name has no known ending", () => {
+    madeUpPack("vellith", "@example-org/vellith", "artifact");
+    expect(registerArtifactExtensions(root)).toBe(1);
+    expect(objectTypeRegistry.resolve("@example-org/vellith:note")).not.toBeNull();
+  });
+
+  it("registers a made-up package whose name ends in -connector when its manifest declares an artifact", () => {
+    madeUpPack("vellith-connector", "@example-org/vellith-connector", "artifact");
+    expect(registerArtifactExtensions(root)).toBe(1);
+    expect(objectTypeRegistry.resolve("@example-org/vellith-connector:note")).not.toBeNull();
+  });
+
+  it("skips a made-up package whose name ends in -artifact when its manifest declares another kind", () => {
+    madeUpPack("vellith-artifact", "@example-org/vellith-artifact", "connector");
+    expect(registerArtifactExtensions(root)).toBe(0);
+    expect(objectTypeRegistry.resolve("@example-org/vellith-artifact:note")).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------

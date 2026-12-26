@@ -3,9 +3,9 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -66,10 +66,10 @@ export function CorePrimitives() {
           <SelectTrigger className="w-72" aria-label="Time-range filter (design fixture)">
             <SelectValue placeholder="Most-used today" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value="a">Most-used today</SelectItem>
             <SelectItem value="b">Last 24 hours</SelectItem>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </PrimitiveRow>
 

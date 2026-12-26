@@ -35,6 +35,13 @@ export type AnthropicSyncedSkillRef = {
   version: string;
   /** Originating Cinatra catalog skill id. */
   catalogSkillId: string;
+  /**
+   * The stored skill revision the uploaded bytes derive from (the byte-bound
+   * sync binding), when the mirror row records one. A run that pinned an earlier
+   * revision of the skill is delivered this upload only when it is that
+   * revision (cinatra#6534).
+   */
+  revisionId?: string | null;
 };
 
 /**

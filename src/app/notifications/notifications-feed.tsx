@@ -74,7 +74,8 @@ import {
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { Toolbar, ToolbarButton, ToolbarGroup, ToolbarSeparator } from "@/components/ui/toolbar";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 
 import { notificationIsUnread, type ApprovalRowVM, type FeedRowVM, type FilterChip } from "./feed-view-model";
@@ -364,7 +365,7 @@ export function NotificationsFeed({
           ink fill / inverse text, idle = muted tint). */}
       <Toolbar aria-label="Notifications toolbar" data-conformance-id="notifications-filter-rail">
         <ToolbarGroup>
-          <ToggleGroup
+          <SegmentedToggleGroup
             type="single"
             size="sm"
             value={chip}
@@ -401,7 +402,7 @@ export function NotificationsFeed({
               In progress
               <FilterCount value={windowVM.inProgressCount} active={chip === "in-progress"} />
             </ToggleGroupItem>
-          </ToggleGroup>
+          </SegmentedToggleGroup>
         </ToolbarGroup>
         <div aria-hidden className="flex-1" />
         <ToolbarSeparator />
@@ -507,7 +508,7 @@ function FilterCount({ value, active }: { value: number; active: boolean }): Rea
     <span
       className={cn(
         "ml-1.5 rounded-full px-1.5 py-px font-mono text-badge-xs leading-none",
-        active ? "bg-white/20 text-background" : "bg-surface-strong text-muted-foreground",
+        active ? "bg-background/20 text-background" : "bg-surface-strong text-muted-foreground",
       )}
     >
       {value}

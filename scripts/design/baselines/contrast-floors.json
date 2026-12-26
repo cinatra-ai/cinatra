@@ -1,0 +1,350 @@
+{
+  "meta": {
+    "name": "Contrast floors",
+    "description": "A copy of the `roles` of the design source's contrast floors file; never hand-edited. A role's warning floor per mode is the lowest value the reference pack (the shadcn neutral default) reaches on the role's pairs, floored to two decimals and capped at 7:1 for a contrast role: a theme as good as the shadcn default gets no warning. The error floor is WCAG AA, 4.5:1, and only the two body text roles carry one. Pairs are [ink, ground] in key names; the application's token is the key with `--` in front. A contrast pair composites a translucent ink over its ground and a translucent ground over the page; a difference pair is CIEDE2000 of the two colours, each over the page. The check is scripts/design/check-contrast-floors.mjs.",
+    "reference": "shadcn-neutral"
+  },
+  "roles": {
+    "text": {
+      "label": "Body text: the ink on its grounds",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "foreground",
+          "background"
+        ],
+        [
+          "foreground",
+          "surface"
+        ],
+        [
+          "foreground",
+          "surface-strong"
+        ],
+        [
+          "foreground",
+          "surface-muted"
+        ],
+        [
+          "foreground",
+          "toolbar"
+        ],
+        [
+          "foreground",
+          "sidebar"
+        ],
+        [
+          "card-foreground",
+          "card"
+        ],
+        [
+          "popover-foreground",
+          "popover"
+        ],
+        [
+          "secondary-foreground",
+          "secondary"
+        ],
+        [
+          "sidebar-foreground",
+          "sidebar"
+        ],
+        [
+          "sidebar-accent-foreground",
+          "sidebar-accent"
+        ],
+        [
+          "accent-foreground",
+          "accent-soft"
+        ]
+      ],
+      "error": 4.5,
+      "warning": {
+        "light": 7,
+        "dark": 7
+      }
+    },
+    "muted-text": {
+      "label": "Body text, muted: the muted ink on its grounds",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "muted-foreground",
+          "background"
+        ],
+        [
+          "muted-foreground",
+          "surface"
+        ],
+        [
+          "muted-foreground",
+          "surface-strong"
+        ],
+        [
+          "muted-foreground",
+          "sidebar"
+        ]
+      ],
+      "error": 4.5,
+      "warning": {
+        "light": 4.53,
+        "dark": 6.9
+      }
+    },
+    "faint-text": {
+      "label": "The faint ink (captions, placeholders) on the page",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "faint",
+          "background"
+        ],
+        [
+          "faint",
+          "surface"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 4.73,
+        "dark": 6.9
+      }
+    },
+    "status-ink": {
+      "label": "The ink on a filled status, primary or attention ground",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "primary-foreground",
+          "primary"
+        ],
+        [
+          "destructive-foreground",
+          "destructive"
+        ],
+        [
+          "success-foreground",
+          "success"
+        ],
+        [
+          "warning-foreground",
+          "warning"
+        ],
+        [
+          "info-foreground",
+          "info"
+        ],
+        [
+          "attention-foreground",
+          "cinatra-red"
+        ],
+        [
+          "sidebar-primary-foreground",
+          "sidebar-primary"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 3.19,
+        "dark": 2.89
+      }
+    },
+    "status-text": {
+      "label": "Status text on the page and on its soft ground",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "accent-text",
+          "background"
+        ],
+        [
+          "destructive-text",
+          "background"
+        ],
+        [
+          "destructive-text",
+          "destructive-soft"
+        ],
+        [
+          "success",
+          "success-soft"
+        ],
+        [
+          "warning",
+          "warning-soft"
+        ],
+        [
+          "mustard-ink",
+          "warning-soft"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 3.07,
+        "dark": 4.69
+      }
+    },
+    "control-boundary": {
+      "label": "The control boundary on the grounds a control sits on",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "line-control",
+          "background"
+        ],
+        [
+          "line-control",
+          "surface"
+        ],
+        [
+          "line-control",
+          "surface-strong"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 1.25,
+        "dark": 1.47
+      }
+    },
+    "focus-ring": {
+      "label": "The focus ring on its grounds",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "ring",
+          "background"
+        ],
+        [
+          "ring",
+          "surface"
+        ],
+        [
+          "ring",
+          "sidebar"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 2.48,
+        "dark": 3.78
+      }
+    },
+    "mark": {
+      "label": "A primary or destructive mark on the page",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "primary",
+          "background"
+        ],
+        [
+          "primary",
+          "surface"
+        ],
+        [
+          "destructive",
+          "background"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 4.76,
+        "dark": 6.84
+      }
+    },
+    "hairline": {
+      "label": "The divider hairline and the section rule on their grounds",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "line",
+          "background"
+        ],
+        [
+          "line",
+          "surface"
+        ],
+        [
+          "line-strong",
+          "background"
+        ],
+        [
+          "sidebar-border",
+          "sidebar"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 1.2,
+        "dark": 1.25
+      }
+    },
+    "chart": {
+      "label": "The chart inks on the page",
+      "kind": "contrast",
+      "pairs": [
+        [
+          "chart-1",
+          "background"
+        ],
+        [
+          "chart-2",
+          "background"
+        ],
+        [
+          "chart-3",
+          "background"
+        ],
+        [
+          "chart-4",
+          "background"
+        ],
+        [
+          "chart-5",
+          "background"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 1.48,
+        "dark": 1.3
+      }
+    },
+    "status-separation": {
+      "label": "The status colours and the primary apart from each other (CIEDE2000, each over the page)",
+      "kind": "difference",
+      "pairs": [
+        [
+          "success",
+          "warning"
+        ],
+        [
+          "success",
+          "destructive"
+        ],
+        [
+          "success",
+          "primary"
+        ],
+        [
+          "warning",
+          "destructive"
+        ],
+        [
+          "warning",
+          "primary"
+        ],
+        [
+          "destructive",
+          "primary"
+        ]
+      ],
+      "error": null,
+      "warning": {
+        "light": 20.94,
+        "dark": 24.17
+      }
+    }
+  }
+}

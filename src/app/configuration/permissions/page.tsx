@@ -45,7 +45,7 @@ import {
 import { PaginatedTable } from "@/components/ui/paginated-table";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { userAvatarAccent } from "@/lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent } from "@/lib/user-avatar";
 import {
   Card,
   CardContent,
@@ -63,7 +63,8 @@ import type { MatrixDisplayRight } from "./permission-matrix";
 import { UserActions } from "./user-actions";
 import { InviteMemberDialog } from "@/components/invite-member-dialog";
 import { ServiceAccountsTable } from "../a2a/service-accounts-table";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { Toolbar, ToolbarGroup } from "@/components/ui/toolbar";
 import {
   Tooltip,
@@ -400,7 +401,7 @@ function PermissionChips({
             <TooltipTrigger asChild>
               <span
                 aria-label={`${right.label}: ${stateLabel}`}
-                className={`inline-flex min-w-0 items-center gap-1 rounded-chip border px-1.5 py-0.5 text-[10px] font-medium leading-4 ${chipClassName}`}
+                className={`inline-flex min-w-0 items-center gap-1 rounded-chip border px-1.5 py-0.5 text-badge-xs font-medium leading-4 ${chipClassName}`}
               >
                 <Icon className="size-2.5 shrink-0" />
                 <span className="truncate">{right.label}</span>
@@ -487,7 +488,7 @@ function UsersTab(props: {
                       >
                         <Avatar className="size-8">
                           {member.image && <AvatarImage src={member.image} alt={member.name ?? ""} />}
-                          <AvatarFallback className="text-xs" accent={userAvatarAccent({ id: member.userId })}>
+                          <AvatarFallback className="text-xs" {...avatarAccentProps(userAvatarAccent({ id: member.userId }))}>
                             {getInitials(member.name, member.email)}
                           </AvatarFallback>
                         </Avatar>
@@ -610,7 +611,7 @@ function RightsTab() {
               <p className="text-sm font-semibold text-foreground">{CATEGORY_LABELS[category]}</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {PERMISSIONS_BY_CATEGORY[category].map((permission) => (
-                  <Badge key={permission} variant="outline" className="gap-1.5 text-[11px]">
+                  <Badge key={permission} variant="outline" className="gap-1.5 text-micro">
                     {(() => {
                       const Icon = PERMISSION_ICONS[permission];
                       return <Icon className="size-3" />;

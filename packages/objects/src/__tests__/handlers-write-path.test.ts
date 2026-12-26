@@ -169,6 +169,162 @@ describe("objects_update handler — Postgres-primary", () => {
     expect(mockDel).not.toHaveBeenCalled();
     expect(mockShadow).not.toHaveBeenCalled();
   });
+
+  // An empty patch changes nothing, so it writes nothing: the store upsert is
+  // what bumps the version and appends the history and outbox rows, and it is
+  // never reached. The answer is the no-write answer, with no change-set.
+  it("an empty patch writes no revision and answers that nothing changed", async () => {
+    const handlers = createObjectsPrimitiveHandlers();
+    const res = await handlers.objects_update({
+      primitiveName: "objects_update",
+      input: { objectId: "obj-1", data: {} },
+      actor: ACTOR,
+      mode: "agentic",
+    });
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(res).toEqual({ ok: true });
+  });
+
+  it("a patch with a member still writes its revision", async () => {
+    const handlers = createObjectsPrimitiveHandlers();
+    const res = await handlers.objects_update({
+      primitiveName: "objects_update",
+      input: { objectId: "obj-1", data: { name: "" } },
+      actor: ACTOR,
+      mode: "agentic",
+    });
+    expect(mockUpsert).toHaveBeenCalledOnce();
+    expect(mockUpsert.mock.calls[0][0].upsertInput.data).toEqual({ name: "" });
+    expect(res).toHaveProperty("changeSetId");
+  });
+});
+
+// cinatra#6392: generic optimistic concurrency. `objects_get` returns the
+// row's version; `objects_update` with `expectedVersion` writes only while
+// the row is still at that version, as ONE conditional statement (the
+// store's collision guard). The store mock below models that statement: it
+// checks the guard and bumps the version in one synchronous step, as the
+// conditional UPDATE does in Postgres.
+describe("objects_update expectedVersion — optimistic concurrency", () => {
+  let storedVersion = 3;
+
+  beforeEach(() => {
+    storedVersion = 3;
+    mockUpsert.mockReset();
+    mockGet.mockReset();
+    mockGet.mockImplementation(() =>
+      makeRecord({ data: { name: "old" }, version: storedVersion }),
+    );
+    mockUpsert.mockImplementation(
+      (arg: {
+        upsertInput: { data: Record<string, unknown> };
+        collisionGuard?: { expectedVersion: number | null };
+      }) => {
+        if (
+          arg.collisionGuard !== undefined &&
+          arg.collisionGuard.expectedVersion !== storedVersion
+        ) {
+          const err = new Error("precondition") as Error & { code: string };
+          err.code = "OBJECTS_WRITE_PRECONDITION_FAILED";
+          throw err;
+        }
+        storedVersion += 1;
+        return {
+          ...makeRecord({ data: arg.upsertInput.data, version: storedVersion }),
+          changeSetId: `cs-${storedVersion}`,
+        };
+      },
+    );
+  });
+
+  const update = (input: Record<string, unknown>) =>
+    createObjectsPrimitiveHandlers().objects_update({
+      primitiveName: "objects_update",
+      input: { objectId: "obj-1", ...input },
+      actor: ACTOR,
+      mode: "agentic",
+    });
+
+  it("objects_get returns the row's version", async () => {
+    const res = await createObjectsPrimitiveHandlers().objects_get({
+      primitiveName: "objects_get",
+      input: { objectId: "obj-1" },
+      actor: ACTOR,
+      mode: "agentic",
+    });
+    expect((res as { object: { version: number } }).object.version).toBe(3);
+  });
+
+  it("refuses a stale expectedVersion with a version conflict and writes nothing", async () => {
+    await expect(update({ data: { name: "new" }, expectedVersion: 2 })).rejects.toMatchObject({
+      code: "OBJECTS_VERSION_CONFLICT",
+      details: { reason: "version-conflict", expectedVersion: 2, currentVersion: 3 },
+    });
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(storedVersion).toBe(3);
+  });
+
+  it("accepts a matching expectedVersion as a conditional write", async () => {
+    const res = await update({ data: { name: "new" }, expectedVersion: 3 });
+    expect(res).toMatchObject({ ok: true, changeSetId: "cs-4" });
+    expect(storedVersion).toBe(4);
+    expect(mockUpsert).toHaveBeenCalledOnce();
+    expect(mockUpsert.mock.calls[0][0].collisionGuard).toEqual({
+      expectedVersion: 3,
+      expectedProjectId: null,
+    });
+  });
+
+  it("two concurrent updates with the same expectedVersion: exactly one wins", async () => {
+    const results = await Promise.allSettled([
+      update({ data: { name: "run-a" }, expectedVersion: 3 }),
+      update({ data: { name: "run-b" }, expectedVersion: 3 }),
+    ]);
+    // Both read version 3 and both reached the conditional write: the
+    // refusal comes from the write statement itself, not from the earlier read.
+    expect(mockUpsert).toHaveBeenCalledTimes(2);
+    const won = results.filter((r) => r.status === "fulfilled");
+    const lost = results.filter((r) => r.status === "rejected");
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect((lost[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: "OBJECTS_VERSION_CONFLICT",
+      details: { reason: "version-conflict", expectedVersion: 3 },
+    });
+    expect(storedVersion).toBe(4);
+  });
+
+  it("refuses an empty patch with expectedVersion: it would write nothing yet answer ok to every caller", async () => {
+    const results = await Promise.allSettled([
+      update({ data: {}, expectedVersion: 3 }),
+      update({ data: {}, expectedVersion: 3 }),
+    ]);
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect((results[0] as PromiseRejectedResult).reason.message).toMatch(
+      /expectedVersion needs a non-empty data patch/,
+    );
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(storedVersion).toBe(3);
+  });
+
+  it("an empty patch without expectedVersion still answers ok and writes nothing", async () => {
+    const res = await update({ data: {} });
+    expect(res).toEqual({ ok: true });
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it("without expectedVersion the update is unconditional, as before", async () => {
+    await update({ data: { name: "new" } });
+    expect(mockUpsert).toHaveBeenCalledOnce();
+    expect(mockUpsert.mock.calls[0][0]).not.toHaveProperty("collisionGuard");
+  });
+
+  it("refuses expectedVersion combined with a project move before any write", async () => {
+    await expect(
+      update({ data: { name: "new" }, expectedVersion: 3, projectId: "prj-2" }),
+    ).rejects.toThrow(/cannot be combined with a project move/);
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
 });
 
 describe("objects_delete handler — Postgres-primary", () => {

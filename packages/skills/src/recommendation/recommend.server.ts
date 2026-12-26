@@ -44,6 +44,9 @@ export interface RecommendSkillsForAgentInput {
   restrictToSkillIds?: string[];
   /** Cap on candidates scored — bounds the per-skill revision reads. */
   maxCandidates?: number;
+  /** Take the persisted catalog as it is: no disk scan, no row written, no job
+   * queued. Set by the read-only MCP tool. */
+  snapshot?: boolean;
 }
 
 export const DEFAULT_MAX_CANDIDATES = 50;
@@ -126,7 +129,7 @@ async function buildEligibleCandidates(
   async function buildCandidates(): Promise<UnpinnedCandidate[]> {
   const [matches, skills, labels] = await Promise.all([
     readSkillMatchesByAgent(input.agentId).catch((): SkillMatchRow[] => []),
-    listInstalledSkills().catch((): SkillManifest[] => []),
+    listInstalledSkills({ snapshot: input.snapshot }).catch((): SkillManifest[] => []),
     // THE LABEL EVERY SURFACE PRINTS (cinatra#2841). A catalog row's `name` is
     // the SKILL.md frontmatter name — the slug — while the human title is the
     // owning extension's manifest `cinatra.displayName`. It is resolved HERE,

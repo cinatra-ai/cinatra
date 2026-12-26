@@ -30,6 +30,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+import { retroAdditive, retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 // `pageSize={1}` against two rows is what puts the component over its own
@@ -114,22 +116,32 @@ describe('clause: "Table is the dumb DOM primitive"', () => {
   it("keeps the header chrome the Table primitive draws, unmodified", () => {
     const { container } = renderPaginated();
     const head = container.querySelector('[data-slot="table-head"]') as HTMLElement;
-    expect(head.className).toContain("font-mono");
-    expect(head.className).toContain("uppercase");
+    // The retro stylesheet draws the header chrome on the slot and on the
+    // stock classes of the head cell (cinatra#5902). The head that
+    // PaginatedTable renders holds the slot and a stock run of each class.
+    expect(retroAdditive("table-head")).toContain("font-family: var(--font-mono);");
+    expect(retroAdditive("table-head")).toContain("text-transform: uppercase;");
+    for (const stockClass of ["font-medium", "text-foreground"]) {
+      const { runs } = retroRemapOnRun("table-head", stockClass);
+      expect(runs.some((run) => head.className.includes(run))).toBe(true);
+    }
   });
 });
 
 describe('clause: "Always pair with a \'X of N\' caption in mono slate"', () => {
   it("renders the caption in mono, in the muted slate", () => {
     const { footer } = renderPaginated();
-    expect(footer!.className).toContain("font-mono");
+    // The caption holds stock classes only (cinatra#5902): the retro
+    // stylesheet gives the mono face.
+    expect(retroAdditive("table-pagination")).toContain("font-family: var(--font-mono);");
     expect(footer!.className).toContain("text-muted-foreground");
   });
 
   it("sets the caption at the 11px step the drawing gives mono metadata", () => {
     // The "Table" section's own clause for mono metadata is "IDs/times mono
     // 11px slate"; the caption is the same class of content.
-    expect(renderPaginated().footer!.className).toContain("text-[11px]");
+    expect(renderPaginated().footer!.className.split(/\s+/)).toContain("text-xs");
+    expect(retroRemap("table-pagination", "text-xs")).toBe("font-size: 11px; line-height: var(--tw-leading, inherit);");
   });
 
   it("states the visible range against the total, which is what 'X of N' means", () => {
@@ -159,8 +171,8 @@ describe("the composed surface reads as one panel", () => {
 
   it("rules the footer off from the rows with the row hairline", () => {
     const { footer } = renderPaginated();
-    expect(footer!.className).toContain("border-t");
-    expect(footer!.className).toContain("border-line");
+    // The stock border colour is the row hairline: no own token.
+    expect(footer!.className.split(/\s+/)).toContain("border-t");
   });
 });
 

@@ -10,6 +10,7 @@
 
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
 import { Alert, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { CircleCheck, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -32,25 +33,25 @@ const MEMBER_TONE_PILL: Record<MemberProgressTone, StatusPillStatus> = {
 function BatchOutcomeAlert({ tone, headline }: { tone: BatchOutcomeTone; headline: string }) {
   if (tone === "active") {
     return (
-      <Alert variant="info">
+      <StatusAlert tone="info">
         <AlertTitle>{headline}</AlertTitle>
-      </Alert>
+      </StatusAlert>
     );
   }
   if (tone === "success") {
     return (
-      <Alert variant="success">
+      <StatusAlert tone="success">
         <CircleCheck />
         <AlertTitle>{headline}</AlertTitle>
-      </Alert>
+      </StatusAlert>
     );
   }
   if (tone === "compensated") {
     return (
-      <Alert variant="warning">
+      <StatusAlert tone="warning">
         <TriangleAlert />
         <AlertTitle>{headline}</AlertTitle>
-      </Alert>
+      </StatusAlert>
     );
   }
   return (
@@ -110,7 +111,7 @@ function InstallBatchCard({ batch }: { batch: InstallBatch }) {
             </code>
             <span className="text-xs text-muted-foreground">v{row.version}</span>
             {row.isRoot && (
-              <span className="text-[10px] uppercase tracking-kicker-wide text-muted-foreground">
+              <span className="text-badge-xs uppercase tracking-kicker-wide text-muted-foreground">
                 root
               </span>
             )}

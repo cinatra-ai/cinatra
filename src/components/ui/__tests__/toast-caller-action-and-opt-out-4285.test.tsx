@@ -75,7 +75,7 @@ async function raiseToast(
 ): Promise<HTMLElement> {
   render(
     <>
-      <Toaster richColors />
+      <Toaster theme="light" />
       <button
         type="button"
         onClick={() => toast(message, { duration: Infinity, ...options })}

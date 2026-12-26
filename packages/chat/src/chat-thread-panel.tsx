@@ -260,7 +260,7 @@ export function ChatThreadPanel({ initialThreads = [], embedded = false }: { ini
         </Button>
       </div>
 
-      <ScrollArea className="-mx-3 h-full p-3">
+      <ScrollArea type="scroll" className="-mx-3 h-full p-3">
         {sortedThreads.length === 0 ? (
           <p className="px-1 py-6 text-center text-xs text-muted-foreground">No threads yet</p>
         ) : (

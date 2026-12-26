@@ -6,6 +6,11 @@
  * Major-divider height and tablist/toolbar composition are outside this fix.
  */
 import { expect, test } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 for (const palette of ["cinatra", "dark"] as const) {
   test(`specs/app-components.html — Separator: "1px low-alpha hairline for rows" matches its content column in ${palette}`, async ({ page }) => {
@@ -16,7 +21,7 @@ for (const palette of ["cinatra", "dark"] as const) {
     // came in CI (cinatra#4188). The theme class, the fonts and the
     // auto-waiting locators below are this test's readiness reading.
     await page.reload({ waitUntil: "load" });
-    await expect(page.locator("html")).toHaveClass(new RegExp(`(?:^|\\s)${palette}(?:\\s|$)`));
+    await expect(page.locator("html")).toHaveAttribute("data-mode", palette === "dark" ? "dark" : "light");
     await page.evaluate(() => document.fonts.ready);
 
     const row = page.locator("div.grid").filter({ has: page.getByRole("heading", { name: "Separator", exact: true }) });

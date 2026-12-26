@@ -41,7 +41,7 @@ export function ExtensionResolutionPanel(props: ExtensionResolutionPanelProps) {
 
   return (
     <div className="soft-panel rounded-card p-3 flex flex-col gap-2">
-      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-[0.1em]">
+      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest">
         Extension
       </p>
       <div className="flex items-center justify-between gap-3">

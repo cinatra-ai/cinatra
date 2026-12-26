@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
 export type OAuthClientRecord = {
@@ -445,14 +446,6 @@ export function McpClientsDashboard(props: {
     setFormState((current) => ({ ...current, [key]: value }));
   }
 
-  function prefillForClaude() {
-    setFormState((current) => ({
-      ...current,
-      client_name: current.client_name || "Claude",
-      redirect_uris: current.redirect_uris || "https://claude.ai/api/mcp/auth_callback",
-    }));
-  }
-
   function submitCreate() {
     startTransition(() => {
       setErrorMessage(null);
@@ -489,24 +482,13 @@ export function McpClientsDashboard(props: {
           <p className="section-kicker">OAuth Clients</p>
           <h2 className="mt-4 text-3xl font-semibold tracking-tight text-foreground">MCP applications</h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Create clients for MCP-compatible applications (such as Claude) that users authorize to access their account.
+            Create clients for MCP-compatible applications that users authorize to access their account.
           </p>
         </div>
 
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <Label className="grid gap-2 text-sm text-foreground">
-            <div className="flex items-center justify-between">
-              <span className="font-medium">Client name</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={prefillForClaude}
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Pre-fill for Claude
-              </Button>
-            </div>
+            <span className="font-medium">Client name</span>
             <Input
               value={formState.client_name}
               onChange={(event) => { updateField("client_name", event.target.value); }}
@@ -533,11 +515,11 @@ export function McpClientsDashboard(props: {
               <SelectTrigger className="rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="web">Web</SelectItem>
                 <SelectItem value="native">Native</SelectItem>
                 <SelectItem value="user-agent-based">User-agent based</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Label>
 
@@ -552,11 +534,11 @@ export function McpClientsDashboard(props: {
               <SelectTrigger className="rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="client_secret_basic">Confidential: client_secret_basic</SelectItem>
                 <SelectItem value="client_secret_post">Confidential: client_secret_post</SelectItem>
                 <SelectItem value="none">Public client</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Label>
 
@@ -751,11 +733,11 @@ export function McpClientDetailManager(props: {
               <SelectTrigger className="rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="web">Web</SelectItem>
                 <SelectItem value="native">Native</SelectItem>
                 <SelectItem value="user-agent-based">User-agent based</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Label>
 

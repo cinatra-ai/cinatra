@@ -1,9 +1,10 @@
 import "server-only";
 import { readFile } from "node:fs/promises";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { z } from "zod";
 import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
+import { agentOasPath, findAgentDefinition, OAS_AGENTSPEC_VERSION, OAS_CINATRA_TYPES } from "./agent-definition-order";
 // Operator-aware vendor dir for compile-time probes.
 // Reads the instance-identity store dynamically to avoid a hard import that
 // the unit-test transitive shim cannot stub. Missing store returns null and
@@ -53,11 +54,45 @@ import {
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
+  collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
+  describeRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholdersInDocument,
+  findOtherPassthroughUrlForms,
+  forEachNestedObject,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
+  NESTING_KEYS,
+  componentRefId,
+  forEachHeldValue,
+  forEachValueDeep,
+  readContextFlows,
+  readContextMarker,
   readFlowControlTopology,
+  resolveHeldComponent,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, HOST_TRANSPORT_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import {
+  PUBLISH_ROW_COLUMNS_MAX,
+  PUBLISH_ROW_FIELD_MAX,
+  PUBLISH_DECISION_ISLAND_REF_FIELD_MAX,
+  PUBLISH_ROW_INPUT_MAX,
+  PUBLISH_ROW_LABEL_MAX,
+  PUBLISH_ROWS_MAX,
+  isPublishRowField,
+  isPublishRowInput,
+  isPublishRowLabel,
+  publishDecisionIslandRefInputFits,
+  type PublishRowColumn,
+  type PublishRowDeclaration,
+  type PublishRowsMap,
+} from "./publish-decision-card";
+import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
+import { checkOptionalSteps, readOptionalStepToolReadingsFor, type CompiledOptionalStep } from "./validate-oas-runtime-invariants";
 
 // ---------------------------------------------------------------------------
 // OAS Flow compiler
@@ -209,6 +244,157 @@ const inputMessageNodeStepSchema = z.object({
     .optional(),
 }).passthrough();
 
+/** The checked choice declaration of one gate, or the key that is wrong. */
+function readChoiceDeclaration(
+  raw: unknown,
+  inputTitles: readonly unknown[],
+): { ok: true; value: CompiledChoiceDeclaration } | { ok: false; key: string; reason: string } {
+  const choiceCheck = choiceDeclarationSchema.safeParse(raw);
+  if (!choiceCheck.success) {
+    const choiceIssue = choiceCheck.error.issues.at(0);
+    const unknownKey = choiceIssue?.code === "unrecognized_keys" ? (choiceIssue.keys as string[]).at(0) : undefined;
+    const key = unknownKey ?? (choiceIssue?.path ?? []).map(String).join(".");
+    return { ok: false, key, reason: unknownKey !== undefined ? "is not a key of a choice" : (choiceIssue?.message ?? "is not valid") };
+  }
+  const checkedChoice = choiceCheck.data;
+  if (!inputTitles.includes(checkedChoice.rowsFrom)) {
+    return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
+  }
+  return { ok: true, value: checkedChoice };
+}
+
+/**
+ * cinatra#5964: the id of the first `TriggerWaitNode` among the flow document's
+ * components, or undefined. No run moves into a wait for a trigger or records
+ * one, and nothing releases it, so such a step would park the run as a question
+ * nobody can answer.
+ *
+ * The components are the ones `forEachNestedObject` (artifact-binding) walks:
+ * the root flow's nodes, nested flows and subflows, and `$referenced_components`
+ * at every level, through the component-bearing keys only. A node's payload
+ * (an ApiNode's `data`, metadata, templates) is never entered, so an object that
+ * only looks like a component there is not a step and is not refused.
+ */
+function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
+  let found: { id: unknown } | undefined;
+  forEachNestedObject(doc, (value) => {
+    if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
+  });
+  return found;
+}
+
+/**
+ * cinatra#5666: one plain walk over every value of the flow document, request
+ * payloads included: each InputMessageNode object that declares a choice, and
+ * how often each string is the value of an `id` key and of a `$component_ref`
+ * key. Nothing is read as a component and no reference is resolved.
+ */
+function readChoiceGateText(doc: unknown): {
+  gates: Array<Record<string, unknown>>;
+  ids: Map<string, number>;
+  refs: Map<string, number>;
+} {
+  const gates: Array<Record<string, unknown>> = [];
+  const ids = new Map<string, number>();
+  const refs = new Map<string, number>();
+  const count = (into: Map<string, number>, value: unknown) => {
+    if (typeof value === "string") into.set(value, (into.get(value) ?? 0) + 1);
+  };
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const o = value as Record<string, unknown>;
+    count(ids, o["id"]);
+    count(refs, o["$component_ref"]);
+    const cinatra = (o["metadata"] as { cinatra?: { choice?: unknown } } | null | undefined)?.cinatra;
+    if (o["component_type"] === "InputMessageNode" && cinatra?.choice !== undefined) gates.push(o);
+    for (const item of Object.values(o)) visit(item);
+  };
+  visit(doc);
+  return { gates, ids, refs };
+}
+
+/**
+ * cinatra#6050: what keeps a choice's retry value from asking for the list again
+ * (a text), or the ids of the nodes a retry can run on its way back to the gate.
+ * The value is an answer like any other to the flow, so the flow itself must
+ * send it back: the gate's one next node is a BranchingNode that
+ * reads the gate's own answer, maps the value to a branch no other answer takes
+ * (never the default one), and that branch leads to a node that fills the
+ * choice's rows and from there to the gate again. Otherwise Try again would
+ * reach the next node as if it were a pick, or ask the same question again
+ * without reading the list.
+ */
+function readChoiceRetryRoute(
+  root: Record<string, unknown>,
+  components: Record<string, unknown>,
+  gateId: string,
+  choice: CompiledChoiceDeclaration & { retryValue: string },
+): string | string[] {
+  const list = (key: string) => (Array.isArray(root[key]) ? (root[key] as Array<Record<string, unknown>>) : []);
+  const refOf = (v: unknown) => (v as { $component_ref?: string } | null | undefined)?.$component_ref;
+  const control = list("control_flow_connections").map((e) => ({ from: refOf(e.from_node), to: refOf(e.to_node), branch: e.from_branch }));
+  const data = list("data_flow_connections").map((e) => ({ from: refOf(e.source_node), output: e.source_output, to: refOf(e.destination_node), input: e.destination_input }));
+  const reachedFrom = (start: string | undefined): Set<string> => {
+    const seen = new Set<string>();
+    const open = [start];
+    while (open.length > 0) {
+      const id = open.pop();
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      // The gate ends the way: what runs after it belongs to the next answer.
+      if (id !== gateId) for (const e of control) if (e.from === id) open.push(e.to);
+    }
+    return seen;
+  };
+
+  const next = control.filter((e) => e.from === gateId).map((e) => e.to);
+  const branching = next.length === 1 && next[0] !== undefined && hasOwn(components, next[0]) ? next[0] : undefined;
+  const node = branching === undefined ? undefined : (components[branching] as { component_type?: unknown; mapping?: unknown } | null);
+  if (branching === undefined || node?.component_type !== "BranchingNode") {
+    return "is not read by a branching step: the one node after this gate must be a BranchingNode";
+  }
+  const answer = (components[gateId] as { outputs?: Array<{ title?: unknown }> }).outputs?.[0]?.title;
+  const read = data.filter((e) => e.to === branching);
+  if (read.length === 0 || read.some((e) => e.from !== gateId || e.output !== answer)) {
+    return `is not read by a branching step: "${branching}" must take its value from this gate's own answer, and from nothing else`;
+  }
+  const mapping = node.mapping !== null && typeof node.mapping === "object" ? (node.mapping as Record<string, unknown>) : {};
+  const branch = hasOwn(mapping, choice.retryValue) ? mapping[choice.retryValue] : undefined;
+  if (typeof branch !== "string" || branch === "default") {
+    return `is routed by no branch: the mapping of "${branching}" must give the value a branch of its own`;
+  }
+  const targets = control.filter((e) => e.from === branching && e.branch === branch).map((e) => e.to);
+  const filling = data.filter((e) => e.to === gateId && e.input === choice.rowsFrom).map((e) => e.from);
+  const again = targets.length === 1 ? reachedFrom(targets[0]) : new Set<string>();
+  if (!filling.some((id) => id !== undefined && again.has(id) && reachedFrom(id).has(gateId))) {
+    return `does not ask for the list again: branch "${branch}" of "${branching}" must lead to the node that fills "${choice.rowsFrom}" and from there back to this gate`;
+  }
+  return [...again].filter((id) => id !== gateId && reachedFrom(id).has(gateId));
+}
+
+/**
+ * cinatra#5666: the `$component_ref` values at the root flow's own positions:
+ * `nodes[]`, `control_flow_connections[].from_node` / `.to_node` and
+ * `data_flow_connections[].source_node` / `.destination_node`.
+ */
+function readRootPositionRefs(root: Record<string, unknown>): string[] {
+  const refOf = (v: unknown) => (v && typeof v === "object" ? (v as { $component_ref?: unknown }).$component_ref : undefined);
+  const list = (key: string) => (Array.isArray(root[key]) ? (root[key] as unknown[]) : []);
+  const edge = (e: unknown, a: string, b: string) => {
+    const o = e && typeof e === "object" ? (e as Record<string, unknown>) : {};
+    return [refOf(o[a]), refOf(o[b])];
+  };
+  return [
+    ...list("nodes").map(refOf),
+    ...list("control_flow_connections").flatMap((e) => edge(e, "from_node", "to_node")),
+    ...list("data_flow_connections").flatMap((e) => edge(e, "source_node", "destination_node")),
+  ].filter((r): r is string => typeof r === "string");
+}
+
 // Exported (private) to silence "unused" if we end up not referencing them directly.
 // These are currently used via the flowSchema composition inline; kept as individual
 // declarations for readability and future per-node validation expansion.
@@ -352,7 +538,7 @@ function validateReferencedComponents(
 }
 
 const flowSchema = z.object({
-  agentspec_version: z.literal("26.1.0"),
+  agentspec_version: z.literal(OAS_AGENTSPEC_VERSION),
   component_type: z.literal("Flow"),
   id: z.string(),
   name: z.string(),
@@ -362,7 +548,7 @@ const flowSchema = z.object({
         // Accept both legacy ("leaf"/"orchestrator") and
         // OAS-aligned ("node"/"flow") type values. The TS dispatch layer maps
         // both to the same Python graphs via TYPE_TO_GRAPH.
-        type: z.enum(["orchestrator", "leaf", "node", "flow"]),
+        type: z.enum(OAS_CINATRA_TYPES),
         hitlScreens: z.array(z.string()).optional(),
       })
       .passthrough(),
@@ -413,7 +599,7 @@ export function validateOasFlowStructural(parsed: Record<string, unknown>): stri
 // no repair is reported `changed: false` so the export keeps shipping the
 // original bytes byte-for-byte (the #130 contract).
 
-const OAS_FLOW_TYPE_ENUM = new Set(["orchestrator", "leaf", "node", "flow"]);
+const OAS_FLOW_TYPE_ENUM = new Set<string>(OAS_CINATRA_TYPES);
 
 export type OasExportNormalization = {
   /** The repaired document (a deep copy) — or the original reference when `changed` is false. */
@@ -634,7 +820,34 @@ function deriveInputMappingTemplateVar(args: {
 // a2uiSurfaceIdOverride is CONSUMED here, never re-emitted downstream.
 // ---------------------------------------------------------------------------
 
-function mergeParentLeafCinatra(
+/**
+ * The agentspec nesting of a property's sub-shape, read in one place: `items` at
+ * the top level or under `json_schema.items`; for an object, `properties` (and
+ * `required`) at the top level or under `json_schema`. The compiled input and
+ * output schemas and the optional-step defaults check (cinatra#6415) read it here.
+ */
+export function readPropertyNesting(prop: {
+  type?: unknown;
+  items?: unknown;
+  properties?: unknown;
+  required?: unknown;
+  json_schema?: { items?: unknown; properties?: unknown; required?: unknown };
+}): { items?: unknown; properties?: Record<string, unknown>; required?: unknown[] } {
+  const out: { items?: unknown; properties?: Record<string, unknown>; required?: unknown[] } = {};
+  const items = prop.items ?? prop.json_schema?.items;
+  if (items) out.items = items;
+  const subProperties = prop.properties ?? prop.json_schema?.properties;
+  const subRequired = prop.required ?? prop.json_schema?.required;
+  // `!Array.isArray` matters: `typeof [] === "object"`, and lifting an array
+  // as `properties` would produce a schema whose sub-fields are index keys.
+  if (prop.type === "object" && subProperties && typeof subProperties === "object" && !Array.isArray(subProperties)) {
+    out.properties = subProperties as Record<string, unknown>;
+    if (Array.isArray(subRequired)) out.required = subRequired;
+  }
+  return out;
+}
+
+export function mergeParentLeafCinatra(
   parentCinatra: Record<string, unknown> | undefined,
   leafCinatra: Record<string, unknown> | undefined,
 ) {
@@ -654,12 +867,6 @@ function mergeParentLeafCinatra(
 // Path resolution for the OAS source file (traversal guard)
 // ---------------------------------------------------------------------------
 
-// Legacy slug map for the two slugs whose older directory names differ from the slug.
-const OAS_COMPILER_LEGACY_SLUG_MAP: Record<string, string> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
-
 // Derive renderer and riskClass from a child agent's own OAS so parent FlowNodes
 // don't need to redeclare metadata that belongs to the child.
 // Scans the child's $referenced_components for the first InputMessageNode that
@@ -667,12 +874,13 @@ const OAS_COMPILER_LEGACY_SLUG_MAP: Record<string, string> = {
 function readChildOasRendererInfo(
   packageName: string,
 ): { renderer?: string; riskClass?: string } | null {
-  const candidates = resolveAgentJsonPath(packageName);
-  if (!candidates) return null;
-  for (const p of candidates) {
+  const lookupArgs = definitionLookupByName(packageName);
+  if (!lookupArgs) return null;
+  // The directory that decides (cinatra#4920): an old-layout file there is not read.
+  const found = findAgentDefinition(lookupArgs);
+  if (found?.kind === "oas") {
     try {
-      if (!existsSync(p)) continue;
-      const raw = readFileSync(p, "utf8");
+      const raw = readFileSync(found.path, "utf8");
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const refs = (parsed["$referenced_components"] ?? {}) as Record<string, Record<string, unknown>>;
       for (const comp of Object.values(refs)) {
@@ -684,13 +892,17 @@ function readChildOasRendererInfo(
         if (renderer) return { renderer, riskClass };
       }
     } catch {
-      // next candidate
+      // unreadable or malformed: no renderer info
     }
   }
   return null;
 }
 
-function resolveAgentJsonPath(packageName: string): string[] | null {
+// By-name read of an agent definition (cinatra#4920): `cinatra/oas.json` only.
+// Returns the arguments of findAgentDefinition (./agent-definition-order), the
+// one place that holds the directory order: the first directory with ANY
+// definition file decides, and an old-layout file there is the migration error.
+function definitionLookupByName(packageName: string): Parameters<typeof findAgentDefinition>[0] | null {
   // Reject anything that contains traversal or NUL at any position in the name.
   if (packageName.includes("..") || packageName.includes("\0")) return null;
   const slug = packageName.split("/").pop();
@@ -701,21 +913,13 @@ function resolveAgentJsonPath(packageName: string): string[] | null {
   // both `@scope/slug` and `foo/bar` map to slug = last segment.
   const parts = packageName.split("/");
   if (parts.length > 2) return null;
-  // N-rung probe. The canonical layout nests agents under a
-  // vendor-namespace dir AND renames agent.json -> oas.json.
-  // Vendor-dir probe walks the operator's instance
-  // namespace first, then the shipped "cinatra" dir. Non-cinatra operators
-  // could not publish chat-authored agents before this restore.
-  const root = resolveDevExtensionSourceRoot();
-  const legacySlug = OAS_COMPILER_LEGACY_SLUG_MAP[slug] ?? slug;
-  const candidates: string[] = [];
-  for (const vendor of compilerVendorDirCandidates()) {
-    candidates.push(join(root, vendor, slug, "cinatra", "oas.json"));    // canonical
-    candidates.push(join(root, vendor, slug, "cinatra", "agent.json"));  // transitional
-  }
-  candidates.push(join(root, legacySlug, "cinatra", "agent.json"));      // older cinatra layout
-  candidates.push(join(root, legacySlug, "agent.json"));                 // older flat layout
-  return candidates;
+  // Vendor-dir probe walks the operator's instance namespace first, then the
+  // shipped "cinatra" dir.
+  return {
+    root: resolveDevExtensionSourceRoot(),
+    vendors: compilerVendorDirCandidates(),
+    slug,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -723,51 +927,50 @@ function resolveAgentJsonPath(packageName: string): string[] | null {
 // ---------------------------------------------------------------------------
 
 // Read sibling `<agent>/cinatra.json` (next to package.json,
-// NOT inside the cinatra/ subdirectory which holds OAS files).
+// NOT inside the cinatra/ subdirectory which holds OAS files). The definition
+// is `<agent>/cinatra/oas.json`, so the file is one level above it; no other
+// location is probed (cinatra#4920).
 // Exported for unit testing — production callers should rely on the compiler
 // surfacing this via CompiledAgentOas.cinatraConfig.
 export async function readSiblingCinatraJson(
   oasSourcePath: string,
 ): Promise<CinatraAgentConfig | null> {
-  const candidates = [
-    join(dirname(oasSourcePath), "..", "cinatra.json"), // cinatra/ layout (most common)
-    join(dirname(oasSourcePath), "cinatra.json"),       // flat layout
-  ];
-  for (const cfgPath of candidates) {
-    try {
-      const raw = await readFile(cfgPath, "utf8");
-      const parsed = JSON.parse(raw) as CinatraAgentConfig;
-      // Defensive shape check — drop unknown roots, validate scalar types.
-      const out: CinatraAgentConfig = {};
-      if (parsed.limits && typeof parsed.limits === "object") {
-        const maxRecipients = parsed.limits.maxRecipients;
-        if (typeof maxRecipients === "number" && maxRecipients > 0) {
-          out.limits = { maxRecipients };
-        }
+  const cfgPath = join(dirname(oasSourcePath), "..", "cinatra.json");
+  try {
+    const raw = await readFile(cfgPath, "utf8");
+    const parsed = JSON.parse(raw) as CinatraAgentConfig;
+    // Defensive shape check — drop unknown roots, validate scalar types.
+    const out: CinatraAgentConfig = {};
+    if (parsed.limits && typeof parsed.limits === "object") {
+      const maxRecipients = parsed.limits.maxRecipients;
+      if (typeof maxRecipients === "number" && maxRecipients > 0) {
+        out.limits = { maxRecipients };
       }
-      if (Array.isArray(parsed.requiredConnections)) {
-        const conns = parsed.requiredConnections.filter(
-          (c): c is { type: string; preferred?: string } =>
-            !!c && typeof c === "object" && typeof c.type === "string",
-        );
-        if (conns.length > 0) out.requiredConnections = conns;
-      }
-      if (parsed.defaults && typeof parsed.defaults === "object") {
-        const senderName = parsed.defaults.senderName;
-        if (typeof senderName === "string" || senderName === null) {
-          out.defaults = { senderName };
-        }
-      }
-      return out;
-    } catch {
-      // try next candidate
     }
+    if (Array.isArray(parsed.requiredConnections)) {
+      const conns = parsed.requiredConnections.filter(
+        (c): c is { type: string; preferred?: string } =>
+          !!c && typeof c === "object" && typeof c.type === "string",
+      );
+      if (conns.length > 0) out.requiredConnections = conns;
+    }
+    if (parsed.defaults && typeof parsed.defaults === "object") {
+      const senderName = parsed.defaults.senderName;
+      if (typeof senderName === "string" || senderName === null) {
+        out.defaults = { senderName };
+      }
+    }
+    return out;
+  } catch {
+    // absent or unreadable: no sibling config
   }
   return null;
 }
 
 async function readSiblingPackageJson(
   oasSourcePath: string,
+  /** cinatra#5630: the manifest text, read in place of the file beside the source. */
+  manifestText?: string,
 ): Promise<{
   packageName: string | null;
   packageVersion: string | null;
@@ -788,72 +991,75 @@ async function readSiblingPackageJson(
    *  nothing" — so the mirror-parity check below must NOT compare against it
    *  and call the difference a disagreement (cinatra#3095, convergence). */
   producesReadable: boolean;
+  /** The raw `cinatra.lifecycle.regenerate` value (cinatra#4264); `undefined`
+   *  when the manifest declares none. Checked at step 10a2. */
+  regenerate: unknown;
+  /** The raw `cinatra.lifecycle` block (cinatra#4264 A1b); `undefined` when the
+   *  manifest declares none. Reported to a writer on request. */
+  lifecycle: unknown;
 } | null> {
-  // OAS source lives at either:
-  //   agents/<slug>/cinatra/oas.json  → package.json is ../../package.json (one up from cinatra/)
-  //   agents/<slug>/agent.json        → package.json is ../package.json (legacy back-compat)
-  // dirname(oasSourcePath) joined with ".." / "package.json" handles the cinatra/ case.
-  // For the flat case, the same path accidentally works because dirname is agents/<slug>/
-  // and "..", "package.json" jumps up to agents/package.json (which doesn't exist) — so try
-  // both candidates for robustness.
-  const candidates = [
-    join(dirname(oasSourcePath), "..", "package.json"), // cinatra/ layout
-    join(dirname(oasSourcePath), "package.json"),       // flat layout
-  ];
-  for (const pkgPath of candidates) {
-    try {
-      const raw = await readFile(pkgPath, "utf8");
-      const parsed = JSON.parse(raw) as {
-        name?: unknown;
-        version?: unknown;
-        cinatra?: { agentDependencies?: Record<string, string>; produces?: unknown };
+  // The OAS source is `<vendor>/<slug>/cinatra/oas.json`; its package.json is
+  // one level above the cinatra/ directory. No other location is probed
+  // (cinatra#4920: a flat `<slug>/agent.json` layout is not loaded).
+  const pkgPath = join(dirname(oasSourcePath), "..", "package.json");
+  try {
+    const raw = manifestText ?? (await readFile(pkgPath, "utf8"));
+    const parsed = JSON.parse(raw) as {
+      name?: unknown;
+      version?: unknown;
+      cinatra?: {
+        agentDependencies?: Record<string, string>;
+        produces?: unknown;
+        lifecycle?: { regenerate?: unknown };
       };
-      // `cinatra.produces` — same tolerant PARSE as
-      // readAgentProducesFromPackageManifest (never throws), but the result
-      // is FAIL-CLOSED for binding parity: absent or malformed ⇒ [] (a
-      // declared binding then errors — production must be declared), never
-      // a silent skip (codex round 0).
-      let produces: string[] = [];
-      let producesRefs: Array<{ extension: string; objectTypeId?: string }> = [];
-      // An ABSENT block is readable (it says "nothing"); a present block is
-      // readable only when the tolerant parse below keeps every entry.
-      let producesReadable = true;
-      const producesRaw = parsed.cinatra?.produces;
-      if (producesRaw !== undefined && producesRaw !== null && !Array.isArray(producesRaw)) {
+    };
+    // `cinatra.produces` — same tolerant PARSE as
+    // readAgentProducesFromPackageManifest (never throws), but the result
+    // is FAIL-CLOSED for binding parity: absent or malformed ⇒ [] (a
+    // declared binding then errors — production must be declared), never
+    // a silent skip (codex round 0).
+    let produces: string[] = [];
+    let producesRefs: Array<{ extension: string; objectTypeId?: string }> = [];
+    // An ABSENT block is readable (it says "nothing"); a present block is
+    // readable only when the tolerant parse below keeps every entry.
+    let producesReadable = true;
+    const producesRaw = parsed.cinatra?.produces;
+    if (producesRaw !== undefined && producesRaw !== null && !Array.isArray(producesRaw)) {
+      producesReadable = false;
+    }
+    if (Array.isArray(producesRaw)) {
+      const collectedRefs = producesRaw
+        .map((r) => {
+          if (!r || typeof r !== "object") return null;
+          const ext = (r as { extension?: unknown }).extension;
+          if (typeof ext !== "string" || ext.length === 0) return null;
+          const otid = (r as { objectTypeId?: unknown }).objectTypeId;
+          return typeof otid === "string" && otid.length > 0
+            ? { extension: ext, objectTypeId: otid }
+            : { extension: ext };
+        })
+        .filter((e): e is { extension: string; objectTypeId?: string } => e !== null);
+      // All-or-nothing (fail-closed): a malformed entry drops the whole set so
+      // a declared binding then errors rather than passing an unvalidated set.
+      if (collectedRefs.length === producesRaw.length) {
+        producesRefs = collectedRefs;
+        produces = collectedRefs.map((r) => r.extension);
+      } else {
         producesReadable = false;
       }
-      if (Array.isArray(producesRaw)) {
-        const collectedRefs = producesRaw
-          .map((r) => {
-            if (!r || typeof r !== "object") return null;
-            const ext = (r as { extension?: unknown }).extension;
-            if (typeof ext !== "string" || ext.length === 0) return null;
-            const otid = (r as { objectTypeId?: unknown }).objectTypeId;
-            return typeof otid === "string" && otid.length > 0
-              ? { extension: ext, objectTypeId: otid }
-              : { extension: ext };
-          })
-          .filter((e): e is { extension: string; objectTypeId?: string } => e !== null);
-        // All-or-nothing (fail-closed): a malformed entry drops the whole set so
-        // a declared binding then errors rather than passing an unvalidated set.
-        if (collectedRefs.length === producesRaw.length) {
-          producesRefs = collectedRefs;
-          produces = collectedRefs.map((r) => r.extension);
-        } else {
-          producesReadable = false;
-        }
-      }
-      return {
-        packageName: typeof parsed.name === "string" ? parsed.name : null,
-        packageVersion: typeof parsed.version === "string" ? parsed.version : null,
-        agentDependencies: parsed.cinatra?.agentDependencies ?? {},
-        produces,
-        producesRefs,
-        producesReadable,
-      };
-    } catch {
-      // try next candidate
     }
+    return {
+      packageName: typeof parsed.name === "string" ? parsed.name : null,
+      packageVersion: typeof parsed.version === "string" ? parsed.version : null,
+      agentDependencies: parsed.cinatra?.agentDependencies ?? {},
+      produces,
+      producesRefs,
+      producesReadable,
+      regenerate: parsed.cinatra?.lifecycle?.regenerate,
+      lifecycle: parsed.cinatra?.lifecycle,
+    };
+  } catch {
+    // absent or unreadable: no readable sibling manifest
   }
   return null;
 }
@@ -1233,6 +1439,24 @@ export type CompiledAgentOasStep = {
   // values (gate-keys-not-from-run-inputs.ts). Absent (the default) leaves
   // every other gate byte-identical.
   surfaceGateInputKeys?: string[];
+  // cinatra#5666: ONLY on a root gate that declares `metadata.cinatra.choice`,
+  // with that gate's node id (a pause reads the rows from the message the
+  // runtime signed as that node's own). Absent leaves the gate byte-identical.
+  choice?: CompiledChoiceDeclaration;
+  choiceGateNode?: string;
+  // cinatra#5291: ONLY on a root InputMessageNode gate whose node id no other
+  // pause can be signed with; a pause signed with this node is placed on this
+  // step (placePauseByNode). Absent: the pause is placed by position.
+  pauseNode?: string;
+  // cinatra#5971: ONLY on a root InputMessageNode gate whose
+  // `metadata.cinatra.drawingHintFrom` names one of its declared inputs: the
+  // place of the step's drawing hint (readPausedStepDrawingHintFrom). Absent:
+  // the step has no hint. Absent leaves the gate byte-identical.
+  drawingHintFrom?: string;
+  // cinatra#6415: ONLY on a root step whose node declares `metadata.cinatra.optional`
+  // (checked by checkOptionalSteps): the failures it tolerates and the defaults the
+  // following steps receive. Absent leaves the step byte-identical.
+  optional?: CompiledOptionalStep;
 };
 
 export type CompiledAgentOas = {
@@ -1249,7 +1473,7 @@ export type CompiledAgentOas = {
   hitlScreens: string[];
   llmConfig: CompiledAgentOasLlmConfig | null;
   toolboxes: CompiledAgentOasToolbox[];
-  // Open Agent Specification (OAS) format version this agent.json
+  // Open Agent Specification (OAS) format version this definition
   // declares (e.g. "26.1.0"). Surfaced from the top-level `agentspec_version`
   // field so downstream layers can stamp run-context provenance into objects.
   agentSpecVersion: string | null;
@@ -1289,6 +1513,11 @@ export type CompiledAgentOas = {
   // that declares no rows has no key. Persisted to agent_templates.publish_rows
   // by the same writers as publishingSteps.
   publishRows: PublishRows;
+  // cinatra#6415: the declarations of the root flow's API steps (ApiNodes) that declare
+  // `metadata.cinatra.optional`, by node id. Such a step is no compiled step of its own, so its
+  // declaration is kept here; a root FlowNode's is on its compiled step (`optional`). Absent when
+  // there is none, which leaves the compile byte-identical.
+  optionalApiSteps?: Record<string, CompiledOptionalStep>;
   // Sibling cinatra.json metadata: per-agent limits,
   // required connection types, and authoring-time defaults. Operator-tunable
   // overrides will land on agent_install_settings DB table in a follow-up.
@@ -1304,9 +1533,18 @@ export type CinatraAgentConfig = {
   defaults?: { senderName?: string | null };
 };
 
+/** What the compile's own sibling `package.json` read found about
+ * `cinatra.lifecycle` (cinatra#4264 A1b), reported only on request
+ * (`reportSiblingLifecycle`). `readable: false` = no sibling, or one that does
+ * not parse: the writer keeps its stored column. `readable: true` carries the
+ * raw block (`undefined` when the manifest declares none: the writer clears). */
+export type SiblingLifecycleReading =
+  | { readable: false }
+  | { readable: true; lifecycle: unknown };
+
 // Discriminated union eliminates mixed null/throw.
 export type CompileOasResult =
-  | { ok: true; value: CompiledAgentOas }
+  | { ok: true; value: CompiledAgentOas; siblingLifecycle?: SiblingLifecycleReading }
   | { ok: false; error: string };
 
 // Exhaustive component_type list for steppable nodes. Adding a new
@@ -1332,7 +1570,7 @@ function assertHandledComponentType(
 // a step of its FlowNode (a gateStep, or the plain FlowNode step), so that step
 // lists the declared input titles of every InputMessageNode in the INLINED
 // subflow whose `metadata.cinatra.surfaceGateInputs` is strictly `true` (the
-// loader's identity), with the walk of subflowFiresNonContextRuntimeGate. The
+// loader's identity), at any depth and in any position. The
 // host cannot tell which gate of the subflow paused, so every step of the
 // FlowNode lists the keys of all of them. When the ref is absent or not
 // inlined, there are no keys and the step is as before (no list).
@@ -1373,49 +1611,156 @@ function subflowSurfaceGateInputKeys(
 
 // #839: does a FlowNode's wrapped subflow fire a real (non-context) runtime
 // HITL pause? A subflow pauses at runtime only where it declares an
-// InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate
-// whose renderer is the context-selector is EXCLUDED here — those are handled
-// transparently at runtime by the #824 renderer-gate index (payload-shape
-// detection) and never consume a renderer-gate slot, so they must not count as
-// a "real reviewer pause" that would keep a FlowNode's review gateSteps alive.
+// InputMessageNode with `metadata.cinatra.requiresApproval === true`. The one
+// pause of a flow that a context marker wraps (`contextFlows`, cinatra#5996: the
+// one reading, `readContextFlows`) is the host's context pause and is EXCLUDED
+// here; every other pause of that flow counts. Only structural nesting is read
+// (NESTING_KEYS): what a step's payload holds is data, neither a marker nor a
+// pause. A context pause is handled transparently at runtime by the #824
+// renderer-gate index (payload-shape detection) and never consumes a
+// renderer-gate slot, so it must not count as a "real reviewer pause" that
+// would keep a FlowNode's review gateSteps alive. What a gate is called never
+// makes it a context pause.
 //
 // Used to distinguish a genuine review gateStep (email-outreach: subflow has
 // recipients-review_gate / drafts-approval_gate) from a metadata-only phantom
 // (blog-pipeline: subflows only emit ctx-* context-selector gates, so the
-// authored review gateSteps never actually pause). Scans the INLINED subflow
-// only; when the ref is absent or not inlined we return true (safe default:
+// authored review gateSteps never actually pause). `subflow` is the flow the
+// FlowNode holds (resolveHeldComponent: in place, or by a reference in either
+// form the loader accepts); when it holds none we return true (safe default:
 // treat as firing so a real gate is never dropped).
+// The flow's own graph keys, and the ends of an edge: the only holders a
+// marked flow read whole may carry.
+const CONTEXT_FLOW_GRAPH_KEYS: ReadonlySet<string> = new Set(["start_node", "nodes", "control_flow_connections", "data_flow_connections", "$referenced_components"]);
+const EDGE_END_KEYS: ReadonlySet<string> = new Set(["from_node", "to_node", "source_node", "destination_node"]);
+
+// cinatra#5996: the one pause of a marked flow that the compiler reads whole, or
+// null. ONE deep walk (`forEachValueDeep`) visits every value of the flow at
+// every depth, under every key, payload included, objects and arrays of any
+// nesting. The flow is whole only when that walk finds nothing but:
+//   * the flow's plain graph: its `start_node`, each item of its `nodes`, and
+//     the ends of each edge its `control_flow_connections` and
+//     `data_flow_connections` list, each a reference, in either form, to a
+//     component of the flow's own `$referenced_components`;
+//   * the components of that own `$referenced_components`, none of which holds
+//     anything through a structural holder (NESTING_KEYS);
+//   * exactly one pause.
+// Any other reference (`$component_ref`, in any form and position), any other
+// holder key, a flow written in place, or a second pause, at any depth, makes
+// the flow firing: the walk follows no reference, so what one names is not read.
+function contextPauseOfWholeFlow(
+  flow: Record<string, unknown>,
+  isPause: (node: Record<string, unknown>) => boolean,
+): object | null {
+  const refsMap = flow["$referenced_components"];
+  const local = refsMap !== null && typeof refsMap === "object" && !Array.isArray(refsMap) ? (refsMap as Record<string, unknown>) : {};
+  const plainRefs = new Set<object>();
+  let whole = true;
+  /** A plain graph position: it must hold one reference to a component of the flow's own. */
+  const plainRef = (value: unknown): void => {
+    const id = componentRefId(value);
+    const single = typeof value === "string" || (value !== null && typeof value === "object" && Object.keys(value).length === 1);
+    if (id === null || !single || !Object.prototype.hasOwnProperty.call(local, id)) whole = false;
+    else if (typeof value === "object" && value !== null) plainRefs.add(value);
+  };
+  const listOf = (key: string): unknown[] => {
+    if (!(key in flow)) return [];
+    const list = flow[key];
+    if (!Array.isArray(list)) whole = false;
+    return Array.isArray(list) ? list : [];
+  };
+  if ("start_node" in flow) plainRef(flow["start_node"]);
+  listOf("nodes").forEach(plainRef);
+  const edges = new Set<object>();
+  for (const key of ["control_flow_connections", "data_flow_connections"]) {
+    for (const edge of listOf(key)) {
+      if (edge === null || typeof edge !== "object" || Array.isArray(edge)) {
+        whole = false;
+        continue;
+      }
+      edges.add(edge);
+      for (const end of EDGE_END_KEYS) if (end in edge) plainRef((edge as Record<string, unknown>)[end]);
+    }
+  }
+  const pauses: object[] = [];
+  forEachValueDeep(flow, (value) => {
+    if (!whole) return false;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
+    if (plainRefs.has(value)) return false;
+    const node = value as Record<string, unknown>;
+    if ("$component_ref" in node || (node !== flow && node["component_type"] === "Flow")) {
+      whole = false;
+      return false;
+    }
+    if (node !== refsMap) {
+      for (const key of NESTING_KEYS) {
+        if (!(key in node)) continue;
+        if ((node === flow && CONTEXT_FLOW_GRAPH_KEYS.has(key)) || (edges.has(node) && EDGE_END_KEYS.has(key))) continue;
+        whole = false;
+        return false;
+      }
+    }
+    if (isPause(node)) pauses.push(node);
+    return true;
+  });
+  return whole && pauses.length === 1 ? pauses[0]! : null;
+}
+
+// `anyPause`: every InputMessageNode of the flow counts, the host's context pause
+// and a pause with no approval flag included (cinatra#6050: a retry's way back
+// must ask the person nothing, so what is not a renderer gate counts too).
 function subflowFiresNonContextRuntimeGate(
-  subflowRef: string | undefined,
-  localRefs: Record<string, unknown>,
+  subflow: Record<string, unknown> | null,
+  contextFlows: ReadonlySet<object>,
+  anyPause = false,
 ): boolean {
-  if (!subflowRef) return true;
-  const subflow = localRefs[subflowRef];
-  if (!subflow || typeof subflow !== "object") return true;
+  if (!subflow) return true;
+  const isPause = (node: Record<string, unknown>): boolean =>
+    node["component_type"] === "InputMessageNode" &&
+    (anyPause || ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra)?.["requiresApproval"] === true);
+  /** The structural children of a node (NESTING_KEYS), `$referenced_components` by its entries. */
+  const children = (node: Record<string, unknown>): unknown[] =>
+    NESTING_KEYS.map((key) => (key === "$referenced_components" && node[key] !== null && typeof node[key] === "object" ? Object.values(node[key] as object) : node[key]));
+  // A context flow holds one pause, the context pause: the run tells it by its
+  // payload and gives it no renderer-gate slot. Its pause is left out only when
+  // the compiler reads the whole flow (`contextPauseOfWholeFlow`); every other
+  // marked flow is read as firing (fail closed), whatever it holds.
+  const contextPauses = new Set<object>();
+  for (const flow of anyPause ? [] : contextFlows) {
+    const pause = contextPauseOfWholeFlow(flow as Record<string, unknown>, isPause);
+    if (pause) contextPauses.add(pause);
+  }
   let fires = false;
-  const visit = (o: unknown): void => {
+  // The scan reads the flow the review step holds as it is written: it follows
+  // no reference out of it. A reference, in either form, that names no component
+  // of a flow the scan is inside (the held flow, or a flow within it) could name
+  // a real pause the scan never sees, so such a flow is read as firing (fail
+  // closed), as a marked flow is.
+  const visit = (o: unknown, scopes: readonly Record<string, unknown>[]): void => {
     if (fires || o === null || typeof o !== "object") return;
     if (Array.isArray(o)) {
-      for (const v of o) visit(v);
+      for (const v of o) visit(v, scopes);
       return;
     }
     const node = o as Record<string, unknown>;
-    if (node["component_type"] === "InputMessageNode") {
-      const cin =
-        ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra) ??
-        {};
-      const requiresApproval = cin["requiresApproval"] === true;
-      const renderer = typeof cin["renderer"] === "string" ? (cin["renderer"] as string) : "";
-      const nodeId = typeof node["id"] === "string" ? (node["id"] as string) : "";
-      const isContextGate = renderer.endsWith(":context-selector") || nodeId.startsWith("ctx-");
-      if (requiresApproval && !isContextGate) {
-        fires = true;
-        return;
-      }
+    const own = node["$referenced_components"];
+    const here = node["component_type"] === "Flow" ? [own !== null && typeof own === "object" ? (own as Record<string, unknown>) : {}, ...scopes] : scopes;
+    if (isPause(node) && !contextPauses.has(node)) {
+      fires = true;
+      return;
     }
-    for (const v of Object.values(node)) visit(v);
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components") continue;
+      // Through lists of any nesting (`forEachHeldValue`).
+      forEachHeldValue(node[key], (held) => {
+        const id = componentRefId(held);
+        if (id !== null && !here.some((s) => Object.prototype.hasOwnProperty.call(s, id))) fires = true;
+      });
+      if (fires) return;
+    }
+    for (const held of children(node)) visit(held, here);
   };
-  visit(subflow);
+  visit(subflow, []);
   return fires;
 }
 
@@ -1493,6 +1838,8 @@ export function collectPublishingSteps(
     if (Array.isArray(node.subflows)) {
       for (const s of node.subflows) if (inline(s)) children.push([undefined, s]);
     }
+    // cinatra#6415: the runtime library's catch node holds the wrapped step under `flow`.
+    if (node.component_type === "PluginCatchExceptionNode" && inline(node.flow)) children.push([undefined, node.flow]);
     return children;
   };
   const reservedIdError = (key: string | undefined, node: Record<string, unknown>): string | null => {
@@ -1563,17 +1910,25 @@ export function collectPublishingSteps(
 }
 
 // cinatra#4150: the rows the publish card shows. A declared publishing node may
-// add `metadata.cinatra.publishRows: [{ label, input }]`: one or two rows, each
-// a label in the pack's own words over the value of one of the node's own
-// inputs (the values the stop surfaces). The rows are read only; the card
-// decides whether the content goes out, never what it says. The key is valid
-// only beside `publishes: true` on a top-level node; anywhere else, and in any
-// form but the one below, it refuses the compile. Errors name the field and the
-// node id only, never a label or an input the pack wrote.
-export type PublishRowDeclaration = { label: string; input: string };
-export type PublishRows = Record<string, PublishRowDeclaration[]>;
-const PUBLISH_ROWS_MAX = 2;
-const PUBLISH_ROW_LABEL_MAX = 60;
+// add `metadata.cinatra.publishRows`: one to four rows, each over one of the
+// node's own inputs (the values the stop surfaces), with a label in the pack's
+// own words. A row is a TEXT row, `{ label, input }` (or the same with
+// `kind: "text"`, which compiles to exactly that), drawn as the label over one
+// plain value; or a LIST row (W4), `{ kind: "list", label, input, columns }`
+// with one to four `{ label, field }` columns, drawn as a table over a surfaced
+// list of records, `field` naming a key of each record; or an ARTIFACTS row
+// (C1b), `{ kind: "artifacts", label, input }`, whose input holds the artifact
+// revisions the stop surfaced, drawn through the review-target island, which
+// reads them from the decision and proves the run made each one. No other kind compiles:
+// a row the card cannot draw would leave a person deciding on content they
+// cannot see. The rows are read only; the card decides whether the change is
+// made, never what it holds. The key is valid only beside `publishes: true` on
+// a top-level node; anywhere else, and in any form but the ones above, it
+// refuses the compile. Errors name the field and the node id only, never a
+// label, an input or a field the pack wrote.
+export type { PublishRowDeclaration } from "./publish-decision-card";
+export type PublishRows = PublishRowsMap;
+const keysAre = (o: object, keys: string) => Object.keys(o).sort().join(",") === keys;
 const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 function declaredRowsOf(owner: unknown): { present: boolean; value?: unknown } {
@@ -1630,20 +1985,78 @@ export function collectPublishRows(
     const out: PublishRowDeclaration[] = [];
     for (const [index, row] of list.entries()) {
       const where = `${who} metadata.cinatra.publishRows[${index}]`;
-      if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).sort().join(",") !== "input,label") {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys label and input` };
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where} must be an object` };
+      }
+      const kind = hasOwn(row, "kind") ? (row as { kind: unknown }).kind : "text";
+      if (kind !== "text" && kind !== "list" && kind !== "artifacts") {
+        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.kind must be text, list or artifacts` };
+      }
+      const keys = kind === "list" ? "columns,input,kind,label" : hasOwn(row, "kind") ? "input,kind,label" : "input,label";
+      if (!keysAre(row, keys)) {
+        return {
+          ok: false,
+          error: kind === "list"
+            ? `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys kind, label, input and columns`
+            : kind === "artifacts"
+              ? `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys kind, label and input`
+              : `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys label and input (and kind text)`,
+        };
       }
       const { label, input } = row as { label: unknown; input: unknown };
-      if (typeof label !== "string" || label.trim() === "" || label !== label.trim() || label.length > PUBLISH_ROW_LABEL_MAX || /[\p{Cc}\u2028\u2029]/u.test(label)) {
+      if (!isPublishRowLabel(label)) {
         return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.label must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space` };
       }
       if (typeof input !== "string" || !titles.has(input)) {
         return { ok: false, error: `PUBLISH_ROWS_UNKNOWN_INPUT: ${where}.input does not name an input of the node` };
       }
+      // The decision store freezes no declaration whose input is empty or longer, so such a row would compile and then
+      // lose its frozen rows at dispatch; it is refused here, by the store's own predicate.
+      if (!isPublishRowInput(input)) {
+        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.input must name an input of 1 to ${PUBLISH_ROW_INPUT_MAX} characters` };
+      }
       if (out.some((r) => r.input === input)) {
         return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.input repeats an input another row shows` };
       }
-      out.push(Object.freeze({ label, input }));
+      if (kind === "text") {
+        out.push(Object.freeze({ label, input }));
+        continue;
+      }
+      if (kind === "artifacts") {
+        // The row's island is addressed by a ref that carries this input name (cinatra#4738). A name the ref cannot
+        // carry would compile into a row that never draws, so it is refused here, under the ref codec's own bound.
+        if (!publishDecisionIslandRefInputFits(input)) {
+          return {
+            ok: false,
+            error: `PUBLISH_ROWS_MALFORMED: ${where}.input of an artifacts row must name an input of at most ${PUBLISH_DECISION_ISLAND_REF_FIELD_MAX} characters (${PUBLISH_DECISION_ISLAND_REF_FIELD_MAX} bytes)`,
+          };
+        }
+        out.push(Object.freeze({ kind: "artifacts" as const, label, input }));
+        continue;
+      }
+      const columns = (row as { columns: unknown }).columns;
+      if (!Array.isArray(columns) || columns.length < 1 || columns.length > PUBLISH_ROW_COLUMNS_MAX) {
+        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.columns must be a list of 1 to ${PUBLISH_ROW_COLUMNS_MAX} columns` };
+      }
+      const cols: PublishRowColumn[] = [];
+      for (const [c, column] of columns.entries()) {
+        const at = `${where}.columns[${c}]`;
+        if (!column || typeof column !== "object" || Array.isArray(column) || !keysAre(column, "field,label")) {
+          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at} must be an object with exactly the keys label and field` };
+        }
+        const { label: columnLabel, field } = column as { label: unknown; field: unknown };
+        if (!isPublishRowLabel(columnLabel)) {
+          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at}.label must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space` };
+        }
+        if (!isPublishRowField(field)) {
+          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at}.field must be one line of 1 to ${PUBLISH_ROW_FIELD_MAX} characters with no leading or trailing space` };
+        }
+        if (cols.some((x) => x.field === field)) {
+          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at}.field repeats a field another column shows` };
+        }
+        cols.push(Object.freeze({ label: columnLabel, field }));
+      }
+      out.push(Object.freeze({ kind: "list" as const, label, input, columns: Object.freeze(cols) }));
     }
     // A defined own property, so a node id such as "__proto__" stays a plain key.
     Object.defineProperty(rows, step, { value: Object.freeze(out), enumerable: true });
@@ -1652,6 +2065,96 @@ export function collectPublishRows(
   Object.freeze(rows);
   COMPILED_PUBLISH_ROWS.add(rows);
   return { ok: true, rows };
+}
+
+// cinatra#4762: the host routes that check a publishing call when it is made (publishCallAllowed: the decision is
+// released and the review fence still holds). WayFlow calls any other URL itself, with no check, so a call made by a
+// publishing step must go to one of these. Only the exact template form counts: the loader sends the run's token and
+// the step's signature only to the CINATRA_BASE_URL host, and a host route outside this list does not check the call.
+// The passthrough form is read through isHostPassthroughUrl (cinatra#5542), the rule every reader of a step shares.
+const PUBLISH_LLM_BRIDGE_ROUTE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
+const PUBLISH_ADDRESS_KEY = /(?:url|uri|endpoint)$/i;
+
+/** Every component of a publishing step that carries a `url` (the step itself, and each component inside it, a subflow
+ *  or agent its `$component_ref` names included) must name the model bridge or the passthrough route; any other value
+ *  refuses the compile. A reference resolves where the compile later resolves it: the nearest enclosing `$referenced_components`
+ *  first, then the global registry. A reference that resolves nowhere refuses the compile too, because the component
+ *  it names cannot be checked. The error names the node id only, never the URL. */
+export function checkPublishingCallRoutes(
+  parsed: Record<string, unknown>,
+  publishingSteps: readonly string[],
+  globalRegistry: Record<string, unknown>,
+): { ok: true } | { ok: false; error: string } {
+  type Scope = Record<string, unknown>;
+  const rootRefs = (parsed.$referenced_components as Scope | undefined) ?? {};
+  for (const step of publishingSteps) {
+    const seen = new Set<object>();
+    // Each entry: the value, its reference scopes (nearest first, the global registry last), the nearest component id.
+    const stack: Array<[unknown, Scope[], string]> = [[rootRefs[step], [rootRefs, globalRegistry], step]];
+    while (stack.length > 0) {
+      const [value, outer, owner] = stack.pop()!;
+      if (!value || typeof value !== "object" || seen.has(value)) continue;
+      seen.add(value);
+      if (Array.isArray(value)) {
+        for (const item of value) stack.push([item, outer, owner]);
+        continue;
+      }
+      const comp = value as Record<string, unknown>;
+      const own = comp.$referenced_components;
+      const scopes = own && typeof own === "object" && !Array.isArray(own) ? [own as Scope, ...outer] : outer;
+      const who = typeof comp.component_type === "string" && typeof comp.id === "string" ? comp.id : owner;
+      const fail = (what: string) => ({ ok: false as const, error: `PUBLISH_CALL_UNCHECKED: node ${quoteNodeId(who)} of publishing step ${quoteNodeId(step)} ${what}, so its call would skip the publish check` });
+      if (typeof comp.component_type === "string") {
+        if (hasOwn(comp, "url") && comp.url !== PUBLISH_LLM_BRIDGE_ROUTE && !isHostPassthroughUrl(comp.url)) {
+          return fail("calls a URL that is not the host's model bridge or passthrough");
+        }
+        // An A2AAgent's calls go straight to its agent_url (agent card and send_message), never through ApiCallStep or a
+        // host route, so no host route checks them; any other address field (agent_url, base_url, an *_uri or endpoint)
+        // is an outward call form the routes above do not cover either.
+        if (comp.component_type === "A2AAgent" || Object.keys(comp).some((k) => k !== "url" && PUBLISH_ADDRESS_KEY.test(k))) {
+          return fail("calls a remote agent or address that is not the host's model bridge or passthrough");
+        }
+      }
+      if (hasOwn(comp, "$component_ref")) {
+        const ref = comp.$component_ref;
+        const scope = typeof ref === "string" ? scopes.find((s) => hasOwn(s, ref)) : undefined;
+        const target = scope ? scope[ref as string] : undefined;
+        if (!target || typeof target !== "object") return fail("references a component that resolves nowhere");
+        stack.push([target, scopes, who]);
+      }
+      for (const child of Object.values(comp)) stack.push([child, scopes, who]);
+    }
+  }
+  return { ok: true };
+}
+
+/** cinatra#4762: checkPublishingCallRoutes on the source a run EXECUTES (the loader's selected declaration source),
+ *  so a template compiled before the route check is refused before its first send, never trusted for having compiled.
+ *  The publishing steps are the source's own: every top-level node whose `metadata.cinatra.publishes` is the boolean
+ *  true, the nodes the loader puts a publish gate in front of. References resolve inside the source only, as the
+ *  runtime resolves them (it has no global registry); one that resolves nowhere refuses. A source that is not a JSON
+ *  object refuses too, since its steps cannot be read. */
+export function checkExecutedPublishingCallRoutes(source: string): { ok: true } | { ok: false; error: string } {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(source);
+  } catch {
+    doc = null;
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return { ok: false, error: "PUBLISH_CALL_UNCHECKED: the executed source cannot be read, so the calls of its publishing steps cannot be checked" };
+  }
+  const parsed = doc as Record<string, unknown>;
+  const refs = parsed.$referenced_components;
+  const rootRefs = refs && typeof refs === "object" && !Array.isArray(refs) ? (refs as Record<string, unknown>) : {};
+  const steps = (Array.isArray(parsed.nodes) ? parsed.nodes : [])
+    .map((n) => (n && typeof n === "object" ? (n as { $component_ref?: unknown }).$component_ref : undefined))
+    .filter((id): id is string => typeof id === "string" && hasOwn(rootRefs, id))
+    .filter((id) => {
+      const cinatra = ((rootRefs[id] as { metadata?: { cinatra?: unknown } } | null)?.metadata)?.cinatra;
+      return !!cinatra && typeof cinatra === "object" && (cinatra as { publishes?: unknown }).publishes === true;
+    });
+  return checkPublishingCallRoutes(parsed, steps, {});
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,6 +2177,21 @@ export async function compileOasAgentJson(opts: {
   // pass the template's executionProvider so legacy/unannotated agents still
   // get the right triggerMode classification.
   executionProvider?: string;
+  // cinatra#4264: the `regenerate` entries a writer keeps from the stored row
+  // when it has no readable manifest. Checked against THIS flow only when no
+  // sibling package.json is readable; a readable sibling is the one authority.
+  retainedRegenerate?: unknown;
+  // cinatra#4264 A1b: report what this compile's sibling read found about
+  // `cinatra.lifecycle` (`siblingLifecycle` on the result), so a writer (the MCP
+  // recompile) projects the lifecycle column from the same manifest the
+  // regenerate check read. Off by default: every other caller's result is
+  // unchanged.
+  reportSiblingLifecycle?: boolean;
+  // cinatra#5630: the package manifest's text, read as the sibling package.json
+  // instead of the file beside `oasSourcePath`. The run dispatch passes the
+  // manifest the runtime mounted with the source, so the compile of that source
+  // checks and keeps its artifact bindings as the install compile does.
+  packageManifest?: string;
 }): Promise<CompileOasResult> {
   if (!opts.packageName) {
     return { ok: false, error: "packageName is required" };
@@ -1685,28 +2203,24 @@ export async function compileOasAgentJson(opts: {
     return { ok: false, error: "oasSourcePath is required with oasSource" };
   }
   if (!oasSourcePath) {
-    const candidates = resolveAgentJsonPath(opts.packageName);
-    if (!candidates) {
+    const lookupArgs = definitionLookupByName(opts.packageName);
+    if (!lookupArgs) {
       return {
         ok: false,
         error: `packageName ${opts.packageName} failed path-traversal guard`,
       };
     }
-    for (const candidate of candidates) {
-      try {
-        await readFile(candidate, "utf8");
-        oasSourcePath = candidate;
-        break;
-      } catch {
-        // try next
-      }
-    }
-    if (!oasSourcePath) {
+    // The first directory that holds ANY definition file decides (cinatra#4920).
+    const found = findAgentDefinition(lookupArgs);
+    if (found?.kind === "old") return { ok: false, error: found.message };
+    if (found?.kind !== "oas") {
+      const tried = lookupArgs.vendors.map((v) => agentOasPath(lookupArgs.root, v, lookupArgs.slug));
       return {
         ok: false,
-        error: `OAS source not found for ${opts.packageName} (tried ${candidates.join(", ")})`,
+        error: `OAS source not found for ${opts.packageName} (tried ${tried.join(", ")})`,
       };
     }
+    oasSourcePath = found.path;
   }
 
   // 2. Load OAS source: the handed bytes (cinatra#4264), else the file.
@@ -1740,6 +2254,24 @@ export async function compileOasAgentJson(opts: {
     };
   }
 
+  // cinatra#5062: the flow service fills only {{CINATRA_BASE_URL}} and refuses
+  // any other environment placeholder. Refuse it here too, before anything is
+  // derived, so the ZIP import, the registry install and the publish (all of
+  // which compile first) never take such a flow. Both the raw text (what the
+  // loader reads) and the decoded document are read.
+  const refusedPlaceholders = [
+    ...new Set([
+      ...findRefusedEnvironmentPlaceholders(raw),
+      ...findRefusedEnvironmentPlaceholdersInDocument(parsed),
+    ]),
+  ];
+  if (refusedPlaceholders.length > 0) {
+    return {
+      ok: false,
+      error: `ENV_PLACEHOLDER_REFUSED: ${describeRefusedEnvironmentPlaceholders(opts.packageName, refusedPlaceholders)}`,
+    };
+  }
+
   // 3. Structural validation
   const structuralErrors = validateOasFlowStructural(parsed);
   if (structuralErrors.length > 0) {
@@ -1759,6 +2291,26 @@ export async function compileOasAgentJson(opts: {
   const publishRows = collectPublishRows(parsed, publishing.steps);
   if (!publishRows.ok) {
     return { ok: false, error: publishRows.error };
+  }
+  // The route check resolves references against the same global registry the compile reads below.
+  const globalRegistry = await loadGlobalRegistry(opts.registryPath);
+  const publishRoutes = checkPublishingCallRoutes(parsed, publishing.steps, globalRegistry);
+  if (!publishRoutes.ok) {
+    return { ok: false, error: publishRoutes.error };
+  }
+  // cinatra#6415: a step its agent declared optional; every misuse refuses the compile.
+  const optionalSteps = checkOptionalSteps(parsed, await readOptionalStepToolReadingsFor(parsed));
+  if (!optionalSteps.ok) {
+    return { ok: false, error: optionalSteps.error };
+  }
+  // cinatra#5542: a step that names the passthrough path in any other form is refused, so every reader of a step
+  // (this publish check, the artifact collectors, the runtime lint) gives the same answer for every compiled flow.
+  const otherPassthroughForms = findOtherPassthroughUrlForms(parsed);
+  if (otherPassthroughForms.length > 0) {
+    return {
+      ok: false,
+      error: `PASSTHROUGH_URL_FORM_REFUSED: ${opts.packageName}: node ${otherPassthroughForms.map(quoteNodeId).join(", ")} calls the passthrough path in a form other than ${HOST_PASSTHROUGH_URL}; write that exact URL.`,
+    };
   }
 
   // Fan out `metadata.cinatra.llm` to every
@@ -1789,9 +2341,10 @@ export async function compileOasAgentJson(opts: {
     }
   }
 
-  // 4. Load registries
-  const globalRegistry = await loadGlobalRegistry(opts.registryPath);
+  // 4. Load registries (the global registry was loaded for the publishing route check above)
   const localRefs = (parsed.$referenced_components as Record<string, unknown>) ?? {};
+  // The flows that hold the host's context steps (cinatra#5996).
+  const contextFlows = readContextFlows(parsed);
 
   // 5. Topology: derive step order via BFS from StartNode following control_flow_connections
   //    (do NOT rely on parsed.nodes array index).
@@ -1870,6 +2423,16 @@ export async function compileOasAgentJson(opts: {
       comp?.component_type === "FlowNode"
     );
   });
+  // cinatra#5964: a wait for a trigger inside a flow has no run side (no run
+  // waits for it and nothing releases it), so a flow that holds one is refused.
+  const triggerWait = findTriggerWaitNode(parsed);
+  if (triggerWait) {
+    const nodeId = typeof triggerWait.id === "string" ? quoteNodeId(triggerWait.id) : "(no id)";
+    return {
+      ok: false,
+      error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
+    };
+  }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
   // surface; errors flow through the discriminated result.
   for (const id of inputMessageNodeIds) {
@@ -1881,6 +2444,135 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
+  // cinatra#5971: the declared place of a step's drawing hint. Only a gate of
+  // the root flow's own steps can declare it (a gate elsewhere is no step the
+  // host reads it from); it names one of the gate's own declared inputs, whose
+  // value reaches the host only in the gate's own message (surfaceGateInputs).
+  // An input named like a key the host sets itself (HOST_TRANSPORT_KEYS) is
+  // stripped from the gate's values, so it is no place for a hint either.
+  // Core draws an artifact review and a context ask itself and reads no hint
+  // there, so neither gate can declare one (the choice rule below refuses both).
+  // Any other declaration is a compile error, so it is never silently unread.
+  const drawingHintFromByNode = new Map<string, string>();
+  {
+    const rootGates = new Map<unknown, string>(inputMessageNodeIds.map((id) => [localRefs[id], id]));
+    let refused: string | undefined;
+    forEachNestedObject(parsed, (value) => {
+      if (refused !== undefined || value["component_type"] !== "InputMessageNode") return;
+      const cinatra = (value["metadata"] as { cinatra?: unknown } | undefined)?.cinatra;
+      if (cinatra === null || typeof cinatra !== "object" || !hasOwn(cinatra, "drawingHintFrom")) return;
+      const where = `INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${JSON.stringify(value["id"] ?? null)} in ${opts.packageName ?? "(no package)"} metadata.cinatra.drawingHintFrom`;
+      const rootId = rootGates.get(value);
+      if (rootId === undefined) {
+        refused = `${where} is on a gate that is not a step of the root flow (a gate of a subflow or of a tool flow); only a step of the root flow can declare it`;
+        return;
+      }
+      const from = (cinatra as { drawingHintFrom?: unknown }).drawingHintFrom;
+      if (typeof from !== "string" || from === "") {
+        refused = `${where} is not a non-empty text naming one of the gate's declared inputs`;
+        return;
+      }
+      const inputs = value["inputs"];
+      const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+      if (!titles.includes(from)) {
+        refused = `${where} names no declared input of this step: ${JSON.stringify(from)}`;
+        return;
+      }
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        refused = `${where} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")}); core draws that step itself`;
+        return;
+      }
+      if (readArtifactReviewTargetsInput(value) !== undefined) {
+        refused = `${where} cannot be on a gate that declares metadata.cinatra.artifactReview; core draws that step itself`;
+        return;
+      }
+      if (HOST_TRANSPORT_KEYS.includes(from)) {
+        refused = `${where} names ${JSON.stringify(from)}, a key the host sets itself and strips from the gate's inputs; rename the input`;
+        return;
+      }
+      if ((cinatra as { surfaceGateInputs?: unknown }).surfaceGateInputs !== true) {
+        refused = `${where} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)`;
+        return;
+      }
+      drawingHintFromByNode.set(rootId, from);
+    });
+    if (refused !== undefined) return { ok: false, error: refused };
+  }
+  // cinatra#5666: a choice is admitted only on a gate listed directly in this
+  // flow's own nodes, whose id is written once in the whole document and is
+  // named by a `$component_ref` only in this flow's own node list and edges.
+  // The reading counts text and resolves no scope, so a request payload that
+  // carries the gate's id under an `id` or `$component_ref` key is refused too
+  // (the author renames the gate). Any other choice is a compile error.
+  const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
+  const retryWaysBack: Array<{ refused: string; nodes: string[] }> = [];
+  const gateText = readChoiceGateText(parsed);
+  const rootPositionRefs = readRootPositionRefs(parsed);
+  {
+    const text = gateText;
+    const rootRefs = rootPositionRefs;
+    for (const gateNode of text.gates) {
+      const gateId = gateNode["id"];
+      const where = (code: string) =>
+        `${code}: InputMessageNode ${JSON.stringify(gateId ?? null)} in ${opts.packageName ?? "(no package)"} metadata.cinatra.choice`;
+      const key = arrayNodeIds.find((id) => typeof id === "string" && hasOwn(localRefs, id) && localRefs[id] === gateNode);
+      if (key === undefined) {
+        return { ok: false, error: `${where("CHOICE_GATE_NOT_IN_ROOT_FLOW")} is on a gate that the root flow does not list in its own nodes (a gate of a subflow, of a tool flow or one only referenced from elsewhere); only a gate of the root flow's nodes can declare a choice` };
+      }
+      if (typeof gateId !== "string" || gateId === "") {
+        return { ok: false, error: `${where("CHOICE_GATE_ID_INVALID")} is on a gate without a non-empty string id; the runtime names a pause only by that id` };
+      }
+      if (gateId !== key) {
+        return { ok: false, error: `${where("CHOICE_GATE_ID_NOT_ITS_NAME")} is on a gate whose id is not the name "${key}" the root flow lists it by` };
+      }
+      if (text.ids.get(gateId) !== 1) {
+        return { ok: false, error: `${where("CHOICE_GATE_ID_NOT_UNIQUE")} is on a gate whose id is also the value of another "id" key in the document (anywhere, request payloads included); rename the gate` };
+      }
+      if (text.refs.get(gateId) !== rootRefs.filter((r) => r === gateId).length) {
+        return { ok: false, error: `${where("CHOICE_GATE_REFERENCED_ELSEWHERE")} is on a gate that a "$component_ref" names outside the root flow's own nodes and edges (anywhere, request payloads included); rename the gate` };
+      }
+      const gateCinatra = (gateNode["metadata"] as { cinatra?: { choice?: unknown; surfaceGateInputs?: unknown } }).cinatra;
+      const inputs = gateNode["inputs"];
+      const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+      const read = readChoiceDeclaration(gateCinatra?.choice, titles);
+      if (!read.ok) return { ok: false, error: `${where("INVALID_CHOICE_DECLARATION")}${read.key ? `.${read.key}` : ""} ${read.reason}` };
+      // A pause of these gates takes its own branch, where no choice is read.
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        return { ok: false, error: `${where("CHOICE_GATE_CONTEXT_SELECTOR")} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")})` };
+      }
+      if (readArtifactReviewTargetsInput(gateNode) !== undefined) {
+        return { ok: false, error: `${where("CHOICE_GATE_ARTIFACT_REVIEW")} cannot be on a gate that declares metadata.cinatra.artifactReview` };
+      }
+      if (gateCinatra?.surfaceGateInputs !== true) {
+        // The runtime hands a gate's input values to the host only in the
+        // gate's own message, which it renders only for a gate with this flag.
+        return { ok: false, error: `${where("CHOICE_GATE_INPUTS_NOT_SURFACED")} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)` };
+      }
+      const { retryValue } = read.value;
+      if (retryValue !== undefined) {
+        const routed = readChoiceRetryRoute(parsed, localRefs, gateId, { ...read.value, retryValue });
+        const refused = `${where("CHOICE_RETRY_NOT_ROUTED")}.retryValue`;
+        if (typeof routed === "string") return { ok: false, error: `${refused} ${routed}` };
+        retryWaysBack.push({ refused, nodes: routed });
+      }
+      choiceByNode.set(key, { choice: read.value, gateNode: gateId });
+    }
+  }
+  // cinatra#5291: the node a root gate's pause is signed with (the runtime signs
+  // the id of the step that paused). Stamped as `pauseNode` only under the
+  // choice rule above: the gate is listed in the root flow's own nodes by its
+  // own id, that id is the value of one "id" key in the whole document, and no
+  // "$component_ref" names it outside the root flow's nodes and edges. Then no
+  // other pause can be signed with that node. Any other gate has no stamp, and
+  // the host places its pause by position, as before.
+  const rootGatePauseNode = (id: string): string | undefined => {
+    if (!arrayNodeIds.includes(id) || !hasOwn(localRefs, id)) return undefined;
+    const gateId = (localRefs[id] as { id?: unknown } | null)?.id;
+    if (typeof gateId !== "string" || gateId === "" || gateId !== id) return undefined;
+    if (gateText.ids.get(gateId) !== 1) return undefined;
+    if (gateText.refs.get(gateId) !== rootPositionRefs.filter((r) => r === gateId).length) return undefined;
+    return gateId;
+  };
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
   // logical entry per gate rather than one per node. The inner map below stays
@@ -1941,6 +2633,9 @@ export async function compileOasAgentJson(opts: {
         ime.metadata?.cinatra?.surfaceGateInputs === true
           ? readKeyList(Array.isArray(ime.inputs) ? ime.inputs.map((i) => i?.title) : [])
           : [];
+      const choice = choiceByNode.get(id);
+      const pauseNode = rootGatePauseNode(id);
+      const drawingHintFrom = drawingHintFromByNode.get(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -1955,6 +2650,9 @@ export async function compileOasAgentJson(opts: {
         inputMessageSchema: inputSchema,
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
+        ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
+        ...(pauseNode ? { pauseNode } : {}),
+        ...(drawingHintFrom ? { drawingHintFrom } : {}),
       };
     }
 
@@ -1973,8 +2671,8 @@ export async function compileOasAgentJson(opts: {
       const parentCinatra = node.metadata?.cinatra; // AgentNode's own metadata
       const agentRef = node.agent?.$component_ref;
 
-      // Resolve the referenced Agent/A2AAgent. Leaf agent.json files back their
-      // AgentNode with an Agent (no UI metadata); orchestrator agent.json files
+      // Resolve the referenced Agent/A2AAgent. Leaf cinatra/oas.json files back their
+      // AgentNode with an Agent (no UI metadata); orchestrator cinatra/oas.json files
       // back each AgentNode with an A2AAgent whose metadata.cinatra carries the
       // leaf-default renderer/requiresApproval/riskClass/a2uiSurfaceId/packageName.
       let resolvedAgent: Record<string, unknown> | null = null;
@@ -2118,7 +2816,7 @@ export async function compileOasAgentJson(opts: {
         // gateSteps become firesRendererGate:false; email-outreach's gateSteps
         // (subflows carry real reviewer InputMessageNodes) stay unset/included,
         // so its compiled policy is byte-identical.
-        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs)) {
+        if (!subflowFiresNonContextRuntimeGate(resolveHeldComponent(node.subflow, [localRefs]), contextFlows)) {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;
@@ -2194,6 +2892,48 @@ export async function compileOasAgentJson(opts: {
     throw new Error(`unreachable: unhandled component_type "${String(_exhaustive)}"`);
   });
 
+  expandedEntries.forEach(({ id }, idx) => {
+    const optional = optionalSteps.steps.get(id);
+    if (optional) agentSteps[idx]!.optional = optional;
+  });
+  // cinatra#6415: a declared root API step is no compiled step; its declaration is kept by node id.
+  const optionalApiSteps: Record<string, CompiledOptionalStep> = {};
+  for (const [id, optional] of optionalSteps.steps) {
+    if ((localRefs[id] as { component_type?: unknown } | undefined)?.component_type === "ApiNode") optionalApiSteps[id] = optional;
+  }
+
+  // cinatra#6050: the steps after a retry are placed by how many gates the run
+  // has shown, and the recorded answers are read in their order. A step that asks
+  // on the way back would be asked and answered once more on every retry, and
+  // would ask before the list is read again. What asks is read from the node, not
+  // from the place it takes in the run's list of shown gates: a step with a
+  // renderer gate (its compiled step), a pause of any kind (a node that is one,
+  // or a flow that holds one), and the host's own context step, which draws no
+  // renderer gate and still pauses for the person.
+  const asksThePerson = (id: string): boolean => {
+    if (expandedEntries.some((entry, i) => entry.id === id && stepFiresRendererGate(agentSteps[i]!))) return true;
+    const node = hasOwn(localRefs, id) ? (localRefs[id] as Record<string, unknown> | null) : null;
+    if (node === null || typeof node !== "object") return false;
+    const holdsAPause = (held: unknown): boolean =>
+      subflowFiresNonContextRuntimeGate(resolveHeldComponent(held, [localRefs]), new Set(), true);
+    switch (node["component_type"]) {
+      case "InputMessageNode":
+        return true;
+      case "FlowNode":
+        return readContextMarker(node) !== null || holdsAPause(node["subflow"]);
+      case "ParallelFlowNode":
+        return !Array.isArray(node["subflows"]) || node["subflows"].some(holdsAPause);
+      default:
+        return false;
+    }
+  };
+  for (const { refused, nodes } of retryWaysBack) {
+    const asking = nodes.find(asksThePerson);
+    if (asking !== undefined) {
+      return { ok: false, error: `${refused} passes the step "${asking}", which asks the person again on every retry: the way back to the list must ask nothing` };
+    }
+  }
+
   const steps: CompiledAgentOasStep[] = startNodeStep
     ? [startNodeStep, ...agentSteps]
     : agentSteps;
@@ -2255,7 +2995,8 @@ export async function compileOasAgentJson(opts: {
     // `400 array schema missing items` (observed live in the autonomous
     // chat campaign — Apollo prospecting silently dispatched with empty
     // inputParams and stuck in pending_approval).
-    const items = prop.items ?? prop.json_schema?.items;
+    const nesting = readPropertyNesting(prop);
+    const items = nesting.items;
     // title is the field identifier (camelCase); inputTitles maps it to a human-readable label.
     const displayTitle = startInputTitles[title] ?? title;
     const propShape: Record<string, unknown> = { type, title: displayTitle };
@@ -2269,18 +3010,10 @@ export async function compileOasAgentJson(opts: {
     // sub-fields to build and degrades to ONE free-text box that happily
     // accepts a bare string (cinatra#2484). Lifting the properties is what lets
     // the schema-field renderer build real sub-fields and emit a real object.
-    const subProperties = prop.properties ?? prop.json_schema?.properties;
-    const subRequired = prop.required ?? prop.json_schema?.required;
-    // `!Array.isArray` matters: `typeof [] === "object"`, and lifting an array
-    // as `properties` would produce a schema whose sub-fields are index keys.
-    if (
-      type === "object" &&
-      subProperties &&
-      typeof subProperties === "object" &&
-      !Array.isArray(subProperties)
-    ) {
-      propShape.properties = subProperties;
-      if (Array.isArray(subRequired)) propShape.required = subRequired;
+    // (readPropertyNesting lifts them only for an object, and never an array as `properties`.)
+    if (nesting.properties) {
+      propShape.properties = nesting.properties;
+      if (nesting.required) propShape.required = nesting.required;
     }
     // PRESENTATION HINTS authored on the input's own `json_schema` ride through
     // verbatim. `x-…` is the extension hint namespace: every consumer that does
@@ -2343,7 +3076,7 @@ export async function compileOasAgentJson(opts: {
       const { title, type, format, description } = prop;
       // Same fallback as startInputs above — outputs follow the same
       // agentspec convention (`json_schema.items` or top-level `items`).
-      const items = prop.items ?? prop.json_schema?.items;
+      const items = readPropertyNesting(prop).items;
       const shape: Record<string, unknown> = { type, title };
       if (format) shape.format = format;
       if (description) shape.description = description;
@@ -2509,7 +3242,7 @@ export async function compileOasAgentJson(opts: {
   }
 
   // 10. Load sibling package.json
-  const sibling = await readSiblingPackageJson(oasSourcePath);
+  const sibling = await readSiblingPackageJson(oasSourcePath, opts.packageManifest);
   const cinatraConfig = await readSiblingCinatraJson(oasSourcePath);
 
   // 10a. The produces MIRROR may not disagree with the manifest (cinatra#3095).
@@ -2528,6 +3261,20 @@ export async function compileOasAgentJson(opts: {
         ok: false,
         error: `artifact produces-mirror validation failed for ${opts.packageName}:\n${mirror.error}`,
       };
+    }
+  }
+
+  // 10a2. The regenerate declaration (cinatra#4264) must fit this flow: the
+  // sibling manifest's entries, or, with no readable sibling, the entries the
+  // writer retains from the stored row. A failure refuses the compile, so no
+  // writer persists a declaration the flow cannot honour.
+  {
+    const regenerate = sibling ? sibling.regenerate : opts.retainedRegenerate;
+    if (regenerate !== undefined) {
+      const check = checkRegenerateDeclaration(parsed, regenerate);
+      if (!check.ok) {
+        return { ok: false, error: `regenerate declaration invalid for ${opts.packageName}: ${check.error}` };
+      }
     }
   }
 
@@ -2600,6 +3347,30 @@ export async function compileOasAgentJson(opts: {
     }
   }
 
+  // 10d. `list_bind` passthrough nodes (cinatra#5278): the step's input follows
+  // the one grammar the host's dispatch reads, so an unknown option is refused here.
+  {
+    const listBindErrors = collectListBindNodesFromOasDocument(parsed).errors;
+    if (listBindErrors.length > 0) {
+      return {
+        ok: false,
+        error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
+      };
+    }
+  }
+
+  // 10e. `objects_save_many` passthrough nodes in the list form (cinatra#5278,
+  // step three): the same rule for the form that saves one object per entry.
+  {
+    const listSaveErrors = collectSaveManyListNodesFromOasDocument(parsed).errors;
+    if (listSaveErrors.length > 0) {
+      return {
+        ok: false,
+        error: `objects_save_many list form validation failed for ${opts.packageName}:\n` + listSaveErrors.join("\n"),
+      };
+    }
+  }
+
   // 11. Flow-level metadata
   const flowCinatra = (parsed.metadata as { cinatra: { type: "leaf" | "orchestrator" | "flow" | "node"; hitlScreens?: string[] } })
     .cinatra;
@@ -2665,8 +3436,16 @@ export async function compileOasAgentJson(opts: {
       publishingSteps: publishing.steps,
       // cinatra#4150 — the publish card's rows per declared node.
       publishRows: publishRows.rows,
+      ...(Object.keys(optionalApiSteps).length > 0 ? { optionalApiSteps } : {}),
       // sibling cinatra.json
       cinatraConfig,
     },
+    ...(opts.reportSiblingLifecycle
+      ? {
+          siblingLifecycle: sibling
+            ? { readable: true as const, lifecycle: sibling.lifecycle }
+            : { readable: false as const },
+        }
+      : {}),
   };
 }

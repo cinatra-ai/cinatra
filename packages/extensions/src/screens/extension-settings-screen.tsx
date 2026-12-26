@@ -39,7 +39,7 @@ import {
 // can never disagree on an extension's update status.
 import { deriveExtensionCompatState } from "@/lib/extension-compat-badge";
 import { readInstalledUpdateReadouts } from "@/lib/extension-update-read-model-store";
-import { deriveInstalledUpdateChipState } from "./installed-update-chip";
+import { deriveInstalledUpdateChipState, registryComparableVersion } from "./installed-update-chip";
 import {
   archiveExtensionPackageFormAction,
   forceDeleteExtensionPackageFormAction,
@@ -102,7 +102,7 @@ export async function ExtensionSettingsScreen({
   const latestVersion = updateReadout?.entry?.latestVersion ?? null;
   const updateRowInput = {
     state: deriveInstalledUpdateChipState({
-      installedVersion: rawVersion,
+      installedVersion: registryComparableVersion(row),
       latestVersion,
       latestCompat: deriveExtensionCompatState(updateReadout?.entry?.latestSdkAbiRange),
       stale: updateReadout?.stale ?? true,

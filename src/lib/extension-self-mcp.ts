@@ -42,7 +42,8 @@ import "server-only";
 // the request-context store instead).
 
 import type { ActorContext } from "@/lib/authz/actor-context";
-import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
+import type { PlannedPassthroughStep, PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
+import type { DelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import { getActivationGeneration } from "@/lib/extension-activation-generation";
 
 type CapturedMcpToolHandler = (...args: unknown[]) => unknown | Promise<unknown>;
@@ -57,6 +58,7 @@ type CapturedMcpToolHandler = (...args: unknown[]) => unknown | Promise<unknown>
 type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   planned: PlannedPrimitive;
+  inputSchema?: unknown;
 };
 
 // GENERATION-KEYED CACHE (#310). The host's `name → handler` map is memoised,
@@ -79,7 +81,8 @@ type CapturedHostPrimitive = {
 //
 // A Promise so concurrent first-callers share one build; the
 // `{ generation, promise }` pairing lets a concurrent caller that started a
-// build for an OLD generation be superseded.
+// build for an OLD generation be superseded. A build that FAILS is not kept: the
+// callers that waited for it get its error, and the next caller builds again.
 let cached: { generation: number; promise: Promise<Map<string, CapturedHostPrimitive>> } | null =
   null;
 
@@ -91,8 +94,18 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
       promise: import("@/lib/mcp-server").then((m) => m.buildHostSelfPrimitiveHandlers()),
     };
   }
-  const startedAt = cached.generation;
-  const handlers = await cached.promise;
+  const build = cached;
+  const startedAt = build.generation;
+  let handlers: Map<string, CapturedHostPrimitive>;
+  try {
+    handlers = await build.promise;
+  } catch (error) {
+    // Only this build is dropped, never a newer one that another caller started.
+    if (cached === build) cached = null;
+    // It read an older generation: its failure says nothing about the current one.
+    if (getActivationGeneration() !== startedAt) return getHandlers();
+    throw error;
+  }
   // Re-check after the await: a transition during the build may have bumped the
   // generation, so the resolved map is stale. Rebuild against the current
   // generation rather than returning the stale map (closes the in-flight window).
@@ -117,6 +130,7 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
  */
 async function resolveCallerBoundIdentity(
   planned: PlannedPrimitive,
+  runId?: string,
 ): Promise<PlannedPrimitive | null> {
   if (planned.identityFailure !== null) return null;
   const target = planned.dispatchTarget;
@@ -127,7 +141,7 @@ async function resolveCallerBoundIdentity(
   const { resolveEdgeBoundExtensionVersion } = await import("@/lib/extension-edge-bound-serving");
   const decision = await resolveEdgeBoundExtensionVersion({
     targetPackageName: target.packageName,
-  });
+  }, runId === undefined ? {} : { getVerifiedRunId: () => runId });
   // A fail-closed edge refusal is exactly that: the dispatch would throw, so the
   // decision must not pretend an identity exists.
   if (decision.kind === "refuse") return null;
@@ -159,6 +173,24 @@ async function resolveCallerBoundIdentity(
   // declaration, so it is not this entry's to authorize.
   if (servingVersion !== null) return null;
   return planned;
+}
+
+/**
+ * The current planned owner and outward declaration of a host primitive, bound
+ * to the caller of the current request frame as `callHostPrimitive` binds it
+ * (cinatra#6324: the resume of a held outward call checks them against the
+ * park). `null` when no primitive has the name or its identity does not resolve
+ * for this caller.
+ */
+export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
+  dispatchTarget: NonNullable<PlannedPrimitive["dispatchTarget"]>;
+  declaredOutward: PlannedPrimitive["declaredOutward"];
+} | null> {
+  const captured = (await getHandlers()).get(primitiveName);
+  if (!captured) return null;
+  const identity = await resolveCallerBoundIdentity(captured.planned);
+  if (!identity?.dispatchTarget) return null;
+  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
 }
 
 /**
@@ -206,6 +238,11 @@ export async function callHostPrimitive(
 
   const invoke = async () => {
     const ctx = mcpRequestContextStorage.getStore();
+    // cinatra#5365: where the call goes and, on the delegated perimeter, the
+    // snapshot it was admitted under, both handed to the boundary below.
+    let chatTarget: PlannedPrimitive["dispatchTarget"] =
+      captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
+    let chatSnapshot: DelegatedChatAdmissionSnapshot | undefined;
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -252,6 +289,8 @@ export async function callHostPrimitive(
         );
       }
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
+      chatTarget = identity.dispatchTarget;
+      chatSnapshot = admissionSnapshot;
       if (!decision.allowed) {
         throw new Error(
           `[extension-self-mcp] "${primitiveName}" is not available to delegated chat MCP ` +
@@ -280,14 +319,65 @@ export async function callHostPrimitive(
     let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string };
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
+      // cinatra#3745: a run frame's call first proves the run's verified executing
+      // source, and the handler gets the frozen copy of its input. Prepared inside
+      // this frame, never one an await dropped. A run frame reaches this invoker
+      // only from inside a live request's tool handler (a frame is never built here
+      // with a run), whose own name the step's declaration already admitted: this
+      // call is that tool's inner call, so its own name is not checked against the
+      // step's offer (`inner`).
+      if (ctx?.runId) {
+        const { prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
+        // cinatra#4860: an inner call of a tool that declares `bind` is filled
+        // from the released decision too, never served with its own arguments.
+        input = await mcpRequestContextStorage.run(ctx, () =>
+          prepareDeclaredRunToolArguments(primitiveName, input,
+            { inner: true, outward: captured.planned.declaredOutward }));
+      }
+      // cinatra#3745: an inner outward call of a run takes the same guarded
+      // outward run action as the transport (the boundary decides; its step
+      // tool check and single-use consumption apply to this inner name). The
+      // owner is the planned one: a host primitive as planned; an extension
+      // primitive that declares outward re-pinned to this caller, and its
+      // dispatch pinned to that registration, so what the decision admits is
+      // what runs; any other extension primitive names no owner (refused if
+      // outward). Off a run frame nothing is passed, as before.
+      let outward = {};
+      if (ctx?.runId) {
+        const target = captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
+        let outwardOwner: PlannedPrimitive["dispatchTarget"] = null;
+        if (target?.kind === "host") {
+          outwardOwner = target;
+        } else if (target && captured.planned.declaredOutward !== null) {
+          outwardOwner = (await resolveCallerBoundIdentity(captured.planned))?.dispatchTarget ?? null;
+          const pinned = outwardOwner;
+          if (pinned && pinned.kind !== "host") {
+            const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+            handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+          }
+        }
+        outward = { outwardOwner, outwardSubject: captured.planned.declaredOutward?.subject ?? null,
+          toolArguments: input };
+      }
       decision = await enforceMcpBoundary({
         primitiveName,
         ctx,
         delegatedRestricted: !!ctx?.delegatedRestricted,
         // The outward declaration of the captured primitive's planned entry.
         declaresOutward: captured.planned.declaredOutward !== null,
+        dispatchTarget: chatTarget,
+        delegatedChatAdmissionSnapshot: chatSnapshot,
+        ...outward,
       });
     } catch (err) {
+      // cinatra#3745: a refused run call keeps its refusal class and code (its
+      // message is that code only), so the caller answers it with the fixed 403
+      // (its own road's reading, `@/lib/run-action-refusal`, keeps the zod
+      // precedence). The class is read from the preparation's module, which this
+      // invoker already loads for a run frame.
+      const refusal = await import("@/lib/extension-host-context")
+        .then(({ runActionRefusalClassCode }) => runActionRefusalClassCode(err)).catch(() => null);
+      if (refusal) throw err;
       throw new Error(
         `[extension-self-mcp] authorization unavailable for "${primitiveName}" (boundary_error): ` +
           (err instanceof Error ? err.message : String(err)),
@@ -332,6 +422,75 @@ export async function callHostPrimitive(
 }
 
 // ---------------------------------------------------------------------------
+// A FLOW STEP'S OWN CALL, WITHOUT A MODEL (cinatra#3745). The agents passthrough
+// route serves a registered tool to a step of the running agent only when the
+// registration declares it (`passthroughStep`). Which tool that is, is the
+// connector's statement; which step calls it, is the flow's.
+// ---------------------------------------------------------------------------
+
+/** What the named registration declares for a flow step's call without a model; null for nothing, and for no such tool. */
+export async function readDeclaredStepOf(primitiveName: string): Promise<PlannedPassthroughStep | null> {
+  return (await getHandlers()).get(primitiveName)?.planned.declaredPassthroughStep ?? null;
+}
+
+/**
+ * Call a tool declared `passthroughStep` for the step of the current run frame. In order, and refused with a fixed
+ * code before the tool runs when any of it fails:
+ *   1. a "read" tool declares no `outward`; a "publishing" tool declares no `bind` (the host fills no bound call here);
+ *   2. the step is the run's, still current, and its bound flow calls this tool; a "publishing" call gets the
+ *      arguments the host builds from the released decision (`prepareDeclaredRunToolArguments`);
+ *   3. the arguments pass the registration's own input schema;
+ *   4. the MCP boundary, as on every other road. A "publishing" tool takes the guarded outward run action there,
+ *      whether or not it also declares `outward`: the person's release is used up, once, before the tool runs.
+ * An extension's registration is dispatched pinned to the version that was checked; a run whose agent is bound to
+ * another version of it is refused.
+ */
+export async function callDeclaredStepPrimitive(primitiveName: string, input: unknown): Promise<unknown> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+  const ctx = mcpRequestContextStorage.getStore();
+  const { OutwardActionRefusal, prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
+  const refuse = (code: string): never => { throw new OutwardActionRefusal(code); };
+  const captured = (await getHandlers()).get(primitiveName);
+  const step = captured?.planned.declaredPassthroughStep;
+  const outward = captured?.planned.declaredOutward ?? null;
+  if (!captured || !step || (step === "read" ? outward !== null : outward?.bind !== undefined)) {
+    return refuse("passthrough_step_declaration_refused");
+  }
+  if (!ctx?.runId) return refuse("passthrough_step_unverified");
+  const owner = (await resolveCallerBoundIdentity(captured.planned, ctx.runId))?.dispatchTarget ?? null;
+  if (!owner) return refuse("action_owner_unresolved");
+  const prepared = await mcpRequestContextStorage.run(ctx, () =>
+    prepareDeclaredRunToolArguments(primitiveName, input, { passthroughStep: step }));
+  const accepted = await acceptedBySchema(captured.inputSchema, prepared);
+  if (!accepted) return refuse("passthrough_step_arguments_invalid");
+
+  const { enforceMcpBoundary, RECORDED_DECISION_REQUIRED_REASON } = await import("@/lib/authz/mcp-boundary");
+  const decision = await enforceMcpBoundary({ primitiveName, ctx, delegatedRestricted: !!ctx.delegatedRestricted,
+    declaredPassthroughStep: true, declaresOutward: step === "publishing", dispatchTarget: owner,
+    delegatedChatAdmissionSnapshot: ctx.delegatedChatAdmissionSnapshot,
+    ...(step === "publishing" ? { outwardOwner: owner, outwardSubject: outward?.subject ?? null, toolArguments: prepared } : {}) });
+  if (!decision.allowed) {
+    const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
+    return refuse(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "passthrough_step_not_authorized");
+  }
+  const result = (await mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
+    ? captured.handler(accepted.value, makeMinimalExtra())
+    : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, accepted.value),
+  )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
+  if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");
+  return unwrapCallToolResult(result);
+}
+
+/** The arguments as the registration's input schema (Standard Schema, as the MCP server reads it) accepts them, or null;
+ * null also for a schema that cannot be asked. A registration without a schema accepts every argument. */
+async function acceptedBySchema(schema: unknown, value: unknown): Promise<{ value: unknown } | null> {
+  if (schema === undefined || schema === null) return { value };
+  const standard = (schema as { "~standard"?: { validate?: (v: unknown) => unknown } })["~standard"];
+  if (typeof standard?.validate !== "function") return null;
+  const answer = (await standard.validate(value)) as { issues?: unknown; value?: unknown };
+  return answer.issues ? null : { value: answer.value };
+}
 
 function unwrapCallToolResult(result: {
   structuredContent?: unknown;

@@ -24,7 +24,9 @@ const VALID_PACKAGE = {
   license: "Apache-2.0",
 };
 
-const VALID_DRAFT: AuthorDraft = {
+// The wire draft: what the author emits. `packageJson` is the extractor's own
+// copy of `package` (cinatra#6322), so it is not on the wire.
+const VALID_DRAFT: Omit<AuthorDraft, "packageJson"> = {
   package: VALID_PACKAGE,
   oas: { agentspec_version: "26.1.0" },
   skills: [],
@@ -82,6 +84,23 @@ describe("extractAuthorDraftFromText — happy paths", () => {
       const draft = extractAuthorDraftFromText(text);
       expect(draft.package.cinatra.kind).toBe(kind);
     }
+  });
+});
+
+describe("extractAuthorDraftFromText — the whole package file (cinatra#6322)", () => {
+  it("keeps every field of draft.package as packageJson, beyond the validated ones", () => {
+    const pkg = {
+      ...VALID_PACKAGE,
+      files: ["cinatra"],
+      cinatra: {
+        ...VALID_PACKAGE.cinatra,
+        dependencies: [{ packageName: "@cinatra-ai/example-skill", kind: "skill", requirement: "required" }],
+      },
+    };
+    const draft = extractAuthorDraftFromText(jsonEnvelope({ ...VALID_DRAFT, package: pkg }));
+    expect(draft.packageJson).toEqual(pkg);
+    // The validated view stays the fixed shape.
+    expect(draft.package.cinatra).toEqual({ apiVersion: "cinatra.ai/v1", kind: "agent" });
   });
 });
 
@@ -179,6 +198,35 @@ describe("extractAuthorDraftFromText — rejection paths (typed-artifact gate)",
     } catch (err) {
       expect((err as AuthorDraftExtractionError).code).toBe("invalid_name_shape");
     }
+  });
+
+  // cinatra#5466: the kind of an extension is read from its manifest, never
+  // from the ending of its name.
+  // red-first-pin: takes the kind the manifest declares when the name ending says another kind
+  // red-first-pin: still refuses a manifest that declares no kind, whatever the name says
+  function kindOutcome(name: string, kind: string): { kind: string } | { error: string } {
+    const text = jsonEnvelope({
+      ...VALID_DRAFT,
+      package: { ...VALID_PACKAGE, name, cinatra: { apiVersion: "cinatra.ai/v1", kind } },
+    });
+    try {
+      return { kind: extractAuthorDraftFromText(text).package.cinatra.kind };
+    } catch (err) {
+      return { error: (err as AuthorDraftExtractionError).code };
+    }
+  }
+
+  it("accepts a made-up package whose name has no known ending, with the kind its manifest declares", () => {
+    expect(kindOutcome("@example-org/vellith", "connector")).toEqual({ kind: "connector" });
+    expect(kindOutcome("@example-org/vellith-notes", "artifact")).toEqual({ kind: "artifact" });
+  });
+
+  it("takes the kind the manifest declares when the name ending says another kind", () => {
+    expect(kindOutcome("@example-org/vellith-agent", "skill")).toEqual({ kind: "skill" });
+  });
+
+  it("still refuses a manifest that declares no kind, whatever the name says", () => {
+    expect(kindOutcome("@example-org/vellith-agent", "")).toEqual({ error: "invalid_kind" });
   });
 
   it("rejects skills as non-array (invalid_skills_shape)", () => {

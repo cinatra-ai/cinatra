@@ -18,9 +18,9 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -190,13 +190,13 @@ export function InviteMemberDialog({ organizationId }: { organizationId: string 
                   <SelectTrigger id="invite-member-role" className="max-w-52">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <BoundedSelectContent>
                     {INVITE_ROLES.map((option) => (
                       <SelectItem key={option.value} value={option.value}>
                         {option.label}
                       </SelectItem>
                     ))}
-                  </SelectContent>
+                  </BoundedSelectContent>
                 </Select>
                 <FieldDescription>Members collaborate; admins manage the organization; owners have full control.</FieldDescription>
               </Field>

@@ -44,7 +44,9 @@ export const CINATRA_MCP_INSTRUCTIONS: string = (() => {
  * Versions verified against codebase + spec sources:
  * - agUi 0.1 (ag-ui-agent-spec is pre-1.0)
  * - a2a  0.3 (codebase already uses @a2a-js/sdk ^0.3.13)
- * - a2ui 0.9 with compatibleVersions: ["0.8"]
+ * - a2ui 1.0, the spec version core's A2UI copy states
+ *   (packages/agent-ui-protocol/src/a2ui-messages.ts A2UI_SPEC_VERSION; a test
+ *   there holds the two equal). Core emits and reads that version only.
  *
  * protocolRevision "2" (cinatra#4141): agUi.endpoint names the per-run SSE
  * stream route (revision 1 named the A2A JSON-RPC endpoint there), and a2ui
@@ -62,12 +64,10 @@ export const CINATRA_MCP_EXPERIMENTAL = {
       endpoint: "/api/agents/runs/{runId}/stream",
     },
     a2ui: {
-      version: "0.9",
-      compatibleVersions: ["0.8"],
+      version: "1.0",
       specUrl: "https://a2ui.org",
       surfaceEvent: "INTERRUPT",
       surfaceKeyField: "xRenderer",
-      registryEndpoint: "/api/a2ui/surfaces",
     },
     a2a: {
       version: "0.3",

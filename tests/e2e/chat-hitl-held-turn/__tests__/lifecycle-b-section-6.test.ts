@@ -886,6 +886,24 @@ const WORKFLOW_RUN_LINES = readdirSync(WORKFLOWS_DIR)
   .filter((line) => !/^\s*#/.test(line))
   .join("\n");
 
+/**
+ * Do the workflow steps run the root suite as a COMPLETE set of shards
+ * (`pnpm test:root --shard=<i>/<n>`, every i of one n)? One shard runs only
+ * part of the suite, so it alone is not an invocation.
+ */
+function rootSuiteShardsComplete(lines: string): boolean {
+  const seen = new Map<number, Set<number>>();
+  const step = /^\s*run: (?:pnpm|npm|yarn) (?:run )?test:root --shard=(\d+)\/(\d+)\s*$/gm;
+  for (const [, i, n] of lines.matchAll(step)) {
+    const index = Number(i);
+    const count = Number(n);
+    if (index < 1 || index > count) continue;
+    if (!seen.has(count)) seen.set(count, new Set());
+    seen.get(count)!.add(index);
+  }
+  return [...seen].some(([count, indices]) => indices.size === count);
+}
+
 /** A test this file cites may not be parked; a parked fixture proves nothing. */
 const PARKED =
   /\b(?:it|test|describe)\.(?:skip|only|todo|fails|skipIf|runIf)\b|\bxit\(|\bxdescribe\(/;
@@ -922,8 +940,10 @@ const ROOT_TIER: FixtureRunner = {
     '"src/**/__tests__/**/*.test.{ts,tsx}"',
     '"**/*.integration.test.ts"',
   ],
+  // Whole, or in shards (cinatra#3477): every `--shard=<i>/<n>` of one n.
   invoked: () =>
-    /^\s*run: (?:pnpm|npm|yarn) (?:run )?test:root\s*$/m.test(WORKFLOW_RUN_LINES),
+    /^\s*run: (?:pnpm|npm|yarn) (?:run )?test:root\s*$/m.test(WORKFLOW_RUN_LINES) ||
+    rootSuiteShardsComplete(WORKFLOW_RUN_LINES),
   selects: (relative) =>
     /^src\/(?:.*\/)?__tests__\/(?:.*\/)?[^/]+\.test\.tsx?$/.test(relative) &&
     !/\.integration\.test\.tsx?$/.test(relative),

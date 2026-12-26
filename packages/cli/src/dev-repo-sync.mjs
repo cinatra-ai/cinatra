@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
+import { allowedGitHosts, escapedHostPattern } from "./extension-source-hosts.mjs";
+
 // ---------------------------------------------------------------------------
 // Generic dev-time git repo sync.
 //
@@ -34,16 +36,17 @@ export function envOverrideVarFor(pkgName) {
  * trailing slash, no .git) so HTTPS ↔ SSH forms of the same repo compare equal.
  * Returns null for non-GitHub / unparseable URLs.
  */
-export function normalizeGitHubRemote(url) {
+export function normalizeGitHubRemote(url, hosts = allowedGitHosts()) {
   if (!url) return null;
   const s = String(url).trim().replace(/\.git$/i, "");
+  const h = escapedHostPattern(hosts);
   const m =
-    s.match(/^git@github\.com:(.+)$/i) ||
-    s.match(/^ssh:\/\/(?:[^@/]+@)?github\.com\/(.+)$/i) ||
+    s.match(new RegExp(`^git@(?:${h}):(.+)$`, "i")) ||
+    s.match(new RegExp(`^ssh://(?:[^@/]+@)?(?:${h})/(.+)$`, "i")) ||
     // Accept an optional `user@`/`token@` credential before the host so a
-    // credentialed GitHub URL still normalizes to owner/repo (otherwise it
+    // credentialed URL still normalizes to owner/repo (otherwise it
     // returned null → the origin check degraded to a raw path compare).
-    s.match(/^https?:\/\/(?:[^@/]+@)?github\.com\/(.+)$/i);
+    s.match(new RegExp(`^https?://(?:[^@/]+@)?(?:${h})/(.+)$`, "i"));
   if (!m) return null;
   return m[1].replace(/\/+$/, "").toLowerCase();
 }
@@ -57,11 +60,11 @@ export function isLocalGitRemote(url) {
 }
 
 // Strip credentials embedded in a URL before logging (e.g. a
-// `https://<token>@github.com/...` override leaks a PAT into CI/dev logs):
+// `https://<token>@<host>/...` override leaks a PAT into CI/dev logs):
 // the whole user info of a scheme URL (a password may hold "@"), and the
 // query and fragment (`?access_token=`) of a scheme URL, of an scp-style
 // remote and of an absolute path (POSIX, Windows drive or UNC); the user
-// info of an scp-style remote (`<token>@github.com:`), except the
+// info of an scp-style remote (`<token>@<host>:`), except the
 // conventional `git@`. Works on a bare URL and on a git failure line.
 export function redactGitUrl(url) {
   if (typeof url !== "string") return String(url);
@@ -100,35 +103,37 @@ export function shownGitUrl(url) {
 }
 
 // The shallow road stores the URL in a checkout that CI saves to the
-// actions/cache entry, so only a plain form is accepted there: GitHub over
-// https (no user info), ssh://git@ or git@github.com:, file:// or an absolute
+// actions/cache entry, so only a plain form is accepted there: a source host
+// over https (no user info), ssh://git@ or git@<host>:, file:// or an absolute
 // path, with no further "@", no query and no fragment, and with no
 // whitespace or control character anywhere: the value checked here is the
-// value passed to git and logged, never a trimmed copy. Returns why a URL is
-// refused, or null.
-export function shallowRemoteRefusal(url) {
+// value passed to git and logged, never a trimmed copy. The source hosts are
+// those of extension-source-hosts.mjs. Returns why a URL is refused, or null.
+export function shallowRemoteRefusal(url, hosts = allowedGitHosts()) {
   if (typeof url !== "string") return "it is not a string";
   if (hasSpaceOrControl(url)) return "it holds whitespace or a control character";
   const u = url;
-  const m = u.match(/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:|file:\/\/)(.*)$/s);
+  const h = escapedHostPattern(hosts);
+  const m = u.match(new RegExp(`^(?:https://(?:${h})/|ssh://git@(?:${h})/|git@(?:${h}):|file://)(.*)$`, "s"));
   const rest = m ? m[1] : path.isAbsolute(u) ? u : null;
   if (rest === null) {
-    return "it is not in a plain form (https://github.com/, ssh://git@github.com/, git@github.com:, file:// or an absolute path) that can be checked for them";
+    return `it is not in a plain form (https://<host>/, ssh://git@<host>/, git@<host>:, file:// or an absolute path; the hosts: ${hosts.join(", ")}) that can be checked for them`;
   }
   if (/[@?#]/.test(rest)) return "it carries user info, a query or a fragment";
   return null;
 }
 
-// Remote allowlist: GitHub over https/ssh/scp (real extension + app repos) OR a
-// local filesystem path / file:// (local mirrors + test fixtures). Anything else
-// is refused BEFORE `git clone` so a malicious config can't make git contact an
-// arbitrary remote.
-export function isAllowedGitRemote(url) {
+// Remote allowlist: a source host over https/ssh/scp (real extension + app
+// repos; the hosts of extension-source-hosts.mjs) OR a local filesystem path /
+// file:// (local mirrors + test fixtures). Anything else is refused BEFORE
+// `git clone` so a malicious config can't make git contact an arbitrary remote.
+export function isAllowedGitRemote(url, hosts = allowedGitHosts()) {
   if (typeof url !== "string" || url.trim() === "") return false;
   const u = url.trim();
-  if (/^https:\/\/([^/@\s]+@)?github\.com\//i.test(u)) return true;
-  if (/^ssh:\/\/git@github\.com\//i.test(u)) return true;
-  if (/^git@github\.com:/i.test(u)) return true;
+  const h = escapedHostPattern(hosts);
+  if (new RegExp(`^https://([^/@\\s]+@)?(?:${h})/`, "i").test(u)) return true;
+  if (new RegExp(`^ssh://git@(?:${h})/`, "i").test(u)) return true;
+  if (new RegExp(`^git@(?:${h}):`, "i").test(u)) return true;
   if (u.startsWith("file://")) return true;
   if (path.isAbsolute(u)) return true; // local bare repo / mirror
   return false;
@@ -160,7 +165,7 @@ export function sleepSync(ms) {
 // Bounded retry for the git calls that talk to the remote (clone and fetch).
 //
 // A CI runner's DNS or connection can drop for a moment ("Could not resolve
-// host: github.com"); one such drop used to fail the whole job. Only a
+// host"); one such drop used to fail the whole job. Only a
 // TRANSIENT network failure is retried, at most NETWORK_RETRY_DELAYS_MS.length
 // more times with these waits between attempts. Every other failure fails on
 // its first attempt exactly as before — above all an unreachable pin ("not our
@@ -579,7 +584,7 @@ export function syncOneRepo({
   if (!isAllowedGitRemote(url)) {
     throw new Error(
       `${pkgName}: refusing a git remote that is not GitHub or a local path: "${shownGitUrl(url)}". ` +
-        `Allowed: https/ssh github.com, file://, or an absolute local path.`,
+        `Allowed: https/ssh to ${allowedGitHosts().join(", ")}, file://, or an absolute local path.`,
     );
   }
   // Shallow pinned mode (CI only, cinatra#4484): see syncShallowPinned. A

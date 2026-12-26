@@ -85,6 +85,7 @@ export async function resumeRunFromSetupApproval(
           pauseClaimToken: null,
           pauseClaimPhase: null,
           pauseClaimExpiresAt: null,
+          pauseSendAliveAt: null, // cinatra#5983: and the sender's alive time
         })
         .where(
           and(

@@ -32,13 +32,14 @@
 //   node scripts/audit/exdev-rename-gate.mjs --strict         # also fail on stale baseline entries
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "exdev-rename-gate.baseline.json");
+const BASELINE_REL = "scripts/audit/exdev-rename-gate.baseline.json";
 
 const SCAN_DIRS = ["src", "packages"];
 const SCAN_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".mjs", ".js", ".cts", ".cjs"]);
@@ -226,22 +227,22 @@ function main() {
   // finding AND regenerates the baseline in one PR from bypassing the ratchet.
   const baseRef = process.env.EXDEV_RENAME_BASE;
   if (baseRef) {
-    let baseBaselineFindings = null;
-    try {
-      const baseData = JSON.parse(
-        execFileSync("git", ["show", `${baseRef}:scripts/audit/exdev-rename-gate.baseline.json`], {
-          encoding: "utf8",
-        }),
+    // The merge base when the base moved and the change left the baseline as it was.
+    const ref = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const base = readBaseFloor(REPO_ROOT, ref, BASELINE_REL, { arrayAt: "findings" });
+    if (base.problem !== undefined) {
+      console.error(
+        `[exdev-rename-gate] FAIL — ${base.problem}. Failing closed — EXDEV_RENAME_BASE must name a ` +
+          `commit in the checkout (fetch-depth: 0).`,
       );
-      baseBaselineFindings = Array.isArray(baseData.findings) ? baseData.findings : [];
-    } catch {
-      baseBaselineFindings = null; // base ref lacks the file → introducing PR; no constraint.
+      process.exit(1);
     }
-    if (baseBaselineFindings) {
-      const grew = computeNewFindings(baselineFindings, baseBaselineFindings);
+    // absent: the base has no baseline file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const grew = computeNewFindings(baselineFindings, base.value.findings);
       if (grew.length > 0) {
         console.error(
-          `[exdev-rename-gate] BASELINE GREW vs ${baseRef}. The committed baseline ` +
+          `[exdev-rename-gate] BASELINE GREW vs ${ref}. The committed baseline ` +
             `must be a SUBSET of the base-branch baseline (it may only shrink as ` +
             `sites route through the EXDEV-safe move primitives).`,
         );

@@ -19,6 +19,31 @@
  * guard's full strictness — any future re-introduction of the vendored name
  * fails CI.
  *
+ * What it reads: every file of the tree as text, comments included, except the
+ * directories, file kinds and lock files in the SKIP_* sets below. A hit is:
+ *   1. the package name `@cinatra-ai/marketplace-mcp-client`, alone or with a
+ *      subpath. A longer package name that starts with it is another package.
+ *   2. the path text `packages/marketplace-mcp-client` followed by `/` or by the
+ *      end of the file: a path into the directory.
+ *   3. in a script or JSON file only (REFERENCE_FILE_EXTS), where the text can
+ *      be a module specifier, a manifest dependency or a tsconfig path:
+ *      a. the same path text followed by a single or double quote: the
+ *         directory itself.
+ *      b. a quoted path that starts with `./` or `../` and RESOLVES, from the
+ *         file's own directory, to the vendored directory or into it. That is
+ *         each literal specifier of an import, export-from, dynamic import,
+ *         require or module mock, and a `file:`, `link:`, `portal:` or
+ *         `workspace:` path in a manifest. Files of the vendored package are
+ *         not read for this form: they import each other.
+ *
+ * The bare directory name in any other file kind (prose in documentation, a
+ * workflow step or comment) is not a reference and passes.
+ *
+ * Stated limits, not read: a specifier put together at run time; an alias that
+ * a tsconfig or bundler defines for the vendored directory (the definition is
+ * read, its uses are not); an unquoted relative path; a relative path in any
+ * other file kind; a path written with character escapes.
+ *
  * Usage:
  *   node scripts/audit/marketplace-mcp-client-banned.mjs
  *
@@ -32,7 +57,7 @@
  */
 
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -122,6 +147,12 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // probe. Test-only, not new production coupling; moves to the contract import
   // alongside actions.ts when the swap lands.
   "src/lib/__tests__/namespace-rename-offline-override.test.ts",
+  // Unit test of the vendor apply action's trader declaration (marketplace#354).
+  // Its vi.mock of `@cinatra-ai/marketplace-mcp-client/http-client` mirrors
+  // vendor-application-actions.ts's existing (allowlisted) import so the apply
+  // request can be read. Test-only, not new production coupling; moves to the
+  // contract import alongside that action when the swap lands.
+  "src/app/configuration/environment/__tests__/vendor-application-trader.test.ts",
   "src/app/configuration/marketplace/vendor-applications/actions.ts",
   "src/app/configuration/marketplace/vendor-applications/admin-action-buttons.tsx",
   "src/app/configuration/marketplace/vendor-applications/page.tsx",
@@ -175,6 +206,21 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // against the vendored output types, the same client the approval pages call. Test-only,
   // not new production coupling; moves to the contract import with the swap.
   "src/app/configuration/marketplace/__tests__/marketplace-mcp-stub.test.ts",
+  // The core-pack-pin check's list (#4853) holds one key per core test file that
+  // names a pinned pack; the vendored package's own http-client test is one such
+  // file, so its path is a key there. A list key, not an import; the key leaves
+  // the list when that test stops naming the pack, and the entry leaves with the
+  // vendored package.
+  "scripts/audit/core-pack-pin-gate.baseline.json",
+  // The outside-system check's allow list (#5059) names each allowed dependency
+  // by package name, and the vendored package is one of them. A dependency name in
+  // a data file, not an import; the entry leaves with the vendored package.
+  "scripts/audit/core-outside-system-gate.allow.json",
+  // The required-only packages list (#5058) names the path of a test file of the
+  // vendored package as data (its `skippedInBothTrees` row for the manual wire
+  // proof) in a shrink-only list; no import. The entry leaves with the vendored
+  // package.
+  "scripts/ci/required-only-packages-suite.list.json",
 ]);
 
 /** Files / directories the scanner skips entirely (perf + accuracy).
@@ -226,13 +272,42 @@ const SKIP_FILENAMES = new Set([
   "yarn.lock",
 ]);
 
-// The two distinct shapes a "vendored import" can take:
-//   1. import / require of the npm-style package name
-//   2. a deep relative path into the vendored source directory
+const VENDORED_DIR = "packages/marketplace-mcp-client";
+
+// The two textual shapes a "vendored import" can take, in any scanned file:
+//   1. the npm-style package name, whole or with a subpath; a name that goes on
+//      (`-tools`, `.js`, `2`, a trailing `-`) is a distinct package. The end of
+//      a name follows SAFE_PATH_SEGMENT_RE in packages/registries/src/scope.ts:
+//      a letter, a digit or `-`; a trailing `.` or `_` is punctuation after it
+//   2. a path into the vendored source directory
 const BANNED_PATTERNS = [
-  /@cinatra-ai\/marketplace-mcp-client/g,
+  /@cinatra-ai\/marketplace-mcp-client(?![._-]*[A-Za-z0-9-])/g,
   /packages\/marketplace-mcp-client(?:\/|$)/g,
 ];
+
+// Two more shapes, read only in the file kinds where a quoted path can be a
+// reference: the quoted vendored directory itself, and a quoted relative path,
+// which is judged by what it resolves to.
+const REFERENCE_FILE_EXTS = new Set([
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".jsonc",
+]);
+const QUOTED_VENDORED_DIR = /packages\/marketplace-mcp-client(?=["'])/g;
+const RELATIVE_REFERENCE =
+  /(["'`])(?:(?:file|link|portal|workspace):)?(\.\.?(?:\/[^"'`\r\n]*)?)\1/g;
+
+/** True for the vendored directory itself and for every path inside it. */
+function isInVendoredDir(repoRelative) {
+  return `${repoRelative}/`.startsWith(`${VENDORED_DIR}/`);
+}
 
 // This script itself + its companions intentionally reference the banned
 // strings (as regex sources / docs). The scanner skips them by absolute
@@ -275,12 +350,14 @@ function* walkRepo(dir) {
 }
 
 /**
- * Scan a file's bytes for any BANNED_PATTERN match.
+ * Scan a file's bytes for any BANNED_PATTERN match and, in a script or JSON
+ * file, for relative references that resolve into the vendored directory.
  *
  * @param {string} absPath
+ * @param {string} repoRelative  the same file as a repo-relative POSIX path
  * @returns {string[]} line-number markers like "L42" for each hit
  */
-function scanFileForBannedImports(absPath) {
+function scanFileForBannedImports(absPath, repoRelative) {
   let bytes;
   try {
     bytes = readFileSync(absPath, "utf8");
@@ -288,14 +365,25 @@ function scanFileForBannedImports(absPath) {
     return [];
   }
   const hits = [];
-  for (const pattern of BANNED_PATTERNS) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(bytes)) !== null) {
-      // Convert byte offset to a 1-indexed line number.
-      const upToMatch = bytes.slice(0, match.index);
-      const lineNo = (upToMatch.match(/\n/g)?.length ?? 0) + 1;
-      hits.push(`L${lineNo}: ${match[0]}`);
+  const addHit = (index, text) => {
+    // Convert byte offset to a 1-indexed line number.
+    const upToMatch = bytes.slice(0, index);
+    const lineNo = (upToMatch.match(/\n/g)?.length ?? 0) + 1;
+    hits.push(`L${lineNo}: ${text}`);
+  };
+  const holdsReferences = REFERENCE_FILE_EXTS.has(posix.extname(repoRelative));
+  const patterns = holdsReferences
+    ? [...BANNED_PATTERNS, QUOTED_VENDORED_DIR]
+    : BANNED_PATTERNS;
+  for (const pattern of patterns) {
+    for (const match of bytes.matchAll(pattern)) addHit(match.index, match[0]);
+  }
+  if (holdsReferences && !isInVendoredDir(repoRelative)) {
+    const fromDir = posix.dirname(repoRelative);
+    for (const match of bytes.matchAll(RELATIVE_REFERENCE)) {
+      if (isInVendoredDir(posix.join(fromDir, match[2]))) {
+        addHit(match.index, match[0]);
+      }
     }
   }
   return hits;
@@ -315,7 +403,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const repoRelative = relative(repoRoot, absPath).split(sep).join("/");
     if (SELF_REFERENCING_FILES.has(repoRelative)) continue;
     if (allowlist.has(repoRelative)) continue;
-    const hits = scanFileForBannedImports(absPath);
+    const hits = scanFileForBannedImports(absPath, repoRelative);
     if (hits.length > 0) {
       unallowlistedHits.push({ path: repoRelative, hits });
     }

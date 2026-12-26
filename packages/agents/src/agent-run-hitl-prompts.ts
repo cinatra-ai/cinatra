@@ -26,7 +26,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 
 import { db, agentBuilderPool } from "./db";
-import { agentRunHitlPrompts } from "./schema";
+import { agentRunHitlPrompts, artifactReviewGates } from "./schema";
 
 export type WriteHitlPromptInput = {
   runId: string;
@@ -101,6 +101,20 @@ export async function updateHitlPromptExcluded(id: string, excluded: boolean): P
     .where(eq(agentRunHitlPrompts.id, id));
 }
 
+/**
+ * cinatra#5290: was an answer recorded for this step of the run? Every road that
+ * answers a paused flow step records it under the step's bare task id once its
+ * fence is won, before the answer is sent (Continue, the resume tool).
+ */
+export async function hasHitlPromptForStep(runId: string, stepKey: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: agentRunHitlPrompts.id })
+    .from(agentRunHitlPrompts)
+    .where(and(eq(agentRunHitlPrompts.runId, runId), eq(agentRunHitlPrompts.stepKey, stepKey)))
+    .limit(1);
+  return rows.length > 0;
+}
+
 export async function readHitlPromptsForRun(
   runId: string,
   agentId: string,
@@ -146,6 +160,25 @@ export async function readAllHitlPromptsForRun(
       ),
     )
     .orderBy(agentRunHitlPrompts.capturedAt);
+}
+
+// ---------------------------------------------------------------------------
+// The run's review gates as the submission walk reads them (cinatra#3035): the
+// task id and the creation time only, in creation order. A marked review step
+// decided through its gate stores no prompt row, so the walk compares this time
+// with the next row's capture time to tell the two apart. Same run-scoped table
+// and index as `listReviewGatesForRun`; authorization is the caller's job, as
+// for every reader above. Read here, beside the prompt rows, so the walk adds
+// no module to the routes that reach it.
+// ---------------------------------------------------------------------------
+export async function readReviewGateTimesForRun(
+  runId: string,
+): Promise<Array<{ reviewTaskId: string; createdAt: Date }>> {
+  return db
+    .select({ reviewTaskId: artifactReviewGates.reviewTaskId, createdAt: artifactReviewGates.createdAt })
+    .from(artifactReviewGates)
+    .where(eq(artifactReviewGates.runId, runId))
+    .orderBy(artifactReviewGates.createdAt);
 }
 
 // ---------------------------------------------------------------------------

@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { manifestShapeFailure } from "../design-pin-drift.mjs";
 import {
   CHECKER_PATH,
   DRIVER_FILE_PATH,
@@ -425,6 +426,9 @@ describe("criterion 1 — the five outcomes are reported, never silently passed"
   it("an unsupported schemaVersion, a missing contentHash and a malformed contentHash are schema-failure, by name", async () => {
     for (const fixture of [
       "schema-version-unsupported.json",
+      "pack-missing-on-1-1-0.json",
+      "pack-on-1-0-0.json",
+      "pack-id-malformed.json",
       "content-hash-missing.json",
       "content-hash-malformed.json",
     ]) {
@@ -436,6 +440,29 @@ describe("criterion 1 — the five outcomes are reported, never silently passed"
       });
       expect(outcomesOf(results), fixture).toEqual(Array(5).fill("schema-failure"));
     }
+  });
+
+  it("a 1.1.0 manifest that names its pack is a conformance manifest: it classifies by its hashes, never as schema-failure (design#277, cinatra#4728)", async () => {
+    const results = await runCheck({
+      pins,
+      fetchManifest: fixtureFetcher(() => ({
+        body: readFileSync(path.join(FIXTURES, "shape-1-1-0", "pack-manifest.json")),
+      })),
+    });
+    // The body hashes to none of the five pins, so every pin reads as drift —
+    // the hash comparison ran, which is what the shape acceptance must allow.
+    expect(outcomesOf(results)).toEqual(Array(5).fill("drift"));
+  });
+
+  it("manifestShapeFailure names the two accepted shapes and refuses every mixed one", () => {
+    expect(manifestShapeFailure({ schemaVersion: "1.0.0" })).toBeNull();
+    expect(manifestShapeFailure({ schemaVersion: "1.1.0", pack: "neutral" })).toBeNull();
+    expect(manifestShapeFailure({ schemaVersion: "1.1.0", pack: "customer-pack-2" })).toBeNull();
+    expect(manifestShapeFailure({ schemaVersion: "2.0.0" })).toMatch(/schemaVersion is not one of "1\.0\.0", "1\.1\.0"/);
+    expect(manifestShapeFailure({ schemaVersion: "1.0.0", pack: "retro" })).toMatch(/must not carry pack/);
+    expect(manifestShapeFailure({ schemaVersion: "1.1.0" })).toMatch(/must name its pack/);
+    expect(manifestShapeFailure({ schemaVersion: "1.1.0", pack: "Neutral" })).toMatch(/must name its pack/);
+    expect(manifestShapeFailure({ schemaVersion: "1.1.0", pack: "" })).toMatch(/must name its pack/);
   });
 
   it("classifies drift when ONLY the embedded contentHash moved", () => {
@@ -1921,7 +1948,7 @@ describe("criterion 4 — the red message says exactly what it must, and nothing
         fixtureFetcher(() => ({
           body: readFileSync(path.join(MALFORMED, "schema-version-unsupported.json")),
         })),
-        ['schemaVersion is not "1.0.0"'],
+        ['schemaVersion is not one of "1.0.0", "1.1.0"'],
       ],
     ];
     for (const [outcome, fetchManifest, mustContain] of cases) {

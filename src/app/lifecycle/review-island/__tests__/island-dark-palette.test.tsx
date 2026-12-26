@@ -45,16 +45,12 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
-// The mount and the pinned-capture pair are rendered, not exercised, here — each
-// carries its own suite. Stubbed so this suite does not drag the renderer-
-// resolution graph in behind the panel's markup.
+// The mount is rendered, not exercised, here - it carries its own suite.
+// Stubbed so this suite does not drag the renderer-resolution graph in behind
+// the panel's markup.
 vi.mock("@/app/artifacts/[id]/review-target-mount", () => ({
   ReviewTargetMount: () => null,
 }));
-vi.mock(
-  "@/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-pinned-capture",
-  () => ({ ReviewPinnedCapture: () => null }),
-);
 
 import { ReviewTargetPanel } from "@/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel";
 
@@ -65,10 +61,15 @@ import { islandBodyClassName } from "../island-color-scheme";
 // one base-layer rule that colours every border.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  join(process.cwd(), "src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 type Decls = Map<string, string>;
 
@@ -123,7 +124,9 @@ function paletteBlock(selector: string): Decls {
   const out: Decls = new Map();
   let seen = 0;
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
+    // `.cinatra` and `.dark` as one part of the list.
+    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     seen += 1;
     for (const [name, value] of declarationsIn(rule.body)) out.set(name, value);
   }
@@ -359,7 +362,7 @@ const PREPARED = {
 } as unknown as Parameters<typeof ReviewTargetPanel>[0]["prepared"];
 
 const PANEL_MARKUP = renderToStaticMarkup(
-  <ReviewTargetPanel prepared={PREPARED} orgId="org-1" capturePair={null} />,
+  <ReviewTargetPanel prepared={PREPARED} orgId="org-1" />,
 );
 
 /**
@@ -593,5 +596,30 @@ describe("the dark palette is closed, so it cannot reopen one alias at a time", 
     expect(tokenAt(root, "--secondary")).toBe("oklch(0.279 0.041 260.031)");
     expect(tokenAt(root, "--muted-foreground")).toBe("oklch(0.704 0.04 256.788)");
     expect(tokenAt(root, "--ring")).toBe("oklch(0.929 0.013 255.508)");
+  });
+});
+
+describe("the markup read here is the panel's whole drawing (cinatra#3862 leg 8)", () => {
+  // Every token check above reads PANEL_MARKUP, with the mount stubbed because
+  // it carries its own suite. That covers the panel only while the panel draws
+  // no other component of its own: the pinned before/after pictures it used to
+  // draw under the mount painted their own frame in the island's dark document.
+  // They are not drawn anywhere now (lifecycle cards, section III), so the
+  // panel imports the mount and the floor view as its only components.
+  // red-first-expect: expected [ 'ArtifactStructuredDataView', …(2) ] to deeply equal [ 'ArtifactStructuredDataView', …(1) ]
+  it("imports no component beside the mount and the floor view", () => {
+    const source = readFileSync(
+      join(
+        process.cwd(),
+        "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel.tsx",
+      ),
+      "utf8",
+    );
+    const components = [...source.matchAll(/^import \{([^}]*)\} from "[^"]+";$/gm)]
+      .flatMap((m) => m[1]!.split(","))
+      .map((name) => name.trim())
+      .filter((name) => /^[A-Z]/.test(name))
+      .sort();
+    expect(components).toEqual(["ArtifactStructuredDataView", "ReviewTargetMount"]);
   });
 });

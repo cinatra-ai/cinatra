@@ -198,6 +198,9 @@ export async function rematerializeMissingInstalls(
     }
     if (await digestDirExists(dir)) continue; // already materialized
 
+    // cinatra#3828: this rebuilds the digest a finalized install bound, from the
+    // same integrity-verified tarball; the install pipeline ran the role rules
+    // on those bytes before it finalized, so the rebuild is not judged again.
     try {
       await materialize({
         packageName: row.packageName,

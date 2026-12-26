@@ -6,10 +6,11 @@
  *   2. schema: `parseSemanticArtifactManifest` accepts the manifest.
  *   3. matcher-id format: `skills.matchers[0]` MUST equal
  *      `<packageName>:<skillDirName>` (the `deriveSkillRegistration` output).
- *   4. capability-registry guard: every declared MIME in
+ *   4. provider attachment guard: every declared MIME in
  *      `accepts.file.mimeTypes` must resolve as ingestible by representative
- *      OpenAI / Anthropic / Gemini models — protects against adding `.docx` /
- *      `.pptx` / `text/html` without expanding the capability registry.
+ *      OpenAI / Anthropic / Gemini models, by the rules each pinned provider
+ *      connector states — protects against adding `.docx` / `.pptx` /
+ *      `text/html` before the provider connectors state them.
  *
  *   pnpm --filter @cinatra-ai/objects exec vitest run \
  *     src/__tests__/seed-pack-gtm-manifest.test.ts
@@ -32,11 +33,12 @@ import { productPortfolioArtifactManifest } from "../../../../extensions/cinatra
 import { salesPlaybookArtifactManifest } from "../../../../extensions/cinatra-ai/sales-playbook-artifact/src/index";
 import { competitiveAnalysisArtifactManifest } from "../../../../extensions/cinatra-ai/competitive-analysis-artifact/src/index";
 
-// The capability guard imports the leaf source directly, not via the
-// @cinatra-ai/llm barrel, to avoid the root vitest alias that
-// points the bare package at actor-context.ts. The leaf module has no React /
-// client-only imports.
-import { resolveAttachmentCapability } from "../../../llm/src/attachments/capability-registry";
+// The decision reads the attachment rules each provider connector's adapter
+// states (cinatra#5113: core holds no rule of its own), here read from the
+// pinned connectors' adapter modules. Leaf imports avoid the heavy
+// @cinatra-ai/llm barrel, which the root vitest alias points at actor-context.ts.
+import { decideAttachment } from "../../../llm/src/attachments/resolve-attachments";
+import { statedAttachmentInput } from "../../../llm/src/__tests__/helpers/provider-attachment-statements";
 
 type PackEntry = {
   slug: string;
@@ -138,7 +140,7 @@ describe("GTM seed pack — matcher catalog-id format", () => {
   );
 });
 
-describe("GTM seed pack — capability registry guard", () => {
+describe("GTM seed pack — provider attachment statement guard", () => {
   it.each(PACK)(
     "$slug — every accepts.file.mimeTypes entry is ingestible by OpenAI + Anthropic + Gemini",
     ({ slug, manifest }) => {
@@ -146,17 +148,24 @@ describe("GTM seed pack — capability registry guard", () => {
       expect(mimes.length, `${slug} must declare ≥1 file mimeType`).toBeGreaterThan(0);
       for (const mime of mimes) {
         for (const probe of PROVIDER_PROBES) {
-          const cap = resolveAttachmentCapability({
+          const cap = decideAttachment({
             mime,
             provider: probe.provider,
             model: probe.model,
+            declared: statedAttachmentInput(probe.provider),
           });
           expect(
             cap.ingestible,
-            `${slug}: MIME "${mime}" must be ingestible by ${probe.provider} (${probe.model}) — capability registry rejected it ` +
+            `${slug}: MIME "${mime}" must be ingestible by ${probe.provider} (${probe.model}) — the stated rules of its connector rejected it ` +
               `(reason: ${"reason" in cap ? cap.reason : "n/a"}). ` +
-              `If you need to add an unsupported MIME, expand the capability registry first.`,
+              `If you need to add an unsupported MIME, the provider connectors must state it first.`,
           ).toBe(true);
+          // Core grants nothing by itself: without the connector's statement the
+          // same MIME is not handed to the provider (cinatra#5113).
+          expect(
+            decideAttachment({ mime, provider: probe.provider, model: probe.model }).ingestible,
+            `${mime} must not be ingestible by ${probe.provider} without its connector's statement`,
+          ).toBe(false);
         }
       }
     },

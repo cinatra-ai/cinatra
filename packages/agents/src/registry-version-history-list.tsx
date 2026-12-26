@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { GitCompare, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -89,7 +90,7 @@ export function RegistryVersionHistoryList({
                     <span className="text-xs text-muted-foreground">deprecated</span>
                   )}
                   {v.isCurrent && (
-                    <Badge variant="success" className="text-xs font-medium">latest</Badge>
+                    <StatusBadge variant="success" className="text-xs font-medium">latest</StatusBadge>
                   )}
                 </div>
               </div>

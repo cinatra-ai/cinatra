@@ -62,7 +62,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { SettingsTabNav } from "@/components/settings-tab-nav";
 
 export const metadata: Metadata = { title: "Skills Administration" };
@@ -484,9 +485,9 @@ async function MatchesTabContent({ searchParams }: { searchParams: Record<string
       </div>
 
       {refreshed || matched ? (
-        <Alert variant="success" className="rounded-control">
+        <StatusAlert tone="success" className="rounded-control">
           <AlertDescription>Agent package skill files were re-read and matches were updated.</AlertDescription>
-        </Alert>
+        </StatusAlert>
       ) : null}
 
       <div className="grid gap-4">

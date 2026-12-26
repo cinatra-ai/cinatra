@@ -48,6 +48,7 @@ beforeEach(() => {
     url: string;
     onmessage: ((ev: MessageEvent<string>) => void) | null = null;
     onerror: (() => void) | null = null;
+    addEventListener() {}
     constructor(url: string) {
       this.url = url;
       currentSource = this as unknown as EventSourceStub;

@@ -317,6 +317,27 @@ describe("rule 4: no stop under a live send", () => {
   });
 });
 
+describe("rule 4 and the sender's own stop (cinatra#5983)", () => {
+  const sendFence = { token: "tok-1" };
+
+  it("a stop that carries the live sender's token is bound to that token, not refused by its lease", async () => {
+    const { tx, rec } = casTx();
+    await updateAgentRunStatusConditional(RUN, "running", "stopped", undefined, ORG, tx, { sendFence });
+    const where = render(rec.where[0]);
+    expect(where.sql).not.toContain(`"pause_claim_phase" IS DISTINCT FROM 'sending'`);
+    expect(where.sql).toContain(`${RUNS}."pause_claim_token" = `);
+    expect(where.params).toEqual(expect.arrayContaining(["tok-1", "sending"]));
+  });
+
+  it("such a stop whose token is gone is a stale read, also while a newer send is live", async () => {
+    shared.returningRows = [[]];
+    shared.executeRows = [{ live: true }];
+    await expect(transitionRunStatus(RUN, "running", "stopped", { sendFence }, SESSION)).rejects.toMatchObject({
+      code: "stale_from_status",
+    });
+  });
+});
+
 describe("rule 5: the change-request end mark", () => {
   it("→ stopped with pauseEndMark lands only at that generation's end mark", async () => {
     const { tx, rec } = casTx();
@@ -474,6 +495,25 @@ describe("the claim module's guards", () => {
     });
   });
 
+  // cinatra#4758: a claim taken for a named gate task lands only while the run waits at that task, in the same statement
+  // that checks the generation, and a refusal at another task is "moved-on".
+  it("a claim bound to a gate task lands only at that task, and a refusal at another task is moved-on", async () => {
+    shared.returningRows = [[{ expiresAt: new Date() }] as unknown as { id: string }[]];
+    await claimPause({ ...REF, taskId: "task-1" }, SESSION);
+    const where = render(shared.whereConds[0]);
+    expect(where.sql).toContain(`${RUNS}."a2a_task_id" = $`);
+    expect(where.params).toContain("task-1");
+    shared.returningRows = [[]];
+    shared.selectRows = [{ status: "pending_approval", generation: 2, phase: null, task: "task-7" }];
+    expect(await claimPause({ ...REF, taskId: "task-1" }, SESSION)).toEqual({
+      kind: "refused",
+      reason: "moved-on",
+      status: "pending_approval",
+      generation: 2,
+    });
+    await expect(claimPause({ ...REF, taskId: "" }, SESSION)).rejects.toThrow(/empty pause task id/);
+  });
+
   it("all four throw a database error", async () => {
     shared.returningError = new Error("the database went away");
     await expect(claimPause(REF, SESSION)).rejects.toThrow("the database went away");
@@ -496,5 +536,59 @@ describe("PauseClaimReleaseError", () => {
     expect(e.message).toContain("connection reset");
     expect(e.message).toContain("2026-10-30T01:02:03.000Z");
     expect(e.expiresAt).toBe(at);
+  });
+});
+
+describe("cinatra#5961: the execution leg and the record that it ended", () => {
+  it("an edge into running raises the leg in the CAS, clears the end record, and hands the leg back", async () => {
+    const { tx, rec } = casTx([{ id: RUN, executionLeg: 4 } as never]);
+    const legs: number[] = [];
+    await updateAgentRunStatusConditional(
+      RUN, "queued", "running", { attemptId: "att-1" }, ORG, tx,
+      undefined, undefined, undefined, undefined, undefined, (leg) => legs.push(leg),
+    );
+    expect(rec.set[0]!.executionLegEndedAt).toBe(null);
+    expect(setValue(rec.set[0]!, "executionLeg")).toBe(`COALESCE(${RUNS}."execution_leg", 0) + 1`);
+    expect(legs).toEqual([4]);
+  });
+
+  // red-first-pin: an edge that does not enter running leaves the leg and the end record alone
+  it("an edge that does not enter running leaves the leg and the end record alone", async () => {
+    const { tx, rec } = casTx();
+    const legs: number[] = [];
+    await updateAgentRunStatusConditional(
+      RUN, "running", "completed", undefined, ORG, tx,
+      undefined, undefined, undefined, undefined, undefined, (leg) => legs.push(leg),
+    );
+    expect(rec.set[0]).not.toHaveProperty("executionLeg");
+    expect(rec.set[0]).not.toHaveProperty("executionLegEndedAt");
+    expect(legs).toEqual([]);
+  });
+
+  it("transitionRunStatus hands the started leg to its caller and never writes the callback as a column", async () => {
+    shared.returningRows = [[{ id: RUN, executionLeg: 2 } as never]];
+    let leg: number | undefined;
+    await transitionRunStatus(RUN, "queued", "running", {
+      dispatch: { attemptId: "att-2" },
+      onLegStarted: (n) => { leg = n; },
+    } as never, SESSION as never);
+    expect(leg).toBe(2);
+    for (const payload of shared.setPayloads) expect(payload).not.toHaveProperty("onLegStarted");
+  });
+
+  it("the end record lands only on the leg it names, and a write that fails answers false", async () => {
+    const { recordExecutionLegEnded } = await import("../run-transition");
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(true);
+    const set = shared.setPayloads.at(-1)!;
+    // The statement's own clock, not the start of the guarded transaction.
+    expect(setValue(set, "executionLegEndedAt")).toBe("clock_timestamp()");
+    const where = render(shared.whereConds.at(-1));
+    expect(where.sql).toContain(`${RUNS}."execution_leg" = $`);
+    expect(where.params).toContain(3);
+    // No row at that leg (a newer leg started): nothing is recorded.
+    shared.returningRows = [[]];
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(false);
+    // No authority: refused before any write, answered, never thrown.
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, undefined)).toBe(false);
   });
 });

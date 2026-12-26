@@ -27,9 +27,9 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -168,14 +168,14 @@ export function LibraryToolbar({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value={ALL_FACETS}>Type: All</SelectItem>
             {facetOptions.map((f) => (
               <SelectItem key={f.value} value={f.value}>
                 {f.label}
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </ToolbarGroup>
       <ToolbarSeparator className="max-sm:hidden" />

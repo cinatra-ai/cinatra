@@ -28,6 +28,11 @@
  * expectation correct in both palettes.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const HARNESS = "/design-fixtures/conformance";
 
@@ -204,8 +209,8 @@ async function open(page: Page, theme: string, path = HARNESS) {
       page.evaluate(
         (value) =>
           value === "dark"
-            ? document.documentElement.classList.contains("dark")
-            : !document.documentElement.classList.contains("dark"),
+            ? document.documentElement.getAttribute("data-mode") === "dark"
+            : document.documentElement.getAttribute("data-mode") !== "dark",
         theme,
       ),
     )
@@ -289,8 +294,10 @@ for (const { name: palette, theme } of PALETTES) {
     }) => {
       await open(page, theme);
       const triggers = page.locator(`${seam("accordion")} [data-slot="accordion-trigger"]`);
-      const openIcon = triggers.nth(0).locator('[data-slot="accordion-trigger-icon"]');
-      const closedIcon = triggers.nth(1).locator('[data-slot="accordion-trigger-icon"]');
+      // The stock accordion file holds two icons in each trigger and shows one
+      // of them. The reading is taken on the icon that the row shows.
+      const openIcon = triggers.nth(0).locator('[data-slot="accordion-trigger-icon"]:visible');
+      const closedIcon = triggers.nth(1).locator('[data-slot="accordion-trigger-icon"]:visible');
       // The utility compiles to the individual `rotate` property, not to a
       // `transform` matrix, so the reading is taken where the value lands.
       const turned = await style(openIcon, "rotate");

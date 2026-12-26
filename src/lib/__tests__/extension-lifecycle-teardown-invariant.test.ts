@@ -1,3 +1,4 @@
+// red-first-expect: registerWorker is not supported
 import { describe, it, expect, afterEach, vi } from "vitest";
 
 // Per-kind runtime deregistration/teardown invariant.
@@ -5,11 +6,10 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 // Two structural facts rated as "partial-by-design" are pinned
 // here so they can't silently drift:
 //
-//   (a) `ctx.jobs.registerWorker` is NOT a real port — it FAILS LOUD ("not
-//       supported"). The host runs a STATIC background-job dispatcher
-//       (BACKGROUND_JOB_NAMES), not a dynamic worker registry, so no job-worker
-//       kind can ever be REGISTERED in-process — hence there is nothing of that
-//       kind to TEAR DOWN. (Same is true structurally for skills/agents/
+//   (a) `ctx.jobs.registerWorker` registers a worker for the package's own
+//       namespaced job name (cinatra#5075), and the teardown closure removes a
+//       package's workers with its other registrations. (No register channel
+//       exists for skills/agents/
 //       credentials, and for the `ctx.artifacts` PORT: there is no
 //       in-process `register(ctx)` channel for those, so no ctx-driven
 //       deregistration primitive exists. NOTE — artifact RENDERERS are the
@@ -102,14 +102,23 @@ afterEach(() => {
   runtimeAssetRegistry._clearForTests();
 });
 
-describe("per-kind teardown (a) — ctx.jobs.registerWorker is not a supported port", () => {
-  it("a GRANTED jobs port still THROWS 'not supported' on registerWorker (no dynamic worker registry)", () => {
+describe("per-kind teardown (a) — ctx.jobs.registerWorker registers a worker the teardown removes", () => {
+  it("a GRANTED jobs port registers the package's worker; the teardown closure removes it", () => {
     // Grant `jobs` so we hit the REAL wired `makeJobs` impl, not the grant gate.
     const ctx = createExtensionHostContext(PKG, ["jobs"]);
-    // SDK signature is registerWorker(jobName, handler) — pass both so this stays
-    // type-valid; the call THROWS before ever touching the args.
-    expect(() => ctx.jobs.registerWorker("any-job", async () => {})).toThrow(/not supported/i);
-    // The granted port still exposes the real `enqueue` (it is the supported half).
+    const workers = (globalThis as unknown as Record<symbol, Map<string, unknown> | undefined>)[
+      Symbol.for("@cinatra-ai/host:extension-job-workers")
+    ];
+    ctx.jobs.registerWorker("any-job", async () => {});
+    const registered = (globalThis as unknown as Record<symbol, Map<string, unknown>>)[
+      Symbol.for("@cinatra-ai/host:extension-job-workers")
+    ];
+    expect(registered.has(`${PKG}/any-job`)).toBe(true);
+    const result = teardownExtensionCapabilities(PKG);
+    expect(result.removedJobWorkers).toEqual([`${PKG}/any-job`]);
+    expect(registered.has(`${PKG}/any-job`)).toBe(false);
+    expect(workers === undefined || workers === registered).toBe(true);
+    // The granted port still exposes the real `enqueue`.
     expect(typeof ctx.jobs.enqueue).toBe("function");
   });
 
@@ -249,8 +258,8 @@ describe("per-kind teardown (b) — the teardown hook covers EXACTLY the four re
     // `invalidate<kind>ForPackage` for the kinds that have no register(ctx)
     // channel. We can't import them (they don't exist) — assert via the SDK
     // host-context surface that those kinds have no in-process register channel,
-    // so there is nothing of those kinds to tear down. `ctx.jobs.registerWorker`
-    // throws (asserted above). There is no `ctx.skills`/`ctx.agents`/
+    // so there is nothing of those kinds to tear down. (`ctx.jobs.registerWorker`
+    // is torn down, asserted above.) There is no `ctx.skills`/`ctx.agents`/
     // `ctx.artifacts`/`ctx.credentials` register port at all:
     const ctx = createExtensionHostContext(PKG, []) as unknown as Record<string, unknown>;
     expect(ctx.skills).toBeUndefined();

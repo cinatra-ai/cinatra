@@ -57,7 +57,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   // ---- the row of #4297 itself --------------------------------------------------------------------------------------
   {
     file: "packages/sdk-ui/src/prompt-field.tsx",
-    tokens: 4,
+    tokens: 3,
     sites: [
       {
         anchor: "onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}",
@@ -83,16 +83,16 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/components/ui/checkbox.tsx",
     tokens: 10,
     sites: [
-      { anchor: "data-slot='checkbox'", tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: "data-slot='checkbox-indicator'", tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox"', tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox-indicator"', tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
     ],
   },
   {
     file: "packages/sdk-ui/src/ui/checkbox.tsx",
     tokens: 10,
     sites: [
-      { anchor: "data-slot='checkbox'", tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: "data-slot='checkbox-indicator'", tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox"', tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox-indicator"', tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
     ],
   },
   {
@@ -236,7 +236,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 3,
     sites: [
       {
-        anchor: 'id="terms-accepted"',
+        anchor: "id={`${idPrefix}terms-accepted`}",
         tag: "Checkbox",
         drawn: "checkbox",
         effect: "confirmed",
@@ -369,6 +369,42 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/agents/src/a2ui-surface-renderer.tsx",
+    tokens: 7,
+    sites: [
+      {
+        anchor: 'node.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the catalogue's CheckBox component compared with a surface node's kind, to list the surface's inputs: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: "checked={valueOf(node)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "the box of a CheckBox component on an A2UI surface: a tick only sets the renderer's local value for it, and the surface's button sends every box's value with its action",
+        tagIncludes: ["onCheckedChange={(on) => setValue(node, on === true)}"],
+        fileIncludes: ["const press = () => {", "onClick={press}", "const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));"],
+      },
+      {
+        anchor: "checked={selected.includes(o.value)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "one option of a several-pick choice on an A2UI surface: a tick only marks the option in the renderer's local selection, and the surface's button sends the picks",
+        tagIncludes: ["onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}"],
+        fileIncludes: ["const press = () => {", "onClick={press}"],
+      },
+    ],
+  },
+  {
     file: "packages/agents/src/context-selector-renderer.tsx",
     tokens: 3,
     sites: [
@@ -459,6 +495,16 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/sdk-ui/src/ui/field.tsx",
+    tokens: 4,
+    // The package copy of the stock field component: the same four layout selectors and the same
+    // two role wrappers as `src/components/ui/field.tsx`.
+    sites: [
+      { anchor: 'data-slot="field"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="field-error"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/components/ui/table.tsx",
     tokens: 2,
     mentions: "padding selectors for a table cell that holds a checkbox ([role=checkbox])",
@@ -501,6 +547,81 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     mentions: "a comment on the box state of one scope-filter row; the row is drawn by the access picker",
     sites: [],
   },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-messages.ts",
+    tokens: 4,
+    mentions:
+      "the display style literal of the mirrored upstream choice component type, and the mirrored upstream CheckBox message type (its name, its kind literal and the comment above it); no checkbox is drawn here",
+    sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/index.ts",
+    tokens: 1,
+    mentions: "the type-only export of the mirrored CheckBox message type from the package entry; no checkbox is drawn here",
+    sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
+    tokens: 13,
+    sites: [
+      {
+        anchor: 'component: "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the kind of the checked shape the surface reader's CheckBox property check returns: a name in a plain object, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: "CheckBox: checkCheckBox",
+        tag: "checkCheckBox",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the CheckBox entry of the surface catalogue: its property check, a function that checks a component message and returns its checked shape, so it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'c.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the CheckBox component compared with a checked component's kind while the reader builds the surface model: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'n.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the CheckBox component compared with a model node's kind, to find the inputs an action answers: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+    ],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-choice-translator.ts",
+    tokens: 5,
+    sites: [
+      {
+        anchor: 'component: "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the kind of a CheckBox component message the form step builder writes into a surface's components frame: a name in a plain object, it draws nothing; the surface renderer draws it and is read at its own file",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+    ],
+  },
 
   // ---- inputs whose type the scan cannot read (rule 3: unresolved), read by hand -------------------------------------
   {
@@ -531,23 +652,70 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/sdk-ui/src/ui/input-group.tsx",
+    tokens: 0,
+    sites: [
+      { anchor: 'data-slot="input-group"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      {
+        anchor: 'data-slot="input-group-addon"',
+        tag: "div",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: ROLE_PASS_THROUGH,
+        tagIncludes: ["onClick={(e) => {", "{...props}"],
+        fileIncludes: [],
+      },
+      { anchor: 'data-slot="input-group-control"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/components/ui/sidebar.tsx",
     tokens: 0,
     sites: [{ anchor: 'data-slot="sidebar-input"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
+    file: "src/components/ui/combobox.tsx",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "render={<InputGroupInput disabled={disabled} />}",
+        tag: "ComboboxPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the search field of the registry combobox: Base UI's Combobox.Input, which renders a text input with the combobox role through the input group control",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Combobox as ComboboxPrimitive } from "@base-ui/react"'],
+      },
+      {
+        anchor: 'data-slot="combobox-chip-input"',
+        tag: "ComboboxPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the search field of the chips variant of the registry combobox: Base UI's Combobox.Input, which renders a text input with the combobox role",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Combobox as ComboboxPrimitive } from "@base-ui/react"'],
+      },
+    ],
   },
   {
     file: "src/components/ui/command.tsx",
     tokens: 0,
     sites: [
       {
-        anchor: '"w-full bg-transparent text-sm outline-hidden placeholder:text-muted-foreground',
+        anchor: '"w-full text-sm outline-hidden disabled:cursor-not-allowed',
         tag: "CommandPrimitive.Input",
         drawn: "no checkbox",
         effect: "none",
-        reading: "the search field of the command menu: cmdk's Command.Input, which renders a text input",
+        reading: "the second search-field variant of the command menu: cmdk's Command.Input, which renders a text input",
         tagIncludes: ["{...props}"],
         fileIncludes: ['import { Command as CommandPrimitive } from "cmdk"'],
       },
+    ],
+  },
+  {
+    file: "packages/sdk-ui/src/ui/command.tsx",
+    tokens: 0,
+    sites: [
       {
         anchor: '"w-full text-sm outline-hidden disabled:cursor-not-allowed',
         tag: "CommandPrimitive.Input",
@@ -564,13 +732,13 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: "data-slot='input-otp'",
+        anchor: 'data-slot="input-otp"',
         tag: "OTPInput",
         drawn: "no checkbox",
         effect: "none",
         reading: "the one-time-code field: input-otp's OTPInput, which renders one text input for the code",
         tagIncludes: ["{...props}"],
-        fileIncludes: ["import { OTPInput, OTPInputContext } from 'input-otp'"],
+        fileIncludes: ['import { OTPInput, OTPInputContext } from "input-otp"'],
       },
       {
         anchor: "inputOTPContext?.slots[index] ?? {}",
@@ -581,7 +749,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         tagIncludes: [],
         fileIncludes: ["const { char, hasFakeCaret, isActive } = inputOTPContext?.slots[index] ?? {}"],
       },
-      { anchor: "data-slot='input-otp-separator'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="input-otp-separator"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
     ],
   },
   {
@@ -624,12 +792,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "src/lib/runtime-package-loader.ts",
-    tokens: 0,
-    sites: [],
-    loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
-  },
-  {
-    file: "src/lib/widget-stream-agents.server.ts",
     tokens: 0,
     sites: [],
     loads: { count: 1, modules: "import\\(pathToFileURL\\(realAbs\\)\\.href\\)", reading: EXTENSION_LOADS },
@@ -679,7 +841,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [
       { anchor: 'data-slot="toolbar"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
       { anchor: 'data-slot="toolbar-child"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: 'data-slot="toolbar-search-input"', tag: "input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'type="search"', tag: "InputGroupInput", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
     ],
   },
 
@@ -703,7 +865,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   {
     file: "src/components/ui/alert.tsx",
     tokens: 0,
-    sites: [{ anchor: "data-slot='alert'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+    sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
     file: "src/components/ui/breadcrumb.tsx",
@@ -715,7 +877,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
-    file: "src/components/ui/button.tsx",
+    file: "src/components/ui/spinner.tsx",
     tokens: 0,
     sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
@@ -726,9 +888,15 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   // ---- G1: module objects handed on whole, and loads of modules outside the tree ----------------------------------
   {
-    file: "packages/agents/src/cli/extract-agent-package-cli.ts",
+    file: "packages/agents/src/regenerate-segment.ts",
     tokens: 0,
-    sites: [{ anchor: "createRedactingPacote(pacoteImpl)", tag: "pacoteImpl", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['import * as pacoteImpl from "pacote";'] }],
+    sites: [],
+    loads: {
+      count: 2,
+      modules: "drizzle-orm",
+      reading:
+        "the database query library, loaded twice beside the run store's modules: once for its and, eq and inArray operators, read by name in one snapshot query, and once for its and, eq, inArray, isNotNull and sql operators, read by name in the repair escalation's update: it draws nothing",
+    },
   },
   {
     file: "packages/agents/src/trigger-service.ts",
@@ -779,8 +947,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "packages/cli/src/prod-extension-acquisition.mjs",
     tokens: 0,
     sites: [
-      { anchor: "inspectTarball(tarBuffer, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar }) {"] },
-      { anchor: "extractVerifiedTarball(tarBuffer, tmpDir, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar }) {"] },
+      { anchor: "inspectTarball(tarBuffer, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {"] },
+      { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
@@ -796,7 +964,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   { file: "src/lib/better-auth-org-hooks.ts", tokens: 0, sites: [], loads: { count: 1, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its eq operator, read by name: it draws nothing" } },
   { file: "src/lib/organization-archive-guard.ts", tokens: 0, sites: [], loads: { count: 1, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its eq operator, read by name: it draws nothing" } },
   { file: "src/lib/organization-dispatch-policy.ts", tokens: 0, sites: [], loads: { count: 3, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its sql template tag, read by name in three queries: it draws nothing" } },
-  { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 37, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 38, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/chat-views.ts", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-artifact/src/views/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/connector-setup-pages.ts", tokens: 0, sites: [], loads: { count: 23, modules: "@cinatra-ai/[a-z0-9-]+-connector/(?:setup|settings)-page", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 89, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
@@ -804,7 +972,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/lib/generated/field-renderer-components.ts",
     tokens: 0,
     sites: [],
-    loads: { count: 14, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+|@cinatra-ai/email-artifacts/src/renderers/[a-z-]+", reading: EXTENSION_LOADS },
+    loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+", reading: EXTENSION_LOADS },
   },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];

@@ -28,9 +28,9 @@
 // the site widget. §IX's rule is the epic's structural thesis, and this file is
 // the only place §VII is composed: the registry dispatches `verification_summary`
 // here, the run screen mounts it under `host="run_card"`, and the review page's
-// `VerificationView` mounts it under `host="page_gate_region"` — keeping only
-// the ONE adjunct that is genuinely the PAGE's (the pinned visual pair)
-// composed AROUND it. The "back to the review gate" link that used to sit
+// `VerificationView` mounts it under `host="page_gate_region"` and draws
+// nothing beside it (the pinned visual pair it once composed around the card
+// went with cinatra#3862 leg 8). The "back to the review gate" link that used to sit
 // beside it is gone (plan §8.3(5), §8.4; cinatra#2789): the drawn card has no
 // link and no buttons at all, so the reader reaches the gate the way they
 // reached this reading — the run's step rail, and the browser's own back. The
@@ -82,6 +82,14 @@ import {
   type VerificationSummaryOutcome,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 import { useLifecycleCardHost, useLifecycleCardResolve } from "./lifecycle-card-runtime";
 
@@ -228,7 +236,7 @@ export function VerificationSummaryCard({
           className="font-sans text-sm font-bold text-foreground"
           data-verification-chrome="Core analysis"
         >
-          Audit
+          Core analysis
         </span>
         <StatusPill status={copy.pill} data-verification-outcome={body.outcome}>
           {copy.label}
@@ -298,44 +306,43 @@ function FieldDiffTable({
           This audit projected no field-level changes for the repaired revision.
         </p>
       ) : (
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b border-line text-badge-2xs uppercase tracking-widest text-muted-foreground">
-              <th className="px-3 py-2 font-medium">Field</th>
-              <th className="px-3 py-2 font-medium">Before</th>
-              <th className="px-3 py-2 font-medium">After</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table className="text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Field</TableHead>
+              <TableHead>Before</TableHead>
+              <TableHead>After</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {rows.map((row, index) => {
               const inScope = row.inScope;
               return (
-                <tr
+                <TableRow
                   // The body carries no row ids (they name nothing on screen),
                   // and a diff can legitimately repeat a path, so the key is
                   // positional over a list the server already ordered.
                   key={`${index}:${row.field}`}
-                  className="border-b border-line/60 align-top"
                   data-diff-field={row.field}
                   data-diff-in-scope={inScope ? "true" : "false"}
                 >
-                  <td className="px-3 py-2 font-mono text-foreground">
+                  <TableCell className="align-top font-mono whitespace-normal">
                     {row.field}
                     {inScope ? null : (
                       <span className="ms-1.5 whitespace-nowrap rounded-chip border border-warning/40 bg-warning/15 px-1.5 py-0.5 font-mono text-badge-2xs uppercase tracking-wide text-warning">
                         out of scope
                       </span>
                     )}
-                  </td>
-                  <td className="px-3 py-2 text-muted-foreground line-through">
+                  </TableCell>
+                  <TableCell className="align-top whitespace-normal text-muted-foreground line-through">
                     {row.before ?? "—"}
-                  </td>
-                  <td className="px-3 py-2 text-foreground">{row.after ?? "—"}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="align-top whitespace-normal">{row.after ?? "—"}</TableCell>
+                </TableRow>
               );
             })}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       )}
     </div>
   );

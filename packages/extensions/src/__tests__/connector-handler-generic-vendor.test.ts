@@ -1,17 +1,15 @@
 import { describe, it, expect } from "vitest";
-import {
-  createConnectorExtensionHandler,
-  GENERIC_VENDOR_CONNECTOR_NAME_RE,
-  checkConnectorRealpathMatch,
-} from "../connector-handler";
+import { createConnectorExtensionHandler, checkConnectorRealpathMatch } from "../connector-handler";
 
 // Generic-vendor connector policy boundary tests.
 //
-// Extension management must accept ANY `@<vendor>/<slug>-connector`
-// package, not only packages from a single vendor scope. The widening must be
-// stricter than a permissive wildcard. These tests pin all four guard surfaces:
-//   1. generic-vendor regex (accepts @example-vendor, @cinatra-ai, @acme...)
-//   2. kind:"connector" semantic gate rejects -agent/-skill/-artifact
+// Extension management must accept ANY well-formed `@<vendor>/<slug>`
+// package whose manifest declares `cinatra.kind: "connector"`, not only
+// packages from a single vendor scope and whatever the ending of the name
+// (cinatra#5466). The widening must be stricter than a permissive wildcard.
+// These tests pin all four guard surfaces:
+//   1. the strict scoped-name shape (no uppercase, no nested or dot segment)
+//   2. the kind comes from the manifest: a missing or other kind is refused
 //   3. package-name↔realpath match + symlink-escape rejection
 //   4. the deleted manifest visibility axis stays deleted (cinatra#955)
 
@@ -21,27 +19,46 @@ if (!baseHandler.validate) {
 }
 const validate = baseHandler.validate.bind(baseHandler);
 
-describe("generic-vendor connector name regex", () => {
-  it("accepts @<vendor>/<slug>-connector for arbitrary vendors", () => {
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@example-vendor/blog-connector")).toBe(true);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@cinatra-ai/social-media-connector")).toBe(true);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@acme/widget-connector")).toBe(true);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@a/b-connector")).toBe(true);
+describe("validate() reads the kind from the manifest, never from the name ending (cinatra#5466)", () => {
+  it("accepts a declared connector whose name ends in another kind, or in no known kind", async () => {
+    for (const name of [
+      "@example-org/vellith-artifact",
+      "@example-org/vellith-skill",
+      "@example-org/vellith-agent",
+      "@example-org/vellith",
+      "@example-org/connector",
+    ]) {
+      const result = await validate({ name, cinatra: { kind: "connector" } });
+      expect({ name, ...result }).toEqual({ name, valid: true, errors: undefined });
+    }
   });
 
-  it("rejects names not ending in -connector", () => {
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@example-vendor/blog-agent")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@cinatra-ai/some-skill")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@cinatra-ai/x-artifact")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@cinatra-ai/connector")).toBe(false);
+  it("refuses a `-connector` name whose manifest declares no kind or another kind", async () => {
+    for (const cinatra of [{}, { kind: "artifact" }, { kind: "skill" }, { kind: "agent" }]) {
+      const result = await validate({ name: "@example-org/vellith-connector", cinatra });
+      expect(result.valid).toBe(false);
+      expect(result.errors?.some((e) => e.includes("cinatra.kind"))).toBe(true);
+    }
+    const noBlock = await validate({ name: "@example-org/vellith-connector" });
+    expect(noBlock.valid).toBe(false);
+    expect(noBlock.errors?.some((e) => e.includes("cinatra.kind"))).toBe(true);
   });
 
-  it("rejects unscoped / malformed names (no permissive wildcard)", () => {
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("blog-connector")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@/blog-connector")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@-bad/blog-connector")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@Examplenamespace/Blog-Connector")).toBe(false);
-    expect(GENERIC_VENDOR_CONNECTOR_NAME_RE.test("@vendor/slug/extra-connector")).toBe(false);
+  it("refuses unscoped / malformed names (no permissive wildcard)", async () => {
+    for (const name of [
+      "vellith",
+      "@/vellith",
+      "@-bad/vellith",
+      "@Example-Org/Vellith",
+      "@example-org/a/b",
+      "@example-org/..",
+      "@example-org/.vellith",
+      "@../vellith",
+    ]) {
+      const result = await validate({ name, cinatra: { kind: "connector" } });
+      expect(result.valid).toBe(false);
+      expect(result.errors?.some((e) => e.includes("not a well-formed scoped package name"))).toBe(true);
+    }
   });
 });
 
@@ -57,28 +74,12 @@ describe("validate() kind gate rejects non-connector packages", () => {
   it("rejects a name-shaped-like-connector package whose kind is agent/skill/artifact", async () => {
     for (const kind of ["agent", "skill", "artifact"]) {
       const result = await validate({
-        // The regex would reject these anyway, but the kind gate is the
-        // semantic backstop the connector policy relies on.
+        // The manifest's kind is the only source of the kind.
         name: "@example-vendor/blog-connector",
         cinatra: { kind },
       });
       expect(result.valid).toBe(false);
       expect(result.errors?.some((e) => e.includes("cinatra.kind"))).toBe(true);
-    }
-  });
-
-  it("rejects -agent / -skill / -artifact named packages even with kind:connector", async () => {
-    for (const name of [
-      "@example-vendor/blog-agent",
-      "@example-vendor/blog-skill",
-      "@example-vendor/blog-artifact",
-    ]) {
-      const result = await validate({
-        name,
-        cinatra: { kind: "connector" },
-      });
-      expect(result.valid).toBe(false);
-      expect(result.errors?.some((e) => e.includes("kind-at-end convention"))).toBe(true);
     }
   });
 
@@ -143,12 +144,44 @@ describe("checkConnectorRealpathMatch (package-name↔realpath + symlink escape)
     expect(r.valid).toBe(false);
   });
 
-  it("rejects a non-connector-shaped name outright", () => {
-    const r = checkConnectorRealpathMatch({
-      packageName: "@example-vendor/blog-agent",
-      packageRealpath: "/repo/extensions/example-vendor/blog-agent",
-      extensionsRootRealpath: root,
-    });
-    expect(r.valid).toBe(false);
+  it("accepts a name with no `-connector` ending at its exact path (the kind is the caller's, from the manifest)", () => {
+    for (const slug of ["vellith", "vellith-artifact"]) {
+      const r = checkConnectorRealpathMatch({
+        packageName: `@example-org/${slug}`,
+        packageRealpath: `/repo/extensions/example-org/${slug}`,
+        extensionsRootRealpath: root,
+      });
+      expect(r).toEqual({ valid: true });
+    }
+  });
+
+  it("refuses a name that is not a strict scoped name, even where the path would match", () => {
+    for (const [packageName, packageRealpath] of [
+      ["@example-org/..", "/repo/extensions"],
+      ["@example-org/.", "/repo/extensions/example-org"],
+      ["@../extensions", "/repo/extensions"],
+      ["@example-org/a/b", "/repo/extensions/example-org/a/b"],
+      ["@Example-Org/vellith", "/repo/extensions/Example-Org/vellith"],
+      ["example-org/vellith", "/repo/extensions/example-org/vellith"],
+    ]) {
+      const r = checkConnectorRealpathMatch({ packageName, packageRealpath, extensionsRootRealpath: root });
+      expect({ packageName, valid: r.valid }).toEqual({ packageName, valid: false });
+    }
+  });
+
+  it("refuses a name without a kind ending whose realpath escapes the root or names another directory", () => {
+    for (const packageRealpath of [
+      "/tmp/evil/vellith",
+      "/repo/extensions/example-org/vellith-connector",
+      "/repo/extensions/other-org/vellith",
+      "/repo/extensions/example-org/vellith/nested",
+    ]) {
+      const r = checkConnectorRealpathMatch({
+        packageName: "@example-org/vellith",
+        packageRealpath,
+        extensionsRootRealpath: root,
+      });
+      expect(r.valid).toBe(false);
+    }
   });
 });

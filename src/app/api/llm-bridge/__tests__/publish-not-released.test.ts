@@ -183,6 +183,30 @@ vi.mock("@cinatra-ai/agents", async () => {
   };
 });
 
+// cinatra#5983: the real call check (publishCallAllowed) over its stores' doubles, for the stopped-run case below. The
+// template lists the calling step as publishing, its decision is released, and the run row the claim's lock reads has
+// the status `stopped.status` gives it.
+const stopped = vi.hoisted(() => ({ status: "running", claims: 0 }));
+vi.mock("../../../../../packages/agents/src/store", () => ({
+  readAgentTemplateById: async () => ({ id: "tpl-1", publishingSteps: ["model-step-node-1"] }),
+  readAgentRunById: async () => null,
+  readRunCoOwners: async () => [],
+  transitionRunStatus: async () => undefined,
+  // The executing source is the run's own, and its step declares no tool list (cinatra#6042 cases below).
+  verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
+  readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+}));
+vi.mock("../../../../../packages/agents/src/publish-decision-store", () => ({
+  withRunRowLock: async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
+    fn("the run-row lock's transaction", { orgId: "org-1", resetGeneration: 0, status: stopped.status }),
+  readDecisionForRunNode: async () => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "model-step-node-1", status: "released", runGeneration: 0 }),
+  readRunBoundGraph: async () => null,
+  claimPublishCall: async () => { stopped.claims += 1; return true; },
+  endPublishCall: async () => undefined,
+}));
+
 let POST: (req: Request) => Promise<Response>;
 const BRIDGE_TOKEN = "test-token-32chars-XYZXYZXYZXYZ";
 const AUTH_SECRET = "test-better-auth-secret-for-step-unit";
@@ -313,11 +337,111 @@ describe("the model bridge refuses a publish the decision does not let through",
     }
   });
 
+  it("a served publishing call answers only after the release of its claim is written (cinatra#4762)", async () => {
+    const order: string[] = [];
+    let writeRelease!: () => void;
+    const releaseWritten = new Promise<void>((resolve) => { writeRelease = resolve; });
+    publishCallAllowedMock.mockImplementation((async (_run: unknown, _step: unknown, hold?: unknown) => {
+      if (typeof hold === "function") hold(async () => { await releaseWritten; order.push("released"); });
+      return true;
+    }) as never);
+    const answered = POST(makeReq({ user: "hi" }, headers(stepHeaders()))).then((res) => { order.push("answered"); return res; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual([]);
+    writeRelease();
+    expect((await answered).status).toBe(200);
+    expect(order).toEqual(["released", "answered"]);
+  });
+
   it("a call the decision lets through is served as before", async () => {
     const res = await POST(makeReq({ user: "hi" }, headers(stepHeaders())));
     expect(res.status).toBe(200);
     expect(publishCallAllowedMock).toHaveBeenCalledTimes(1);
     expect(runResolvedSkillAwareDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a claimed call names its decision (cinatra#6042)", () => {
+    const CLAIMED = "decision-2";
+    const released = vi.fn(async () => undefined);
+    /** The headers the runtime signs: the source-bound pair (s2) and, when the visit names one, its decision (s3). */
+    const signed = (decision?: string): Record<string, string> => {
+      const expiry = Math.floor(Date.now() / 1000) + 300;
+      const hmac = (text: string) => createHmac("sha256", ATTEST_KEY).update(text).digest("hex");
+      const [raw, executed, declaration] = ["b", "c", "d"].map((c) => c.repeat(64));
+      const values = `${CTX}\n${NODE}\nattempt-1\n${raw}\n${executed}\n${declaration}`;
+      const s2 = hmac(`s2\n${values}\n${expiry}`);
+      return headers({
+        "x-cinatra-step-node": NODE,
+        "x-cinatra-execution-attempt": "attempt-1",
+        "x-cinatra-step-attestation": `s2:${expiry}:${s2}`,
+        "x-cinatra-raw-source": raw!,
+        "x-cinatra-executed-source": executed!,
+        "x-cinatra-declaration-source": declaration!,
+        ...(decision === undefined ? {} : {
+          "x-cinatra-publish-decision": decision,
+          "x-cinatra-publish-decision-attestation": `s3:${expiry}:${hmac(`s3\n${values}\n${decision}\n${s2}\n${expiry}`)}`,
+        }),
+      });
+    };
+    const claim = () => publishCallAllowedMock.mockImplementation((async (_run: unknown, _step: unknown,
+      hold: (release: () => Promise<undefined>, claim: { decisionId: string }) => void) => {
+      hold(released, { decisionId: CLAIMED });
+      return true;
+    }) as never);
+
+    it.each([
+      ["no decision", undefined, "publish_decision_missing", "This publishing call carries no verified publish decision."],
+      ["another decision", "decision-1", "publish_decision_invalid", "The publish decision of this call could not be verified."],
+    ])("a claimed call that names %s is refused before any provider, and its claim is released", async (_names, decision, code, error) => {
+      claim();
+      const res = await POST(makeReq({ user: "hi" }, signed(decision)));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error, code });
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+      expect(resolveProviderAdapterMock).not.toHaveBeenCalled();
+    });
+
+    it("a claimed call that names its own decision is served", async () => {
+      claim();
+      const res = await POST(makeReq({ user: "hi" }, signed(CLAIMED)));
+      expect(res.status).toBe(200);
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("a call that takes no claim needs no decision", async () => {
+      const res = await POST(makeReq({ user: "hi" }, signed()));
+      expect(res.status).toBe(200);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // red-first-expect: to be 403
+  it("cinatra#5983: a stopped run's publishing call is refused by the real call check: nothing claimed, no provider reached", async () => {
+    const actual = await vi.importActual<typeof import("../../../../../packages/agents/src/publish-decision-actions")>(
+      "../../../../../packages/agents/src/publish-decision-actions",
+    );
+    const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
+    seamSlot.__cinatraArtifactReviewGateSeam = {
+      listReviews: async () => [{ id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-11-01T00:00:00Z"),
+        runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }],
+      hasPendingProducedReview: async () => false,
+    };
+    try {
+      publishCallAllowedMock.mockImplementation(actual.publishCallAllowed as never);
+      stopped.status = "stopped";
+      stopped.claims = 0;
+      const res = await POST(makeReq({ user: "hi" }, headers(stepHeaders())));
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe("publish_not_released");
+      expect(stopped.claims).toBe(0);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    } finally {
+      stopped.status = "running";
+      seamSlot.__cinatraArtifactReviewGateSeam = previousSeam;
+    }
   });
 
   it("a call that the context id alone selects is asked about that run, with no step", async () => {

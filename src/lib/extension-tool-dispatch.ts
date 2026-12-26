@@ -38,6 +38,7 @@ import {
 } from "@/lib/artifacts/artifact-review-target";
 import {
   loadDeclaredToolModule,
+  type DevelopmentSourceBinding,
   type ExactInstallBinding,
   type ExtensionToolModuleLoaderDeps,
 } from "@/lib/extension-tool-module-loader";
@@ -255,6 +256,22 @@ function moduleRefusalOf(
   );
 }
 
+/**
+ * A FLOW STEP'S STATED REFUSAL (cinatra#5107). The passthrough tool `run_refuse`
+ * lets a flow step say "this run fails, with this sentence". It takes the module
+ * road above unchanged: the answer is the one a module declared as `toolName`
+ * gets when it throws a named refusal with that sentence, within the same bounds,
+ * and a sentence outside them gets the same failure that names the bound and
+ * never repeats the sentence.
+ */
+export function statedStepRefusal(
+  sentence: unknown,
+  call: { packageName: string; packageVersion: string; toolName: string },
+): Error {
+  // A named refusal is never null on this road (the name is the refusal's own).
+  return moduleRefusalOf({ name: EXTENSION_TOOL_CALL_REFUSAL_NAME, message: sentence }, call)!;
+}
+
 /** The refusal shape the passthrough's caller-named refusals already use. */
 const UNDECLARED_NAME_REFUSAL =
   "extension_tool: `name` must be one of the calling extension's own declared tools";
@@ -296,6 +313,8 @@ export async function dispatchExtensionTool(input: {
    * the load road unchanged. Absent: the name-and-version road, as before.
    */
   install?: ExactInstallBinding;
+  /** A proven development source, handed to the load road unchanged; the key's presence binds the load. */
+  developmentSource?: DevelopmentSourceBinding;
   deps?: ExtensionToolModuleLoaderDeps;
 }): Promise<unknown> {
   const declared = declaredToolsOf(input.cinatra, input.packageName);
@@ -327,6 +346,7 @@ export async function dispatchExtensionTool(input: {
       toolName: tool.name,
       modulePath: tool.module,
       ...(input.install === undefined ? {} : { install: input.install }),
+      ...(Object.hasOwn(input, "developmentSource") ? { developmentSource: input.developmentSource } : {}),
     },
     input.deps ?? {},
   );

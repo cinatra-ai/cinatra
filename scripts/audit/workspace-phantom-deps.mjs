@@ -127,6 +127,7 @@ import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 // The HOST-SERVED virtual module id, imported from its ONE definition (the
 // client-bundle builder, which leaves it external as a host peer —
@@ -142,7 +143,8 @@ import {
 const REPO_ROOT = process.cwd();
 const WORKSPACE_FILE = join(REPO_ROOT, "pnpm-workspace.yaml");
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
-const BASELINE_FILE = join(REPO_ROOT, "scripts/audit/workspace-phantom-deps.baseline.json");
+const BASELINE_REL = "scripts/audit/workspace-phantom-deps.baseline.json";
+const BASELINE_FILE = join(REPO_ROOT, BASELINE_REL);
 
 // Node built-in module names (bare form, e.g. "fs", "fs/promises" -> "fs" once
 // resolved through resolveSpecifierToPackage). The `node:`-prefixed form is
@@ -608,14 +610,16 @@ function main() {
       console.error(`[workspace-phantom-deps] FAIL — WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/workspace-phantom-deps.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // The merge base when the base moved and the change left the baseline as it was.
+    const ref = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const base = readBaseFloor(REPO_ROOT, ref, BASELINE_REL, "object");
+    if (base.problem !== undefined) {
+      console.error(`[workspace-phantom-deps] FAIL — ${base.problem}. Failing closed.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const baseJson = JSON.parse(baseText);
+    // absent: the base has no baseline file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const baseJson = base.value;
       // Class-aware: a class ENTIRELY ABSENT from the base baseline is being
       // bootstrapped by this PR — its one-time grandfathered write is reported,
       // not failed (see classGrowth). Growth in a class that already exists on
@@ -624,13 +628,13 @@ function main() {
       const thirdParty = classGrowth(baseJson, baseline, "thirdPartyPhantomDeps");
       for (const [label, res] of [["first-party", firstParty], ["third-party", thirdParty]]) {
         if (res.bootstrap !== null) {
-          console.log(`[workspace-phantom-deps] ${label} class bootstrap: ${res.bootstrap} grandfathered entries (class absent from ${baseRef}; the one-time introducing write is exempt from the growth guard — every later addition to it fails).`);
+          console.log(`[workspace-phantom-deps] ${label} class bootstrap: ${res.bootstrap} grandfathered entries (class absent from ${ref}; the one-time introducing write is exempt from the growth guard — every later addition to it fails).`);
         }
       }
       const grew = firstParty.grew;
       const grewThirdParty = thirdParty.grew;
       if (grew.length || grewThirdParty.length) {
-        console.error(`[workspace-phantom-deps] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
+        console.error(`[workspace-phantom-deps] FAIL — committed baseline GREW vs ${ref} (regenerate-to-pass bypass):`);
         grew.forEach((e) => console.error("  + " + e));
         grewThirdParty.forEach((e) => console.error("  + [third-party] " + e));
         process.exit(1);

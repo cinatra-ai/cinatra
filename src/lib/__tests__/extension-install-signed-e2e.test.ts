@@ -72,13 +72,14 @@ afterEach(() => {
   else process.env.CINATRA_EXTENSION_REQUIRE_SIGNATURES = savedEnv.req;
 });
 
-async function materializeAndLoad(opts: { signature?: string | null; requireSignatures: boolean; trustedPubKeys?: string[]; fixture?: PackedFixture }) {
+async function materializeAndLoad(opts: { signature?: string | null; requireSignatures: boolean; trustedPubKeys?: string[]; fixture?: PackedFixture; registryUrl?: string; trustDecision?: "revoked"; alterStore?: boolean }) {
   const fx = opts.fixture ?? { bytes: tarballBytes, integrity, version: VERSION };
   const storeRoot = path.join(workDir, `store-${Math.random().toString(36).slice(2)}`, "extensions", "packages");
   const mat = await materializePackageToStore(
-    { packageName: PKG, version: fx.version, expectedIntegrity: fx.integrity, registryUrl: REGISTRY, storeRoot },
+    { packageName: PKG, version: fx.version, expectedIntegrity: fx.integrity, registryUrl: opts.registryUrl ?? REGISTRY, storeRoot },
     { fetchTarball: async () => ({ bytes: fx.bytes, integrity: fx.integrity }), now: () => "2026-06-04T00:00:00.000Z" },
   );
+  if (opts.alterStore) await writeFile(path.join(mat.storeDir, "register.mjs"), `${REGISTER_MJS}// altered after the install\n`);
   process.env.CINATRA_EXTENSION_REQUIRE_SIGNATURES = opts.requireSignatures ? "true" : "false";
   if (opts.trustedPubKeys) process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = opts.trustedPubKeys.join(",");
   else delete process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS;
@@ -88,13 +89,55 @@ async function materializeAndLoad(opts: { signature?: string | null; requireSign
       orgId: null,
       readActiveInstall: async () => ({
         status: "active",
-        source: { type: "verdaccio", registryUrl: REGISTRY, integrity: mat.integrity, contentHash: mat.contentHash, version: fx.version, signature: opts.signature ?? undefined },
+        source: { type: "verdaccio", registryUrl: opts.registryUrl ?? REGISTRY, integrity: mat.integrity, contentHash: mat.contentHash, version: fx.version, signature: opts.signature ?? undefined },
       }),
       readGrant: async () => ({ status: "approved", approvedPorts: [], orgId: null }),
       readInstallOp: async () => ({ phase: "finalized" }),
     });
-  return loadRuntimePackageExtensions(storeRoot, { resolveInstallAnchor: resolver });
+  return loadRuntimePackageExtensions(storeRoot, {
+    resolveInstallAnchor: async (packageName: string) => {
+      const anchor = await resolver(packageName);
+      return anchor && opts.trustDecision === "revoked" ? { ...anchor, trustDecision: false } : anchor;
+    },
+  });
 }
+
+describe("signed install E2E from a registry other than the marketplace (real loader, cinatra#5565)", () => {
+  const registryUrl = "https://packages.acme.example";
+  const sign = (over: Partial<{ packageName: string; version: string }> = {}) =>
+    signExtension({ packageName: PKG, version: VERSION, integrity, ...over }, kp.privateKeyPkcs8DerB64);
+  const prevUnsigned = process.env.CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP;
+  afterEach(() => {
+    if (prevUnsigned === undefined) delete process.env.CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP;
+    else process.env.CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP = prevUnsigned;
+  });
+
+  // red-first-expect: expected [] to deeply equal [
+  it("ACTIVATES a package signed with a key the operator trusts", async () => {
+    const acts = await materializeAndLoad({ signature: sign(), requireSignatures: false, trustedPubKeys: [kp.publicKeyDerB64], registryUrl });
+    expect(acts.filter((a) => a.status === "registered").map((a) => a.packageName)).toEqual([PKG]);
+  });
+
+  it.each<[string, () => Partial<Parameters<typeof materializeAndLoad>[0]>]>([
+    ["unsigned, with the bootstrap opt-in on", () => ({ signature: null })],
+    ["signed with a key the host does not trust", () => ({ trustedPubKeys: [wrongKp.publicKeyDerB64] })],
+    ["signed, but no key is configured", () => ({ trustedPubKeys: undefined })],
+    ["a signature for another package name", () => ({ signature: sign({ packageName: "@acme/another-package" }) })],
+    ["a signature for another version", () => ({ signature: sign({ version: "9.9.9" }) })],
+    ["signed, but the stored files were altered", () => ({ alterStore: true })],
+    ["signed, but the install was revoked", () => ({ trustDecision: "revoked" as const })],
+  ])("does NOT activate: %s", async (_name, over) => {
+    process.env.CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP = "true";
+    const acts = await materializeAndLoad({
+      signature: sign(),
+      requireSignatures: false,
+      trustedPubKeys: [kp.publicKeyDerB64],
+      registryUrl,
+      ...over(),
+    });
+    expect(acts.filter((a) => a.status === "registered")).toEqual([]);
+  });
+});
 
 describe("signed install E2E (real loader)", () => {
   it("REQUIRE_SIGNATURES=true: a correctly-signed extension ACTIVATES from /data", async () => {

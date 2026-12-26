@@ -8,7 +8,7 @@
 // written down somewhere a person reads.
 //
 // WHERE THE NUMBERS COME FROM: the watcher's OWN records, never a scrape of run
-// logs. Every re-run the watcher issues uploads one ledger artifact whose NAME
+// logs. Every re-run of a RECLAIMED job uploads one ledger artifact whose NAME
 // carries the whole record (see `ledgerArtifactName` in the watcher module), so
 // a count needs the artifacts LISTING alone — no download, no unzip, and no
 // dependency on an artifact's retention having kept its bytes.

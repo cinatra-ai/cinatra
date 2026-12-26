@@ -202,7 +202,7 @@ export function UpdateAvailableChip() {
  * spec, needs-review section; cinatra#1057). A thin status strip attached to
  * the bottom of an affected agent's card, in the design system's Needs-review
  * status colours — the `.pill.hold` mustard tint (`bg-warning/10`) over the
- * mustard ink (`text-warning`, i.e. the brand mustard #c79545 = rgb(199,149,69))
+ * mustard ink (`text-warning`, i.e. the brand mustard #9c7434 = rgb(156,116,52))
  * with a mustard hairline on top (`border-warning/42`). Content is CENTRED: a
  * warning glyph, "Set up connections first:", then each REQUIRED connector's
  * human-readable displayName as a link to that connector's setup page. The

@@ -61,7 +61,7 @@ export type ExtensionLifecycleStatus = (typeof EXTENSION_LIFECYCLE_STATUSES)[num
 export const EXTENSION_OWNER_LEVELS = ["user", "team", "organization", "workspace", "platform"] as const;
 export type ExtensionOwnerLevel = (typeof EXTENSION_OWNER_LEVELS)[number];
 
-export const EXTENSION_SOURCE_TYPES = ["verdaccio", "github", "local", "bundled"] as const;
+export const EXTENSION_SOURCE_TYPES = ["verdaccio", "git", "local", "bundled"] as const;
 export type ExtensionSourceType = (typeof EXTENSION_SOURCE_TYPES)[number];
 
 export type ExtensionSourceVerdaccio = {
@@ -134,7 +134,7 @@ export type ExtensionSourceVerdaccio = {
  * `@cinatra-ai/extension-types` (`computeContentDigest` /
  * `encodeCanonicalTree`, encoding id `cinatra-extension-tree-v1`).
  *
- * DISTINCT FROM A GIT COMMIT SHA, deliberately. `github.resolvedSha` and
+ * DISTINCT FROM A GIT COMMIT SHA, deliberately. `git.resolvedSha` and
  * `local.resolvedCommitOrTreeHash` are REVISION identifiers: they say which
  * commit the package was taken from. They do not say which bytes arrived — a
  * moved tag or a retagged release points the same revision string at different
@@ -169,8 +169,15 @@ export type ExtensionSourceVerdaccio = {
  * OPTIONAL, and they must stay optional: rows written before this leg carry
  * none, and such a row keeps exactly its previous behaviour (no anchor).
  */
-export type ExtensionSourceGithub = {
-  type: "github";
+export type ExtensionSourceGit = {
+  type: "git";
+  /**
+   * The git host the repository was read from (cinatra#5070): a bare host name
+   * with an optional port. REQUIRED, and never defaulted here: the value is what
+   * the reader of the link parsed. A row written before this kind existed carried
+   * `type: "github"`; migration core__0146 rewrote it to this kind.
+   */
+  host: string;
   repo: string;
   ref: string;
   resolvedSha: string;
@@ -198,7 +205,7 @@ export type ExtensionSourceLocal = {
   resolvedCommitOrTreeHash: string;
   /** See the `contentDigest` contract above. */
   contentDigest?: string;
-  /** See `ExtensionSourceGithub.activeDigest`. */
+  /** See `ExtensionSourceGit.activeDigest`. */
   activeDigest?: string;
   /** See the `integrity` / `contentHash` contract above. */
   integrity?: string;
@@ -235,7 +242,7 @@ export type ExtensionSourceBundled = {
 
 export type ExtensionSource =
   | ExtensionSourceVerdaccio
-  | ExtensionSourceGithub
+  | ExtensionSourceGit
   | ExtensionSourceLocal
   | ExtensionSourceBundled;
 
@@ -268,21 +275,30 @@ export const BUNDLED_SOURCE_DIGEST_RE = /^[0-9a-f]{64,128}$/;
 export const SUPPLIED_SOURCE_CONTENT_DIGEST_RE = /^[0-9a-f]{64}$/;
 
 /**
- * True when a source is a SUPPLIED one (local / github) carrying a well-formed
+ * The `git.host` grammar (cinatra#5070) — a LITERAL MIRROR of `SOURCE_HOST_RE`
+ * in `@cinatra-ai/extension-types` (a lowercase DNS name, optional port, no
+ * scheme, path or user info). Mirrored rather than imported for the same reason
+ * as the digest grammar above, and parity-tested the same way.
+ */
+export const SOURCE_HOST_RE =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/;
+
+/**
+ * True when a source is a SUPPLIED one (local / git) carrying a well-formed
  * content digest — the single predicate every "may the install pipeline drive
  * this row?" decision reads.
  *
  * It exists so that opening the pipeline to supplied packages can never widen
- * silently: a local/github row WITHOUT a digest answers false here and keeps its
+ * silently: a local/git row WITHOUT a digest answers false here and keeps its
  * pre-#3204 handling exactly, and `bundled` / `verdaccio` are not supplied
  * sources at all.
  */
 export function isSuppliedDigestSource(
   source: unknown,
-): source is (ExtensionSourceGithub | ExtensionSourceLocal) & { contentDigest: string } {
+): source is (ExtensionSourceGit | ExtensionSourceLocal) & { contentDigest: string } {
   if (!source || typeof source !== "object") return false;
   const v = source as Record<string, unknown>;
-  if (v.type !== "github" && v.type !== "local") return false;
+  if (v.type !== "git" && v.type !== "local") return false;
   return typeof v.contentDigest === "string" && SUPPLIED_SOURCE_CONTENT_DIGEST_RE.test(v.contentDigest);
 }
 
@@ -437,7 +453,7 @@ export type InstalledExtension = {
    * The installed package VERSION — part of the storage identity (cinatra#1040
    * S1: multiple versions of one package can be installed side by side, each its
    * own canonical row). Derived from the source's own version for verdaccio /
-   * bundled sources; github / local sources carry no version, so the store and
+   * bundled sources; git / local sources carry no version, so the store and
    * the core__0022 backfill floor them to `0.0.0`. ALWAYS present on a row read
    * from the DB (the column is NOT NULL) — `rowToCanonical` always sets it;
    * OPTIONAL on the type only as an additive-compat measure (the same shape as
@@ -497,6 +513,16 @@ export type InstalledExtension = {
    * OPTIONAL on the type (strictly additive field).
    */
   widgetAuthTokenKeys?: string[] | null;
+  /**
+   * The connection fields this connector's own manifest DECLARES (cinatra#5317,
+   * step 1): `cinatra.mcpPrimitivePrefixes`, `cinatra.consumesConnectionFrom`,
+   * `cinatra.connectionConfigurationOnly`, `cinatra.connectionKeys`, values as
+   * written and judged by the one shared rule. Stamped where the access
+   * declaration is stamped (install finalize, boot registration, dev setup).
+   * `null` for other kinds, for a connector that declares none of the fields
+   * and for rows written before the column. OPTIONAL on the type (additive).
+   */
+  connectorConnectionDeclaration?: Record<string, unknown> | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -536,11 +562,16 @@ export function isExtensionSource(value: unknown): value is ExtensionSource {
         // it must be a real value, never an empty/placeholder string.
         (v.activeDigest === undefined || str(v.activeDigest))
       );
-    case "github":
+    case "git":
       // `contentDigest` is OPTIONAL (pre-#3204 rows carry none) — but when
       // present it must be a real content digest, never a placeholder or a
       // truncated value: the supplied install entry treats it as a trust input.
+      // `host` is REQUIRED (cinatra#5070). The retired kind `github` is not read
+      // here: it falls to the default and is refused (see validateExtensionSource).
       return (
+        typeof v.host === "string" &&
+        SOURCE_HOST_RE.test(v.host) &&
+        v.host.length <= 255 &&
         str(v.repo) &&
         str(v.ref) &&
         str(v.resolvedSha) &&
@@ -576,7 +607,7 @@ export function isExtensionSource(value: unknown): value is ExtensionSource {
  * an empty array if the source is fully valid. Callers surface these in
  * structured install/load errors.
  */
-// Placeholder sentinels emitted by the add-from-chat proposal builder before
+// Placeholder sentinels that a proposed (not yet resolved) source may carry before
 // real resolution. A source carrying ANY of these must NOT pass validation —
 // the install path resolves them first.
 const PROVENANCE_PLACEHOLDERS = new Set(["pending-resolution", "latest", "HEAD"]);
@@ -600,9 +631,19 @@ export function validateExtensionSource(value: unknown): string[] {
       if (v.activeDigest !== undefined && !str(v.activeDigest)) errors.push("verdaccio.activeDigest");
       break;
     case "github":
-      if (!str(v.repo)) errors.push("github.repo");
-      if (!str(v.ref)) errors.push("github.ref");
-      if (!str(v.resolvedSha)) errors.push("github.resolvedSha");
+      // The kind was retired by cinatra#5070; migration core__0146 rewrites a
+      // stored row to `git` with its host. No reader accepts the old kind.
+      errors.push(
+        "source type 'github' is retired: the row must be migrated to type 'git' with a host (migration core__0146)",
+      );
+      break;
+    case "git":
+      if (typeof v.host !== "string" || v.host.length > 255 || !SOURCE_HOST_RE.test(v.host)) {
+        errors.push("git.host");
+      }
+      if (!str(v.repo)) errors.push("git.repo");
+      if (!str(v.ref)) errors.push("git.ref");
+      if (!str(v.resolvedSha)) errors.push("git.resolvedSha");
       // `contentDigest` is OPTIONAL (cinatra#3204 D2); when present it must be a
       // well-formed content digest — see SUPPLIED_SOURCE_CONTENT_DIGEST_RE.
       if (
@@ -612,7 +653,7 @@ export function validateExtensionSource(value: unknown): string[] {
           SUPPLIED_SOURCE_CONTENT_DIGEST_RE.test(v.contentDigest)
         )
       ) {
-        errors.push("github.contentDigest");
+        errors.push("git.contentDigest");
       }
       break;
     case "local":

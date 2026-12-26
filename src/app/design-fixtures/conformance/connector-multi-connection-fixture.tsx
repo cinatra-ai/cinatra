@@ -181,6 +181,7 @@ function FixtureConnectionRow({
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
+                  variant="destructive"
                   data-testid="connection-row-disconnect-confirm"
                   onClick={() => setConnected(false)}
                 >

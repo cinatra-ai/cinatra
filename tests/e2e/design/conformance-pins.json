@@ -6,8 +6,8 @@
       "id": "app",
       "file": "app.json",
       "source": "repo",
-      "manifestSha256": "b572512e538cbbf37825f1a6228cf8b550120d8eeb851b701281f8a378111a26",
-      "specContentHash": "sha256:326aac474986cbe37f7015e5f2d030177305deba516e2f634fc778cee63697ea"
+      "manifestSha256": "00694dc534c18440c619b3ec714c76fae260f8e033e7e5296f9c3b9403993779",
+      "specContentHash": "sha256:c959a23aca9f3b893c31844ba2a7d5b727054fec71dd2add094fcec3f4d608e1"
     },
     {
       "id": "app-components",
@@ -20,8 +20,8 @@
       "id": "app-extensions",
       "file": "app-extensions.json",
       "source": "published",
-      "manifestSha256": "f0aa4b36d09ab7389826e841b3beed690af80709034aa41d1275af2c69ccb6d0",
-      "specContentHash": "sha256:e4de70d63291c5ce9586b8aa356a93446206c796eb3d8c3fda357ebe9cdaf065"
+      "manifestSha256": "ff6d8a88640b11775987ae198478422832ac9f8a937817cc47e451559a45f755",
+      "specContentHash": "sha256:ae65659105825fa14424663ab8dd878ac058a58b02701bbdfd8633e54dfab20f"
     },
     {
       "id": "app-connectors",

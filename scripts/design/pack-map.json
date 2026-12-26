@@ -1,0 +1,493 @@
+{
+  "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design system's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name, and one action colour (Steel on `primary` and `ring`). No name holds a Cinatra brand colour. The values come from contract.input, a copy of the pack's built theme file; this map holds the form only. Every colour, radius and shadow name of the application gets one entry: 'mapped' takes the input value of the pack key `from`, 'derived' is an alias (or a value) the application keeps, and it must resolve to the input value of its own key where the input holds one. `note` (an array of lines, or one array per mode), `blankLineBefore` and `trailing` carry the comments of the generated region. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). scripts/design/generate-pack-tokens.mjs writes the two neutral blocks of packages/design/src/tokens.css from this map and the input; `--check` fails when the blocks are stale or a value is not the design system's. src/lib/theme/__tests__/neutral-pack-map.test.ts resolves every name in both modes.",
+  "contract": {
+    "pack": "shadcn-neutral",
+    "version": "0.3.0",
+    "input": "scripts/design/design-tokens/shadcn-neutral.json",
+    "notInTheApplication": {
+      "highlight, hover, logo-mark, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
+    },
+    "structureAndFonts": {
+      "divider-style, kicker-display, table-band": "keywords, not colours: packages/design/src/tokens.css declares them in structure blocks of their own, per pack and mode, apart from the palette blocks this map writes (cinatra#5875). A rule reads them through a style query. generate-pack-tokens.mjs --check compares them with the input.",
+      "font-heading, font-mono, font-text": "the faces that packages/design/src/fonts.css sets per pack: --font-pack-display, --font-pack-mono, --font-pack-sans, from the variables of the self-hosted font files. The check compares their first family with the input."
+    }
+  },
+  "tokens": {
+    "--background": {
+      "kind": "mapped",
+      "from": "background"
+    },
+    "--foreground": {
+      "kind": "mapped",
+      "from": "foreground"
+    },
+    "--surface": {
+      "kind": "derived",
+      "value": "var(--card)",
+      "rule": "the Cinatra name of the card ground; it reads the standard name"
+    },
+    "--surface-strong": {
+      "kind": "derived",
+      "value": "var(--popover)",
+      "rule": "the Cinatra name of the raised ground; it reads the standard name"
+    },
+    "--surface-muted": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the Cinatra name of the sunk ground; it reads the standard name"
+    },
+    "--muted-foreground": {
+      "kind": "mapped",
+      "from": "muted-foreground"
+    },
+    "--accent": {
+      "kind": "mapped",
+      "from": "accent"
+    },
+    "--accent-soft": {
+      "kind": "derived",
+      "value": "var(--accent)",
+      "rule": "the Cinatra name of the hover ground; it reads the standard name"
+    },
+    "--line": {
+      "kind": "derived",
+      "value": "var(--border)",
+      "rule": "the Cinatra name of the hairline; it reads the standard name"
+    },
+    "--line-strong": {
+      "kind": "mapped",
+      "from": "line-strong"
+    },
+    "--line-control": {
+      "kind": "derived",
+      "value": "var(--input)",
+      "rule": "the Cinatra name of the control boundary; it reads the standard name"
+    },
+    "--primary": {
+      "kind": "mapped",
+      "from": "primary"
+    },
+    "--primary-foreground": {
+      "kind": "mapped",
+      "from": "primary-foreground"
+    },
+    "--ring": {
+      "kind": "mapped",
+      "from": "ring"
+    },
+    "--info": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "alias the application keeps; the pack gives both names one value"
+    },
+    "--info-foreground": {
+      "kind": "mapped",
+      "from": "info-foreground"
+    },
+    "--success": {
+      "kind": "mapped",
+      "from": "success"
+    },
+    "--destructive": {
+      "kind": "mapped",
+      "from": "destructive"
+    },
+    "--warning": {
+      "kind": "mapped",
+      "from": "warning"
+    },
+    "--warning-foreground": {
+      "kind": "mapped",
+      "from": "warning-foreground"
+    },
+    "--mustard-ink": {
+      "kind": "mapped",
+      "from": "mustard-ink"
+    },
+    "--faint": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the faint ink; the pack aliases it to the muted ink (shadcn has one secondary ink)"
+    },
+    "--accent-text": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "the link ink; the pack aliases it to the action colour"
+    },
+    "--destructive-text": {
+      "kind": "mapped",
+      "from": "destructive-text"
+    },
+    "--destructive-soft": {
+      "kind": "mapped",
+      "from": "destructive-soft"
+    },
+    "--success-soft": {
+      "kind": "mapped",
+      "from": "success-soft"
+    },
+    "--warning-soft": {
+      "kind": "mapped",
+      "from": "warning-soft"
+    },
+    "--sidebar": {
+      "kind": "mapped",
+      "from": "sidebar"
+    },
+    "--sidebar-primary": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "alias the application keeps; the pack gives both names one value"
+    },
+    "--sidebar-primary-foreground": {
+      "kind": "mapped",
+      "from": "sidebar-primary-foreground"
+    },
+    "--sidebar-ring": {
+      "kind": "mapped",
+      "from": "sidebar-ring"
+    },
+    "--cinatra-shadow-soft": {
+      "kind": "mapped",
+      "from": "cinatra-shadow-soft"
+    },
+    "--radius": {
+      "kind": "mapped",
+      "from": "radius"
+    },
+    "--r-card": {
+      "kind": "mapped",
+      "from": "r-card"
+    },
+    "--r-panel": {
+      "kind": "mapped",
+      "from": "r-panel"
+    },
+    "--r-control": {
+      "kind": "mapped",
+      "from": "r-control"
+    },
+    "--r-chip": {
+      "kind": "mapped",
+      "from": "r-chip",
+      "trailing": "8px, written as the one --r-chip value the pill proof reads (cinatra#3062)"
+    },
+    "--card": {
+      "kind": "mapped",
+      "from": "card"
+    },
+    "--card-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps"
+    },
+    "--popover": {
+      "kind": "mapped",
+      "from": "popover"
+    },
+    "--popover-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps"
+    },
+    "--secondary": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the secondary ground is the muted ground"
+    },
+    "--secondary-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps"
+    },
+    "--muted": {
+      "kind": "mapped",
+      "from": "muted"
+    },
+    "--accent-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps (text on the accent-soft hover ground)"
+    },
+    "--border": {
+      "kind": "mapped",
+      "from": "border"
+    },
+    "--input": {
+      "kind": "mapped",
+      "from": "line-control"
+    },
+    "--input-fill": {
+      "kind": "mapped",
+      "from": "input-fill"
+    },
+    "--sidebar-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "sidebar ink is ink"
+    },
+    "--sidebar-border": {
+      "kind": "derived",
+      "value": "var(--border)",
+      "rule": "sidebar line is line"
+    },
+    "--sidebar-muted": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "sidebar muted ink is muted"
+    },
+    "--sidebar-accent": {
+      "kind": "mapped",
+      "from": "sidebar-accent"
+    },
+    "--sidebar-accent-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "ink on the highlight ground"
+    },
+    "--toolbar": {
+      "kind": "derived",
+      "value": "var(--surface-muted)",
+      "rule": "the toolbar ground is the sunk ground"
+    },
+    "--toolbar-l2": {
+      "kind": "mapped",
+      "from": "toolbar-l2"
+    },
+    "--toolbar-l3": {
+      "kind": "mapped",
+      "from": "toolbar-l3"
+    },
+    "--stripe-light": {
+      "kind": "derived",
+      "value": "var(--surface-muted)",
+      "rule": "an empty media frame is the sunk ground"
+    },
+    "--stripe-mid": {
+      "kind": "mapped",
+      "from": "stripe-mid"
+    },
+    "--success-foreground": {
+      "kind": "derived",
+      "value": {
+        "light": "oklch(1 0 0)",
+        "dark": "var(--background)"
+      },
+      "rule": "an alias in one mode and the pack value in the other, as the pack states it"
+    },
+    "--destructive-foreground": {
+      "kind": "mapped",
+      "from": "destructive-foreground"
+    },
+    "--cinatra-shadow-strong": {
+      "kind": "mapped",
+      "from": "cinatra-shadow-strong"
+    },
+    "--control-highlight": {
+      "kind": "mapped",
+      "from": "control-highlight"
+    },
+    "--selection": {
+      "kind": "mapped",
+      "from": "selection"
+    },
+    "--chart-1": {
+      "kind": "mapped",
+      "from": "chart-1"
+    },
+    "--chart-2": {
+      "kind": "mapped",
+      "from": "chart-2"
+    },
+    "--chart-3": {
+      "kind": "mapped",
+      "from": "chart-3"
+    },
+    "--chart-4": {
+      "kind": "mapped",
+      "from": "chart-4"
+    },
+    "--chart-5": {
+      "kind": "mapped",
+      "from": "chart-5"
+    },
+    "--logo-color": {
+      "kind": "mapped",
+      "from": "logo-color"
+    },
+    "--cinatra-red": {
+      "kind": "derived",
+      "value": "var(--destructive)",
+      "rule": "the default pack holds no brand red; the name reads the destructive colour"
+    },
+    "--brand-mustard": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "brand chrome draws in the foreground colour in the default pack (the pack aliases it to `foreground` since 0.2.1); the retro blocks keep the brand gold"
+    },
+    "--indigo-ink": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "the chosen row shows the action colour in the default pack",
+      "blankLineBefore": true,
+      "note": [
+        "THE NAMES THE RETRO PACK HOLDS AT A BRAND VALUE (cinatra#5613). The",
+        "default pack holds no Cinatra brand colour (cinatra#5902): each of these",
+        "names takes a shadcn value or reads a standard name. The chosen row",
+        "(`--indigo-ink`) and its ink read the action colour; the rating stars are",
+        "the foreground ink and a neutral stop; the attention digit reads the",
+        "raised ground, so it is white on the light destructive fill and dark on",
+        "the dark one; `--brand-navy` is the dark ink on the white logo tile in",
+        "BOTH modes, and `--logo-tile` stays white in both modes, so a connector",
+        "logo drawn in a fixed black stays visible on a dark page.",
+        "`src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the",
+        "rule."
+      ]
+    },
+    "--rating-star": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "a rating star is the foreground ink in the default pack"
+    },
+    "--rating-star-muted": {
+      "kind": "mapped",
+      "from": "rating-star-muted"
+    },
+    "--attention-foreground": {
+      "kind": "derived",
+      "value": "var(--surface-strong)",
+      "rule": "the attention digit reads the raised ground: white on the light destructive fill, dark on the dark one"
+    },
+    "--indigo-ink-foreground": {
+      "kind": "derived",
+      "value": "var(--primary-foreground)",
+      "rule": "the ink on the chosen row is the ink on the action colour"
+    },
+    "--brand-navy": {
+      "kind": "mapped",
+      "from": "brand-navy"
+    },
+    "--logo-tile": {
+      "kind": "mapped",
+      "from": "logo-tile"
+    },
+    "--extension-accent-red": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback",
+      "note": {
+        "light": [
+          "The seven extension accents (cinatra#5613). The default pack holds one",
+          "action colour and no categorical colour, so all seven read one grey set:",
+          "the ground is `muted` and the ink on it is `muted-foreground`, the pair",
+          "of the stock avatar fallback (owner decision of 2026-12-18). The mark",
+          "on the white tile is `muted-foreground` too. A theme that wants seven",
+          "colours declares them, as the retro pack does."
+        ],
+        "dark": [
+          "The seven extension accents: the grey set, as in light mode."
+        ]
+      }
+    },
+    "--extension-accent-red-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-red-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-burgundy": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-burgundy-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-burgundy-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-green": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-green-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-green-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-rust": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-rust-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-rust-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-olive": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-olive-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-olive-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-plum": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-plum-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-plum-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-clay": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-clay-foreground": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
+    },
+    "--extension-accent-clay-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    }
+  }
+}

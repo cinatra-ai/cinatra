@@ -5,442 +5,452 @@
     {
       "packageName": "@cinatra-ai/a2a-server-connector",
       "repo": "cinatra-ai/a2a-server-connector",
-      "resolvedSha": "5b14553672bfb1969b65add7fd5c146303624b5e"
+      "resolvedSha": "cc5ab78277758f760a8cedd37736d57d12bcdfe9"
     },
     {
       "packageName": "@cinatra-ai/apify-connector",
       "repo": "cinatra-ai/apify-connector",
-      "resolvedSha": "a56a47e0d4e84495e59b971bd5de704d74f6284f"
+      "resolvedSha": "33048a1642ae95e52915a247ec5017ab633dbfa0"
     },
     {
       "packageName": "@cinatra-ai/apollo-connector",
       "repo": "cinatra-ai/apollo-connector",
-      "resolvedSha": "cb01be46c95f40c21f46c84c4fd168d56050faf4"
+      "resolvedSha": "e0a38b182fa91eaf8140db8fc66ca23f9de619ae"
     },
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
       "repo": "cinatra-ai/apollo-prospecting-agent",
-      "resolvedSha": "8db7cc5e48a58cf58c8a09158f6059a904d0f3c9"
+      "resolvedSha": "781699f96b6255dcd864e0bb30a435e4dbc0bb0a"
     },
     {
       "packageName": "@cinatra-ai/blog-connector",
       "repo": "cinatra-ai/blog-connector",
-      "resolvedSha": "5ec7e9e2936ec60661e9ef0a773d2105c0a4e62f"
+      "resolvedSha": "2adc20bb262063d02b1feed78c53fb78d82f5afb"
     },
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
       "repo": "cinatra-ai/blog-draft-writer-agent",
-      "resolvedSha": "72f1c4811dea03fc7920fc7e553d1a62d1e8d9ee"
+      "resolvedSha": "e5c07a2efecf7e2639ef20b95898457ff3f93d80"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-artifact",
       "repo": "cinatra-ai/blog-idea-artifact",
-      "resolvedSha": "f4c10691cb9015c710ca8eac74a6ed4459b38747"
+      "resolvedSha": "f8feacefe02c8f48a8abb48c66c6f64eaff68743"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-authoring-skill",
       "repo": "cinatra-ai/blog-idea-authoring-skill",
-      "resolvedSha": "5fb28b08b69ffd6a7535f00f618f7f9eeb441578"
+      "resolvedSha": "00742537f9851a513d31df78dca1474837c6bd39"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-generator-agent",
       "repo": "cinatra-ai/blog-idea-generator-agent",
-      "resolvedSha": "377ff00e5d5f50b33df38a52ba257a7aa6d5518b"
+      "resolvedSha": "8c11b2a494e35b988ba023edc0eb9520948c3b94"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-matcher-skill",
       "repo": "cinatra-ai/blog-idea-matcher-skill",
-      "resolvedSha": "ba17d6f5e018aa8b494176b881e36b594a7c4143"
+      "resolvedSha": "b713d845264397ff9521a0e69282facf7bbe3bdb"
     },
     {
       "packageName": "@cinatra-ai/blog-image-artifact",
       "repo": "cinatra-ai/blog-image-artifact",
-      "resolvedSha": "57770dc20108ca5c028fd58f2c0f5d01148d899f"
+      "resolvedSha": "1fe06bdfbfcb5c67f8ebd48bf2456017a0a19911"
     },
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "9a6363b732f723d8d3cc058a307a8c1cbba82154"
+      "resolvedSha": "ffde1b0daf9652ca752d5d4a372eef80d7a6bb7a"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
       "repo": "cinatra-ai/blog-image-matcher-skill",
-      "resolvedSha": "3f7b23422450c66b5d1a7dfbe6a0e375b1f227e1"
+      "resolvedSha": "e75b34c4d227ebcf4d886855ee8ed9c40f6414f6"
     },
     {
       "packageName": "@cinatra-ai/blog-image-prompt-agent",
       "repo": "cinatra-ai/blog-image-prompt-agent",
-      "resolvedSha": "57d88a5a85558d1ff9541b887f870774ae005b65"
+      "resolvedSha": "8d5a104b15758b327aee7ee2fb5b2e130e5218ef"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
       "repo": "cinatra-ai/blog-linkedin-publish-agent",
-      "resolvedSha": "11753d6c4590e05ab0291e2c5309ba0239a50619"
+      "resolvedSha": "a41b72030f7cec366b65ca508b54aad7edd7e954"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-writer-agent",
       "repo": "cinatra-ai/blog-linkedin-writer-agent",
-      "resolvedSha": "ce519f59d9294cd00176a0119abd1940743a9eea"
+      "resolvedSha": "2b4e2bb04c2d1e88b2cb0151dbd33be347318ee3"
     },
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "b99783417c492d4e7c2be943ee5e4a6a5502d1db"
+      "resolvedSha": "fc783a92afaf5453a3665646abc6c62532cbdeff"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
       "repo": "cinatra-ai/blog-post-artifact",
-      "resolvedSha": "7d430c7b20d47a70bc02383f6d09ce06d3b5c7ad"
+      "resolvedSha": "78c1f37326c4a5e5b5943f90d72670322cf27856"
+    },
+    {
+      "packageName": "@cinatra-ai/blog-post-html-skill",
+      "repo": "cinatra-ai/blog-post-html-skill",
+      "resolvedSha": "bd9f8341ae7a42c9acebe06f69ad56e0e7bd2fc8"
     },
     {
       "packageName": "@cinatra-ai/blog-post-matcher-skill",
       "repo": "cinatra-ai/blog-post-matcher-skill",
-      "resolvedSha": "3c156ca01cce8f2dbd2b2a97c74d36c2082964ff"
+      "resolvedSha": "0b2b8177caf889c08d5f1c7a7d1fb796c2685a05"
     },
     {
       "packageName": "@cinatra-ai/blog-wordpress-publish-agent",
       "repo": "cinatra-ai/blog-wordpress-publish-agent",
-      "resolvedSha": "099e802b3ecd950cd842515d8c128e7e2f98f52a"
+      "resolvedSha": "6abe48f9562a9b1a4f44959c0f536833043c3b18"
     },
     {
       "packageName": "@cinatra-ai/blog-writing-skill",
       "repo": "cinatra-ai/blog-writing-skill",
-      "resolvedSha": "22f4f573090b67cde51bf20484238d34d4cd857d"
+      "resolvedSha": "45f9ccf7e682e5008260a14e92dd301e30a7e634"
     },
     {
       "packageName": "@cinatra-ai/brand-voice-artifact",
       "repo": "cinatra-ai/brand-voice-artifact",
-      "resolvedSha": "dec0bb58c8843ddeb57d0941827bb086e202f2e0"
+      "resolvedSha": "d59e40184921319eeaba72e3d4fd4118562181a7"
     },
     {
       "packageName": "@cinatra-ai/brand-voice-matcher-skill",
       "repo": "cinatra-ai/brand-voice-matcher-skill",
-      "resolvedSha": "83cdecb65a9714a69de0fbf868f2e50cf4025e3f"
+      "resolvedSha": "0941033f8458e61f8c9ae0e49210d7d84696572e"
     },
     {
       "packageName": "@cinatra-ai/cms-snapshot-artifact",
       "repo": "cinatra-ai/cms-snapshot-artifact",
-      "resolvedSha": "1a87c2ead539e435ab7d3e19cd03356e1b35753e"
+      "resolvedSha": "a51d6bceb95b6f7c181d91ff7a0551f93891afac"
     },
     {
       "packageName": "@cinatra-ai/company-discovery-agent",
       "repo": "cinatra-ai/company-discovery-agent",
-      "resolvedSha": "1fcf86bcecaaa89d67ba28009cbddb46809f9dc8"
+      "resolvedSha": "dc72f5e1fea8b0bec6b5ec2b816bc8062a3bb2f3"
     },
     {
       "packageName": "@cinatra-ai/competitive-analysis-artifact",
       "repo": "cinatra-ai/competitive-analysis-artifact",
-      "resolvedSha": "ed96a5fa7408701390be1601ea8b6058146473fd"
+      "resolvedSha": "cf7b371c3fafa86812ae2cc53ea04c7bee91c4b1"
     },
     {
       "packageName": "@cinatra-ai/competitive-analysis-matcher-skill",
       "repo": "cinatra-ai/competitive-analysis-matcher-skill",
-      "resolvedSha": "bab70b6d65c1e95684e9f2a8f9d4240b454398e4"
+      "resolvedSha": "b9ce7c08890aee716869bb5c28fed3b390c59d7a"
     },
     {
       "packageName": "@cinatra-ai/contact-discovery-agent",
       "repo": "cinatra-ai/contact-discovery-agent",
-      "resolvedSha": "856c68e4ee76d4fd69c43fe765d3a42c969d1724"
+      "resolvedSha": "c58b46c6a09d1d6108b0722c5eef38e829f1409d"
     },
     {
       "packageName": "@cinatra-ai/context-selection-agent",
       "repo": "cinatra-ai/context-selection-agent",
-      "resolvedSha": "a62ec1e5614fbc37f204723b21d8a99e02df6476"
+      "resolvedSha": "8304f40c2b94f3695f42a3c9c6ed801c862195bb"
     },
     {
       "packageName": "@cinatra-ai/contract-artifact",
       "repo": "cinatra-ai/contract-artifact",
-      "resolvedSha": "38fb397d137c6aa8e30106ca82528e6e2fceee56"
+      "resolvedSha": "550ad3b587a245a89357c1ebb0793fd7cfe8663b"
     },
     {
       "packageName": "@cinatra-ai/contract-matcher-skill",
       "repo": "cinatra-ai/contract-matcher-skill",
-      "resolvedSha": "2dfbc9d052873ea5350fd49dbfffb96d82c2ebdf"
+      "resolvedSha": "330935adfb838b9fc703ff9108430059f012024e"
     },
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "1b442aff50a4f166506e49875e9b22bf03365c12"
+      "resolvedSha": "b3b4241593c950ddba38fe783438376af3c0eb3e"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
       "repo": "cinatra-ai/drupal-agent",
-      "resolvedSha": "49bd804092915759a151ee6dfb7340c98f88a0e7"
+      "resolvedSha": "099e6e64af86a514853b2a429dfa7e9e0828efb5"
     },
     {
       "packageName": "@cinatra-ai/drupal-artifacts",
       "repo": "cinatra-ai/drupal-artifacts",
-      "resolvedSha": "310d0f8cc3f5b42598c8506bd31771001332d4ce"
+      "resolvedSha": "8f4c70c26e6eeebdcdb8689bc23e8a346fdf1392"
     },
     {
       "packageName": "@cinatra-ai/drupal-assistant-connector",
       "repo": "cinatra-ai/drupal-assistant-connector",
-      "resolvedSha": "30152bc1060f38f919a020ed0e977d26dbd9a168"
+      "resolvedSha": "603ca4b488a0109fd54c8c43ee8344b580a4a20b"
     },
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "a5afea719dda12ca21003415db35b89b4d304965"
+      "resolvedSha": "677ce0a66daa99853fc067fc485e015f1a831968"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
       "repo": "cinatra-ai/drupal-widget-chat-skill",
-      "resolvedSha": "fc02dbe0c18e381ccd8e85aa14557393ef053bfc"
+      "resolvedSha": "01af57ba6ee2e63aa1f049829f09884b6adf3806"
     },
     {
       "packageName": "@cinatra-ai/email-artifacts",
       "repo": "cinatra-ai/email-artifacts",
-      "resolvedSha": "e393c78abf297ff35de5df83e22d00b893ef173e"
+      "resolvedSha": "c41b8292f268b39d2432471aad9934b9d3394e59"
     },
     {
       "packageName": "@cinatra-ai/email-body-matcher-skill",
       "repo": "cinatra-ai/email-body-matcher-skill",
-      "resolvedSha": "c322a7f37dbd0d03435f1cdc26a56a96367d554f"
+      "resolvedSha": "e39c988a01890134373b720e309e4328711fe293"
     },
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
       "repo": "cinatra-ai/email-delivery-agent",
-      "resolvedSha": "a5eb814aedde4e5e8321a222e08de8b20430fb83"
+      "resolvedSha": "3759766124465c980afe284cbe7c103c56a40a78"
     },
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "4f94101aebfc13fd29886890a8fe66135d8b3637"
+      "resolvedSha": "199d2677e1b3627181864e0c53f811f0847c739b"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
       "repo": "cinatra-ai/email-follow-up-agent",
-      "resolvedSha": "9fe3ba698ab8cf754076f1742a352b36ad381dcf"
+      "resolvedSha": "4557cf83b57b6f36fd22d998741a2278a667d795"
     },
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "e1a7f5d68b90854e8d1e93b60a85c58a745a9984"
+      "resolvedSha": "e939d2a0a97c512b04e433e19c6921154f099c5e"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "27f3d8514df9d1f538f2423c63c304b768e8f3f3"
+      "resolvedSha": "43917d2eeb59a091e06ace7a277ec309b06a4cf1"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "1afddbaa75b5f1e77081c5713fe49933039894a3"
+      "resolvedSha": "a24ec8de48527c5a041c8fb20e77b56e32468470"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "fe8e282517f611cddb0c8f71d94c6a83bdad0485"
+      "resolvedSha": "6e95539e11ab247da68ca09a135369a369910f73"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
       "repo": "cinatra-ai/github-connector",
-      "resolvedSha": "fc9dd8b3c974aab0be8aad9f132a658f6276a635"
+      "resolvedSha": "9278ed0c00f1800eb59f6db02c90753d6edc8ee1"
     },
     {
       "packageName": "@cinatra-ai/gmail-connector",
       "repo": "cinatra-ai/gmail-connector",
-      "resolvedSha": "8badd37a4631a71e8d984575709217b54e12acf7"
+      "resolvedSha": "18b0af22438981d4c8a12e8e85587813e39244c3"
     },
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
       "repo": "cinatra-ai/google-appointment-schedules-connector",
-      "resolvedSha": "90a0724dc84909dab985f9f618f8782422e05004"
+      "resolvedSha": "167fc448582fe85dd6c4e95fc2d4c3cba621c333"
     },
     {
       "packageName": "@cinatra-ai/google-calendar-connector",
       "repo": "cinatra-ai/google-calendar-connector",
-      "resolvedSha": "348b45783b3f3b42f2b038be69621c7b4ce808fc"
+      "resolvedSha": "652c2b572ce7cf0cf8bf226e9636de98cfaef3b3"
     },
     {
       "packageName": "@cinatra-ai/google-oauth-connector",
       "repo": "cinatra-ai/google-oauth-connector",
-      "resolvedSha": "eebe77650ddf1d53cf0bb734ce7c9d7a96041ba7"
+      "resolvedSha": "72b4827fb6fdb3e1684497a0e1283346e94cea0a"
     },
     {
       "packageName": "@cinatra-ai/linkedin-artifacts",
       "repo": "cinatra-ai/linkedin-artifacts",
-      "resolvedSha": "b8e02a74da506fb0dacf307c693936f3c6fc136b"
+      "resolvedSha": "5923239ed1687c1a4ccd64fa9cdf4ed4148c45d4"
     },
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "43469ef082b3548e6b58285cbcfef3841d6244ff"
+      "resolvedSha": "b570a95afdbf41aad9db167d5921c1c88616cdd1"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",
       "repo": "cinatra-ai/linkedin-oauth-connector",
-      "resolvedSha": "f0db670f829aad61d44a3da411e51ed6f1f2ceba"
+      "resolvedSha": "1e424234f4aa303a8f3b602751674d3d79edfa1f"
     },
     {
       "packageName": "@cinatra-ai/list-curation-skill",
       "repo": "cinatra-ai/list-curation-skill",
-      "resolvedSha": "0d3342e3cb88636409862a448ebf06a55fcfe4eb"
+      "resolvedSha": "f24aa7f0344a60f6aa4a24b144403a044774c211"
     },
     {
       "packageName": "@cinatra-ai/list-curator-agent",
       "repo": "cinatra-ai/list-curator-agent",
-      "resolvedSha": "a66be10bb1f61ce6649a79db278ee2ba863237ca"
+      "resolvedSha": "8bde4675159c848c5e046e87868f8686466b69e7"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-artifact",
       "repo": "cinatra-ai/marketing-icp-artifact",
-      "resolvedSha": "acbf0246c50a61ccebc089b43b735adcf0e75aeb"
+      "resolvedSha": "0ea5e4206b62f2b2757c30e4624207e8223e8bd2"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-authoring-skill",
       "repo": "cinatra-ai/marketing-icp-authoring-skill",
-      "resolvedSha": "3b382f290bf081010d06bc568b4b50c8de506816"
+      "resolvedSha": "1cd7bf3bf496f798ffb3e71bffd0fadc2863a59c"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-matcher-skill",
       "repo": "cinatra-ai/marketing-icp-matcher-skill",
-      "resolvedSha": "43cbebb85a1b2068787bedb326f86a391ba7264c"
+      "resolvedSha": "49cb883991a26f1ba5882903ef3a8ab6de25a08f"
     },
     {
       "packageName": "@cinatra-ai/marketing-strategy-artifact",
       "repo": "cinatra-ai/marketing-strategy-artifact",
-      "resolvedSha": "8ae617ce407ccdb2013ffca468154eb5353dd6c6"
+      "resolvedSha": "cda69b25f43d7789c7618ab3d8e1d69c4b6a0cba"
     },
     {
       "packageName": "@cinatra-ai/marketing-strategy-matcher-skill",
       "repo": "cinatra-ai/marketing-strategy-matcher-skill",
-      "resolvedSha": "0bbcf80c2a94757b8718c90d9b0190bbfb2a8f90"
+      "resolvedSha": "201172fc46b7e02b69f20177eeceabc057219eda"
     },
     {
       "packageName": "@cinatra-ai/mcp-client-connector",
       "repo": "cinatra-ai/mcp-client-registry-connector",
-      "resolvedSha": "9ff98a55585aeed221618861609d7c695d96f10f"
+      "resolvedSha": "b5b61a57e06fc134cf2ed77069842ce26b15af39"
     },
     {
       "packageName": "@cinatra-ai/mcp-server-connector",
       "repo": "cinatra-ai/mcp-server-connector",
-      "resolvedSha": "7dfe8a2db1af769638da3709b3a3fbb2bfa15ded"
+      "resolvedSha": "a00acfc7023dca0b471755a02e2cd1ccb230573f"
     },
     {
       "packageName": "@cinatra-ai/media-feed-lister-agent",
       "repo": "cinatra-ai/media-feed-lister-agent",
-      "resolvedSha": "d378c020a5304d2d1cde0e9d5785c81ff5d8fd1b"
+      "resolvedSha": "7b1214fb60c8677a9ea77bde5da14142b4ad7d45"
     },
     {
       "packageName": "@cinatra-ai/media-feeds-connector",
       "repo": "cinatra-ai/media-feeds-connector",
-      "resolvedSha": "76e550926e459496b679e8b2914fea0bccf89fba"
+      "resolvedSha": "f611aa6a0928ddcddc4091a5084058b201bcd225"
     },
     {
       "packageName": "@cinatra-ai/media-transcript-agent",
       "repo": "cinatra-ai/media-transcript-agent",
-      "resolvedSha": "dad157fbc8e6809035c734d6f463218e48f257b7"
+      "resolvedSha": "4e38144b47223fc6dd41e97a3f1a42d90bf542b3"
     },
     {
       "packageName": "@cinatra-ai/plane-connector",
       "repo": "cinatra-ai/plane-connector",
-      "resolvedSha": "652498fb4535e3b20e633e421c5a6266ec24ff7e"
+      "resolvedSha": "06bead8b08339dadbc14d4d9c08542311ef632db"
     },
     {
       "packageName": "@cinatra-ai/podcast-artifacts",
       "repo": "cinatra-ai/podcast-artifacts",
-      "resolvedSha": "18a82232a7147ffe39c08ae5bed3dd62f8ebe237"
+      "resolvedSha": "eade37e57a3c3cf9363e50ef9aa5dfdba616590a"
     },
     {
       "packageName": "@cinatra-ai/product-portfolio-artifact",
       "repo": "cinatra-ai/product-portfolio-artifact",
-      "resolvedSha": "228115ec9630851f1a6203c5879d01c5482a6305"
+      "resolvedSha": "e470e5512419866289e8b63a0890a81e24a289f5"
     },
     {
       "packageName": "@cinatra-ai/product-portfolio-matcher-skill",
       "repo": "cinatra-ai/product-portfolio-matcher-skill",
-      "resolvedSha": "e6cdabe8dc63268b8c81e3c2b678b8edfcb90aaf"
+      "resolvedSha": "12fc528d6e53af10aec4a097eb50780bccdf60e2"
     },
     {
       "packageName": "@cinatra-ai/sales-playbook-artifact",
       "repo": "cinatra-ai/sales-playbook-artifact",
-      "resolvedSha": "e958cb8d99df7dd90c26ea2dc243755bb0879d01"
+      "resolvedSha": "379326ca2983c607c97e914c06a9b03f2bfc6cc4"
     },
     {
       "packageName": "@cinatra-ai/sales-playbook-matcher-skill",
       "repo": "cinatra-ai/sales-playbook-matcher-skill",
-      "resolvedSha": "5fc073f6c018148adca45812599e833d4490d3ff"
+      "resolvedSha": "90c1876648c7945397f244efd6762b9f0450576b"
     },
     {
       "packageName": "@cinatra-ai/screenshot-artifact",
       "repo": "cinatra-ai/screenshot-artifact",
-      "resolvedSha": "c901c855b061cb4299125043fcb738f9a42459fc"
+      "resolvedSha": "6ef20c037bfe6891b3c64e993088a32f0a5ecb53"
     },
     {
       "packageName": "@cinatra-ai/screenshot-matcher-skill",
       "repo": "cinatra-ai/screenshot-matcher-skill",
-      "resolvedSha": "3621962a0f2e3863f2d0d59705b7bd955fb3140e"
+      "resolvedSha": "60f969231dcfe106b3b36aadbd9f16ae7a2a175d"
     },
     {
       "packageName": "@cinatra-ai/skill-prefill-generation-skill",
       "repo": "cinatra-ai/skill-prefill-generation-skill",
-      "resolvedSha": "263ca176336f2d10f267a90f8db706713c6f40bc"
+      "resolvedSha": "1756eb690b5fbdf18788b2013d61ceb11106f445"
     },
     {
       "packageName": "@cinatra-ai/slide-deck-artifact",
       "repo": "cinatra-ai/slide-deck-artifact",
-      "resolvedSha": "1f8b5739feca0d942ff438325b3b8b41c1821963"
+      "resolvedSha": "e72ccd54940ac31f7e5581907736ebe5cd4c1a32"
     },
     {
       "packageName": "@cinatra-ai/slide-deck-matcher-skill",
       "repo": "cinatra-ai/slide-deck-matcher-skill",
-      "resolvedSha": "d2b111e52805a688b20c730fb10c6b2122574b90"
+      "resolvedSha": "e471cbba26bda57846ff4f453eb0b96dcce913ba"
     },
     {
       "packageName": "@cinatra-ai/social-media-connector",
       "repo": "cinatra-ai/social-media-connector",
-      "resolvedSha": "441ef2bf7f1394c7beffc400b6e7fe14f715c60d"
+      "resolvedSha": "1bea42bf53dda3cbc3b250c787811b9fb41ab5b1"
     },
     {
       "packageName": "@cinatra-ai/tailscale-connector",
       "repo": "cinatra-ai/tailscale-connector",
-      "resolvedSha": "e8f6a72d20091fd1f78407d6d4e713f240a22b45"
+      "resolvedSha": "744b6d9d31694bf6784b5278c3a0472fadb1642d"
     },
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "1730e1e73c8632646cb05e4fe998520d23a6cc1c"
+      "resolvedSha": "df2f61ef1838ec782b2162c7b31c53f695fc327e"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",
       "repo": "cinatra-ai/web-research-agent",
-      "resolvedSha": "ec67ce94d31f719a766aa828c91dd2d8fa19313f"
+      "resolvedSha": "6a496d6425edd65002b346b9ecd8319490a89f2e"
     },
     {
       "packageName": "@cinatra-ai/web-research-skill",
       "repo": "cinatra-ai/web-research-skill",
-      "resolvedSha": "58b073bc7a2a4ac9626b07e41ecee5e3218d87a2"
+      "resolvedSha": "adc1d93d2b7c892ebd713ca3bc49c431900c0f02"
     },
     {
       "packageName": "@cinatra-ai/web-scrape-agent",
       "repo": "cinatra-ai/web-scrape-agent",
-      "resolvedSha": "a71e9d779b4ae7dddb60213f2f5a437e0ab78048"
+      "resolvedSha": "bf4652187946f7fad9900982e51a9d83d167a745"
+    },
+    {
+      "packageName": "@cinatra-ai/website-artifacts",
+      "repo": "cinatra-ai/website-artifacts",
+      "resolvedSha": "952ac68026849b20ea9ff57da87b9bb7090becfc"
     },
     {
       "packageName": "@cinatra-ai/wordpress-agent",
       "repo": "cinatra-ai/wordpress-agent",
-      "resolvedSha": "b434f0a1535620d100b1609d3426734df05a537a"
+      "resolvedSha": "60886db7b82646399ec5914a2f2ca18e01be2bfc"
     },
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",
       "repo": "cinatra-ai/wordpress-assistant-connector",
-      "resolvedSha": "0f43e5e6ee6b030d41ad7e0447dc2c5c2e827c1a"
+      "resolvedSha": "7fbc36d630a0fefad41095e680133eb2949c03bb"
     },
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "91f4801d4c304b079d5be44bc2938df6c3c57de4"
+      "resolvedSha": "37016864dcee6b01fc5e2d283287cdf1b9c93304"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",
       "repo": "cinatra-ai/wordpress-widget-chat-skill",
-      "resolvedSha": "52380143bd26424e8878833e3806b900326c09ba"
+      "resolvedSha": "ff08b6aafaa8c61b19faaf8beed4d94dc2a1378d"
     },
     {
       "packageName": "@cinatra-ai/youtube-connector",
       "repo": "cinatra-ai/youtube-connector",
-      "resolvedSha": "2d47f9334191e09542e1c9ed27336d24ae0a217c"
+      "resolvedSha": "ab0fcb90df1a7f53cd2648c8185c16800af9081e"
     }
   ]
 }

@@ -557,6 +557,9 @@ export interface HoldRunInput {
   drain?: ProducedReviewDrain;
   /** cinatra#3745: the claimed resume leg this park belongs to; its edge carries it in the CAS (`resumeLeg`). */
   resumeLeg?: ResumeGateIdentity;
+  /** cinatra#5983: the park handles a sender's reply; its edge lands only while the run still holds that sender's
+   *  token (`sendFence`, in the CAS). */
+  sendFence?: import("./run-status").SendFence;
 }
 
 export type HoldRunOutcome =
@@ -861,6 +864,7 @@ async function parkRun(
           stepResults: parkedStepResults,
           producedReviewPark: parkColumn,
           ...(input.resumeLeg ? { resumeLeg: input.resumeLeg } : {}),
+          ...(input.sendFence ? { sendFence: input.sendFence } : {}),
         },
         authority,
       ),

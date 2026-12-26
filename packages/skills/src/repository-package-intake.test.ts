@@ -200,7 +200,7 @@ describe("the repository intake, one per kind (criteria 6, 7, 8 — criterion 30
       expect(preview.resolvedSha).toBe(COMMIT);
       expect(preview.resolvedSha).toMatch(/^[0-9a-f]{40}$/);
       expect(preview.provenance).toMatchObject({
-        type: "github",
+        type: "git", host: "github.com",
         repo: "owner/repo",
         ref: "release-a",
         resolvedSha: COMMIT,

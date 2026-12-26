@@ -93,6 +93,14 @@ describe("a new parallel decision writer is caught", () => {
     expect(hits[0]).toMatchObject({ kind: "drizzle", verb: "DELETE", token: "artifactReviewAudit" });
   });
 
+  it("catches a raw MERGE INTO a decision table", () => {
+    const hits = scanSourceForDecisionWrites(
+      "await client.query(`MERGE INTO artifact_review_gates AS g USING src AS s ON g.id = s.id WHEN MATCHED THEN UPDATE SET status = 'resolved'`);",
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ kind: "raw-sql", verb: "MERGE INTO", token: "artifact_review_gates" });
+  });
+
   it("catches a write wrapped across multiple lines by the formatter", () => {
     const hits = scanSourceForDecisionWrites(`
       await tx
@@ -215,18 +223,21 @@ describe("the known decision writers", () => {
         return readFileSync(join(REPO_ROOT, real), "utf8");
       },
     });
-    // The gate store owns 16 sites (8 from the #2047 annex + the two
+    // The gate store owns 18 sites (8 from the #2047 annex + the two
     // cinatra#2571 suggestion writes that ride the same CAS transaction + the
     // cinatra#4476 upgrade recovery's re-arm of an exhausted resume intent + the
     // cinatra#3745 resume intent's lease renewal, task record and deferral + the
     // two cinatra#3745 run-edge writes: the lease fence and the clear of the
-    // other claims), the repair store 4 (the gate CAS and its audit row, the
+    // other claims + the two cinatra#3745 settle writes: the lease of an
+    // exhausted claim and its dead letter under that lease), the repair store
+    // 4 (the gate CAS and its audit row, the
     // cinatra#4312 resume intent a lineage's close inserts to carry a declared
     // review's latest decision, and the cinatra#4476 upgrade recovery's carrier
-    // insert), the orchestration store 2, and the S6b delivery arm 5 (claim,
-    // applied-stamp, done, terminal dead-letter, exhausted dead-letter):
-    // 16 + 4 + 2 + 5 = 27.
-    expect(violations.length).toBe(27);
+    // insert), the orchestration store 1 (the reject-tombstone applied-stamp;
+    // its optional-gate expiry lapse is gone since cinatra#6437), and the S6b
+    // delivery arm 5 (claim, applied-stamp, done, terminal dead-letter,
+    // exhausted dead-letter): 18 + 4 + 1 + 5 = 28.
+    expect(violations.length).toBe(28);
   });
 
   it("keeps the run edges' resume-intent writes in the gate store, not in the run transition (cinatra#3745)", () => {

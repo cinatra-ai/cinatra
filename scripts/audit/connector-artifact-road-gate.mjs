@@ -23,7 +23,17 @@
 //     src/lib/artifacts/artifact-writer-witness.ts (the one witness every host
 //     writer that mints an artifact representation emits), or that passes a
 //     claimed object type id (lib/claimed-type-vocabulary.mjs) as the value of
-//     a `typeHint` property.
+//     a `typeHint` property. The gate reads a string literal, a same-file `const`
+//     bound to a string literal (also shorthand), or a member (property access)
+//     of a same-file `const` bound to an object literal whose member value is a
+//     string literal. The gate looks through parentheses, `as`, `satisfies`,
+//     type assertions and non-null assertions on the value, the object before
+//     the property access, the `const` initializer and the member value.
+//     Optional property access reads like plain access. The gate reads only an
+//     object that supplies values, not a destructuring assignment target (left
+//     of `=`, `for ... of` or `for ... in` target, nested patterns included).
+//     A member assigned to after the object literal is still
+//     read as the literal writes it.
 //   - The REACH: value-import edges only (static imports and re-exports,
 //     side-effect imports, literal dynamic import(), require(); `import type`
 //     and `export type` are skipped), resolved through `@/` to src/, relative
@@ -48,7 +58,8 @@
 // longer reached is STALE and fails until `--write-baseline` ratchets it down;
 // `--write-baseline` refuses a grown floor; CONNECTOR_ARTIFACT_ROAD_BASE fails
 // closed on a flag-like or unresolvable reference and refuses a committed floor
-// that grew against the base. Every road names `removedBy`, the item that
+// that grew against the base (the merge base when the base moved and the change
+// does not touch the floor file, cinatra#5743). Every road names `removedBy`, the item that
 // removes it; UNASSIGNED or empty fails.
 //
 // THE SDK ROADS LIST: when packages/sdk-extensions/src/artifact-contract.ts
@@ -76,6 +87,7 @@ import {
   listScanFiles,
   isVocabularyId,
 } from "./application-border-gate.mjs";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 import { ClaimedTypeVocabularyError, loadClaimedTypeVocabulary } from "./lib/claimed-type-vocabulary.mjs";
 
 export { diffGrown, diffShrunk, baseRefProblem };
@@ -128,7 +140,7 @@ function unwrap(expr) {
 }
 
 /** The module model: parsing, import resolution and value-import edges, cached per scan. */
-class Modules {
+export class Modules {
   constructor(repoRoot) {
     this.repoRoot = repoRoot;
     this.cache = new Map();
@@ -475,6 +487,58 @@ function reexportedBuilderUncached(modules, rel, name, builders, depth) {
   return null;
 }
 
+function typeHintChecker(sf) {
+  const host = {
+    getSourceFile: (name) => (name === sf.fileName ? sf : undefined),
+    fileExists: (name) => name === sf.fileName,
+    readFile: (name) => (name === sf.fileName ? sf.text : undefined),
+    getDefaultLibFileName: () => "no-library",
+    writeFile: () => {},
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+  };
+  const options = { noLib: true, noResolve: true, allowJs: true, jsx: ts.JsxEmit.Preserve, types: [] };
+  return ts.createProgram([sf.fileName], options, host).getTypeChecker();
+}
+
+function typeHintValue(value, getChecker) {
+  const member = ts.isPropertyAccessExpression(value);
+  const name = member ? unwrap(value.expression) : value;
+  const shorthand = ts.isShorthandPropertyAssignment(name);
+  if (!shorthand && !ts.isIdentifier(name)) return value;
+  const checker = getChecker();
+  const symbol = shorthand ? checker.getShorthandAssignmentValueSymbol(name) : checker.getSymbolAtLocation(name);
+  const decl = symbol?.valueDeclaration;
+  if (!decl || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) || !decl.initializer) return;
+  const list = decl.parent;
+  if (!ts.isVariableDeclarationList(list) || !ts.isVariableStatement(list.parent)) return;
+  if ((decl.flags & ts.NodeFlags.Ambient) || (list.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) return;
+
+  const init = unwrap(decl.initializer);
+  if (!member) return init;
+  if (!ts.isObjectLiteralExpression(init)) return;
+  // Read backwards so an unknown writer only matters after the last explicit write.
+  for (let i = init.properties.length - 1; i >= 0; i--) {
+    const prop = init.properties[i];
+    if (ts.isSpreadAssignment(prop) || ts.isComputedPropertyName(prop.name)) return;
+    if (prop.name.text === value.name.text) return ts.isPropertyAssignment(prop) ? unwrap(prop.initializer) : undefined;
+  }
+}
+
+function isAssignmentPattern(node) {
+  const inner = node;
+  while (unwrap(node.parent) === inner) node = node.parent;
+  const parent = node.parent;
+  if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.left === node;
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === node;
+  if (ts.isPropertyAssignment(parent) && parent.initializer === node) return isAssignmentPattern(parent.parent);
+  if (ts.isArrayLiteralExpression(parent)) return isAssignmentPattern(parent);
+  if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) return isAssignmentPattern(parent.parent);
+  return false;
+}
+
 /** Is a module a creating module (calls a witness builder, or writes a claimed type id as `typeHint`)? */
 function creatingForm(modules, rel, builders, vocabulary) {
   if (rel === WITNESS_MODULE) return null;
@@ -500,6 +564,8 @@ function creatingForm(modules, rel, builders, vocabulary) {
     }
   }
   if (!hasTypeHint && localBuilders.size === 0 && namespaces.size === 0) return null;
+  let checker;
+  const getChecker = () => (checker ??= typeHintChecker(mod.sf));
   let form = null;
   const visit = (node) => {
     if (form) return;
@@ -510,10 +576,12 @@ function creatingForm(modules, rel, builders, vocabulary) {
         form = "witness";
       }
     }
-    if (hasTypeHint && ts.isPropertyAssignment(node)) {
-      const pname = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : null;
-      const v = unwrap(node.initializer);
-      if (pname === "typeHint" && ts.isStringLiteralLike(v) && isVocabularyId(v.text, vocabulary)) form = "typeHint";
+    if (hasTypeHint && (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+        (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) && node.name.text === "typeHint" &&
+        !isAssignmentPattern(node.parent)) {
+      const value = ts.isPropertyAssignment(node) ? unwrap(node.initializer) : node;
+      const v = typeHintValue(value, getChecker);
+      if (v && ts.isStringLiteralLike(v) && isVocabularyId(v.text, vocabulary)) form = "typeHint";
     }
     ts.forEachChild(node, visit);
   };
@@ -814,6 +882,27 @@ export function baseRoadGrowth(baseDoc, committedDoc) {
   return diffGrown(roadCounts(baseDoc), roadCounts(committedDoc));
 }
 
+/**
+ * The committed floor against the base reference `baseRef`, which resolves. A
+ * floor file this change does not touch is compared with the merge base when
+ * the base moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown }`;
+ * a base without a floor (the introducing change) imposes nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
+  }
+  return { ref, grown: baseText ? baseRoadGrowth(JSON.parse(baseText), committed) : [] };
+}
+
 /** The SDK roads list against the declaration: its members under the application's identity must equal the ids declared true. */
 export function sdkRoadsProblems(sdkRoads, capabilities, hostIdentities) {
   if (sdkRoads === null || sdkRoads === undefined) return [];
@@ -905,23 +994,11 @@ function main() {
   }
 
   if (baseRef) {
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
-    }
-    if (baseText) {
-      const grew = baseRoadGrowth(JSON.parse(baseText), committed);
-      if (grew.length) {
-        console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
-        grew.forEach((g) => console.error(`  + ${g}`));
-        process.exit(1);
-      }
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, committed);
+    if (guard.grown.length) {
+      console.error(`${TAG} FAIL — the committed floor GREW vs ${guard.ref} (shrink-only; no regenerate can raise it):`);
+      guard.grown.forEach((g) => console.error(`  + ${g}`));
+      process.exit(1);
     }
   }
 

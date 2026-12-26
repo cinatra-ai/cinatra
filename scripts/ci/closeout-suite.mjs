@@ -99,8 +99,8 @@ const MEMBERS = [
   },
   // ---- gates added alongside the vendor-inversion program (closeout W3) ----
   {
-    // Shrink-only residual floor for vendor-token occurrences outside the
-    // sanctioned surfaces (#975 vendor-inversion cluster / epic #978).
+    // Its word rules are retired (cinatra#5060); the entry prints that and
+    // exits 0 until a workflow change removes its CI step.
     name: "vendor-token-core gate",
     cmd: "node",
     args: ["scripts/audit/vendor-token-core-gate.mjs"],

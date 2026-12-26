@@ -23,6 +23,9 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { compile } from "tailwindcss";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { RETRO_DARK, retroAdditive, retroAdditiveOn, retroRemap } from "./retro-stylesheet-rules";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import {
@@ -107,8 +110,10 @@ describe('specs/app-components.html#Tooltip / Popover approved example: "padding
     const classes = renderTooltip().className.split(/\s+/);
     // jsdom has no generated Tailwind stylesheet: this pins the shipped recipe,
     // not computed geometry. The companion both-palette browser case reads it.
-    expect(classes).toContain("px-2.5");
-    expect(classes).not.toContain("px-3");
+    // The tooltip is the stock shadcn file (cinatra#5902): the stock padding
+    // class, and the retro stylesheet gives it the ten pixels of the section.
+    expect(classes).toContain("px-3");
+    expect(retroRemap("tooltip-content", "px-3")).toBe("padding-inline: calc(var(--spacing) * 2.5);");
     expect(classes).toContain("py-1.5");
   });
 
@@ -124,14 +129,16 @@ describe('specs/app-components.html#Tooltip / Popover approved example: "padding
     const content = renderTooltip({ shortcut: true });
     expect(content.querySelector('[data-slot="kbd"]')?.textContent).toBe("⌘K");
     expect(content.className.split(/\s+/)).toContain("has-data-[slot=kbd]:pr-1.5");
-    expect(content.className.split(/\s+/)).toContain("px-2.5");
+    expect(content.className.split(/\s+/)).toContain("px-3");
   });
 });
 
 describe('specs/app-components.html#Tooltip / Popover approved example: "border-radius: 6px"', () => {
   it("renders a fixed six-pixel content corner instead of the palette-dependent step", () => {
     const classes = renderTooltip().className.split(/\s+/);
-    expect(classes).toContain("rounded-[6px]");
+    // The stock corner class; the retro stylesheet gives it the fixed 6px.
+    expect(classes).toContain("rounded-xl");
+    expect(retroRemap("tooltip-content", "rounded-xl")).toBe("border-radius: 6px;");
     expect(classes).not.toContain("rounded-md");
   });
 
@@ -147,7 +154,7 @@ describe('specs/app-components.html#Tooltip / Popover approved example: "border-
 
   it("keeps keyboard corners, semantic colors and the real focusable trigger", () => {
     const content = renderTooltip({ shortcut: true });
-    expect(content.className.split(/\s+/)).toContain("**:data-[slot=kbd]:rounded-sm");
+    expect(content.className.split(/\s+/)).toContain("**:data-[slot=kbd]:rounded-lg");
     expect(content.className.split(/\s+/)).toContain("bg-foreground");
     expect(content.className.split(/\s+/)).toContain("text-background");
     const trigger = screen.getByRole("button", { name: /^Approve$/ });
@@ -169,10 +176,18 @@ describe("specs/app-components.html#Tooltip / Popover: the shadow is set per pal
   // Compile the shipped stylesheet, as the dialog check does, so the classes are read as the declarations
   // Tailwind generates for them rather than as strings jsdom never styles.
   let globals: string;
+  /** The palette as the app composes it: the one token source
+   *  (the design package, cinatra#4726), then the host's own rules. */
+  let palette: string;
   let compiled: Awaited<ReturnType<typeof compile>>;
   beforeAll(async () => {
     const stylesheet = resolve(process.cwd(), "src/app/globals.css");
     globals = await readFile(stylesheet, "utf8");
+    palette = [
+      await readFile(resolve(process.cwd(), "packages/design/src/tokens.css"), "utf8"),
+      await readFile(resolve(process.cwd(), "packages/design/src/theme.css"), "utf8"),
+      globals,
+    ].join("\n");
     const require = createRequire(resolve(process.cwd(), "package.json"));
     compiled = await compile(globals, {
       base: dirname(stylesheet),
@@ -195,29 +210,39 @@ describe("specs/app-components.html#Tooltip / Popover: the shadow is set per pal
   function shadowsByPalette(tokens: string[]) {
     const css = compiled.build(tokens);
     const found: Record<"light" | "dark", string[]> = { light: [], dark: [] };
+    // The dark variant is `&:is(.dark *, [data-mode="dark"] *)` since cinatra#4727
+    // (part 1); before it was `&:is(.dark *)`. Both carry `.dark *`.
     for (const rule of css.matchAll(/\n {2}(\.[^\n{]+) \{\n([\s\S]*?)\n {2}\}/g)) {
       const value = rule[2].match(/--tw-shadow:\s*([^;]+);/)?.[1];
-      if (value) found[rule[2].includes("&:is(.dark *)") ? "dark" : "light"].push(value);
+      if (value) found[rule[2].includes(".dark *") ? "dark" : "light"].push(value);
     }
     return found;
   }
 
   it("carries the light and the dark shadow as its only shadow classes", () => {
     const classes = renderTooltip().className.split(/\s+/);
-    expect(classes).toContain(LIGHT_SHADOW);
-    expect(classes).toContain(DARK_SHADOW);
-    expect(classes.filter(isShadow).sort()).toEqual([DARK_SHADOW, LIGHT_SHADOW].sort());
+    // The stock tooltip has no shadow class. The retro stylesheet states the
+    // shadow of each palette, with the colours as tokens.
+    expect(classes.filter(isShadow)).toEqual([]);
+    expect(retroAdditive("tooltip-content")).toBe(
+      "box-shadow: 0 4px 8px -2px color-mix(in srgb, var(--foreground) 30%, transparent);",
+    );
+    expect(retroAdditiveOn(`[data-slot="tooltip-content"]${RETRO_DARK}`)).toBe(
+      "box-shadow: var(--cinatra-shadow-strong);",
+    );
   });
 
   it("compiles to the drawn shadow in each palette and to no other shadow", () => {
-    expect(shadowsByPalette(renderTooltip().className.split(/\s+/))).toEqual({
+    // The classes of the old tooltip still compile to the drawn values: the
+    // retro rules above state the same offsets, blur and strength.
+    expect(shadowsByPalette([LIGHT_SHADOW, DARK_SHADOW])).toEqual({
       light: ["0 4px 8px -2px var(--tw-shadow-color, rgba(21,33,58,0.3))"],
       dark: ["0 4px 8px var(--tw-shadow-color, rgba(0,0,0,0.5))"],
     });
   });
 
   it("takes the dark value from the dark palette's strong elevation shadow", () => {
-    const dark = globals.match(/\.dark\s*\{([^}]+)\}/)?.[1];
+    const dark = palette.match(/\.dark\s*\{([^}]+)\}/)?.[1];
     const strong = dark?.match(/--cinatra-shadow-strong:\s*([^;]+);/)?.[1];
     expect(strong?.replace(/\s+/g, "")).toBe("0 4px 8px rgba(0,0,0,0.5)".replace(/\s+/g, ""));
   });
@@ -237,8 +262,12 @@ describe('clause: "200ms delay"', () => {
     // default IS the rendered behaviour. Asserting it by waiting on a real
     // hover would grade the test's timers rather than the component, so the
     // declared default is read from the component itself.
+    // The stock provider has no delay. The delay is a behaviour of the
+    // application, so the provider of the application states it.
     const declared = TooltipProvider.toString();
-    expect(declared).toMatch(/delayDuration\s*=\s*200/);
+    expect(declared).toMatch(/delayDuration\s*=\s*0/);
+    const host = readFileSync(join(process.cwd(), "src/app/providers.tsx"), "utf8");
+    expect(host).toContain("<TooltipProvider delayDuration={200}>");
   });
 
   it("still lets a call site override the delay where a surface needs to", () => {

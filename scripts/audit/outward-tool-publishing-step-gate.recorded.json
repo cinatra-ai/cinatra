@@ -1,0 +1,4 @@
+{
+  "note": "cinatra#6422: each step of a pinned agent's flow that names a tool of core's outward set (OUTWARD_EFFECT_TOOL_NAMES in src/lib/authz/mcp-boundary.ts) and is not a publishing step nor under one, or declares metadata.cinatra.publishes false or riskClass read_only, as `<package>: cinatra/oas.json <step id> <tool>`, with the issue that removes it. The list may only shrink: a new item fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. It was empty at the pins when the check landed. See scripts/audit/outward-tool-publishing-step-gate.mjs.",
+  "findings": []
+}

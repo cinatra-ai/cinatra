@@ -193,6 +193,19 @@ describe("extension-rendering-gate — the classifier", () => {
     expect(read.find((e) => e.package === GAMMA).writableTypes).toEqual(["@example-org/gamma:note"]);
     expect(read.find((e) => e.package === DELTA).writableTypes).toEqual([]);
   });
+
+  it("reads an artifact extension by the kind its manifest declares, whatever its name ends in (cinatra#5466)", () => {
+    const VELLITH = "@example-org/vellith";
+    const root = makeTree({
+      packs: [
+        { dir: "vellith", manifest: artifactManifest(VELLITH, [{ type: `${VELLITH}:note` }]) },
+        { dir: "quill-artifact", manifest: { name: "@example-org/quill-artifact", cinatra: { kind: "connector" } } },
+      ],
+    });
+    const read = readClaimingExtensions(join(root, "extensions"));
+    expect(read.map((e) => e.package)).toEqual([VELLITH]);
+    expect(read[0].writableTypes).toEqual([`${VELLITH}:note`]);
+  });
 });
 
 // R2 — checklist 2 (cinatra#3092 item 1): in blocking mode every live finding

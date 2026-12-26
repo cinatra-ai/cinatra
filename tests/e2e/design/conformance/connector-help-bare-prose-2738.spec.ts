@@ -6,7 +6,13 @@
  * These are rendered CI pins, not screenshots or a local rendering claim.
  */
 import { test, expect } from "@playwright/test";
+import { waitForHydration } from "../../config/hydration";
 import { HARNESS_PATH } from "./contract";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 for (const theme of ["light", "dark"] as const) {
   for (const width of [1280, 390]) {
@@ -14,8 +20,10 @@ for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.addInitScript((value) => localStorage.setItem("theme", value), theme);
       await page.goto(HARNESS_PATH, { waitUntil: "domcontentloaded" });
-      const mount = page.locator('[data-surface-id="connector-setup-tabbed"][data-variant="populated"]');
+      const selector = '[data-surface-id="connector-setup-tabbed"][data-variant="populated"]';
+      const mount = page.locator(selector);
       await expect(mount).toHaveCount(1);
+      await waitForHydration(page, { selectors: [`${selector} [role="tablist"] [role="tab"]`] });
       const tabs = mount.getByRole("tablist");
       const names = await tabs.getByRole("tab").allTextContents();
       expect(names.at(-1)).toBe("Help");
@@ -44,7 +52,7 @@ for (const theme of ["light", "dark"] as const) {
           const h = getComputedStyle(heading), p = getComputedStyle(paragraph);
           return { heading: { size: h.fontSize, line: h.lineHeight, weight: h.fontWeight, family: h.fontFamily.split(",")[0], color: h.color }, paragraph: { size: p.fontSize, line: p.lineHeight, family: p.fontFamily.split(",")[0], color: p.color, margin: p.margin }, gap: paragraph.getBoundingClientRect().top - heading.getBoundingClientRect().bottom };
         });
-        return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted)"), headingFamily: resolve("fontFamily", "var(--font-archivo)").split(",")[0], bodyFamily: resolve("fontFamily", "var(--font-inter)").split(",")[0] };
+        return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", "var(--font-archivo)").split(",")[0], bodyFamily: resolve("fontFamily", "var(--font-inter)").split(",")[0] };
       });
       expect(readings.maxWidth).toBe("576px");
       expect(readings.width).toBeCloseTo(Math.min(576, readings.rowWidth), 0);

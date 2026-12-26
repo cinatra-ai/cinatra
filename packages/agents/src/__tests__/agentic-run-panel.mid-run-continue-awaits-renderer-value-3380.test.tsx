@@ -51,7 +51,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { Button } from "@/components/ui/button";
-import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import type { FieldRendererProps } from "../field-renderer-registry";
 
@@ -183,10 +183,11 @@ function PickRenderer({ onChange, onApply, value }: FieldRendererProps) {
   );
 }
 
-/** The current values of a gate that carries a presentation hint: such a gate is
+/** The declaring gate with a drawing hint, in its schema as the host writes it:
  *  drawn through the generic dispatch renderer, which writes nothing. */
-const HINT_VALUES: Record<string, unknown> = {
-  presentation: {
+const HINT_SCHEMA: Record<string, unknown> = {
+  ...DECLARING_SCHEMA,
+  "x-gate-drawing-hint": {
     type: "card_list",
     title: "Review ideas",
     items: [{ title: "Idea one", description: "First" }],
@@ -355,7 +356,7 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
   });
 
   it("keeps a gate with a presentation hint out of the hold: its Continue is available before any write and sends", async () => {
-    await mountGate(DECLARING_SCHEMA, undefined, HINT_VALUES);
+    await mountGate(HINT_SCHEMA);
 
     await waitFor(() => expect(gateContinue()).not.toBeNull());
     expect(document.querySelector('[data-testid="pick-row-2"]')).toBeNull();
@@ -368,11 +369,10 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
   it("lets the published submit send at once on a gate with a presentation hint", async () => {
     const published: { submit: GateSubmit | null } = { submit: null };
     await mountGate(
-      DECLARING_SCHEMA,
+      HINT_SCHEMA,
       (_runId, gate) => {
         if (gate) published.submit = gate.submit;
       },
-      HINT_VALUES,
     );
 
     await waitFor(() => expect(published.submit).not.toBeNull());
@@ -657,7 +657,7 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
 
   // cinatra#3380: every gate gets a new renderer.
   it("mounts a new presentation-hint renderer for a later gate with the same hint type", async () => {
-    const view = await mountGate(DECLARING_SCHEMA, undefined, HINT_VALUES);
+    const view = await mountGate(HINT_SCHEMA);
 
     const hintSection = () =>
       Array.from(document.querySelectorAll("h3"))
@@ -666,7 +666,7 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
     await waitFor(() => expect(hintSection()).not.toBeNull());
     const earlier = hintSection();
 
-    await view.moveToGate("wayflow-task-3380-next", HINT_VALUES);
+    await view.moveToGate("wayflow-task-3380-next");
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     await waitFor(() => expect(hintSection()).not.toBeNull());
@@ -698,4 +698,54 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
   });
+});
+
+// cinatra#5849: an installed package's binding of a kind core does not know is
+// drawn by the plain schema form, so its step can still be answered. The names
+// here are made up.
+describe("AgenticRunPanel — a binding whose kind core does not know (cinatra#5849)", () => {
+  const MADE_UP_ID = "@example-org/made-up-agent:made-up-step";
+  const MADE_UP_SCHEMA = { type: "object", properties: { note: { type: "string", title: "Note" } } };
+  const continues = () =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((b) => /Continue/.test(b.textContent ?? ""));
+
+  // A mid-run gate also draws the gate's own Continue after the form's, as for
+  // every kind drawn by the plain form today; the last Continue resumes.
+  // Also for a kind named like an inherited property (review 1).
+  it.each([
+    ["made-up-kind", true],
+    ["made-up-kind", false],
+    ["constructor", false],
+    ["__proto__", false],
+    ["toString", false],
+    ["hasOwnProperty", false],
+  ] as const)("draws the plain form and a Continue that resumes the run (kind %s, midRunHitl %s)", async (kind, midRunHitl) => {
+    // red-first-expect: to have a length of
+    registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl }]);
+    await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
+    await waitFor(() => expect(continues()).toHaveLength(midRunHitl ? 2 : 1));
+    expect(document.getElementById("field-note")).not.toBeNull();
+    expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
+    fireEvent.click(continues().at(-1)!);
+    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[0]).toBe(REVIEW_TASK_ID);
+  });
+
+  // Core no longer keeps these two kinds (cinatra#5849). An older publish pack
+  // installed at runtime still declares one, mid-run as it shipped: its step
+  // is drawn by the plain form as before, and the run resumes.
+  it.each(["linkedin-draft-review", "wordpress-draft-confirm"])(
+    "an older pack's step of the removed kind %s keeps the plain form and resumes",
+    async (kind) => {
+      // red-first-pin: the removed kind linkedin-draft-review keeps the plain form
+      // red-first-pin: the removed kind wordpress-draft-confirm keeps the plain form
+      registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl: true }]);
+      await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
+      await waitFor(() => expect(continues()).toHaveLength(2));
+      expect(document.getElementById("field-note")).not.toBeNull();
+      expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
+      fireEvent.click(continues().at(-1)!);
+      await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    },
+  );
 });

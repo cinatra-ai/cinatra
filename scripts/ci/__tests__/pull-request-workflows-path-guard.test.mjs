@@ -21,11 +21,14 @@
 //      tree-wide, each with the reason its reading is the whole tree;
 //   3. the four gates the `main` ruleset requires carry NO such guard: their
 //      reading is the whole tree and they must run on every push.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import { splitBuildOnlyHeadGuard } from "../build-only-heads.mjs";
 import { selectCiImpact } from "../ci-impact.mjs";
@@ -393,5 +396,310 @@ describe("no changed-path list spells a route the repository's own gates ban", (
       offenders,
       "a path list names what the workflow READS; it must not spell a route the MCP machine-flow gate bans — that gate scans .github/workflows too, so such a literal turns the gate red on the guard's own file. Name the namespace root instead.",
     ).toEqual([]);
+  });
+});
+
+// Concurrency of build-image.yml (maintainer decision of 2026-12-19): a newer run
+// cancels the older one for a pull request and NEVER on main. Two merges that
+// land close together used to cancel the first merge commit's build, whose
+// summary jobs then ended red although no test failed. The group and the
+// cancel-in-progress expression are evaluated for each kind of ref, so this pins
+// what GitHub computes and not only the text. The expressions use `&&`, `||`,
+// `==`, `!=`, quoted strings and format(), which JavaScript reads the same way.
+describe("build-image.yml concurrency: main builds do not cancel each other", () => {
+  const concurrency = parseYaml(read("build-image.yml")).concurrency;
+  const actionsFormat = (template, ...args) =>
+    String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)]));
+  const run = (expression, github) =>
+    new Function("github", "format", `return (${expression});`)(github, actionsFormat);
+  const evaluate = (value, github) => {
+    if (typeof value === "boolean") return value;
+    const text = String(value);
+    const whole = /^\$\{\{\s*([\s\S]+?)\s*\}\}$/.exec(text);
+    if (whole) return run(whole[1], github);
+    return text.replace(/\$\{\{\s*([\s\S]+?)\s*\}\}/g, (_, expression) => String(run(expression, github)));
+  };
+  const SHA_A = "a".repeat(40);
+  const SHA_B = "b".repeat(40);
+  const group = (ref, sha = SHA_A) => evaluate(concurrency.group, { ref, sha });
+  const cancels = (ref, sha = SHA_A) => evaluate(concurrency["cancel-in-progress"], { ref, sha });
+
+  it("has one workflow-level block with a group and a cancel-in-progress", () => {
+    expect(concurrency, "build-image.yml has no top-level concurrency block").toBeTruthy();
+    expect(typeof concurrency.group).toBe("string");
+    expect(concurrency["cancel-in-progress"]).toBeDefined();
+  });
+
+  it("gives every commit on main its own group, so no queued run replaces another", () => {
+    const first = group("refs/heads/main", SHA_A);
+    const second = group("refs/heads/main", SHA_B);
+    expect(first).not.toBe(second);
+    expect(first).toContain(SHA_A);
+    expect(second).toContain(SHA_B);
+  });
+
+  it("never cancels a run on main", () => {
+    expect(cancels("refs/heads/main", SHA_A)).toBe(false);
+    expect(cancels("refs/heads/main", SHA_B)).toBe(false);
+  });
+
+  it("keeps one group per pull request, whatever the head, and cancels the older run", () => {
+    const ref = "refs/pull/6451/merge";
+    expect(group(ref, SHA_A)).toBe(`image-${ref}`);
+    expect(group(ref, SHA_B)).toBe(`image-${ref}`);
+    expect(cancels(ref)).toBe(true);
+  });
+
+  it("keeps today's behaviour for tags, merge-queue candidates and other branches", () => {
+    for (const ref of [
+      "refs/tags/vNEXT",
+      "refs/heads/gh-readonly-queue/main/pr-1-abc",
+      "refs/heads/some-feature",
+    ]) {
+      expect(group(ref, SHA_A), ref).toBe(`image-${ref}`);
+      expect(group(ref, SHA_B), ref).toBe(`image-${ref}`);
+      expect(cancels(ref), ref).toBe(true);
+    }
+  });
+
+  it("shares no group between main and a pull request or a tag", () => {
+    const main = group("refs/heads/main", SHA_A);
+    expect(main).not.toBe(group("refs/pull/1/merge"));
+    expect(main).not.toBe(group("refs/tags/vOTHER"));
+  });
+});
+
+// The publish job of build-image.yml (maintainer decision of 2026-12-19). Builds
+// of merge commits to main run side by side, so an older commit's publish can end
+// after a newer one's. Three things keep `:latest` and `:main` from going back to
+// older code: no publish is ever replaced (a group per commit on main, never
+// cancelling), the build pushes only the immutable `:<sha>` tag on main, and the
+// moving tags are written by a short last step that reads the head of main right
+// before a retag by manifest and does nothing when this commit is not the head.
+// The step is run for real against a throwaway origin with a stand-in `docker`.
+describe("build-image.yml publish job: only the head of main moves the moving tags", () => {
+  const PUBLISH = "publish-nonrelease-image";
+  const STEP = "move-tags";
+  const workflow = parseYaml(read("build-image.yml"));
+  const job = workflow.jobs[PUBLISH];
+  const steps = job?.steps ?? [];
+  const retag = steps.find((step) => step.id === STEP);
+  const meta = steps.find((step) => step.id === "meta");
+  const push = steps.find((step) => String(step.uses ?? "").startsWith("docker/build-push-action@"));
+
+  const actionsFormat = (template, ...args) =>
+    String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)]));
+  /** Evaluate a value holding `${{ expression }}` segments for a github context. */
+  const evaluate = (value, github) => {
+    if (typeof value === "boolean") return value;
+    const run = (expression) => new Function("github", "format", `return (${expression});`)(github, actionsFormat);
+    const text = String(value);
+    const whole = /^\$\{\{\s*([\s\S]+?)\s*\}\}$/.exec(text);
+    if (whole) return run(whole[1]);
+    return text.replace(/\$\{\{\s*([\s\S]+?)\s*\}\}/g, (_, expression) => String(run(expression)));
+  };
+  const SHA_A = "a".repeat(40);
+  const SHA_B = "b".repeat(40);
+  const group = (ref, sha = SHA_A) => evaluate(job.concurrency.group, { ref, sha });
+
+  it("never cancels, and has a group per commit on main so no publish can replace another", () => {
+    expect(job, `${PUBLISH} is missing`).toBeTruthy();
+    expect(job.concurrency, "the publish job has no job-level concurrency").toBeTruthy();
+    expect(job.concurrency["cancel-in-progress"]).toBe(false);
+    expect(group("refs/heads/main", SHA_A)).toContain(SHA_A);
+    expect(group("refs/heads/main", SHA_B)).toContain(SHA_B);
+    expect(group("refs/heads/main", SHA_A)).not.toBe(group("refs/heads/main", SHA_B));
+  });
+
+  it("keeps one group per ref for any other ref, apart from main's", () => {
+    for (const ref of ["refs/heads/some-feature", "refs/pull/1/merge"]) {
+      expect(group(ref, SHA_A)).toBe(group(ref, SHA_B));
+      expect(group(ref, SHA_A)).toContain(ref);
+    }
+    expect(group("refs/heads/main", SHA_A)).not.toBe(group("refs/heads/some-feature", SHA_A));
+    expect(job.concurrency.group).not.toBe(workflow.concurrency.group);
+  });
+
+  it("writes the moving tags in a step after the push, conditioned on main, from the sha reference", () => {
+    expect(retag, "no step with id move-tags").toBeTruthy();
+    expect(push, "no build-push-action step").toBeTruthy();
+    expect(push.with.push).toBe(true);
+    expect(push.with.tags).toBe("${{ steps.meta.outputs.tags }}");
+    expect(steps.indexOf(retag)).toBeGreaterThan(steps.indexOf(push));
+    expect(String(retag.if)).toContain("github.ref == 'refs/heads/main'");
+    expect(retag.run).toContain("git ls-remote origin refs/heads/main");
+    expect(retag.run).toContain('"$head" != "$GITHUB_SHA"');
+    expect(retag.run).toMatch(/docker buildx imagetools create .*--tag "\$image:latest" .*--tag "\$image:main" "\$image:\$GITHUB_SHA"/);
+    // The retag is the only place a moving tag is written on main, and it is
+    // the last step that pushes: nothing after it may push or retag.
+    const after = steps.slice(steps.indexOf(retag) + 1).map((step) => `${step.uses ?? ""} ${step.run ?? ""}`);
+    expect(after.filter((text) => /build-push-action|imagetools|docker push/.test(text))).toEqual([]);
+  });
+
+  describe("the tag list of the metadata step", () => {
+    const lines = String(meta?.with?.tags ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const enabled = (ref) =>
+      lines.filter((line) => {
+        const m = /(?:^|,)enable=(.*)$/.exec(line);
+        return m ? evaluate(m[1], { ref }) === true || evaluate(m[1], { ref }) === "true" : true;
+      });
+    const kinds = (list) => list.map((line) => line.replace(/,enable=.*$/, ""));
+
+    it("holds the sha tag with no condition, so every publish keeps it", () => {
+      const sha = lines.find((line) => line.startsWith("type=sha"));
+      expect(sha, "no sha tag").toBeTruthy();
+      expect(sha).not.toContain("enable=");
+    });
+
+    it("has no moving tag at build time on main: no branch tag and no latest", () => {
+      expect(lines.some((line) => line.includes("value=latest")), "a latest tag is still listed").toBe(false);
+      expect(kinds(enabled("refs/heads/main")).sort()).toEqual(
+        ["type=ref,event=pr", "type=ref,event=tag", "type=semver,pattern={{version}}", "type=sha,format=long,prefix="].sort(),
+      );
+    });
+
+    it("keeps the branch tag of a manual run on another branch", () => {
+      expect(kinds(enabled("refs/heads/some-feature"))).toContain("type=ref,event=branch");
+    });
+  });
+
+  describe("the retag step, run against a throwaway origin and a stand-in docker", () => {
+    const git = (cwd, ...args) => {
+      const out = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+      });
+      expect(out.status, `git ${args.join(" ")}: ${out.stderr}`).toBe(0);
+      return out.stdout.trim();
+    };
+
+    /** An origin whose main holds OLDER then NEWER, a clone of it, and a docker that records its calls. */
+    const fixture = () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "retag-"));
+      const origin = path.join(root, "origin.git");
+      const work = path.join(root, "work");
+      git(root, "init", "-q", "--bare", "-b", "main", origin);
+      git(root, "init", "-q", "-b", "main", work);
+      git(work, "commit", "-q", "--allow-empty", "-m", "older");
+      const older = git(work, "rev-parse", "HEAD");
+      git(work, "commit", "-q", "--allow-empty", "-m", "newer");
+      const newer = git(work, "rev-parse", "HEAD");
+      git(work, "remote", "add", "origin", origin);
+      git(work, "push", "-q", "origin", "main");
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      const calls = path.join(root, "docker-calls");
+      fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh\necho "$@" >> "${calls}"\nexit "\${FAKE_DOCKER_EXIT:-0}"\n`, {
+        mode: 0o755,
+      });
+      return { root, work, older, newer, bin, calls };
+    };
+
+    const run = (f, { sha, ref = "refs/heads/main", dockerExit = "0" }) => {
+      const summary = path.join(f.root, "summary");
+      fs.writeFileSync(summary, "");
+      const result = spawnSync("bash", ["-c", retag.run], {
+        cwd: f.work,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${f.bin}:${process.env.PATH}`,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_SYSTEM: "/dev/null",
+          GITHUB_SHA: sha,
+          GITHUB_REF: ref,
+          GITHUB_REPOSITORY: "Some-Org/Some-Repo",
+          GITHUB_STEP_SUMMARY: summary,
+          FAKE_DOCKER_EXIT: dockerExit,
+        },
+      });
+      return {
+        status: result.status,
+        calls: fs.existsSync(f.calls) ? fs.readFileSync(f.calls, "utf8").trim().split("\n") : [],
+        summary: fs.readFileSync(summary, "utf8"),
+        log: result.stdout,
+      };
+    };
+
+    it("retags :latest and :main from the sha reference for the commit that is the head", () => {
+      const f = fixture();
+      const result = run(f, { sha: f.newer });
+      expect(result.status).toBe(0);
+      expect(result.calls).toEqual([
+        `buildx imagetools create --tag ghcr.io/some-org/some-repo:latest --tag ghcr.io/some-org/some-repo:main ghcr.io/some-org/some-repo:${f.newer}`,
+      ]);
+      expect(result.summary).toContain("is the head of main");
+    });
+
+    it("moves nothing for a commit that is no longer the head, and says so in the log and the summary", () => {
+      const f = fixture();
+      const result = run(f, { sha: f.older });
+      expect(result.status).toBe(0);
+      expect(result.calls).toEqual([]);
+      expect(result.log).toContain("no longer the head of main");
+      expect(result.summary).toContain(f.older);
+      expect(result.summary).toContain(f.newer);
+    });
+
+    it("moves nothing, and warns, when the head of main cannot be read", () => {
+      const f = fixture();
+      git(f.work, "remote", "set-url", "origin", path.join(f.root, "does-not-exist.git"));
+      const result = run(f, { sha: f.newer });
+      expect(result.status).toBe(0);
+      expect(result.calls).toEqual([]);
+      expect(result.log).toContain("::warning::");
+    });
+
+    it("fails the step when the retag itself fails", () => {
+      const f = fixture();
+      const result = run(f, { sha: f.newer, dockerExit: "1" });
+      expect(result.status).not.toBe(0);
+    });
+  });
+
+  // A model of the interleavings, as a pure function. Events are in time order:
+  // `merge:X` puts X at the head of main, `check:X` is the head check of X's
+  // publish and its retag in one go (the retag follows the check within seconds,
+  // while the next commit's own check needs that commit's whole build). The
+  // publish of X moves the tags only if X is the head at its check; no publish
+  // is ever replaced, so every publish that is started has its check.
+  describe("the interleavings of publishes (a model of the rule)", () => {
+    const finalTag = (events) => {
+      let head = null;
+      let tag = null;
+      for (const event of events) {
+        const [kind, commit] = event.split(":");
+        if (kind === "merge") head = commit;
+        else if (kind === "check" && commit === head) tag = commit;
+      }
+      return tag;
+    };
+
+    it.each([
+      ["A, B, C each publish after the last ended", ["merge:A", "check:A", "merge:B", "check:B", "merge:C", "check:C"], "C"],
+      ["B and C finish during P(A): P(B) and P(C) both run", ["merge:A", "merge:B", "merge:C", "check:A", "check:B", "check:C"], "C"],
+      ["C first, then A, B", ["merge:A", "merge:B", "merge:C", "check:C", "check:A", "check:B"], "C"],
+      ["P(A) checks, then B and C merge, then the rest", ["merge:A", "check:A", "merge:B", "merge:C", "check:B", "check:C"], "C"],
+      ["P(A) running, C finishes before B (the round-2 case)", ["merge:A", "merge:B", "merge:C", "check:A", "check:C", "check:B"], "C"],
+      ["C's publish has not run yet: the tags hold the last head that ran", ["merge:A", "check:A", "merge:B", "merge:C", "check:B"], "A"],
+    ])("%s", (_name, events, expected) => {
+      expect(finalTag(events)).toBe(expected);
+    });
+
+    it("ends on the newest commit for every allowed order of merges and checks, once every publish has run", () => {
+      const all = ["merge:A", "merge:B", "merge:C", "check:A", "check:B", "check:C"];
+      const permutations = (items) =>
+        items.length <= 1
+          ? [items]
+          : items.flatMap((x, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [x, ...rest]));
+      const allowed = (events) =>
+        events.indexOf("merge:A") < events.indexOf("merge:B") &&
+        events.indexOf("merge:B") < events.indexOf("merge:C") &&
+        ["A", "B", "C"].every((x) => events.indexOf(`merge:${x}`) < events.indexOf(`check:${x}`));
+      const orders = permutations(all).filter(allowed);
+      expect(orders.length).toBeGreaterThan(10);
+      for (const events of orders) expect(finalTag(events), events.join(" ")).toBe("C");
+    });
   });
 });

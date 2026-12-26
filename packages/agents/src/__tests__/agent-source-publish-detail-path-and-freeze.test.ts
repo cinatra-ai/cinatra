@@ -71,6 +71,11 @@ vi.mock("@/lib/verdaccio-config", () => ({
   })),
 }));
 
+// The claim preflight reads the database as soon as a package.json stands on disk.
+vi.mock("../agent-template-identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-template-identity")>()),
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 vi.mock("../install-from-package", () => ({ installAgentFromPackage: vi.fn(async () => undefined) }));
 
 // Mock triggerWayflowReload so publish-handler tests can assert
@@ -106,7 +111,12 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
 }));
-vi.mock("../wayflow-preflight", () => ({ preflightWayflowAgent: vi.fn(async () => ({ ok: true })) }));
+// The run preflight is replaced; the shared reading of a reload report
+// (`agentRuntimeNotLoaded`, cinatra#5586) runs as it is.
+vi.mock("../wayflow-preflight", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wayflow-preflight")>()),
+  preflightWayflowAgent: vi.fn(async () => ({ ok: true })),
+}));
 vi.mock("../verdaccio/publish-metadata", () => ({
   derivePublishMetadataFromSnapshot: vi.fn(() => ({ riskLevel: "low", toolAccess: [], hasApprovalGates: false })),
 }));
@@ -189,6 +199,19 @@ vi.mock("../store", () => ({
   setAgentTemplatePackageName: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
+  readAgentTemplateByPackageName: vi.fn(async () => null),
+}));
+// cinatra#6316: a package published to the private destination installs
+// through the shared install road; that road is replaced here.
+const { mockInstallExtensionWithDependencies } = vi.hoisted(() => ({
+  mockInstallExtensionWithDependencies: vi.fn(async () => ({})),
+}));
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+}));
+vi.mock("@/lib/extension-install-batch", () => ({
+  installExtensionWithDependencies: mockInstallExtensionWithDependencies,
 }));
 vi.mock("@cinatra-ai/mcp-client", () => ({
   invokePrimitive: vi.fn(),
@@ -197,6 +220,8 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 }));
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { resolvePublishDestination } from "@cinatra-ai/extensions/destination-resolver";
+import { updateAgentTemplateOrigin } from "../store";
 
 const TEST_SLUG = "source-publish-freeze-test";
 let tmpRoot: string;
@@ -384,6 +409,69 @@ describe("agent_source_publish — detailPath + freeze-on-publish wiring", () =>
   });
 });
 
+// cinatra#6177 — the instance identity names the package in the file writer; the
+// publisher sends that name, and the recorded origin must carry its scope. Both
+// handlers are real; the publisher answers with the name it finds on disk.
+describe("agent_source_write_files → agent_source_publish — one name", () => {
+  it.each([
+    ["equal to the namespace", "@acme"],
+    ["different from the namespace", "@other"],
+    ["of the build default", "@cinatra-ai"],
+  ])("records the published scope when the registry config has a scope %s", async (_case, packageScope) => {
+    mockReadInstanceIdentity.mockReturnValue({ instanceNamespace: "acme" });
+    try {
+      const handlers = createAgentBuilderPrimitiveHandlers();
+      const { actor, mode } = buildSourcePublishRequest();
+      const oas = await fs.readFile(path.join(tmpRoot, "cinatra-ai", TEST_SLUG, "cinatra", "oas.json"), "utf8");
+      const written = await handlers["agent_source_write_files"]({
+        primitiveName: "agent_source_write_files",
+        input: {
+          packageSlug: TEST_SLUG,
+          packageJson: JSON.stringify({ name: "@proposed/x", version: "0.1.0", license: "MIT" }),
+        },
+        actor,
+        mode,
+      } as never);
+      expect(written).not.toHaveProperty("error");
+      await fs.writeFile(path.join(tmpRoot, "acme", TEST_SLUG, "cinatra", "oas.json"), oas);
+
+      vi.mocked(resolvePublishDestination).mockResolvedValueOnce({
+        registryUrl: "http://127.0.0.1:4873",
+        uiUrl: "http://127.0.0.1:4873",
+        token: "ci-test-token",
+        packageScope,
+      });
+      mockPublishAgentPackageFromGitDir.mockImplementationOnce(async ({ agentDir }: { agentDir: string }) => {
+        const { name } = JSON.parse(await fs.readFile(path.join(agentDir, "package.json"), "utf8"));
+        return { packageName: name, packageVersion: "0.1.0", registryUrl: "http://127.0.0.1:4873", published: true, alreadyPublished: false };
+      });
+      vi.mocked(updateAgentTemplateOrigin).mockClear();
+      const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as { packageName?: string };
+
+      expect(result.packageName).toBe(`@acme/${TEST_SLUG}`);
+      expect(vi.mocked(updateAgentTemplateOrigin).mock.calls[0]?.slice(0, 2)).toMatchObject([
+        `@acme/${TEST_SLUG}`,
+        { packageName: `@acme/${TEST_SLUG}`, scope: "@acme", visibility: "private" },
+      ]);
+    } finally {
+      mockReadInstanceIdentity.mockReturnValue(null);
+    }
+  });
+
+  it("keeps the scope of the config for a package of another namespace", async () => {
+    mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
+      packageName: `@someone/${TEST_SLUG}`,
+      packageVersion: "0.1.0",
+      registryUrl: "http://127.0.0.1:4873",
+      published: true,
+      alreadyPublished: false,
+    });
+    vi.mocked(updateAgentTemplateOrigin).mockClear();
+    await getSourcePublishHandler()(buildSourcePublishRequest());
+    expect(vi.mocked(updateAgentTemplateOrigin).mock.calls[0]?.[1]).toMatchObject({ scope: "@cinatra" });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // agent_registry_publish — symmetric coverage.
 //
@@ -566,6 +654,14 @@ describe("agent_source_publish — reload wiring", () => {
     expect(result.published).toBe(true);
     expect(result.installedPendingReload).toBeUndefined();
     expect(result.wayflowReload?.ok).toBe(true);
+    // cinatra#6316: the private publish installs through the shared install road.
+    expect(mockInstallExtensionWithDependencies).toHaveBeenCalledWith(
+      expect.objectContaining({
+        packageName: `@cinatra/${TEST_SLUG}`,
+        version: "0.1.0",
+        allowedRootKinds: ["agent"],
+      }),
+    );
   });
 
   it("surfaces installedPendingReload:true when reload fails (publish stays durable)", async () => {
@@ -645,5 +741,122 @@ describe("agent_source_publish — reload wiring", () => {
     await getSourcePublishHandler()(buildSourcePublishRequest());
 
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5586 — agent_source_publish reads the runtime's reload report for the
+// agent it published and warns, with the runtime's reason, when the runtime
+// could not mount it. The publish stays durable.
+// ---------------------------------------------------------------------------
+
+describe("agent_source_publish — an agent the runtime could not mount is reported (cinatra#5586)", () => {
+  const DEMO = "@example-org/demo-agent";
+
+  function publishedDemo() {
+    mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
+      packageName: DEMO,
+      packageVersion: "0.1.0",
+      registryUrl: "http://127.0.0.1:4873",
+      published: true,
+      alreadyPublished: false,
+    });
+  }
+
+  it("warns with the runtime's reason when the report lists the published agent as failed", async () => {
+    publishedDemo();
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: {
+        added: [],
+        changed: [],
+        removed: [],
+        failed: [
+          {
+            label: "example-org/demo-agent",
+            kind: "agent",
+            error: "ValueError: unknown component type 'NoSuchNode'",
+          },
+        ],
+        agents: 3,
+        last_reload_at: "2026-12-07T00:00:00+00:00",
+      },
+    });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      error?: string;
+      published?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.error).toBeUndefined();
+    expect(result.published).toBe(true);
+    expect(result.warnings).toEqual([
+      "The agent is installed, but the flow runtime has not loaded it (the runtime refused to mount example-org/demo-agent: ValueError: unknown component type 'NoSuchNode'), so it may not run until the runtime reloads or restarts.",
+    ]);
+  });
+
+  it("warns when the reload was not delivered, and the publish stays durable", async () => {
+    publishedDemo();
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: false,
+      reason: "timeout",
+      detail: "aborted after 10000ms",
+    });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      published?: boolean;
+      installedPendingReload?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.published).toBe(true);
+    expect(result.installedPendingReload).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings?.[0]).toContain("the runtime reload did not succeed: timeout");
+  });
+
+  it("a report that cannot be read is a warning, never a failed publish", async () => {
+    publishedDemo();
+    // A delivered answer without its report: reading it throws.
+    mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: null });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      error?: string;
+      published?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.error).toBeUndefined();
+    expect(result.published).toBe(true);
+    expect(result.warnings).toEqual([
+      "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+    ]);
+  });
+
+  // This case passes before cinatra#5586 too (no warning was ever given), so it
+  // is declared for the red-first check.
+  // red-first-pin: gives no warning when the report lists the published agent as added
+  it("gives no warning when the report lists the published agent as added", async () => {
+    publishedDemo();
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: {
+        added: ["example-org/demo-agent"],
+        changed: [],
+        removed: [],
+        failed: [{ label: "example-org/other-agent", kind: "agent", error: "boom" }],
+        agents: 3,
+        last_reload_at: "2026-12-07T00:00:00+00:00",
+      },
+    });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      published?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.published).toBe(true);
+    expect(result.warnings).toBeUndefined();
   });
 });

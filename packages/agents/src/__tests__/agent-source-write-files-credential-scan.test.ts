@@ -1,8 +1,9 @@
 /**
  * In-memory credential scan for agent_source_write_files.
  *
- * write_files writes package.json + SKILL.md directly to disk. If a credential
- * lands in either, the package would be on disk before any other gate fires.
+ * write_files writes package.json directly to disk (an agent package carries
+ * no SKILL.md, cinatra#6316). If a credential lands in it, the package would be
+ * on disk before any other gate fires.
  * We scan in-memory BEFORE the write so the package directory is never tainted.
  *
  * This test mirrors the structure of agent-source-compile-gate.test.ts and
@@ -133,7 +134,7 @@ afterEach(async () => {
   await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 });
 
-function buildRequest(input: { packageSlug: string; packageJson: string; skillMd: string }) {
+function buildRequest(input: { packageSlug: string; packageJson: string; skillMd?: string }) {
   return {
     primitiveName: "agent_source_write_files",
     input,
@@ -153,7 +154,7 @@ function getHandler(): (req: unknown) => Promise<unknown> {
 }
 
 describe("agent_source_write_files in-memory credential scan", () => {
-  it("rejects credentialled SKILL.md BEFORE writing to disk", async () => {
+  it("refuses SKILL.md text for an agent package BEFORE writing to disk (cinatra#6316)", async () => {
     const handler = getHandler();
     const result = (await handler(
       buildRequest({
@@ -161,12 +162,10 @@ describe("agent_source_write_files in-memory credential scan", () => {
         packageJson: JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0" }),
         skillMd: "---\nname: x\n---\nUse sk-test1234567890abcdef1234567890ABCDEF12 here",
       }),
-    )) as { code?: string; blockers?: Array<{ code: string; location?: string }> };
+    )) as { code?: string; error?: string };
 
-    expect(result.code).toBe("review_blocked");
-    expect(result.blockers).toBeDefined();
-    expect(result.blockers!.some((b) => b.code === "literal_credential_in_sibling_file")).toBe(true);
-    expect(result.blockers!.some((b) => b.location?.includes("SKILL.md"))).toBe(true);
+    expect(result.code).toBe("skill_md_in_agent_package");
+    expect(result.error).toMatch(/model step/);
 
     // Critical: nothing on disk
     const expectedPath = path.join(tmpRoot, "cinatra", TEST_SLUG);
@@ -183,7 +182,6 @@ describe("agent_source_write_files in-memory credential scan", () => {
           version: "0.1.0",
           scripts: { deploy: "GH_TOKEN=gho_aBcDeFgHiJkLmNoPqRsTuVwXyZ1234567890 git push" },
         }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     )) as { code?: string; blockers?: Array<{ code: string; location?: string }> };
 
@@ -191,18 +189,19 @@ describe("agent_source_write_files in-memory credential scan", () => {
     expect(result.blockers!.some((b) => b.code === "literal_credential_in_sibling_file")).toBe(true);
   });
 
-  it("allows clean inputs through to disk write", async () => {
+  it("allows clean inputs through to disk write, with no SKILL.md in the agent package", async () => {
     const handler = getHandler();
     const result = (await handler(
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nA perfectly clean SKILL.md body.",
       }),
-    )) as { written?: boolean; code?: string };
+    )) as { written?: boolean; code?: string; paths?: Record<string, string> };
 
     expect(result.code).not.toBe("review_blocked");
     expect(result.written).toBe(true);
+    expect(result.paths?.skillMd).toBeUndefined();
+    await expect(fs.access(path.join(tmpRoot, "cinatra-ai", TEST_SLUG, "skills"))).rejects.toThrow();
   });
 
   it("allows placeholders ({{TOKEN}}, ${TOKEN}) without blocking", async () => {
@@ -210,8 +209,11 @@ describe("agent_source_write_files in-memory credential scan", () => {
     const result = (await handler(
       buildRequest({
         packageSlug: TEST_SLUG,
-        packageJson: JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0" }),
-        skillMd: "Use `Bearer {{token}}` or `${TOKEN}` placeholders. Configure via /settings/connections.",
+        packageJson: JSON.stringify({
+          name: `@cinatra/${TEST_SLUG}`,
+          version: "0.1.0",
+          description: "Use `Bearer {{token}}` or `${TOKEN}` placeholders. Configure via /settings/connections.",
+        }),
       }),
     )) as { written?: boolean; code?: string };
 
@@ -230,7 +232,6 @@ describe("agent_source_write_files in-memory credential scan", () => {
           // LLM emits a stale @cinatra scope; the writer must rescope AND
           // place the tree under the operator vendor, not cinatra-ai.
           packageJson: JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0" }),
-          skillMd: "---\nname: x\n---\nA perfectly clean SKILL.md body.",
         }),
       )) as { written?: boolean; code?: string };
 

@@ -6,8 +6,8 @@ import "server-only";
 // `EmailConnector` impl behind the `email-send` capability from their own
 // `serverEntry` (`register(ctx)` → `ctx.capabilities.registerProvider(…)`).
 // Host surfaces that need to dispatch on email providers (the /connectors/email
-// hub, platform mail, the per-user active-connector resolution, HITL schema
-// enrichment) resolve them HERE — never by importing a provider package.
+// hub, platform mail, the per-user active-connector resolution) resolve them
+// HERE — never by importing a provider package.
 
 import type { EmailConnector, HostEmailRoutingService } from "@cinatra-ai/sdk-extensions";
 // Import the capability id from the SDK rather than RE-DECLARING the literal

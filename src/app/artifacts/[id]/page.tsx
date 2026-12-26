@@ -51,12 +51,20 @@ import {
   readOnlyArtifactEdit,
 } from "@/lib/artifacts/artifact-renderer-props";
 import { hostArtifactContentBuilder } from "./review-surface-roads";
-import { readArtifactPageReviewReading } from "./artifact-page-review-reading";
+import {
+  readArtifactPageReviewReading,
+  readArtifactPageRevisionReview,
+  revisionReviewReading,
+} from "./artifact-page-review-reading";
+import { ArtifactMetaLine } from "./artifact-meta-line";
+import { ReviewGateSettled } from "@cinatra-ai/agents/review-gate-states";
 import { admittedDashboardLiveAddress, readArtifactTypeGate } from "./artifact-type-read-gate";
 import {
   artifactDisplayTitle,
   buildArtifactDetailHeader,
 } from "./artifact-detail-header";
+import { readArtifactDisplayIdentity } from "./artifact-display-identity";
+import { loadArtifactRenderer } from "@/lib/artifacts/artifact-renderer-loader";
 import { resolveArtifactContentClass } from "@/lib/artifacts/artifact-content-channel";
 import { projectRecordedPageCaptureFacts } from "@/lib/artifacts/page-capture-facts-record";
 import {
@@ -202,15 +210,8 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
       ? artifact.organizationId
       : artifact.ownerId) ?? "",
   );
-  const header = buildArtifactDetailHeader({
-    artifact,
-    mime,
-    revisionId,
-    ownerName,
-  });
-  // `PageHeader` broadcasts this string to the trail's leaf crumb, so it is the
-  // one place the Breadcrumb rule against a raw id in a name's place lands.
-  const title = header.title;
+  // The header itself is built below the display dispatch: the display that
+  // draws the row may name itself on the line (cinatra#4366, §XI.7 and §XI.8).
 
   // THE CONTENT CHANNEL (enabler 0.3, cinatra#3027), WIRED FOR THIS CONSUMER
   // (enabler 0.20, cinatra#3026). The markdown editor draws the document from
@@ -304,7 +305,20 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
   // THE REVIEW READING (cinatra#3092). Read here, past the row's own read
   // authorization and the type's own read gate above, so a reader the row is
   // hidden from learns nothing of its reviews.
-  const review = await readArtifactPageReviewReading({ orgId, artifactId: id });
+  //
+  // THE REVISION SHOWN, AS A REVIEW TARGET (§XI): pinned where a gate of this
+  // organization pins it, settled once that review is decided. An open review
+  // anywhere on the artifact hands the pending reading, and so does an open
+  // review the revision read sees (the two reads can disagree if a review opens
+  // between them); otherwise a revision a person approved hands the continued
+  // reading, on the review card's own rule, so the display draws its own
+  // continued reading inside it.
+  const [openReading, revisionReview] = await Promise.all([
+    readArtifactPageReviewReading({ orgId, artifactId: id }),
+    readArtifactPageRevisionReview({ orgId, artifactId: id, revisionId }),
+  ]);
+  const review =
+    openReading ?? revisionReviewReading(revisionReview, displayedArtifact.sourceUrl);
 
   // The normalized, serializable renderer props snapshot (AC-5) — supplied to an
   // extension-shipped renderer; the host context never crosses into it.
@@ -350,6 +364,44 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
     propsApiVersion: rendererProps.propsApiVersion,
   });
 
+  // ONE LOAD DECISION FOR THE BUILD-MAP DISPLAY, made here once and handed to
+  // both the identity line below and the slot that mounts the display: one
+  // quarantine read, one module load, so the header can never name a renderer
+  // the slot then floors (cinatra#4366). A rejection (a present but broken
+  // module) is answered quietly by the identity read and still fails loud in
+  // the slot, which awaits the same decision.
+  const buildMapDecision =
+    mount.kind === "build-map"
+      ? loadArtifactRenderer({
+          generatedKey: mount.generatedKey,
+          packageName: mount.packageName,
+          slot: mount.slot,
+          expectedPropsApiVersion: rendererProps.propsApiVersion,
+        })
+      : null;
+
+  // THE IDENTITY LINE NAMES THE RENDERER THAT DREW THE ROW, where that display
+  // declares it (cinatra#4366, artifact-review §XI.7 and §XI.8). Read
+  // generically from the module of that one decision, never by name; a display
+  // that declares nothing, a decision the slot does not mount, a runtime mount
+  // and every floor leave the line exactly as it was.
+  const displayIdentity = await readArtifactDisplayIdentity({
+    decision: buildMapDecision,
+    content,
+    propsApiVersion: rendererProps.propsApiVersion,
+  });
+  const header = buildArtifactDetailHeader({
+    artifact,
+    mime,
+    revisionId,
+    ownerName,
+    display: displayIdentity,
+    pinned: revisionReview.pinned,
+  });
+  // `PageHeader` broadcasts this string to the trail's leaf crumb, so it is the
+  // one place the Breadcrumb rule against a raw id in a name's place lands.
+  const title = header.title;
+
   return (
     <Main className="min-h-screen">
       <PageHeader
@@ -379,7 +431,7 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
             </span>
           </span>
         }
-        meta={header.metaCells.join(" · ")}
+        meta={<ArtifactMetaLine cells={header.metaCells} pinnedCellIndex={header.pinnedCellIndex} />}
         // THE HEADER CARRIES NO DOWNLOAD. The drawing closes this header at the
         // mono meta line, and it gives the download to the KIND: the pdf's own
         // download floor (§XI.2, §XI.4), the download card of a file nothing can
@@ -408,6 +460,9 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
       <PageContent
         className="flex flex-col gap-6 pb-8"
         data-render-dispatch={mount.dispatch}
+        // §III's typed-renderer case (app-artifacts): only the region a type's
+        // own renderer answers for carries it, never the MIME viewer or floor.
+        data-conformance-id={mount.dispatch === "semantic" ? "artifact-render-typed" : undefined}
       >
         {/* §III activation barrier: pin / add-to-context is replaced by a
             muted "Preparing" label until the claim's binding lands. */}
@@ -424,6 +479,7 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
         <ArtifactDisplayMountPoint
           mount={mount}
           props={rendererProps}
+          buildMapDecision={buildMapDecision}
           fallback={genericFloor}
           renderFloor={({ packageName, slot, reason }) =>
             // A CLAIMANT THIS BUILD DOES NOT CARRY still says so by name, above
@@ -444,6 +500,18 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
             )
           }
         />
+        {/* THE SETTLED MARKER, BELOW THE WHOLE DISPLAY (§XI, §XI.5, §XI.7,
+            §XI.8; cinatra#3092): "The host draws only Continued / Decided on the
+            revision above. beneath the whole display", a block of its own and
+            never a row inside it, with no second status. The review card's own
+            component and words, drawn only for a decided review of the revision
+            shown; no display draws one of its own. The drawing sets it 10px
+            under the display, inside this column's 24px gap. */}
+        {revisionReview.settled ? (
+          <div className="-mt-3.5">
+            <ReviewGateSettled outcome={revisionReview.settled.outcome} />
+          </div>
+        ) : null}
       </PageContent>
     </Main>
   );

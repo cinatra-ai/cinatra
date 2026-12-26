@@ -20,10 +20,15 @@
 // palette the resting ground comes from `--input-fill` at 30% rather than
 // `--surface-muted`, so the off state answers the clause through a different
 // token there. Both readings are taken on the boot.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, fireEvent } from "@testing-library/react";
 
 import { Checkbox } from "@/components/ui/checkbox";
+
+import { RETRO_DARK, retroRemap } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -45,8 +50,10 @@ describe('clause: "control 16–18px"', () => {
       '[data-slot="checkbox-indicator"]',
     ) as HTMLElement;
     expect(indicator).not.toBeNull();
-    // 14px glyph inside the 16px box.
-    expect(indicator.querySelector("svg")!.getAttribute("class")).toContain("size-3.5");
+    // 14px glyph inside the 16px box. The stock indicator sizes its glyph
+    // (cinatra#5902).
+    expect(indicator.querySelector("svg")).not.toBeNull();
+    expect(indicator.className.split(/\s+/)).toContain("[&>svg]:size-3.5");
   });
 
   it("refuses to shrink when a tight row squeezes it", () => {
@@ -59,8 +66,17 @@ describe('clause: "indigo when on" / "Indigo for active state."', () => {
     const box = renderCheckbox({ checked: true });
     // `bg-primary` resolves through `--primary` to `--accent`, the canonical
     // desaturated indigo. The computed rgb is read on the boot.
-    expect(box.className).toContain("data-[state=checked]:bg-primary");
-    expect(box.className).toContain("data-[state=checked]:border-primary");
+    // The stock classes read the checked state through the variant
+    // `data-checked`, which the design package defines for
+    // `data-state="checked"` (cinatra#5902).
+    expect(box.className.split(/\s+/)).toContain("data-checked:bg-primary");
+    expect(box.className.split(/\s+/)).toContain("data-checked:border-primary");
+    const theme = readFileSync(resolve(process.cwd(), "packages/design/src/theme.css"), "utf8");
+    expect(theme).toMatch(/@custom-variant data-checked \{\s*&:where\(\[data-state="checked"\]\)/);
+    // The retro ground and border hold only while the box is not checked.
+    const unchecked = ':where(:not([data-state="checked"]))';
+    expect(retroRemap("checkbox", "bg-input/90", unchecked)).toBe("background-color: var(--surface-muted);");
+    expect(retroRemap("checkbox", "border-transparent", unchecked)).toBe("border-color: var(--input);");
     expect(box.getAttribute("data-state")).toBe("checked");
   });
 
@@ -75,8 +91,17 @@ describe('clause: "indigo when on" / "Indigo for active state."', () => {
 describe('clause: "surface-muted when off"', () => {
   it("rests on the muted ground with the input hairline", () => {
     const box = renderCheckbox();
-    expect(box.className).toContain("bg-surface-muted");
-    expect(box.className).toContain("border-input");
+    // The stock box holds `bg-input/90` and `border-transparent`. The retro
+    // stylesheet gives the two classes the retro values (cinatra#5902).
+    const unchecked = ':where(:not([data-state="checked"]))';
+    expect(box.className.split(/\s+/)).toContain("bg-input/90");
+    expect(box.className.split(/\s+/)).toContain("border-transparent");
+    expect(retroRemap("checkbox", "bg-input/90", unchecked)).toBe("background-color: var(--surface-muted);");
+    expect(retroRemap("checkbox", "bg-input/90", `${unchecked}${RETRO_DARK}`)).toBe(
+      "background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);",
+    );
+    expect(retroRemap("checkbox", "border-transparent", unchecked)).toBe("border-color: var(--input);");
+    expect(retroRemap("checkbox", "rounded-[5px]")).toBe("border-radius: 4px;");
   });
 
   // Recorded reading, not a departure: the dark palette overrides the resting
@@ -107,7 +132,12 @@ describe('clause: "checkboxes for confirmable form choices."', () => {
 
   it("shows a focus ring when it is reached from the keyboard", () => {
     const box = renderCheckbox();
-    expect(box.className).toContain("focus-visible:ring-[3px]");
-    expect(box.className).toContain("focus-visible:ring-ring/50");
+    // The stock ring is 3px at 30% of the ring colour. The retro ring is at
+    // 50%, and an invalid box keeps the destructive ring colour.
+    expect(box.className.split(/\s+/)).toContain("focus-visible:ring-3");
+    expect(box.className.split(/\s+/)).toContain("focus-visible:ring-ring/30");
+    expect(retroRemap("checkbox", "focus-visible:ring-ring/30", ':focus-visible:not([aria-invalid="true"])')).toBe(
+      "--tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);",
+    );
   });
 });

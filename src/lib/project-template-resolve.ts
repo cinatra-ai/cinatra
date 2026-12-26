@@ -32,16 +32,16 @@ import "server-only";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { PROJECT_TEMPLATE_PACKAGE_PATH } from "@cinatra-ai/agents/project-template-install-gate";
+import {
+  PROJECT_TEMPLATE_PACKAGE_PATH,
+  validateProjectTemplate,
+} from "@cinatra-ai/agents/project-template-install-gate";
 import { PM_WORK_STORE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 // Direct subpath import (NOT the barrel): the consumes VALUE helpers are
 // deliberately kept off the sdk root so barrel-importing routes' first-party
 // graphs stay flat (see packages/sdk-extensions/src/index.ts).
 import { parseConsumedPrimitives } from "@cinatra-ai/sdk-extensions/consumes";
-import {
-  validateProjectTemplate,
-  type ProjectTemplate,
-} from "@cinatra-ai/sdk-extensions/project-template-contract";
+import type { ProjectTemplate } from "@cinatra-ai/sdk-extensions/project-template-contract";
 import { resolveFinalizedStorePayload } from "@/lib/extension-store-payload";
 
 export type InstalledAgentManifest = {
@@ -63,6 +63,8 @@ export async function resolveInstalledAgentManifest(
   packageName: string,
   orgId: string,
 ): Promise<InstalledAgentManifest | null> {
+  // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+  // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
   let payload = await resolveFinalizedStorePayload({
     packageName,
     expectedKind: "agent",

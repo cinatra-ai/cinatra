@@ -12,8 +12,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "@/components/ui/select";
 import {
   Form, FormField, FormItem, FormLabel, FormControl, FormMessage,
@@ -211,7 +215,7 @@ export function NewProjectForm({ teams, organizations, action, initialError }: N
                     <SelectTrigger>
                       <SelectValue placeholder="Select a team" />
                     </SelectTrigger>
-                    <SelectContent>
+                    <BoundedSelectContent>
                       {teams.length === 0 ? (
                         <div className="text-xs text-muted-foreground px-2 py-1.5">
                           You&apos;re not a member of any team yet. Pick &quot;Just me&quot; or &quot;The organization&quot; instead.
@@ -223,7 +227,7 @@ export function NewProjectForm({ teams, organizations, action, initialError }: N
                           </SelectItem>
                         ))
                       )}
-                    </SelectContent>
+                    </BoundedSelectContent>
                   </Select>
                 </FormControl>
                 <FormMessage />
@@ -244,7 +248,7 @@ export function NewProjectForm({ teams, organizations, action, initialError }: N
                     <SelectTrigger>
                       <SelectValue placeholder="Select an organization" />
                     </SelectTrigger>
-                    <SelectContent>
+                    <BoundedSelectContent>
                       {organizations.length === 0 ? (
                         <div className="text-xs text-muted-foreground px-2 py-1.5">
                           You&apos;re not a member of any organization yet. Pick &quot;Just me&quot; or &quot;A team&quot; instead.
@@ -254,7 +258,7 @@ export function NewProjectForm({ teams, organizations, action, initialError }: N
                           <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>
                         ))
                       )}
-                    </SelectContent>
+                    </BoundedSelectContent>
                   </Select>
                 </FormControl>
                 <FormMessage />

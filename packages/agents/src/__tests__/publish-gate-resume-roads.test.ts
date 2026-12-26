@@ -76,11 +76,12 @@ const RESUME_ROAD_ANCHORS: Record<string, { from: string; claim: string; hold: s
     hold: "recheckPublishHoldUnderClaim(",
     fence: "pauseFence:",
   },
+  // cinatra#3745: the delivery's claim of the run is its pause fence, the intent's lease on the same edge
   "packages/agents/src/artifact-review-resume-delivery.ts": {
     from: "export async function deliverArtifactReviewResumeIntent(",
     claim: "claimPause(",
     hold: "recheckPublishHoldUnderClaim(",
-    fence: "fencePauseInPlace(",
+    fence: "pauseFence:",
   },
   "packages/agents/src/orchestrator-actions.ts": {
     from: "export async function resumeStoppedOrchestratorAction(",
@@ -151,11 +152,20 @@ describe("the road list equals the product sendTask call sites", () => {
     expect(fence).toBeLessThan(send);
   });
 
-  it("the content-editor send carries no context id", () => {
+  it("the content-editor send carries no existing context id, only the one its dispatch minted", () => {
     const src = read("src/lib/host-content-editor-dispatch.ts");
     const send = at(src, ".sendTask(");
     const message = src.slice(send, at(src, "configuration:", send));
-    expect(message).not.toContain("contextId");
+    // The one context id the message may name is the local value minted in this call (cinatra#3745);
+    // never a run's stored a2aContextId, so no message is sent into a context that already exists.
+    const named = [...message.matchAll(/contextId\s*:\s*([A-Za-z_$][\w$.]*)/g)].map((m) => m[1]);
+    expect(named).toEqual(["mintedContextId"]);
+    expect(message).not.toContain("a2aContextId");
+    const dispatch = src.slice(at(src, "let mintedContextId"), send);
+    const refused = at(dispatch, 'if (run.a2aContextId) throw new Error("step_tool_dispatch_context_present");');
+    const minted = at(dispatch, "mintedContextId = randomUUID();");
+    expect(refused).toBeLessThan(minted);
+    expect(dispatch.match(/mintedContextId\s*=[^=]/g)).toHaveLength(1);
   });
 });
 
@@ -177,19 +187,21 @@ describe("the facts the hold rests on", () => {
     expect(hold).toBeLessThan(at(src, "resolveWayflowXRenderer(", branch));
   });
 
-  it("the expiry rides the resume-delivery loop, which reads no feature fence", () => {
+  // cinatra#6437: the sweep no longer expires anything (a decision waits for a person without end); it closes the open
+  // decisions of ended runs and finishes unmade stops, on the same loop.
+  it("the publish-decision sweep rides the resume-delivery loop, which reads no feature fence", () => {
     const src = read("src/lib/boot/phases/system-loops.ts");
     const start = at(src, 'name: "seed-artifact-review-resume-delivery"');
     const end = at(src, 'name: "', start + 10);
     const phase = src.slice(start, end);
-    expect(phase).toContain("sweepExpiredPublishDecisionsOnce()");
-    expect(phase.indexOf("sweepExpiredPublishDecisionsOnce()")).toBeLessThan(
+    expect(phase).toContain("sweepPublishDecisionsOnce()");
+    expect(phase.indexOf("sweepPublishDecisionsOnce()")).toBeLessThan(
       phase.indexOf("sweepArtifactReviewResumeIntents()"),
     );
     expect(phase).not.toMatch(/isLifecycleReviewOrchestrationActive|isReviewActive|Fence\(|fence\(/);
     const delivery = read("packages/agents/src/artifact-review-resume-delivery.ts");
     expect(delivery).not.toMatch(/isLifecycleReviewOrchestrationActive|lifecycle-activation/);
-    expect(delivery).toContain("sweepExpiredPublishDecisions({ authorityFor: mintAgentRunExecutionAuthority })");
+    expect(delivery).toContain("sweepPublishDecisions({ authorityFor: mintAgentRunExecutionAuthority })");
   });
 
   it("no lifecycle moment is written for a publish gate in this part", () => {
@@ -301,5 +313,45 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
     decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: "run-1", status: "released" });
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
     expect(sendTask).toHaveBeenCalledTimes(2);
+  });
+
+  // cinatra#4762: the publish gate stops a run that reached it with no approved review and writes no decision row; the
+  // stop's recorded reason is its hold.
+  const NO_REVIEW = "No approved review came before this change outside Cinatra.";
+  const stoppedRun = (error: string | null) => ({
+    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1", error,
+  });
+
+  it("a run stopped for want of an approved review is refused, sent nothing, and put back to stopped", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(stoppedRun(NO_REVIEW));
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_review_not_approved" });
+    expect(moves()).toEqual([["run-1", "stopped", "queued"], ["run-1", "queued", "stopped"]]);
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+
+  it("the reason is read again under the claim: a record read before it, of an earlier stop, does not let the run pass", async () => {
+    storeMock.readAgentRunById.mockResolvedValueOnce(stoppedRun("stopped by operator")).mockResolvedValue(stoppedRun(NO_REVIEW));
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_review_not_approved" });
+    expect(sendTask).not.toHaveBeenCalled();
+    // A run row that cannot be read under the claim refuses too.
+    vi.clearAllMocks();
+    storeMock.readAgentRunById.mockResolvedValueOnce(stoppedRun(null)).mockResolvedValue(null);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "publish_review_not_approved" });
+    expect(moves().at(-1)).toEqual(["run-1", "queued", "stopped"]);
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+
+  it("a run stopped for another reason is resumed as before", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(stoppedRun("stopped by operator"));
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("this resume is the only road out of a stopped run: every other resume road starts from pending_approval", async () => {
+    const { __LEGAL_TRANSITIONS__ } = await vi.importActual<typeof import("../run-status")>("../run-status");
+    expect([...__LEGAL_TRANSITIONS__].filter((edge) => edge.startsWith("stopped->"))).toEqual(["stopped->queued"]);
+    const out = execFileSync("git", ["grep", "-l", "-E", "\"stopped\",[[:space:]]*\"queued\"", "--", "src", "packages",
+      ":(exclude)**/__tests__/**", ":(exclude)**/*.test.*", ":(exclude)**/*.spec.*"], { cwd: REPO, encoding: "utf8" });
+    expect(out.split("\n").filter(Boolean)).toEqual(["packages/agents/src/orchestrator-actions.ts"]);
   });
 });

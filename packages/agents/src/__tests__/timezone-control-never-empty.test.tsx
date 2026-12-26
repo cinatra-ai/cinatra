@@ -138,7 +138,21 @@ function trigger(id: (typeof TRIGGER_IDS)[number]): HTMLElement {
 
 /** The text a reader sees in the closed control. */
 function triggerText(id: (typeof TRIGGER_IDS)[number]): string {
-  return (trigger(id).textContent ?? "").replace(/\s+/g, " ").trim();
+  const el = trigger(id);
+  // The registry combobox is a text field: the reader reads its value.
+  const text = el instanceof HTMLInputElement ? el.value : (el.textContent ?? "");
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Opens the combobox from the keyboard and returns its list. */
+async function openList(id: (typeof TRIGGER_IDS)[number]): Promise<HTMLElement> {
+  trigger(id).focus();
+  fireEvent.keyDown(trigger(id), { key: "ArrowDown" });
+  return waitFor(() => {
+    const list = document.querySelector<HTMLElement>('[data-slot="combobox-list"]');
+    if (list === null) throw new Error("the combobox must open a filtered list");
+    return list;
+  });
 }
 
 beforeEach(() => {
@@ -227,41 +241,34 @@ describe('"Reach for it over Select whenever the option count passes ~8"', () =>
         trigger(id).getAttribute("role"),
         `${id} is still a plain select for a list of ${ZONES.length} zones`,
       ).toBe("combobox");
-      expect(trigger(id).getAttribute("data-slot")).toBe("combobox-trigger");
+      expect(trigger(id).getAttribute("data-slot")).toBe("input-group-control");
     }
   });
 
-  it("typing filters the list, and the current value carries the indigo check", () => {
+  it("typing filters the list, and the current value carries the check", async () => {
     renderStep();
-    fireEvent.click(trigger("timezone-scheduled"));
-
-    const list = document.querySelector('[data-slot="command-list"]');
-    expect(list, "the combobox must open a filtered list").not.toBeNull();
-    const listing = within(list as HTMLElement);
+    const list = await openList("timezone-scheduled");
+    const listing = within(list);
 
     // The current value carries the check; nothing else does.
-    const checked = (list as HTMLElement).querySelectorAll('[data-checked="true"]');
+    const checked = list.querySelectorAll('[data-slot="combobox-item"][aria-selected="true"]');
     expect(checked.length).toBe(1);
     expect((checked[0].textContent ?? "").trim()).toBe("Europe/Berlin");
     const mark = checked[0].querySelector("svg");
     expect(mark, "the current value must carry a check").not.toBeNull();
     expect(mark?.getAttribute("class") ?? "").toMatch(/lucide-check/);
-    // The check's indigo is declared on the row that reveals it. The ink itself
-    // is a colour claim and is measured on the real boot, never here: jsdom
-    // resolves no token.
-    expect(checked[0].getAttribute("class") ?? "").toMatch(/text-indigo-ink/);
 
-    // Typing narrows the list to the matches.
+    // Typing in the field narrows the list to the matches.
     expect(listing.queryByText("Asia/Tokyo")).not.toBeNull();
-    const search = document.querySelector('[data-slot="command-input"]');
-    expect(search, "the combobox must offer a type-to-filter input").not.toBeNull();
-    fireEvent.change(search as HTMLInputElement, { target: { value: "Berl" } });
+    fireEvent.change(trigger("timezone-scheduled"), { target: { value: "Berl" } });
 
-    expect(listing.queryByText("Europe/Berlin")).not.toBeNull();
-    expect(
-      listing.queryByText("Asia/Tokyo"),
-      "typing did not filter the list — every zone is still offered",
-    ).toBeNull();
+    await waitFor(() => {
+      expect(
+        within(document.querySelector<HTMLElement>('[data-slot="combobox-list"]')!).queryByText("Asia/Tokyo"),
+        "typing did not filter the list: every zone is still offered",
+      ).toBeNull();
+    });
+    expect(within(document.querySelector<HTMLElement>('[data-slot="combobox-list"]')!).queryByText("Europe/Berlin")).not.toBeNull();
   });
 });
 
@@ -337,13 +344,13 @@ describe("what the control draws is what the form submits", () => {
 
 
 describe("browser fallback and keyboard selection", () => {
-  it("keeps the browser zone readable when it is missing from a healthy Intl list", () => {
+  it("keeps the browser zone readable when it is missing from a healthy Intl list", async () => {
     const resolved = Intl.DateTimeFormat().resolvedOptions();
     vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ ...resolved, timeZone: "Antarctica/Troll" });
     renderStep({ embeddedAsRenderer: true, aiSuggestions: { timezone: "" } });
     for (const id of TRIGGER_IDS) expect(triggerText(id)).toBe("Antarctica/Troll");
-    fireEvent.click(trigger("timezone-scheduled"));
-    expect(document.querySelector('[data-checked="true"]')?.textContent).toBe("Antarctica/Troll");
+    const list = await openList("timezone-scheduled");
+    expect(list.querySelector('[data-slot="combobox-item"][aria-selected="true"]')?.textContent).toBe("Antarctica/Troll");
   });
 
   it("reports a missing Intl.supportedValuesOf method without drawing an empty field", () => {
@@ -360,11 +367,15 @@ describe("browser fallback and keyboard selection", () => {
 
   it("filters from the keyboard and commits the matching timezone with Enter", async () => {
     renderStep();
-    fireEvent.keyDown(trigger("timezone-scheduled"), { key: "ArrowDown" });
-    const input = document.querySelector('[data-slot="command-input"]') as HTMLInputElement;
-    expect(input).not.toBeNull();
+    await openList("timezone-scheduled");
+    const input = trigger("timezone-scheduled") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "Tokyo" } });
-    await waitFor(() => expect(document.querySelector('[data-slot="command-item"][data-selected="true"]')?.textContent).toBe("Asia/Tokyo"));
+    await waitFor(() => expect(document.querySelectorAll('[data-slot="combobox-item"]')).toHaveLength(1));
+    // The field's automatic highlight of the first match does not run in this
+    // test environment; the arrow key moves to that one match. The browser
+    // spec measures the automatic highlight.
+    if (document.querySelector('[data-slot="combobox-item"][data-highlighted]') === null) fireEvent.keyDown(input, { key: "ArrowDown" });
+    await waitFor(() => expect(document.querySelector('[data-slot="combobox-item"][data-highlighted]')?.textContent).toBe("Asia/Tokyo"));
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13 });
     await waitFor(() => expect(triggerText("timezone-scheduled")).toBe("Asia/Tokyo"));
     expect(trigger("timezone-scheduled").getAttribute("aria-expanded")).toBe("false");

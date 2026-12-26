@@ -18,7 +18,7 @@ import "server-only";
 //
 // FAIL LOUDLY: an entry whose loader cannot be imported or whose recorded
 // factory is missing/not a function throws — exactly like the static import it
-// replaces (mirrors buildWebhookHandler / buildWidgetChatTool).
+// replaces (mirrors buildWebhookHandler).
 
 import type { SseFrame } from "@cinatra-ai/streams";
 import {

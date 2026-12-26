@@ -223,6 +223,13 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // publishingSteps by the same writers. NULLABLE, no default, no backfill:
   // null = unknown, never "no rows".
   publishRows: text("publish_rows"),
+  // seededFlowDigest (cinatra#4903): digestOfStoredFlow (store-template-versions.ts)
+  // of the flow columns as the bundled seed or the package install wrote them, in
+  // the same write. Instance edits (agent_update, recompile) leave it, so a stored
+  // flow that no longer matches it was edited on the installation. NULLABLE, no
+  // default, no backfill: null = unknown (a row written before the column existed,
+  // or by another writer).
+  seededFlowDigest: text("seeded_flow_digest"),
   // lifecycleConfig: the agent-manifest LIFECYCLE declarations (cinatra#2038,
   // epic #2037 S0) compiled onto the template trigger-style (like trigger_mode /
   // gated_steps): requestedSkips / producedTypes / repairCapable as JSON-as-text.
@@ -350,6 +357,56 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // pre-dispatch, including the #1058 human wait (fires from queued).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS).
   humanWaitAttemptId: text("human_wait_attempt_id"),
+  // cinatra#5961: THE RECORD THAT THE LATEST LEG OF A RUN'S EXECUTION HAS ENDED.
+  // A leg is one stretch of execution that starts with an edge into `running`
+  // (a dispatch or a resume claim) and sends one task to the runtime.
+  // `execution_leg` counts those starts: the status CAS raises it by 1 on EVERY
+  // edge into `running` (every road: they all move the run through that one
+  // CAS), in the same statement, and clears `execution_leg_ended_at`.
+  // FOUR ROADS WRITE `execution_leg_ended_at`: the worker's first dispatch of a
+  // WayFlow run (execution.ts) and, since cinatra#6074, the resume tool,
+  // Continue and the publish card's Allow. On each, one handler runs per leg. It
+  // is written once the runtime has answered that leg's task in a final state
+  // (completed, failed, canceled, rejected, or paused for input) and the handler
+  // RETURNED (see WHAT "ENDED" MEANS below); the write lands only while
+  // `execution_leg` is still that leg's number, so it never marks a later leg.
+  // A handler that throws (an unrecordable review hold, a status write that
+  // failed) writes nothing, and the recovery of an unrecordable hold writes
+  // nothing either. A resume writes it only when its answer was applied AND the
+  // leg before it had recorded its own end (the pause claim reads that): a resume
+  // keeps the execution attempt, so an earlier leg whose send failed may still write.
+  // NO OTHER ROAD WRITES IT: not the external agent dispatch, not the review-gate
+  // resume delivery and its two replays (a replay can overlap the first handler),
+  // not the operator's resume of a stopped orchestrator, not the host content
+  // editor carrier, not the in-chat send to an external agent (whose run never
+  // enters `running`). Each resume still raises the counter and clears the record,
+  // so after one of those the column stays NULL and the run reads as "may still write".
+  // WHAT "ENDED" MEANS HERE, and no more: the HANDLING OF THE LEG'S ANSWER
+  // ended. The runtime answered the leg's task in a final state, and the
+  // handler that took that answer returned: the leg's artifacts and their
+  // produced-work events are written (the runtime's own tool calls before its
+  // answer; the handler's step snapshots, segment receipt, materialization and
+  // default-road pickup before its status move), and its status move is
+  // decided. So, but for the timed-out tool call named below, nothing of this
+  // leg can still write PRODUCED WORK, the rows of `artifact_produced_outbox`
+  // and the segment receipt a repair's completion claims. It does NOT say
+  // that everything the handler started has settled: the skill autosave a
+  // completed run starts (execution.ts) is not awaited and may still save a
+  // personal skill after this record, and the terminal Redis
+  // stream TTL and the AG-UI interrupt frames are fire-and-forget too; none of
+  // them is produced work a repair claims. Nor does it cover a tool call whose
+  // request the runtime gave up on (timed out) before it answered: the host may
+  // still finish that call's write after this record.
+  // It does NOT mean the run is terminal (a paused run's first leg has ended
+  // too), and it does NOT cover a worker that died or a send that failed or
+  // timed out: then no answer was handled and the column stays NULL.
+  // One reader: the repair completer (`runExecutionIsOver`, run-status.ts,
+  // cinatra#5961) escalates a repair whose run's execution is over with nothing
+  // claimable; an empty record reads as "may still write".
+  // Migration: migrations/core/core__0142 (operator twin of the
+  // src/lib/drizzle-store.ts bootstrap lines).
+  executionLeg: integer("execution_leg"),
+  executionLegEndedAt: timestamp("execution_leg_ended_at", { withTimezone: true }),
   // streamed_text: accumulated external A2A peer text output persisted
   // on clean RUN_FINISHED by startExternalSseProxyFromStream (see packages/a2a/src/
   // external-sse-proxy.ts). NULL for: (a) internal LangGraph runs (never emit
@@ -370,6 +427,16 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // streamed_text precedent); NULL means "not parked on a produced review".
   // Migration: see src/lib/drizzle-store.ts produced_review_park entry.
   producedReviewPark: text("produced_review_park"),
+  // cinatra#4150: the publish rows map ({ node: [{ label, input }] }, JSON-as-text) of the template object the worker
+  // dispatched this run's current attempt with (the pinned overlay included), written by the queued -> running CAS; a
+  // publish decision copies its node's rows from here, so a recompile between dispatch and park never relabels it. null =
+  // not recorded (a dispatch before core__0133, or a dispatch road that records none). DDL: drizzle-store.ts + core__0133.
+  dispatchPublishRows: text("dispatch_publish_rows"),
+  // cinatra#4150: the run's RESET GENERATION. A retry's reset (failed -> pending_input) raises it by 1 in the same
+  // compare-and-set, so each attempt a reset starts has its own number. A publish decision stamps it at the park
+  // (agent_run_publish_decisions.run_generation) and belongs to the current attempt only while the two are equal.
+  // A row from before the column reads 0. DDL: drizzle-store.ts + core__0133.
+  resetGeneration: integer("reset_generation").notNull().default(0),
   // authPolicy: per-run override of the template's agentAuthPolicy (JSON-as-text).
   // Nullable; null = inherit from agent_templates.agentAuthPolicy (or DEFAULT_AGENT_AUTH_POLICY).
   authPolicy: text("auth_policy"),
@@ -507,6 +574,13 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   pauseClaimToken: text("pause_claim_token"),
   pauseClaimPhase: text("pause_claim_phase"),
   pauseClaimExpiresAt: timestamp("pause_claim_expires_at", { withTimezone: true }),
+  // cinatra#5983: when the sender of a send that keeps its alive time (the publish card's Allow, the ordinary approve)
+  // last showed that it is alive. Started by the fence of that send (run-transition.ts, rule 3), renewed by its keeper
+  // (run-pause-claim.ts keepSenderAlive) only while the sender's token is in phase `sending`, cleared by every status
+  // change and by the fence of a road that keeps none; set to the epoch by the settle after a failed send. Read by the
+  // dead-sender sweep (run-dead-sender-sweep.ts). NULL: no such send. Additive nullable column: the bootstrap leaf
+  // agentRunPauseSendAliveSchemaQueries.
+  pauseSendAliveAt: timestamp("pause_send_alive_at", { withTimezone: true }),
 }, (t) => ({
   templateIdIdx:    index("agent_runs_template_id_idx").on(t.templateId),
   statusIdx:        index("agent_runs_status_idx").on(t.status),
@@ -702,6 +776,11 @@ export const artifactReviewGates = cinatraSchema.table("artifact_review_gates", 
   // Added additively by artifact-review-gate-schema.ts + core__0079.
   expiresAt:     timestamp("expires_at", { withTimezone: true }),
   reopenCount:   integer("reopen_count").notNull().default(0),
+  // cinatra#4762 (core__0135): the run's reset_generation when the gate was raised, read from the run row in the
+  // insert; -1 when the run was not executing then (no attempt of its own). A publish gate counts only the reviews of
+  // its own attempt. null = raised by code older than the column, or from an event that names no attempt: read as
+  // generation 0 once settled; while open it holds every attempt's publish fence.
+  runGeneration: integer("run_generation"),
 }, (t) => ({
   // One gate per (run, task) — makes emit idempotent + is the pending anchor.
   runTaskUniq: uniqueIndex("artifact_review_gates_run_task_uniq").on(t.runId, t.reviewTaskId),
@@ -850,6 +929,44 @@ export const lifecyclePolicyRules = cinatraSchema.table("lifecycle_policy_rules"
   orgIdx:  index("lifecycle_policy_rules_org_idx").on(t.orgId),
 }));
 
+/** cinatra#6436 (core__0151): the review waivers a person gives for the scope a run belongs to, by agent, by artifact
+ *  type, or both. Never deleted: taking one back stamps `takenBack*`. DDL twin: artifactReviewWaiverSchemaQueries. */
+export const artifactReviewWaivers = cinatraSchema.table("artifact_review_waivers", {
+  id:               text("id").primaryKey(),
+  orgId:            text("org_id").notNull(),
+  scopeKind:        text("scope_kind").notNull(),
+  scopeId:          text("scope_id").notNull(),
+  agentPackageName: text("agent_package_name"),
+  agentFlowDigest:  text("agent_flow_digest"),   // present iff the waiver names an agent
+  artifactType:     text("artifact_type"),
+  givenBy:          text("given_by").notNull(),
+  givenAt:          timestamp("given_at", { withTimezone: true }).notNull().defaultNow(),
+  givenRunId:       text("given_run_id").notNull(),
+  takenBackBy:      text("taken_back_by"),
+  takenBackAt:      timestamp("taken_back_at", { withTimezone: true }),
+}, (t) => ({
+  liveUniq: uniqueIndex("artifact_review_waivers_live_uniq")
+    .on(t.orgId, t.scopeKind, t.scopeId, sql`COALESCE(${t.agentPackageName}, '')`, sql`COALESCE(${t.artifactType}, '')`)
+    .where(sql`${t.takenBackAt} IS NULL`),
+}));
+
+/** cinatra#6436: what a waiver did for one artifact revision of one run (`not_reviewed`, or why it was asked after all). */
+export const artifactReviewWaiverRecords = cinatraSchema.table("artifact_review_waiver_records", {
+  id:                       text("id").primaryKey(),
+  orgId:                    text("org_id").notNull(),
+  waiverId:                 text("waiver_id").notNull().references(() => artifactReviewWaivers.id),
+  runId:                    text("run_id").notNull(),
+  artifactId:               text("artifact_id").notNull(),
+  representationRevisionId: text("representation_revision_id").notNull(),
+  outcome:                  text("outcome").notNull(),   // not_reviewed | asked_agent_changed | asked_check_found
+  agentFlowDigest:          text("agent_flow_digest"),
+  createdAt:                timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  onceUniq: uniqueIndex("artifact_review_waiver_records_once_uniq")
+    .on(t.waiverId, t.runId, t.artifactId, t.representationRevisionId, t.outcome),
+  runIdx:   index("artifact_review_waiver_records_run_idx").on(t.runId),
+}));
+
 /** The transactional ArtifactProduced outbox. `eventId` is the DETERMINISTIC id
  * (sha256 of the gate key) so a same-tx re-emit under replay is idempotent. */
 export const artifactProducedOutbox = cinatraSchema.table("artifact_produced_outbox", {
@@ -868,6 +985,11 @@ export const artifactProducedOutbox = cinatraSchema.table("artifact_produced_out
   status:                   text("status").notNull().default("pending"), // pending | processed | reconciled
   createdAt:                timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   processedAt:              timestamp("processed_at", { withTimezone: true }),
+  // cinatra#4762 (core__0135): the producing run's reset_generation when the event was written (read from the run
+  // row in the insert while it executes, else -1). The review the event raises carries it. null = an event written
+  // by code older than the column, of an unknown attempt: while pending it holds every attempt's publish fence, and
+  // its review is stamped null.
+  producerRunGeneration:    integer("producer_run_generation"),
 }, (t) => ({
   revisionUniq: uniqueIndex("artifact_produced_outbox_revision_uniq")
     .on(t.artifactId, t.representationRevisionId, t.eventKind),
@@ -932,6 +1054,32 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   decisionNote:   text("decision_note"),
   createdAt:      timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   expiresAt:      timestamp("expires_at", { withTimezone: true }).notNull(),
+  // The rows the template declared for this node at the park ([{ label, input }], JSON-as-text); null = not recorded
+  // (a row older than core__0133, or a park whose template could not be read).
+  declaredRows:   text("declared_rows"),
+  // The run's reset_generation at the park (core__0133): the decision belongs to the run's current attempt only while
+  // this equals agent_runs.reset_generation. -1 = an attempt already ended (a park of a run not held at a gate, or a
+  // legacy row the migration found stale); null = a row written by code older than the column, read as generation 0.
+  runGeneration:  integer("run_generation"),
+  // The run's pause_generation at which the Allow released this decision (core__0134), written in the releasing UPDATE.
+  // A run still pending_approval at this generation waits at the very pause released here; any other generation means
+  // the run went on. null = not released, or released by code older than the column.
+  releasedPauseGeneration: bigint("released_pause_generation", { mode: "number" }),
+  // cinatra#4762 (core__0135): the publishing calls of this released decision now in flight (publish-decision-store
+  // claimPublishCall). While a decision of the run's current attempt has one, no output or review of the run is
+  // written. null = none.
+  callsInFlight:  integer("calls_in_flight"),
+  // cinatra#5649 (core__0138): the rule of the review fence the release passed on, written in the releasing UPDATE and
+  // never changed: 'own_review' or 'earlier_reviews' (items a person approved in an earlier run; such a decision serves
+  // only the per-item calls whose text the host reads from the item's pinned revision). null = not released, or released
+  // by code older than the column, which behaves as a release on the run's own review.
+  releaseBasis:   text("release_basis"),
+  // cinatra#5983 (core__0141): when the first publishing call under this released decision was started (stamped once by
+  // publish-decision-store claimPublishCall, in the claim's own UPDATE, and never changed or cleared afterwards). It
+  // means a publishing call was STARTED under this decision. It does NOT prove that the action outside Cinatra
+  // completed (the call may have failed, timed out or been cut off). null = no publishing call was ever started under
+  // it, or every call under it was started by code older than the column. Nothing reads it yet.
+  firstCallAt:    timestamp("first_call_at", { withTimezone: true }),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),
@@ -988,23 +1136,6 @@ export const runSelectedSkillRevisions = cinatraSchema.table("run_selected_skill
 }, (t) => ({
   runSkillUniq: uniqueIndex("run_selected_skill_revisions_uniq").on(t.runId, t.skillId),
   runIdx:       index("run_selected_skill_revisions_run_idx").on(t.runId),
-}));
-
-/** DECIDED SCHEMA (S5): a CMS snapshot-as-target + its apply binding. */
-export const cmsSnapshotTargets = cinatraSchema.table("cms_snapshot_targets", {
-  id:                   text("id").primaryKey(),
-  artifactId:           text("artifact_id").notNull(),
-  snapshotRevisionId:   text("snapshot_revision_id").notNull(),
-  scopeManifest:        jsonb("scope_manifest").notNull().default(sql`'{"paths":[]}'::jsonb`),
-  connectorInstance:    text("connector_instance").notNull(),
-  resourceType:         text("resource_type").notNull(),
-  resourceId:           text("resource_id"),
-  baseRemoteRevisionRef:text("base_remote_revision_ref"),
-  operationId:          text("operation_id").notNull(),
-  createdAt:            timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  operationUniq: uniqueIndex("cms_snapshot_targets_operation_uniq").on(t.operationId),
-  artifactIdx:   index("cms_snapshot_targets_artifact_idx").on(t.artifactId),
 }));
 
 /** DECIDED SCHEMA (S4 auditor re-home): gate-bound immutable suggestion snapshots. */
@@ -1175,6 +1306,12 @@ export const lifecycleRepair = cinatraSchema.table("lifecycle_repair", {
   regenerateNodeId:                text("regenerate_node_id"),
   sourceArtifactId:                text("source_artifact_id"),
   sourceRepresentationRevisionId:  text("source_representation_revision_id"),
+  // cinatra#5961 (core__0143): the notice a repair escalated because its run
+  // ended with nothing owes the reviewed run's initiator. 'owed' is written in
+  // the escalation's own commit; 'sent' in the same statement as the
+  // notification row; 'none' when the reviewed run names no one to tell.
+  // NULL: no such notice (every other repair, and every row older than it).
+  endedNotice:                     text("ended_notice"),
 }, (t) => ({
   gateUniq:    uniqueIndex("lifecycle_repair_gate_uniq").on(t.gateId),
   lineageIdx:  index("lifecycle_repair_lineage_idx").on(t.lineageId),
@@ -1197,6 +1334,45 @@ export const agentRunStepSnapshots = cinatraSchema.table("agent_run_step_snapsho
   createdAt:    timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   pk: primaryKey({ columns: [t.runId, t.nodeId] }),
+}));
+
+/** cinatra#5989 (core__0144): the paused conversation of a run that waits at a
+ * question, as the flow runtime serialized it, encrypted. Kept only while the
+ * run waits (waiting-conversation-store.ts); removed with the run. */
+export const agentRunWaitingConversations = cinatraSchema.table("agent_run_waiting_conversations", {
+  runId:      text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  orgId:      text("org_id").notNull(),
+  contextId:  text("context_id").notNull(),
+  taskId:     text("task_id").notNull(),
+  flowSha256: text("flow_sha256").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+  iv:         text("iv").notNull(),
+  createdAt:  timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  createdIdx: index("agent_run_waiting_conversations_created_idx").on(t.createdAt),
+}));
+
+/** cinatra#6415 (core__0149): the tolerated failures of the steps a run's agents declared optional
+ * (`metadata.cinatra.optional`). One row per tolerated failure, written by the flow runtime through
+ * src/app/api/agents/optional-step-failure before the run goes on with the step's next step: the step
+ * as its agent's flow names it, the failing call's own node, the kind, a short code and one plain
+ * sentence. Removed with the run (ON DELETE CASCADE). */
+export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optional_step_failures", {
+  id:                 text("id").primaryKey(),
+  runId:              text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
+  orgId:              text("org_id").notNull(),
+  executionAttemptId: text("execution_attempt_id").notNull(),
+  stepId:             text("step_id").notNull(),
+  nodeId:             text("node_id").notNull(),
+  kind:               text("kind").notNull(),
+  errorCode:          text("error_code").notNull(),
+  sentence:           text("sentence").notNull(),
+  createdAt:          timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  runIdx: index("agent_run_optional_step_failures_run_idx").on(t.runId),
+  orgIdx: index("agent_run_optional_step_failures_org_idx").on(t.orgId),
+  // One row per run, attempt and failing call: a replay of the same signed record adds none.
+  onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
@@ -1300,8 +1476,10 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
 }));
 
 // ---------------------------------------------------------------------------
-// agent_run_test_sends — durable per-action idempotency + crash ledger for the
-// run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
+// agent_run_test_sends — durable per-action idempotency + crash ledger of the
+// former run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
+// The primitive is gone (cinatra#4513): nothing reads or writes the table, which
+// stays, with its rows, until a migration drops it.
 //
 // One row per gate-submission send action. The dedupe identity is
 // (run_id, submission_id) where submission_id is the trusted per-resume WayFlow

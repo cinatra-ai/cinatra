@@ -2,6 +2,7 @@
 
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { BrandMark } from "@/components/brand-mark";
+import { BrandingSlot } from "@/components/branding-slot";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -339,22 +340,20 @@ export function AppSidebar({
           href="/chat"
           className="flex h-full items-center gap-2.5 px-2 transition hover:opacity-90 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
         >
-          {/* Sidebar brand head uses <BrandMark> — the official horizontal
-              lockup (fedora + outlined wordmark, spec §I proportions baked
-              in). Mustard on the light sidebar; on dark grounds the lockup
-              goes cream, not mustard (§I inverted colourway). The
-              collapsible-icon state hides the wordmark — we drop back to the
-              bare <CinatraLogo> there to preserve the existing 32px chip
-              size. */}
+          {/* Sidebar brand head uses <BrandMark>: the horizontal lockup
+              (mark + outlined wordmark). Ink only: it takes the sidebar's
+              text colour in every theme and mode. The collapsible-icon state
+              hides the wordmark; we drop back to the bare <CinatraLogo> mark
+              there, in the existing 32px chip size. */}
+          {/* The branding slot (cinatra#4730): the operator's mark replaces the
+              lockup when the slot is filled; otherwise the children render as
+              they always did. */}
+          <BrandingSlot size={26}>
           <span className="group-data-[collapsible=icon]:hidden">
-            <BrandMark
-              size={28}
-              tone="mustard"
-              variant="animated"
-              className="dark:text-foreground"
-            />
+            <BrandMark size={28} />
           </span>
-          <CinatraLogo className="hidden size-8 shrink-0 text-brand-mustard group-data-[collapsible=icon]:block dark:text-foreground" />
+          <CinatraLogo className="hidden size-8 shrink-0 group-data-[collapsible=icon]:block" />
+          </BrandingSlot>
         </Link>
       </SidebarHeader>
 

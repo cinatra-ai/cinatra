@@ -191,6 +191,24 @@
  *     string is flagged. A spurious red is one conversation; a miss is a second
  *     approval surface.
  *
+ * THE HOST PARITY FLOOR MAY NOT WEAKEN (cinatra#3832). The done-check (no flag
+ * or --complete, not --audit) also compares the host parity ratchet with its
+ * copy on the base branch (scripts/audit/lib/floor-base-guard.mjs). The ratchet
+ * lives in `src/lib/lifecycle/lifecycle-host-parity-ratchet.ts`; this gate reads
+ * its recorded copy, `domExpectations.hostParity` in
+ * `scripts/audit/chat-hitl-anchor-contract.json`, which the binding test
+ * (`src/lib/lifecycle/__tests__/anchor-contract-binding.test.ts`) keeps equal to
+ * the TypeScript. A host cell the base records that the head drops, or records
+ * by a weaker method (transcript is stronger than composition), fails the run,
+ * naming the cell. A new cell, a new kind, an owed row struck or added, and a
+ * kind the head no longer carries pass: the ratchet legitimately grows when a
+ * card is mounted on a host, and a retired kind leaves the declared set, which
+ * the binding test watches. A base that cannot be read, or whose copy is not a
+ * host parity record, fails closed. STATED LIMITS: a run with no pull request
+ * base (a push, a merge group, a local run) is not compared; and an edit that
+ * changes the TypeScript and the recorded copy apart is the binding test's
+ * catch, not this one's. The comparison prints only when it fails.
+ *
  * Exit 0 -> clean; exit 1 -> at least one violation; exit 2 -> scanner error.
  *
  * Usage: node scripts/audit/chat-hitl-one-card-gate.mjs
@@ -201,6 +219,7 @@ import { execSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { compareFloorWithBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -220,6 +239,7 @@ export const LIFECYCLE_CARD_KINDS = Object.freeze([
   "recommendation_hold",
   "trigger_schedule_proposal",
   "agent_hitl_screen",
+  "publish_decision",
 ]);
 
 /** How each kind reaches a surface. Mirrors `LIFECYCLE_CARD_CARRIAGE`. */
@@ -229,6 +249,8 @@ export const LIFECYCLE_CARD_CARRIAGE = Object.freeze({
   recommendation_hold: "interrupt",
   trigger_schedule_proposal: "data_part",
   agent_hitl_screen: "interrupt",
+  // cinatra#4150: carried by the run's own read; the publish gate emits no typed interrupt.
+  publish_decision: "read",
 });
 
 /** The four hosts. Mirrors `LIFECYCLE_CARD_HOSTS`. */
@@ -359,6 +381,13 @@ export const LIFECYCLE_CARD_CONTRACTS = Object.freeze({
           region: "gate_region",
           surface: "production",
           why: "the review page mounts the card in its gate region; the page composes no floor of its own",
+        },
+        {
+          module: "src/app/design-fixtures/conformance/run-window-ownership-fixtures.tsx",
+          adapter: "mount",
+          region: "gate_region",
+          surface: "dev_preview",
+          why: "the design-conformance harness mount of the run-window ownership reading (cinatra#3487): the fixtures route draws the SAME card under the page_gate_region declaration inside the run page chrome, so the suite reads that the one window stands in the chrome and never in the card. Enumerated because it is a real callsite, and marked dev_preview because the route is dev-only and sessionless — it claims no host mount anybody ships",
         },
       ],
     },
@@ -1125,6 +1154,103 @@ export const LIFECYCLE_CARD_CONTRACTS = Object.freeze({
       hosts: ["chat_thread", "site_widget", "run_card", "page_gate_region"],
     },
   },
+  publish_decision: {
+    status: "DRAWN",
+    // DRAWN with its kind (cinatra#4150): the kind is registered in the same change that mounts its card on all four
+    // hosts, so it never stands as a placeholder and no host carries a gap.
+    design:
+      "the publish card in specs/app-lifecycle-cards.html at the pin: section XV (the question, the agent's rows, the note, Do not allow and Allow, and the three settled readings) and section IV.1 (pending, loading, restricted, no longer open)",
+    component: "PublishDecisionCard",
+    wireCarriage: "read",
+    deliveries: ["platform_injected"],
+    owner: "packages/agents/src/publish-decision-card-view.tsx",
+    composes: [],
+    // Carried by a READ, not an interrupt (the publish gate emits none): no resolve envelope, so the owner reads the
+    // run's card through its own authorized read, the run access door first, and a failed read stays a failure.
+    body: {
+      validator: "usePublishDecisionCardState",
+      params: ["runId"],
+      fields: ["state", "agentName", "rows", "mayDecide"],
+    },
+    // The card's own conformance id and its two controls, verbatim from the drawing (XV): each control's value is
+    // the action and the outcome it records.
+    anchors: [
+      "publish-card",
+      '[data-action="decline-publish -> declined"]',
+      '[data-action="approve-publish -> released"]',
+    ],
+    openObligations: [],
+    hosts: {
+      chat_thread: [
+        {
+          module: "packages/chat/src/chat-messages-view.tsx",
+          adapter: "mount",
+          region: "transcript",
+          surface: "production",
+          why: "the dispatch turn: the card mounts on the run read off the `agent_run` tool result, at the hitl screen's place, as a sibling of the inline run card and not through the renderable-view registry, because the card rides no wire part: it is found by its own read of the run's publish decision",
+        },
+      ],
+      site_widget: [
+        {
+          module: "packages/chat/src/chat-messages-view.tsx",
+          adapter: "mount",
+          region: "transcript",
+          surface: "production",
+          why: "the same column on the widget arm draws the same card for the same `agent_run` part; the host declaration selects the broker read, so the read travels on the widget's own credential",
+        },
+      ],
+      run_card: [
+        {
+          module: "packages/agents/src/agentic-run-panel.tsx",
+          adapter: "mount",
+          region: "run_panel",
+          surface: "production",
+          why: "the run page's panel mounts the card keyed by the run under its own `run_card` declaration, and stands down inside a conversation host (`runCardOwnsLifecycleCopy`), where the column's card owns the run",
+        },
+        {
+          module: "packages/agents/src/orchestrator-stepper-panel.tsx",
+          adapter: "mount",
+          region: "run_panel",
+          surface: "production",
+          why: "the stepper branch of the same host: a publishing FLOW run is served by this panel on the run page, so it mounts the card keyed by the run under its own `run_card` declaration, by the agentic panel's rule, and at an open publish gate the card takes the waiting spinner's place",
+        },
+      ],
+      page_gate_region: [
+        {
+          module:
+            "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx",
+          adapter: "mount",
+          region: "gate_region",
+          surface: "production",
+          why: "the review page composes the card in its gate region, keyed by the run and nothing else; a run with no open publish decision draws nothing there. The cell is composition-only: the retired review address redirects every run the store can read to the run detail (cinatra#3693), where the run panel draws the card on `run_card`, and for a run it cannot read the card answers `none`, so the capture contract records no picture of this host",
+        },
+      ],
+    },
+    // The two run_card adapters are the run detail's two panels: the branch selector draws exactly one of them for a
+    // given run (a publishing flow run gets the stepper), so the card is drawn once on that host.
+    exclusions: {
+      run_card: {
+        selector: "runDetailPanelKind",
+        module: "packages/agents/src/instance-screens.tsx",
+        proof: {
+          file: "packages/agents/src/__tests__/instance-screens-recommendation-host.test.ts",
+          testName:
+            "answers exactly one panel for every run shape — the two run_card adapters are never both chosen",
+        },
+      },
+    },
+    instanceRootSelector: '[data-lifecycle-card="publish_decision"]',
+    renderedProof: {
+      file: "packages/agents/src/__tests__/publish-decision-card-view.test.tsx",
+      testName:
+        "the root carries its identity, host and state, and draws the question, the rows and both controls",
+    },
+    instanceProof: {
+      file: "packages/agents/src/__tests__/publish-decision-card-view.test.tsx",
+      testName: "every host draws EXACTLY ONE publish card",
+      hosts: ["chat_thread", "site_widget", "run_card", "page_gate_region"],
+    },
+  },
 });
 
 /**
@@ -1458,7 +1584,7 @@ export const LIFECYCLE_MOUNT_REGIONS = Object.freeze([
 
 /** R3 — the JSX mounts that are lifecycle CARD mounts. */
 const CARD_MOUNT_RE =
-  /<\s*(ReviewGateCard|RecommendationHoldCard|LifecycleCard|VerificationSummaryCard|ScheduleProposalCard|AgentHitlScreenCard)\b/g;
+  /<\s*(ReviewGateCard|RecommendationHoldCard|LifecycleCard|VerificationSummaryCard|ScheduleProposalCard|AgentHitlScreenCard|PublishDecisionCard)\b/g;
 const HOST_PROVIDER_RE = /<\s*LifecycleCardSurfaceProvider\b/;
 
 /**
@@ -2471,6 +2597,100 @@ export function collectViolations({
   return violations;
 }
 
+// ---------------------------------------------------------------------------
+// The host parity floor (cinatra#3832): it may not weaken against the base.
+// ---------------------------------------------------------------------------
+
+/** The recorded copy of the host parity ratchet, repo-relative. */
+export const HOST_PARITY_FLOOR_FILE = "scripts/audit/chat-hitl-anchor-contract.json";
+
+/** The variable a workflow may set to name the base revision. */
+export const HOST_PARITY_FLOOR_BASE_VAR = "CHAT_HITL_HOST_PARITY_BASE";
+
+/** The observation methods, weakest first. */
+const OBSERVATION_RANK = Object.freeze({ composition: 1, transcript: 2 });
+
+/**
+ * An anchor contract's text -> `{ kind: { host: method } }`, the recorded host
+ * cells of `domExpectations.hostParity`. Throws when the text holds no such
+ * record or a cell's method is not one of the two.
+ */
+export function parseHostParityFloor(text) {
+  const doc = JSON.parse(text);
+  const parity = doc?.domExpectations?.hostParity;
+  if (parity === null || typeof parity !== "object" || Array.isArray(parity)) {
+    throw new Error("domExpectations.hostParity is not an object");
+  }
+  const floor = {};
+  for (const [kind, row] of Object.entries(parity)) {
+    const hosts = row?.hosts;
+    if (hosts === null || typeof hosts !== "object" || Array.isArray(hosts)) {
+      throw new Error(`hostParity.${kind}.hosts is not an object`);
+    }
+    floor[kind] = {};
+    for (const [host, method] of Object.entries(hosts)) {
+      if (!Object.prototype.hasOwnProperty.call(OBSERVATION_RANK, method)) {
+        throw new Error(`hostParity.${kind}.hosts.${host} is not an observation method`);
+      }
+      floor[kind][host] = method;
+    }
+  }
+  return floor;
+}
+
+/** One line per host cell the base records and the head drops or weakens. */
+export function weakenedHostCells(base, head) {
+  const out = [];
+  for (const kind of Object.keys(base).sort()) {
+    if (!Object.prototype.hasOwnProperty.call(head, kind)) continue; // a retired kind
+    for (const host of Object.keys(base[kind]).sort()) {
+      const was = base[kind][host];
+      const now = head[kind][host];
+      if (now === undefined) {
+        out.push(`${kind} on ${host}: recorded by ${was} at the base, not recorded at the head`);
+      } else if (OBSERVATION_RANK[now] < OBSERVATION_RANK[was]) {
+        out.push(`${kind} on ${host}: recorded by ${was} at the base, by the weaker ${now} at the head`);
+      }
+    }
+  }
+  return out;
+}
+
+/** The floor base guard for the host parity ratchet. */
+export function checkHostParityFloorAgainstBase({ repoRoot = DEFAULT_REPO_ROOT, env = process.env } = {}) {
+  let headFloor;
+  try {
+    headFloor = parseHostParityFloor(readFileSync(join(repoRoot, HOST_PARITY_FLOOR_FILE), "utf8"));
+  } catch (err) {
+    return {
+      status: "malformed",
+      ok: false,
+      lines: [`[${LABEL}] FAIL - the host parity floor ${HOST_PARITY_FLOOR_FILE} is not readable (${err.message}). Failing closed.`],
+    };
+  }
+  const result = compareFloorWithBase({
+    gate: LABEL,
+    envVar: HOST_PARITY_FLOOR_BASE_VAR,
+    floorPath: HOST_PARITY_FLOOR_FILE,
+    headFloor,
+    parse: parseHostParityFloor,
+    grown: weakenedHostCells,
+    repoRoot,
+    env,
+  });
+  if (result.status === "grew") {
+    // The shared guard words a failure as growth; this floor fails when it shrinks.
+    result.lines = [
+      `[${LABEL}] FAIL - the host parity floor in ${HOST_PARITY_FLOOR_FILE} WEAKENED against the base "${result.ref}" ` +
+        `(a recorded host cell is never dropped or weakened in a pull request):`,
+      ...result.growth.map((g) => `  - ${g}`),
+    ];
+  } else if (result.status === "held") {
+    result.lines = [`[${LABEL}] floor base guard: the host parity floor does not weaken against the base "${result.ref}".`];
+  }
+  return result;
+}
+
 function main(argv = []) {
   // THE REQUIRED GATE IS THE DONE-CHECK. It used to be opt-in, with the lenient
   // mode as the default — and a default that passes while two kinds are
@@ -2505,6 +2725,15 @@ function main(argv = []) {
     return 2;
   }
   const complete = !argv.includes("--audit");
+  if (complete) {
+    // Only a failure speaks: the done-check's output on a held floor stays what
+    // its recorded transcript holds, whatever base the run has.
+    const floor = checkHostParityFloorAgainstBase();
+    if (!floor.ok) {
+      reportFloorGuard(floor);
+      return 1;
+    }
+  }
   const violations = [
     ...collectViolations(),
     ...collectContractViolations({ complete }),

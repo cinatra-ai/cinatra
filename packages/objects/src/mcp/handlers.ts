@@ -185,6 +185,23 @@ function resolveGroupId(orgId: string | null): string {
   return orgId ? `cinatra-org-${orgId}` : "cinatra-default";
 }
 
+/**
+ * THE ID A RECORD OF THIS IDENTITY HAS IN THIS ORGANISATION (cinatra#6285):
+ * exactly the id `objects_save` mints for it, from the type's layered identity
+ * and the organisation, so a reader that knows only a record's identity fields
+ * names the same row the save wrote. Null when the type gives the data no
+ * identity. It reads nothing and grants nothing: the row is still read through
+ * `objects_get` and its access checks.
+ */
+export function objectIdForIdentity(
+  type: string,
+  data: Record<string, unknown>,
+  orgId: string,
+): string | null {
+  const identityHash = resolveIdentity(type, data);
+  return identityHash ? identityHashToUuid(identityHash, resolveGroupId(orgId)) : null;
+}
+
 function deriveEntityName(data: Record<string, unknown>, type: string): string {
   const candidates = ["name", "title", "displayName", "email", "slug"];
   for (const k of candidates) {
@@ -428,6 +445,7 @@ function mapRowToObject(row: ObjectRecord): {
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  version: number;
 } {
   const data = (row.data as Record<string, unknown> | null) ?? {};
   const name =
@@ -457,6 +475,10 @@ function mapRowToObject(row: ObjectRecord): {
     deletedAt: row.deletedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    // The row's optimistic-concurrency version (cinatra#6392): pass it back
+    // as `objects_update.expectedVersion` to write only if nobody else wrote
+    // the row in between.
+    version: row.version,
   };
 }
 
@@ -2040,6 +2062,42 @@ const OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED =
   "OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED" as const;
 const OBJECTS_COLLISION_ROW_DELETED = "OBJECTS_COLLISION_ROW_DELETED" as const;
 
+/** Stable code for an `objects_save` with `ifAbsent: true` whose data the type
+ *  gives no identity (cinatra#6285; documented in packages/objects/AGENTS.md):
+ *  without an identity there is no record it could be absent by. */
+const OBJECTS_IF_ABSENT_NO_IDENTITY = "OBJECTS_IF_ABSENT_NO_IDENTITY" as const;
+
+/**
+ * THE ANSWER OF AN `ifAbsent` SAVE THAT FOUND ITS RECORD (cinatra#6285): the
+ * record as it is stored, nothing written. It is read as `objects_get` reads
+ * it, under the caller's own read scope, and authorized as `object.read`, so
+ * the answer never shows a record the caller could not read with
+ * `objects_get`; a record it cannot read answers the 404-hidden envelope.
+ */
+async function answerExistingIfAbsent(
+  objectId: string,
+  orgId: string | null,
+  actor: PrimitiveActorContext,
+  confidence: number,
+) {
+  // The read gate runs for EVERY caller, the development bypass included: a
+  // save never answers a record `objects_get` would refuse the same caller.
+  const row = getObjectById(objectId, { orgId }, readScopeActor(actor, orgId));
+  await enforceResourceAccess(row ? buildObjectResourceCheck(row) : null, actor, "object.read");
+  if (!row) {
+    throw new Error(`Object not found: ${objectId}`);
+  }
+  return {
+    objectId: row.id,
+    type: row.type,
+    isNew: false,
+    wasMerged: false,
+    confidence,
+    version: row.version,
+    data: (row.data as Record<string, unknown> | null) ?? {},
+  };
+}
+
 /** Stable code for an `objects_update` of a stored row whose type is RETIRED
  *  (cinatra#4366; documented in packages/objects/AGENTS.md). */
 const OBJECTS_TYPE_RETIRED = "OBJECTS_TYPE_RETIRED" as const;
@@ -2146,6 +2204,35 @@ function refuseUnregisteredWrite(attemptedType: string | null): never {
 const OBJECTS_WRITE_PRECONDITION_FAILED = "OBJECTS_WRITE_PRECONDITION_FAILED" as const;
 
 /**
+ * Stable code for an `objects_update` whose `expectedVersion` did not hold
+ * (cinatra#6392): the stored row is no longer at the version the caller read,
+ * so the update is refused and NOTHING is written. Generic optimistic
+ * concurrency: a caller that reads a row, decides, and writes back can tell
+ * "someone else wrote first" apart from every other failure, and re-read.
+ * Not retryable as-is: the same call carries the same stale version.
+ */
+export const OBJECTS_VERSION_CONFLICT = "OBJECTS_VERSION_CONFLICT" as const;
+
+function versionConflict(
+  objectId: string,
+  expectedVersion: number,
+  currentVersion: number | null,
+): PrimitiveInvocationError {
+  return new PrimitiveInvocationError({
+    code: OBJECTS_VERSION_CONFLICT,
+    message:
+      "version-conflict: the object is no longer at the expected version; nothing was written; re-read it with objects_get and decide again",
+    retryable: false,
+    details: {
+      reason: "version-conflict",
+      objectId,
+      expectedVersion,
+      ...(currentVersion !== null ? { currentVersion } : {}),
+    },
+  });
+}
+
+/**
  * `upsertObjectAndEnqueue` for the objects_save path, translating the writer's
  * guard refusal into the structured primitive error. Any other failure
  * propagates untouched.
@@ -2243,16 +2330,16 @@ export function createObjectsPrimitiveHandlers() {
       //      role tier.
       // An unresolved `projectGrants` axis means "no grants" in both helpers,
       // so a legacy caller that never resolved the axis is denied, not passed.
+      // An `ifAbsent` save (cinatra#6285) may answer an existing record without
+      // writing, so its WRITE authority (the project write tier below and the
+      // `object.create` probe) is checked only once it is known that it inserts;
+      // the read gate of the project still runs first, for every save.
+      const ifAbsent = input.ifAbsent === true;
       if (hasExplicitProjectBinding && explicitProjectId !== null) {
         const actorForProjectGate = request.actor as unknown as Parameters<
           typeof assertProjectReadAccess
         >[0];
         assertProjectReadAccess(actorForProjectGate, explicitProjectId);
-        await assertProjectWritable(
-          request.actor as Parameters<typeof assertProjectWritable>[0],
-          explicitProjectId,
-          "write",
-        );
       }
 
       // Project refinement the row will carry, threaded into the create probe
@@ -2280,21 +2367,31 @@ export function createObjectsPrimitiveHandlers() {
       // mirrors the existing pattern at the top of objects_save.
       const isTrustedDevModelCall =
         process.env.A2A_DEV_BYPASS === "true" && !getActorExt(request.actor).userId;
-      if (!isTrustedDevModelCall) {
-        await enforceResourceAccess(
-          {
-            resourceType: "object",
-            resourceId: "<new>",
-            organizationId: orgId,
-            ownerLevel: normalizeOwnerLevel(ownership.ownerLevel),
-            ownerId: ownership.ownerId,
-            visibility: ownership.visibility,
-            projectId: probeProjectId,
-          },
-          request.actor,
-          "object.create",
-        );
-      }
+      const authorizeCreate = async () => {
+        if (hasExplicitProjectBinding && explicitProjectId !== null) {
+          await assertProjectWritable(
+            request.actor as Parameters<typeof assertProjectWritable>[0],
+            explicitProjectId,
+            "write",
+          );
+        }
+        if (!isTrustedDevModelCall) {
+          await enforceResourceAccess(
+            {
+              resourceType: "object",
+              resourceId: "<new>",
+              organizationId: orgId,
+              ownerLevel: normalizeOwnerLevel(ownership.ownerLevel),
+              ownerId: ownership.ownerId,
+              visibility: ownership.visibility,
+              projectId: probeProjectId,
+            },
+            request.actor,
+            "object.create",
+          );
+        }
+      };
+      if (!ifAbsent) await authorizeCreate();
 
       // Canonical `rawData` + `typeHint` only; legacy `payload` / `type`
       // aliases are intentionally not supported here.
@@ -2397,6 +2494,14 @@ export function createObjectsPrimitiveHandlers() {
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData);
+      if (ifAbsent && !identityHash) {
+        throw new PrimitiveInvocationError({
+          code: OBJECTS_IF_ABSENT_NO_IDENTITY,
+          message: `"${persistedType}" gives this record no identity, so a save only if it is absent has nothing to be absent by`,
+          retryable: false,
+          details: { attemptedType: persistedType },
+        });
+      }
 
       const groupId = resolveGroupId(orgId);
       const objectId = identityHash
@@ -2460,7 +2565,11 @@ export function createObjectsPrimitiveHandlers() {
       const existingRow = identityHash
         ? getObjectById(objectId, { orgId }, undefined, { allowDeleted: true })
         : null;
-      if (existingRow && !isTrustedDevModelCall) {
+      // An `ifAbsent` save never updates the row it finds, so it is authorized
+      // as the READ its answer is (cinatra#6285), not as an update.
+      if (existingRow && ifAbsent) {
+        await enforceResourceAccess(buildObjectResourceCheck(existingRow), request.actor, "object.read");
+      } else if (existingRow && !isTrustedDevModelCall) {
         await enforceResourceAccess(
           buildObjectResourceCheck(existingRow),
           request.actor,
@@ -2482,6 +2591,11 @@ export function createObjectsPrimitiveHandlers() {
             retryable: false,
             details: { objectId },
           });
+        }
+        // CREATE ONLY IF ABSENT (cinatra#6285): the record exists, so nothing
+        // is written; the answer is the record as it is stored.
+        if (ifAbsent) {
+          return answerExistingIfAbsent(objectId, orgId, request.actor, confidence);
         }
         // A collision that REQUESTS a different project than the row already
         // carries is a project MOVE, and a move needs the move path's source-
@@ -2561,6 +2675,9 @@ export function createObjectsPrimitiveHandlers() {
         }
       }
 
+      // An `ifAbsent` save that found no record inserts: its write authority now.
+      if (ifAbsent && !existingRow) await authorizeCreate();
+
       // The tuple actually written. On a collision it is the EXISTING row's
       // tuple (the refusal above guarantees the caller asked for nothing else),
       // which states the preserve-the-wider-row intent in the handler instead
@@ -2632,7 +2749,13 @@ export function createObjectsPrimitiveHandlers() {
       // already-scheduled/published draft.
       await enforceDraftableLock(persistedType, orgId, objectId);
 
-      const record = runGuardedSaveUpsert({
+      // The write. For `ifAbsent` the probe above found no row, so the guard is
+      // armed with a NULL version: the INSERT arm lands, and a row another save
+      // inserted in between blocks the update arm, so nothing is overwritten.
+      // That refusal is then this save's answer that the record exists: the
+      // row is re-read and answered as above (cinatra#6285). Of two concurrent
+      // saves of one identity exactly one inserts.
+      const saveWrite: Parameters<typeof runGuardedSaveUpsert>[0] = {
         upsertInput: {
           id: objectId,
           type: persistedType,
@@ -2671,7 +2794,23 @@ export function createObjectsPrimitiveHandlers() {
           expectedVersion: existingRow?.version ?? null,
           expectedProjectId: existingRow?.projectId ?? null,
         },
-      });
+      };
+      let record: ReturnType<typeof runGuardedSaveUpsert>;
+      try {
+        record = runGuardedSaveUpsert(saveWrite);
+      } catch (err) {
+        if (
+          ifAbsent &&
+          err instanceof PrimitiveInvocationError &&
+          err.code === OBJECTS_WRITE_PRECONDITION_FAILED
+        ) {
+          const raced = getObjectById(objectId, { orgId }, undefined, { allowDeleted: true });
+          if (raced && !raced.deletedAt) {
+            return answerExistingIfAbsent(objectId, orgId, request.actor, confidence);
+          }
+        }
+        throw err;
+      }
 
       // version === 1 means the INSERT path executed; version > 1 means the
       // ON CONFLICT DO UPDATE path executed (existing row was bumped).
@@ -3386,6 +3525,36 @@ export function createObjectsPrimitiveHandlers() {
       // write, content or project move.
       refuseRetiredTypeUpdate(existing.type);
 
+      // Optimistic-concurrency precondition (cinatra#6392). Checked here,
+      // before any gate or commit, against the row just read; the write
+      // below re-checks it in the SAME statement that writes (the store's
+      // collision guard), so a row changed between this read and the write
+      // is refused too. A project move commits in its own statement ahead
+      // of the data write and cannot ride that guard, so the two are not
+      // combined.
+      const expectedVersion = input.expectedVersion;
+      if (expectedVersion !== undefined) {
+        if (
+          input.projectId !== undefined &&
+          (input.projectId ?? null) !== (existing.projectId ?? null)
+        ) {
+          throw new Error(
+            "objects_update: expectedVersion cannot be combined with a project move; move the object first, then update it",
+          );
+        }
+        // An empty patch writes nothing, so it cannot ride the conditional
+        // write: answering `ok` would let every caller holding the version
+        // believe it won. Refused, so a conditional update always writes.
+        if (input.data !== undefined && Object.keys(input.data).length === 0) {
+          throw new Error(
+            "objects_update: expectedVersion needs a non-empty data patch; an empty patch writes nothing and cannot be conditional",
+          );
+        }
+        if (existing.version !== expectedVersion) {
+          throw versionConflict(existing.id, expectedVersion, existing.version);
+        }
+      }
+
       // Project-move branch. Detect a change in `project_id`:
       //   - `input.projectId === undefined` → caller is not requesting
       //     a move; the row's project_id is preserved.
@@ -3404,11 +3573,17 @@ export function createObjectsPrimitiveHandlers() {
       // existing row's type.
       const incomingData =
         (input.data as Record<string, unknown> | undefined) ?? {};
+      // An EMPTY patch (`data: {}`) changes no content: it runs no content
+      // gate and writes nothing (no new version, no history or outbox row).
+      // A flow whose write-back has nothing to write renders exactly this
+      // patch; writing it would record a revision that changes nothing.
+      const emptyPatch =
+        input.data !== undefined && Object.keys(incomingData).length === 0;
       let mergedData: Record<string, unknown> = {
         ...((existing.data as Record<string, unknown> | null) ?? {}),
         ...incomingData,
       };
-      if (input.data !== undefined) {
+      if (input.data !== undefined && !emptyPatch) {
         await enforceActivatedTypePayload(existing.type, orgId, mergedData);
         // Draftable lock (cinatra#1449/#1457): a content edit is the primary way
         // to mutate a locked draft, so reject it here BEFORE any commit (ahead of
@@ -3506,8 +3681,13 @@ export function createObjectsPrimitiveHandlers() {
           return { ok: true as const };
         }
       }
+      // The empty patch answers as a move-only call does, `{ ok: true }` with
+      // no change-set: nothing was written that an Undo could revert.
+      if (emptyPatch) {
+        return { ok: true as const };
+      }
 
-      const updated = upsertObjectAndEnqueue({
+      const upsertInput: Parameters<typeof upsertObjectAndEnqueue>[0] = {
         upsertInput: {
           id: existing.id,
           type: existing.type,
@@ -3530,7 +3710,34 @@ export function createObjectsPrimitiveHandlers() {
           visibility: existing.visibility,
         },
         operation: "upsert",
-      });
+        // With an expectedVersion the write is conditional: the store's
+        // collision guard runs the version check inside the same UPDATE that
+        // writes, so of two callers holding the same version exactly one
+        // lands. Without it the update is unconditional, as before.
+        ...(expectedVersion !== undefined
+          ? {
+              collisionGuard: {
+                expectedVersion,
+                expectedProjectId: existing.projectId ?? null,
+              },
+            }
+          : {}),
+      };
+      let updated: ReturnType<typeof upsertObjectAndEnqueue>;
+      try {
+        updated = upsertObjectAndEnqueue(upsertInput);
+      } catch (err) {
+        if (
+          expectedVersion !== undefined &&
+          (err as { code?: string } | null)?.code === OBJECTS_WRITE_PRECONDITION_FAILED
+        ) {
+          // The row moved on between the read above and this write. Its
+          // current version is not known from the failed statement, so it is
+          // not reported.
+          throw versionConflict(existing.id, expectedVersion, null);
+        }
+        throw err;
+      }
 
       // Surface the change-set id so UI write actions can offer an Undo
       // (MutationResult). The project-move-only early return above stays

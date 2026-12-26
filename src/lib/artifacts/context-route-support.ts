@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import { readContextMarker } from "@cinatra-ai/agents/artifact-binding";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import type { ResolvedContextRef } from "./context-resolver";
 
 // ---------------------------------------------------------------------------
 // Pure support logic for /api/context-resolve and /api/context-finalize.
 //
-// This module is intentionally dependency-light (type-only imports) so it can
+// This module is intentionally dependency-light (type-only imports, and the
+// flow grammar of @cinatra-ai/agents/artifact-binding) so it can
 // be unit-tested in isolation. The heavy IO (auth, run, actor, resolver,
 // installed-extension discovery, OAS load) lives in `context-route-io.ts`.
 //
@@ -375,12 +377,6 @@ export function buildSelectionRows(input: {
 // silently mis-resolve on the real shape).
 // ---------------------------------------------------------------------------
 
-const CONTEXT_RESOLUTION_PURPOSE_PREFIX = "author-placed-context-resolution-for-";
-// cinatra#1194 — the loader-injected marker family (mount-time injection;
-// never in installed bytes today). ANY marker family present for the slot
-// keeps the legacy structural join authoritative.
-const LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-";
-
 function metadataCinatra(
   node: Record<string, unknown>,
 ): Record<string, unknown> | null {
@@ -451,8 +447,6 @@ export function findBoundChildPackageForSlot(
     allowDeclarationBinding?: boolean;
   },
 ): string | null {
-  const marker = `${CONTEXT_RESOLUTION_PURPOSE_PREFIX}${slotId}`;
-  const injectedMarker = `${LOADER_INJECTED_PURPOSE_PREFIX}${slotId}`;
   const markedDefinitionIds = new Set<string>();
   const packageByDefinitionId = new Map<string, Set<string>>();
   // cinatra#1194 — definition ids whose OWN metadata declares `slotId`
@@ -474,11 +468,14 @@ export function findBoundChildPackageForSlot(
     const rec = node as Record<string, unknown>;
     const cin = metadataCinatra(rec);
 
-    if (cin?.["purpose"] === marker && enclosingDefinitionId) {
-      markedDefinitionIds.add(enclosingDefinitionId);
-    }
-    if (cin?.["purpose"] === marker || cin?.["purpose"] === injectedMarker) {
+    // Core's one reader of the marker (cinatra#5996). ANY marker family present
+    // for the slot keeps the legacy structural join authoritative.
+    const marker = readContextMarker(rec);
+    if (marker?.slotId === slotId) {
       markerSeenAnyFamily = true;
+      if (marker.family === "author-placed" && enclosingDefinitionId) {
+        markedDefinitionIds.add(enclosingDefinitionId);
+      }
     }
 
     const subflow = rec["subflow"];

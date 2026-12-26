@@ -328,6 +328,40 @@ export function isExtensionRegisteredSkillPackage(pkg: { origin?: unknown }): bo
   return pkg.origin === EXTENSION_SKILL_SOURCE_ORIGIN;
 }
 
+/** Code-unit order by id: the same in every locale, no ties (ids are unique). */
+function compareIds(left: { id: string }, right: { id: string }): number {
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/**
+ * The snapshot in a FIXED order. The persisted rows are read without an ORDER
+ * BY, so any row update can move a row between two reads, and a page cursor over
+ * them would repeat one entry and skip another. The order keeps the two groups
+ * the rebuild engine returns: what the folder scan produces first, then the rows
+ * that only the database has. Within a group the id decides.
+ *
+ * A saved skill is recognised by its recorded `source`, which the scan never
+ * writes (or by the `custom:` package an older save gave it). `isCustom` does
+ * not tell: the scan sets it on a package without a plugin manifest too.
+ */
+export function orderCatalogSnapshot(snapshot: SkillsCatalogSnapshot): SkillsCatalogSnapshot {
+  const isSavedSkill = (skill: PersistedSkill) =>
+    Boolean(skill.source) || skill.packageId.startsWith("custom:");
+  const extensionPackageIds = new Set(
+    snapshot.skills.filter(isExtensionRegisteredSkill).map((skill) => skill.packageId),
+  );
+  const isKeptPackage = (pkg: PersistedSkillPackage) =>
+    Boolean(pkg.isCustom) || extensionPackageIds.has(pkg.packageId);
+  return {
+    skillPackages: [...snapshot.skillPackages].sort(
+      (a, b) => Number(isKeptPackage(a)) - Number(isKeptPackage(b)) || compareIds(a, b),
+    ),
+    skills: [...snapshot.skills].sort(
+      (a, b) => Number(isSavedSkill(a)) - Number(isSavedSkill(b)) || compareIds(a, b),
+    ),
+  };
+}
+
 export type SkillsCatalogRebuildState = { completedAt: string; reason: string } | null;
 
 /**
@@ -981,4 +1015,60 @@ export async function removeSkillCoOwner(
     ],
   });
   return { ok: true };
+}
+
+/** The marker a guarded catalog write fails with; see buildPrivateSkillUnchangedGuard. */
+export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
+
+/**
+ * Statements a catalog write runs first, under its own lock (cinatra#6807): the
+ * write is aborted unless the skill is still the row that was read (owner,
+ * agent, name, text) and is still read by its owner alone (access labels, access
+ * policy of its own or its package's, co-owners). The row lock also holds back a
+ * new co-owner row, which references the skill row, until the write commits.
+ */
+export function buildPrivateSkillUnchangedGuard(
+  schema: string,
+  read: { id: string; ownerUserId: string; agentId: string; name: string; content: string },
+): Array<{ text: string; values: unknown[] }> {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return [
+    { text: `SELECT id FROM ${s}."skills" WHERE id = $1 FOR UPDATE`, values: [read.id] },
+    {
+      text:
+        `SELECT CASE WHEN EXISTS (` +
+        `SELECT 1 FROM ${s}."skills" k ` +
+        `CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r ` +
+        `LEFT JOIN ${s}."skill_packages" p ON p.id = r.j->>'packageId' ` +
+        `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
+        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND r.j->>'agentId' = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
+        `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
+        `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +
+        `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
+        `) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+      values: [read.id, read.ownerUserId, read.agentId, read.name, read.content],
+    },
+  ];
+}
+
+/** The guard for one catalog write. Read the snapshot it is built from AFTER this call. */
+export async function readSkillCatalogUnmovedGuard(): Promise<Array<{ text: string; values: unknown[] }>> {
+  const metadata = await import("@/lib/database-metadata");
+  const { postgresSchema } = await import("@/lib/database");
+  return [metadata.buildSkillCatalogUnmovedGuardQuery(postgresSchema, metadata.readSkillCatalogGenerationTokenInternal())];
+}
+
+/** Runs a guarded catalog write again, from a fresh snapshot, while other writers got there first. */
+export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, attempts = 5): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (err) {
+      const { SKILL_CATALOG_MOVED } = await import("@/lib/database-metadata");
+      if (!(err instanceof Error && err.message.includes(SKILL_CATALOG_MOVED))) throw err;
+      if (attempt >= attempts) {
+        throw new Error("The skill was not saved: other skills kept changing while it was being written. Save it again.", { cause: err });
+      }
+    }
+  }
 }

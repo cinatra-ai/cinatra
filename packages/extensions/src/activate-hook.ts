@@ -1,4 +1,5 @@
 import "server-only";
+import type { InstalledExtension } from "./canonical-types";
 
 // Hot-activate seam (the activation half — symmetric to
 // `capability-teardown-hook.ts`, the teardown half).
@@ -94,6 +95,12 @@ export type ExtensionActivateHook = (
  */
 export type ExtensionActivateAnchor = {
   ownerLevel?: string;
+  /**
+   * The source of the uploaded package that replaces the row's installed version
+   * (cinatra#5567). The row keeps its own source until the pipeline records the
+   * new one, so an upgrade that stops on the way leaves the old version in force.
+   */
+  suppliedSource?: InstalledExtension["source"];
 };
 
 const ACTIVATE_HOOK_SLOT = Symbol.for("cinatra.extensions.activateHook.v1");

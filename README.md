@@ -10,9 +10,9 @@ Cinatra is an extensible Web application where people, AI assistants, and agents
 
 [**Quick start**](#quick-start) · [**Documentation**](#documentation) · [**Contributing**](#contributing)
 
-[![Licence](https://img.shields.io/badge/licence-Apache--2.0-c79545)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/cinatra-ai/cinatra?color=c79545&label=release)](https://github.com/cinatra-ai/cinatra/releases)
-[![Status](https://img.shields.io/badge/status-beta-c79545)](https://github.com/cinatra-ai/cinatra/milestones)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-171717)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/cinatra-ai/cinatra?color=171717&label=release)](https://github.com/cinatra-ai/cinatra/releases)
+[![Status](https://img.shields.io/badge/status-beta-171717)](https://github.com/cinatra-ai/cinatra/milestones)
 [![Build](https://github.com/cinatra-ai/cinatra/actions/workflows/build-image.yml/badge.svg)](https://github.com/cinatra-ai/cinatra/actions/workflows/build-image.yml)
 
 </div>
