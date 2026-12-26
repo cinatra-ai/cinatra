@@ -6,6 +6,7 @@ import * as path from "node:path";
 import * as auditModule from "@/lib/authz/audit";
 import * as actorModule from "@/lib/extension-host-actor";
 import * as authorityModule from "@/lib/connector-authority";
+import { CATALOG_DEFAULT_SERVER_ID } from "@/lib/connector-instance-catalog-cache";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 
 // Host per-concern service publication (register-host-connector-services):
@@ -146,6 +147,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
 vi.mock("@/lib/host-content-editor-dispatch", () => ({ dispatchContentEditorViaA2A: async () => "" }));
 
 const wordpressApiCalls: Record<string, unknown[][]> = {
+  invalidateProbe: [],
   webhookList: [],
   webhookRegister: [],
   webhookRemove: [],
@@ -174,13 +176,14 @@ const WP_SUB = {
 // DELEGATES its client-backed members here (owner-pinned, fail-loud).
 // cinatra#4720: further rows the connector would hold (empty unless a case adds one).
 const wordpressRows: Array<Record<string, unknown> & { id: string }> = [];
+const wordpressSettingsInstances: Array<typeof WP_ROW> = [];
 const wordpressConnectorClient = {
   listInstances: () => [] as unknown[],
   getAPIStatus: () => ({
     status: "connected",
     detail: "1 WordPress instance is configured.",
   }),
-  getAPISettings: () => ({ instances: [], loggingEnabled: true }),
+  getAPISettings: () => ({ instances: wordpressSettingsInstances, loggingEnabled: true }),
   readInstanceById: (id: string) =>
     id === WP_ROW.id ? WP_ROW : (wordpressRows.find((row) => row.id === id) ?? null),
   deleteInstance: async (...args: unknown[]) => {
@@ -238,7 +241,9 @@ const youtubeConnectorClient = {
 };
 vi.mock("@/lib/wordpress-mcp-connection", () => ({
   probeWordPressInstanceMcpAdapter: async () => ({}),
-  invalidateWordPressMcpProbeCache: () => {},
+  invalidateWordPressMcpProbeCache: (...args: unknown[]) => {
+    wordpressApiCalls.invalidateProbe.push(args);
+  },
   resolveWordPressMcpFallbackEndpoint: (siteUrl: string) =>
     `${siteUrl}/index.php?rest_route=/mcp/mcp-adapter-default-server`,
   resolveWordPressMcpEndpoint: (siteUrl: string) => `${siteUrl}/wp-json/mcp/mcp-adapter-default-server`,
@@ -562,6 +567,39 @@ describe("drupal instance-admin + widget-auth services (cinatra#172 Stage H2)", 
 });
 
 describe("wordpress connection-admin + content + widget-auth services (cinatra#172 Stage H3)", () => {
+  it("devInvalidateProbeCache evicts the site's probe and only its instances' tool catalogs", async () => {
+    const { buildConnectorInstanceInvokerDeps } = await import("@/lib/register-host-connector-services");
+    const { cache } = buildConnectorInstanceInvokerDeps("wordpress");
+    const wordpress = resolveSingle<HostWordPressMcpService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.wordpressMcp);
+    const sibling = { ...WP_ROW, id: "wp-2" };
+    const other = { ...WP_ROW, id: "wp-3", siteUrl: `${WP_ROW.siteUrl}/blog` };
+    const siteUrl = `${WP_ROW.siteUrl}/`;
+    wordpressSettingsInstances.push(WP_ROW, sibling, other);
+    try {
+      for (const { id } of wordpressSettingsInstances) {
+        cache.set(id, {
+          serverId: CATALOG_DEFAULT_SERVER_ID,
+          exposureMode: "triad-only",
+          tools: [],
+          catalogRevision: id,
+          fetchedAtMs: Date.now(),
+        });
+        expect(cache.listForInstance(id)).toHaveLength(1);
+      }
+
+      const before = wordpressApiCalls.invalidateProbe.length;
+      wordpress.devInvalidateProbeCache!(siteUrl);
+
+      expect(wordpressApiCalls.invalidateProbe.slice(before)).toEqual([[siteUrl]]);
+      expect(cache.listForInstance(WP_ROW.id)).toEqual([]);
+      expect(cache.listForInstance(sibling.id)).toEqual([]);
+      expect(cache.get(other.id, CATALOG_DEFAULT_SERVER_ID)?.catalogRevision).toBe(other.id);
+    } finally {
+      for (const { id } of wordpressSettingsInstances) cache.invalidate(id);
+      wordpressSettingsInstances.length = 0;
+    }
+  });
+
   // Grant-drift coverage: one assertion row per NEW/EXTENDED service MEMBER —
   // the publication test pins the full member set, not just the service id.
   it("extends @cinatra-ai/host:wordpress-mcp with the connection/instance-admin surface (every member bound)", async () => {
