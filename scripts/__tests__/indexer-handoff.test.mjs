@@ -1,5 +1,4 @@
-import { afterEach, test, vi } from "vitest";
-import assert from "node:assert/strict";
+import { afterEach, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
@@ -29,12 +28,12 @@ async function attempt(reply, options = {}) {
     ...options,
   });
   for (const request of requests) {
-    assert.equal(request.url, "http://127.0.0.1:4567/api/knowledge-graph/indexer-key");
-    assert.equal(request.redirect, "manual");
-    assert.equal(request.cache, "no-store");
-    assert.equal(new Headers(request.headers).get("x-cinatra-bridge-token"), token);
+    expect(request.url).toBe("http://127.0.0.1:4567/api/knowledge-graph/indexer-key");
+    expect(request.redirect).toBe("manual");
+    expect(request.cache).toBe("no-store");
+    expect(new Headers(request.headers).get("x-cinatra-bridge-token")).toBe(token);
   }
-  assert.ok(!output.join().includes(key) && !output.join().includes(token));
+  expect(!output.join().includes(key) && !output.join().includes(token)).toBe(true);
   return { container, output, status: result.status, requests };
 }
 
@@ -44,16 +43,16 @@ const configured = (value = key, aad = purpose) =>
 
 test("one local request supplies the extraction key", async () => {
   const result = await attempt(configured);
-  assert.equal(result.requests.length, 1);
-  assert.equal(result.container.OPENAI_API_KEY, key);
-  assert.equal(result.container.CINATRA_BRIDGE_TOKEN, undefined);
+  expect(result.requests.length).toBe(1);
+  expect(result.container.OPENAI_API_KEY).toBe(key);
+  expect(result.container.CINATRA_BRIDGE_TOKEN).toBe(undefined);
 });
 
 for (const state of ["absent", "unsupported"]) {
   test(state, async () => {
     const result = await attempt(() => Response.json({ state, provider: null }));
-    assert.equal(result.status, 0);
-    assert.equal(result.container.OPENAI_API_KEY, undefined);
+    expect(result.status).toBe(0);
+    expect(result.container.OPENAI_API_KEY).toBe(undefined);
   });
 }
 
@@ -70,26 +69,26 @@ for (const [label, reply] of Object.entries({
   test(label + " leaves the container alone", async () => {
     const missing = label === "token";
     const result = await attempt(reply, missing ? {baseEnv: {}} : {});
-    assert.equal(result.requests.length, missing ? 0 : 1);
-    assert.equal(result.container, undefined);
-    assert.equal(result.status, 1);
-    assert.equal(result.output.length, 1);
-    assert.match(result.output[0], /npm run kg:refresh/);
+    expect(result.requests.length).toBe(missing ? 0 : 1);
+    expect(result.container).toBe(undefined);
+    expect(result.status).toBe(1);
+    expect(result.output.length).toBe(1);
+    expect(result.output[0]).toMatch(/npm run kg:refresh/);
   });
 }
 
 // pnpm hands the arguments of a script to its last command. npm keeps them from the indexer script.
 test("lets the setup take an argument", () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.match(scripts["setup:dev"], /&& npm run kg:sweep$/);
-  assert.match(scripts["kg:sweep"], /--sweep-only$/);
+  expect(scripts["setup:dev"]).toMatch(/&& npm run kg:sweep$/);
+  expect(scripts["kg:sweep"]).toMatch(/--sweep-only$/);
 });
 
 test("names the production command after a production start", async () => {
   const command = ["docker", "compose", "-f", "docker-compose.yml", "up", "-d", "graphiti"];
   for (const reply of [() => new Response(null, {status: 404}), () => Response.json({state: "absent", provider: null})]) {
     const { output } = await attempt(reply, { command });
-    assert.match(output.join(), /npm run kg:up:prod/);
+    expect(output.join()).toMatch(/npm run kg:up:prod/);
   }
 });
 
@@ -100,10 +99,10 @@ for (const late of [true, false]) {
       new Response(null, {status: 503}), {
       waitForApplication: true, now: () => now, sleep: async ms => { now += ms; },
     });
-    assert.equal(now, late ? 6000 : 600000);
-    assert.equal(result.status, late ? 0 : 1);
-    assert.equal(result.output.length, 1);
-    if (!late) assert.match(result.output[0], /npm run kg:refresh/);
+    expect(now).toBe(late ? 6000 : 600000);
+    expect(result.status).toBe(late ? 0 : 1);
+    expect(result.output.length).toBe(1);
+    if (!late) expect(result.output[0]).toMatch(/npm run kg:refresh/);
   });
 }
 
@@ -111,7 +110,7 @@ test("stopping dev ends the waiting child", async () => {
   const { startIndexerHandoff } = await import("../lib/dev-indexer.mjs").catch(() => ({}));
   let child;
   const stop = startIndexerHandoff({}, (_, args, options) => {
-    assert.ok(args.includes("--wait-for-application"));
+    expect(args.includes("--wait-for-application")).toBe(true);
     child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], options);
     return child;
   });
@@ -119,13 +118,13 @@ test("stopping dev ends the waiting child", async () => {
   const exited = once(child, "exit");
   stop();
   await exited;
-  assert.throws(() => process.kill(child.pid, 0), {code: "ESRCH"});
+  expect(() => process.kill(child.pid, 0)).toThrow(expect.objectContaining({code: "ESRCH"}));
 });
 
 test("only a numeric loopback port receives a request", async () => {
   const result = await attempt(configured, {baseEnv: {...baseEnv, PORT: "4567@example.invalid"}});
-  assert.equal(result.requests.length, 0);
-  assert.equal(result.status, 1);
+  expect(result.requests.length).toBe(0);
+  expect(result.status).toBe(1);
 });
 
 test("stops waiting when the process that started it is gone", async () => {
@@ -134,8 +133,8 @@ test("stops waiting when the process that started it is gone", async () => {
     waitForApplication: true, now: () => now, sleep: async ms => { now += ms; },
     started: () => now < 6000,
   });
-  assert.equal(now, 6000);
-  assert.equal(result.container, undefined);
+  expect(now).toBe(6000);
+  expect(result.container).toBe(undefined);
 });
 
 test("waits through refusal and timeout, then stops at an unreadable answer", async () => {
@@ -145,9 +144,9 @@ test("waits through refusal and timeout, then stops at an unreadable answer", as
     if (now === 3000) throw new DOMException("timeout", "TimeoutError");
     return Response.json({state: "unreadable", provider});
   }, {waitForApplication: true, now: () => now, sleep: async ms => { now += ms; }});
-  assert.equal(now, 6000);
-  assert.equal(result.output.length, 1);
-  assert.equal(result.container, undefined);
+  expect(now).toBe(6000);
+  expect(result.output.length).toBe(1);
+  expect(result.container).toBe(undefined);
 });
 
 test("stopping dev ends a running compose child too", async () => {
@@ -166,6 +165,6 @@ test("stopping dev ends a running compose child too", async () => {
   const [pid] = await once(child, "message");
   const exited = once(child, "exit");
   stop();
-  assert.equal((await exited)[0], 0);
-  assert.throws(() => process.kill(pid, 0), {code: "ESRCH"});
+  expect((await exited)[0]).toBe(0);
+  expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({code: "ESRCH"}));
 });
