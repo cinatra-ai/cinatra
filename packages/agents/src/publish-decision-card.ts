@@ -85,8 +85,7 @@ export function publishRowKind(row: object): "text" | "list" | "artifacts" | nul
   return kind === "list" || kind === "artifacts" ? kind : null;
 }
 
-/** The declared rows of a decision's node, read by OWN key only: a node id that names an Object.prototype member reads
- * as no declaration. The card and the island read a decision's rows through this one function. */
+/** Read only the node’s own declaration when filing a decision. */
 export function declaredPublishRowsFor(
   byNode: PublishRowsMap | null | undefined,
   nodeId: string,

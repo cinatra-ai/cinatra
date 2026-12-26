@@ -132,8 +132,13 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
       FROM generate_series(1,100) n`, [old.artifactId, ORG, old.objectTypeId, old.revisionId]);
     replace(old.artifactId);
     const { operation } = await ledger.schedulePublication({ ...intent(good), dueAt: new Date(Date.now() - 86400000) });
-    expect((await ledger.listDuePublicationOperations({ orgId: ORG }))[0]?.id).toBe(operation.id);
-    expect((await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }))?.state).toBe("running");
+    const port = new portMod.RecordingPublicationStatusPort();
+    const unlock = vi.spyOn(port, "onUnscheduled").mockRejectedValueOnce(new Error("status unavailable"));
+    expect((await ledger.listDuePublicationOperations({ orgId: ORG }, port))[0]?.id).toBe(operation.id);
+    expect(unlock).toHaveBeenCalledTimes(100);
+    expect(port.effects()).toEqual(Array(99).fill("unlock"));
+    expect(new Set(unlock.mock.calls.map(([ctx]) => ctx.operationId)).size).toBe(100);
+    expect((await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }, port))?.state).toBe("running");
     expect(sql(`SELECT count(*)::int AS n FROM "${S()}".artifact_publication_operations
       WHERE artifact_id = $1 AND state = 'cancelled' AND error = 'revision_replaced'
         AND cancellation_generation = 1 AND settled_at IS NOT NULL`, [old.artifactId]).rows[0]).toEqual({ n: 100 });
@@ -152,7 +157,9 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     const a = freshArtifact();
     const { operation } = await ledger.schedulePublication(intent(a));
     replace(a.artifactId);
-    await expect(ledger.schedulePublication(intent(a))).rejects.toThrow("revision_replaced");
+    const port = new portMod.RecordingPublicationStatusPort();
+    await expect(ledger.schedulePublication(intent(a), port)).rejects.toThrow("revision_replaced");
+    expect(port.calls).toMatchObject([{ effect: "unlock", ctx: { operationId: operation.id, artifactId: a.artifactId } }]);
     expect((await ledger.getPublicationOperation(ORG, operation.id))?.state).toBe("cancelled");
   });
 
@@ -162,7 +169,9 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     await ledger.schedulePublication({ ...intent(a), dueAt: new Date(Date.now() + 3600000) });
     replace(a.artifactId);
     const { deriveLockState } = await import("@/lib/objects/draftable-lock-gate");
-    expect(deriveLockState(await ledger.listPublicationOperationsForArtifact(ORG, a.artifactId))).toBeNull();
+    const port = new portMod.RecordingPublicationStatusPort();
+    expect(deriveLockState(await ledger.listPublicationOperationsForArtifact(ORG, a.artifactId, port))).toBeNull();
+    expect(port.calls).toMatchObject([{ effect: "unlock", ctx: { artifactId: a.artifactId } }]);
   });
 
   // Pins settlement and explicit cancellation of work already claimed.
@@ -204,7 +213,9 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     });
     sql(`INSERT INTO "${S()}"."representation" (id, org_id, artifact_id, resource_id, revision, form)
          VALUES ($1, $2, $3, $4, 2, 'file')`, [nextId("rev"), ORG, artifactId, nextId("res")]);
-    expect(await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 })).toBeNull();
+    const port = new portMod.RecordingPublicationStatusPort();
+    expect(await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }, port)).toBeNull();
+    expect(port.calls).toMatchObject([{ effect: "unlock", ctx: { operationId: operation.id, artifactId } }]);
     expect(await ledger.getPublicationOperation(ORG, operation.id)).toMatchObject({ state: "cancelled", attempt: 0, error: "revision_replaced" });
   });
 
@@ -303,7 +314,7 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     expect(port.effects()).toEqual(["lock", "unlock"]);
 
     // A stale delivery job carrying (op, generation 0) can neither claim nor settle.
-    expect(await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 })).toBeNull();
+    expect(await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }, port)).toBeNull();
     expect(
       await ledger.settlePublicationSucceeded({
         orgId: ORG, operationId: operation.id, expectedGeneration: 0, receipt: { externalId: "should-not-happen" },
@@ -316,7 +327,7 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     const port = new portMod.RecordingPublicationStatusPort();
     const base = { orgId: ORG, artifactId, objectTypeId, pinnedRepresentationRevisionId: revisionId, destination: DEST };
     const { operation } = await ledger.schedulePublication(base, port);
-    await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 });
+    await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }, port);
     const receipt = { externalId: "urn:li:post:123", url: "https://linkedin.com/p/123" };
     const ok = await ledger.settlePublicationSucceeded(
       { orgId: ORG, operationId: operation.id, expectedGeneration: 0, receipt }, port,
@@ -344,7 +355,7 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     const { operation } = await ledger.schedulePublication(
       { orgId: ORG, artifactId, objectTypeId, pinnedRepresentationRevisionId: revisionId, destination: DEST }, port,
     );
-    await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 });
+    await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }, port);
     const failed = await ledger.settlePublicationFailed({
       orgId: ORG, operationId: operation.id, expectedGeneration: 0, error: "connector 503",
     });
@@ -360,7 +371,7 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     expect(retried?.idempotencyKey).toBe(operation.idempotencyKey);
 
     // Fail again, then abandon via cancel → unlock (recover for editing).
-    await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 });
+    await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }, port);
     await ledger.settlePublicationFailed({ orgId: ORG, operationId: operation.id, expectedGeneration: 0, error: "again" });
     const abandoned = await ledger.cancelPublication({ orgId: ORG, operationId: operation.id }, port);
     expect(abandoned?.state).toBe("cancelled");

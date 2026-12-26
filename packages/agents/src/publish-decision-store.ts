@@ -20,7 +20,6 @@ import { currentRepresentationSql } from "@/lib/artifacts/current-representation
 
 import { db } from "./db";
 import {
-  declaredPublishRowsFor,
   isPublishRowDeclaration,
   isPublishRowInput,
   publishDecisionCardRows,
@@ -29,7 +28,6 @@ import {
   PUBLISH_ROW_INPUT_MAX,
   publishRowKind,
   type PublishRowDeclaration,
-  type PublishRowsMap,
 } from "./publish-decision-card";
 import { agentRunOutwardActionPolicies, agentRunPublishDecisions, agentRuns } from "./schema";
 import type { SendFence } from "./run-status";
@@ -76,7 +74,7 @@ export interface PublishDecisionRow {
   a2aContextId: string | null;
   status: PublishDecisionStatus;
   surfacedValues: Record<string, unknown>;
-  /** The card declarations captured at park or release. Null means they are unknown. */
+  /** The card declarations captured at park. Null means they are unknown. */
   declaredRows: PublishDeclaredRow[] | null;
   /** The run's reset generation at the park; -1 = an ended attempt; null = a row older than the column (read as 0). */
   runGeneration: number | null;
@@ -219,7 +217,7 @@ export interface InsertParkedDecisionInput {
   gateTaskId: string;
   a2aContextId: string | null;
   surfacedValues: Record<string, unknown>;
-  /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded. */
+  /** The rows resolved for this node at park; null or absent = not recorded. */
   declaredRows?: ReadonlyArray<PublishDeclaredRow> | null;
   /** cinatra#4762: the reset generation of the attempt that reached the stop. The insert lands only while the run is at
    *  it and held at a gate (running or pending_approval), checked under a share lock on the run row in the insert's own
@@ -346,8 +344,6 @@ export interface DecideInput {
   /** cinatra#5649: only a release carries it: the rule of the review fence the release passed on, read in the same
    *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. */
   releaseBasis?: PublishReleaseBasis;
-  /** Card declarations resolved during approval when dispatch recorded none. */
-  releasedRows?: readonly PublishDeclaredRow[];
   /** Wins only while no newer decision of the same run exists and the row belongs to the run's current attempt, checked in
    *  the same UPDATE: a decision of an ended attempt never stops the attempt a retry started. */
   newestOnly?: boolean;
@@ -439,9 +435,6 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
       .update(agentRunPublishDecisions)
       .set({ status: input.to, decidedBy: actor, decidedAt: sql`now()`, decisionNote: note,
         ...(pauseGeneration !== null ? { releasedPauseGeneration: pauseGeneration } : {}),
-        ...(input.to === "released" && input.releasedRows !== undefined
-          ? { declaredRows: sql`coalesce(${agentRunPublishDecisions.declaredRows}, ${JSON.stringify(input.releasedRows)})` }
-          : {}),
         // cinatra#5649: the release's basis, in the releasing UPDATE; written only from `parked`, so never changed.
         ...(input.to === "released" ? { releaseBasis: input.releaseBasis ?? "own_review" } : {}) })
       .where(and(eq(agentRunPublishDecisions.id, decisionId), eq(agentRunPublishDecisions.status, "parked"),
@@ -847,6 +840,23 @@ async function currentPublishTargets(orgId: string, targets: readonly ArtifactRe
   }
 }
 
+/** Hold the lock of the revision writers in its shared form, as a revision effect claim does: no
+ *  version is appended to a named artifact until this transaction ends. Ids in one order. */
+export async function lockDecisionArtifacts(
+  tx: Pick<RunRowLockTx, "execute">,
+  decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
+): Promise<void> {
+  const ids = new Set<string>();
+  publishDecisionCardRows(decision.declaredRows ?? [], decision.surfacedValues, (_row, raw) => {
+    const parsed = normalizeReviewTargets(raw);
+    if (parsed.ok) for (const target of parsed.targets) ids.add(target.artifactId);
+    return null;
+  });
+  for (const id of [...ids].sort()) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtext(${id}))`);
+  }
+}
+
 /** A call without an item acts on the entire released card. */
 export async function decisionRevisionsCurrent(orgId: string, decision: PublishDecisionRow, reader: RevisionReader): Promise<boolean> {
   const targets: ArtifactReviewTarget[] = [];
@@ -910,14 +920,6 @@ export async function readRevisionsMadeByRun(input: {
 // reader-bound checks (the run access door, the reader's organization, each target's own read access) stay with their
 // callers: the release action has proven its decider before it asks.
 // ---------------------------------------------------------------------------
-
-/** Use the recorded card declarations, resolving the template for a park without a dispatch snapshot. */
-export function publishCardRowsOf(
-  decision: { declaredRows: readonly PublishRowDeclaration[] | null; nodeId: string },
-  templateRows: PublishRowsMap | null | undefined,
-): readonly PublishRowDeclaration[] {
-  return decision.declaredRows ?? declaredPublishRowsFor(templateRows, decision.nodeId);
-}
 
 /** Why the card draws no items for an artifacts row. */
 export type PublishRowNotShownReason =

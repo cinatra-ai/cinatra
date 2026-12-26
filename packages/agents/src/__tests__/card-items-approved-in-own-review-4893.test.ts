@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 /** The in-memory reader and writer of both roads: Allow's locked reads and the call's guarded transaction. */
 const makeTx = vi.hoisted(() => (nameOf: (table: unknown) => string) => ({
+  execute: vi.fn(),
   select: (columns?: Record<string, unknown>) => ({
     from: (table: unknown) => {
       const chain: Record<string, unknown> = {

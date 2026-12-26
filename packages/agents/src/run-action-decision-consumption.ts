@@ -72,7 +72,7 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
@@ -368,6 +368,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound, passthroughStep });
+      await lockDecisionArtifacts(tx, decision);
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).

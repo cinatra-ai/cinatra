@@ -67,18 +67,12 @@ async function seedRun(org = ORG, source: "dispatch" | "template" | "unknown" | 
     VALUES ($1, $2, 'blob', $3, 'text/plain', 1, NULL, '{}'::jsonb)`, [resourceId, org, `blob:${itemId}`]);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
     VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, org, itemId, resourceId, id]);
+  const template = source === "template" ? await (await import("../store")).readAgentTemplateById("tpl-6224") : null;
   const { decision } = await decisions.insertParkedDecision({ orgId: org, runId: id, nodeId: STEP, gateTaskId: `task-${randomUUID()}`, a2aContextId: ctx,
-    declaredRows: source === "dispatch" || source === "park" ? rows : null,
+    declaredRows: source === "unknown" ? null : source === "template" ? template?.publishRows?.[STEP] : rows,
     surfacedValues: { title: "A released title", pages: [{ artifactId: itemId, representationRevisionId: revisionId }] } });
   if (source !== "park") {
-    const template = source === "template" ? await (await import("../store")).readAgentTemplateById("tpl-6224") : null;
-    const declared = decisions.publishCardRowsOf(decision, template?.publishRows);
-    if (source === "template") {
-      expect(declared).toEqual(rows);
-      expect(await decisions.publishDecisionItemsShown({ run: { id, orgId: org }, decision, declared })).toEqual({ shown: true });
-    }
-    await decisions.decide(decision.id, { from: "parked", to: "released", actor: "person-1",
-      ...(source === "template" ? { releasedRows: declared } : {}) });
+    await decisions.decide(decision.id, { from: "parked", to: "released", actor: "person-1" });
   }
   return { id, org, decision: decision.id, item: { itemId, revisionId }, proof: { contextId: ctx, stepId: STEP, executionAttemptId: attempt,
     sourceSha256: policy.sourceSha256, executedSourceSha256: policy.executedSourceSha256, declarationSourceSha256: policy.declarationSourceSha256 } };
@@ -105,7 +99,7 @@ const ROADS: Record<string, (run: Run, frame: object) => Promise<unknown>> = {
 let OWNER: never;
 
 /** Runs a road; answers "used", or the code the host refused it with. */
-async function use(road: string, run: Run, over: { authority?: unknown; frame?: object } = {}): Promise<{ answer: string; args?: unknown }> {
+async function spend(road: string, run: Run, over: { authority?: unknown; frame?: object } = {}): Promise<{ answer: string; args?: unknown }> {
   const authority = "authority" in over ? over.authority : await authorityOf(run);
   const frame = { runId: run.id, orgId: run.org, userId: "user-6224", verifiedStepId: STEP, verifiedExecutedSource: run.proof,
     verifiedPublishDecisionId: run.decision, ...(authority ? { orgWriteAuthority: authority } : {}), ...over.frame };
@@ -161,30 +155,95 @@ describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority
       [`rev-${randomUUID()}`, run.item.revisionId]);
   }
 
-  // Pins decide's declared_rows write and decisionRevisionsCurrent in both delivery paths.
-  it.each(["call", "job"])("keeps the template rows at release and refuses a replaced %s", async (path) => {
+  it.each(["call", "job"])("keeps the filed rows after template removal and refuses a replaced %s", async (path) => {
     const run = await seedRun(ORG, "template");
-    const job = { runId: run.id, orgId: ORG, publishDecisionId: run.decision };
-    await host.assertJobCarriedDecision(job);
-    await replace(run);
-    if (path === "call") expect((await use("the call of a model step", run)).answer).toBe("action_bound_item_not_drawn");
-    else await expect(host.assertJobCarriedDecision(job)).rejects.toMatchObject({ code: "job_decision_not_released" });
-    expect((await decisions.readDecisionForRunNode(run.id, STEP))?.declaredRows).toEqual(rows);
-    expect(await uses(run)).toBe(0);
+    await admin.query(`UPDATE ${S}.agent_templates SET publish_rows = '{}' WHERE id = 'tpl-6224'`);
+    try {
+      const job = { runId: run.id, orgId: ORG, publishDecisionId: run.decision };
+      await host.assertJobCarriedDecision(job);
+      await replace(run);
+      if (path === "call") expect((await spend("the call of a model step", run)).answer).toBe("action_bound_item_not_drawn");
+      else await expect(host.assertJobCarriedDecision(job)).rejects.toMatchObject({ code: "job_decision_not_released" });
+      expect((await decisions.readDecisionForRunNode(run.id, STEP))?.declaredRows).toEqual(rows);
+      expect(await uses(run)).toBe(0);
+    } finally {
+      await admin.query(`UPDATE ${S}.agent_templates SET publish_rows = $1 WHERE id = 'tpl-6224'`, [JSON.stringify({ [STEP]: rows })]);
+    }
   });
+
+  it.each(["Allow", "whole call", "item call"])("waits for the revision writer and refuses %s", async (path) => {
+    const run = await seedRun(ORG, path === "Allow" ? "park" : "dispatch");
+    const slot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    const previous = slot.__cinatraArtifactReviewGateSeam;
+    let writing = false;
+    try {
+      let act: () => Promise<unknown>;
+      if (path === "Allow") {
+        const stop = (await decisions.readOpenDecisionForRun(run.id))!;
+        await admin.query(`UPDATE ${S}.agent_runs SET status = 'pending_approval', a2a_task_id = $2 WHERE id = $1`,
+          [run.id, stop.gateTaskId]);
+        const { approvePublishDecision } = await import("../publish-decision-actions");
+        vi.spyOn(await import("../wayflow-url"), "resolveWayflowUrl").mockReturnValue("http://wayflow.test");
+        vi.spyOn(await import("@cinatra-ai/a2a"), "resolveLatestWayflowGateTaskId").mockResolvedValue(stop.gateTaskId);
+        vi.spyOn(await import("@/lib/auth-session"), "resolveOrgRoleForUser").mockResolvedValue("member");
+        vi.spyOn(serde, "assertAgentRunDispatchAuthorized").mockResolvedValue(undefined);
+        const pause = await import("../run-pause-claim");
+        vi.spyOn(pause, "claimPause").mockResolvedValue({ kind: "claimed", generation: 1, token: "token",
+          expiresAt: new Date(Date.now() + 60000), previousLegEnded: true });
+        vi.spyOn(pause, "releasePauseClaim").mockResolvedValue("released");
+        slot.__cinatraArtifactReviewGateSeam = {
+          hasPendingProducedReview: async () => false,
+          listReviews: async () => [{ id: "review", status: "resolved", disposition: "approve", runGeneration: 0,
+            fingerprint: "e".repeat(64), resolvedBy: "reviewer", successorGateId: null, createdAt: new Date() }],
+        };
+        act = () => approvePublishDecision({ runId: run.id, decisionId: run.decision, roleHints: { actorOrganizationId: ORG },
+          actorContext: { actorType: "human", source: "ui", userId: "user-6224" } });
+      } else {
+        const road = path === "whole call" ? "the call of a model step" : "a call whose arguments the host fills";
+        act = () => spend(road, run);
+      }
+
+      // The writer uses the suite client. The action runs on the application pool.
+      await admin.query("BEGIN");
+      writing = true;
+      await admin.query("SELECT pg_advisory_xact_lock(hashtext($1))", [run.item.itemId]);
+      await replace(run);
+      let finished = false;
+      const result = act().catch(error => error).finally(() => { finished = true; });
+      await vi.waitFor(async () => {
+        const waiting = await admin.query(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+          AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+        expect(waiting.rowCount).toBe(1);
+      }, { timeout: 5000 });
+      expect(finished).toBe(false);
+      await admin.query("COMMIT");
+      writing = false;
+      if (path === "Allow") {
+        expect(await result).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+        expect((await decisions.readOpenDecisionForRun(run.id))?.id).toBe(run.decision);
+      } else {
+        expect(await result).toMatchObject({ answer: "action_bound_item_not_drawn" });
+      }
+      expect(await uses(run)).toBe(0);
+    } finally {
+      if (writing) await admin.query("ROLLBACK");
+      slot.__cinatraArtifactReviewGateSeam = previous;
+      vi.restoreAllMocks();
+    }
+  }, 15000);
 
   // Pins decisionRevisionsCurrent's distinction between unknown and empty declarations.
   it("refuses a release with unknown rows", async () => {
     const run = await seedRun(ORG, "unknown");
     expect(await decisions.readDecisionOfRun(run.id, run.decision)).toBeNull();
-    expect((await use("the call of a model step", run)).answer).toBe("action_bound_item_not_drawn");
+    expect((await spend("the call of a model step", run)).answer).toBe("action_bound_item_not_drawn");
   });
 
   // Pins readRunDecisionItemsUsed's historical targets and consumedAt.
   it("reports the original item and use time after replacement", async () => {
     const { readRunDecisionItemsUsed } = await import("../run-action-decision-consumption");
     const run = await seedRun();
-    expect((await use("a call whose arguments the host fills", run)).answer).toBe("used");
+    expect((await spend("a call whose arguments the host fills", run)).answer).toBe("used");
     const result = await admin.query(`SELECT consumed_at FROM ${S}.artifact_review_action_consumptions WHERE run_id = $1`, [run.id]);
     await replace(run);
     expect((await readRunDecisionItemsUsed({ orgId: ORG, runId: run.id, stepId: STEP })).items).toEqual([
@@ -272,7 +331,7 @@ describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority
   it.each(Object.keys(ROADS))("refuses a replaced release without consumption on %s", async (road) => {
     const run = await seedRun();
     await replace(run);
-    expect((await use(road, run)).answer).toBe("action_bound_item_not_drawn");
+    expect((await spend(road, run)).answer).toBe("action_bound_item_not_drawn");
     expect(await uses(run)).toBe(0);
   });
 
@@ -288,26 +347,26 @@ describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority
 
   it("the call of a model step: once", async () => {
     const run = await seedRun();
-    expect((await use("the call of a model step", run)).answer).toBe("used");
+    expect((await spend("the call of a model step", run)).answer).toBe("used");
     expect(await uses(run)).toBe(1);
-    expect((await use("the call of a model step", run)).answer).toBe("action_person_decision_already_consumed");
+    expect((await spend("the call of a model step", run)).answer).toBe("action_person_decision_already_consumed");
     expect(await uses(run)).toBe(1);
   });
 
   it("a call whose arguments the host fills: once for the item, with the released value", async () => {
     const run = await seedRun();
     const road = "a call whose arguments the host fills";
-    const first = await use(road, run);
+    const first = await spend(road, run);
     expect(first.answer).toBe("used");
     expect(first.args).toEqual({ ...run.item, heading: "A released title" });
     expect(await uses(run)).toBe(1);
-    expect((await use(road, run)).answer).toBe("action_bound_item_already_consumed");
+    expect((await spend(road, run)).answer).toBe("action_bound_item_already_consumed");
   });
 
   it("the passthrough call: once", async () => {
     const run = await seedRun();
-    expect((await use("the passthrough call", run)).answer).toBe("used");
-    expect((await use("the passthrough call", run)).answer).toBe("action_person_decision_already_consumed");
+    expect((await spend("the passthrough call", run)).answer).toBe("used");
+    expect((await spend("the passthrough call", run)).answer).toBe("action_person_decision_already_consumed");
     expect(await uses(run)).toBe(1);
   });
 });
@@ -328,8 +387,8 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
         await admin.query(`UPDATE ${S}."agent_runs" SET ${change} WHERE id = $1`, [run.id]);
         // No authority is made for it any more; one made before the run ended does not help a run that ended.
         expect(await authorityOf(run), change).toBeUndefined();
-        expect((await use(road, run)).answer, `${road}: ${change}`).not.toBe("used");
-        if (change.startsWith("status")) expect((await use(road, run, { authority: before })).answer, `${road}: ${change}`).not.toBe("used");
+        expect((await spend(road, run)).answer, `${road}: ${change}`).not.toBe("used");
+        if (change.startsWith("status")) expect((await spend(road, run, { authority: before })).answer, `${road}: ${change}`).not.toBe("used");
         expect(await uses(run)).toBe(0);
       }
     }
@@ -340,11 +399,11 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
       const [late, inTime] = [await seedRun(), await seedRun()];
       const [lateAuthority, inTimeAuthority] = [await authorityOf(late), await authorityOf(inTime)];
       expect(inTimeAuthority, road).toBeDefined();
-      expect((await use(road, inTime, { authority: inTimeAuthority })).answer, road).toBe("used");
+      expect((await spend(road, inTime, { authority: inTimeAuthority })).answer, road).toBe("used");
       // The row still reads running; only its attempt's deadline has passed since the authority was made.
       await admin.query(`UPDATE ${S}."agent_runs" SET execution_deadline_at = now() - interval '1 second' WHERE id = $1`, [late.id]);
       // red-first-expect: expected 'used' to be 'action_run_source_stale'
-      expect((await use(road, late, { authority: lateAuthority })).answer, road).toBe("action_run_source_stale");
+      expect((await spend(road, late, { authority: lateAuthority })).answer, road).toBe("action_run_source_stale");
       expect(await uses(late)).toBe(0);
     }
   });
@@ -359,10 +418,10 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
         // The app's clock two hours behind the database: the deadline has still passed.
         vi.useFakeTimers({ toFake: ["Date"], now: real - 7_200_000 });
         // red-first-expect: expected 'used' to be 'action_run_source_stale'
-        expect((await use(road, late, { authority: lateAuthority })).answer, road).toBe("action_run_source_stale");
+        expect((await spend(road, late, { authority: lateAuthority })).answer, road).toBe("action_run_source_stale");
         // Two hours ahead: a call one hour before the deadline is still in time.
         vi.setSystemTime(real + 7_200_000);
-        expect((await use(road, inTime, { authority: inTimeAuthority })).answer, road).toBe("used");
+        expect((await spend(road, inTime, { authority: inTimeAuthority })).answer, road).toBe("used");
       } finally {
         vi.useRealTimers();
       }
@@ -375,7 +434,7 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
     for (const road of Object.keys(ROADS)) {
       const [run, other, foreign] = [await seedRun(), await seedRun(), await seedRun(OTHER_ORG)];
       for (const [from, frame] of [[foreign, {}], [foreign, { orgId: OTHER_ORG }], [other, {}]] as const) {
-        expect((await use(road, run, { authority: await authorityOf(from), frame })).answer, road).not.toBe("used");
+        expect((await spend(road, run, { authority: await authorityOf(from), frame })).answer, road).not.toBe("used");
       }
       expect(await uses(run)).toBe(0);
     }
@@ -386,7 +445,7 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
     const runs = await Promise.all(Object.keys(ROADS).map(async (road) => ({ road, run: await seedRun(ARCHIVED_ORG) })));
     await admin.query(`UPDATE public."organization" SET "archivedAt" = now() WHERE id = $1`, [ARCHIVED_ORG]);
     for (const { road, run } of runs) {
-      expect((await use(road, run)).answer, road).toBe("action_person_decision_unavailable");
+      expect((await spend(road, run)).answer, road).toBe("action_person_decision_unavailable");
       expect(await uses(run)).toBe(0);
     }
   });

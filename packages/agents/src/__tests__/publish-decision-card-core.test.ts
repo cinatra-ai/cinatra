@@ -56,6 +56,7 @@ function decision(overrides: Record<string, unknown> = {}) {
     runId: "run-1",
     nodeId: "post",
     status: "parked",
+    declaredRows: TEMPLATE.publishRows.post,
     surfacedValues: { title: "Autumn launch", channel: "Blog", secretId: "row-77" },
     decidedBy: null,
     decisionNote: null,
@@ -239,18 +240,12 @@ describe("which card a run shows", () => {
 
 describe("the rows are the pack's words over the surfaced values", () => {
   it("drops a row whose value is missing or not a plain value, and shows no undeclared value", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: {
-        post: [
+    decisions.readLatestDecisionForRun.mockResolvedValue(
+      decision({ declaredRows: [
           { label: "Title", input: "title" },
           { label: "Missing", input: "absent" },
           { label: "Nested", input: "nested" },
-        ],
-      },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ surfacedValues: { title: "Autumn launch", nested: { id: "x" }, secretId: "row-77" } }),
+        ], surfacedValues: { title: "Autumn launch", nested: { id: "x" }, secretId: "row-77" } }),
     );
     const state = await read();
     expect(state).toMatchObject({ rows: [{ label: "Title", value: "Autumn launch" }] });
@@ -258,11 +253,7 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 
   it("numbers and booleans read as text; an empty string is dropped", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: { post: [{ label: "Count", input: "n" }, { label: "Live", input: "live" }, { label: "Blank", input: "b" }] },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { n: 3, live: true, b: "  " } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: [{ label: "Count", input: "n" }, { label: "Live", input: "live" }, { label: "Blank", input: "b" }], surfacedValues: { n: 3, live: true, b: "  " } }));
     expect(await read()).toMatchObject({
       rows: [
         { label: "Count", value: "3" },
@@ -272,35 +263,26 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 
   it("a number that is not finite is dropped", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: { post: [{ label: "A", input: "a" }, { label: "B", input: "b" }, { label: "C", input: "c" }] },
-    });
     decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ surfacedValues: { a: Number.NaN, b: Number.POSITIVE_INFINITY, c: 0 } }),
+      decision({ declaredRows: [{ label: "A", input: "a" }, { label: "B", input: "b" }, { label: "C", input: "c" }], surfacedValues: { a: Number.NaN, b: Number.POSITIVE_INFINITY, c: 0 } }),
     );
     expect(await read()).toMatchObject({ rows: [{ label: "C", value: "0" }] });
   });
 
   it("a step that declares no rows, or a template with no declaration, shows the card with no rows", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: null });
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: [] }));
     expect(await read()).toMatchObject({ state: "pending", rows: [] });
-    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { other: TEMPLATE.publishRows.post } });
+    // Nothing was recorded at the filing: the template of today is not read for this decision.
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: null }));
     expect(await read()).toMatchObject({ state: "pending", rows: [] });
   });
 
   it("a declared list row reads the surfaced records into the card (W4)", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...TEMPLATE,
-      publishRows: {
-        post: [
+    decisions.readLatestDecisionForRun.mockResolvedValue(
+      decision({ declaredRows: [
           { label: "Title", input: "title" },
           { kind: "list", label: "Recipients", input: "people", columns: [{ label: "Name", field: "name" }] },
-        ],
-      },
-    });
-    decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ surfacedValues: { title: "Autumn launch", people: [{ name: "Ada", id: "row-77" }, { name: "Bo" }] } }),
+        ], surfacedValues: { title: "Autumn launch", people: [{ name: "Ada", id: "row-77" }, { name: "Bo" }] } }),
     );
     const state = await read();
     expect(state).toMatchObject({
@@ -313,7 +295,7 @@ describe("the rows are the pack's words over the surfaced values", () => {
   });
 
   it("a node id that names an Object.prototype member reads as no declaration", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ nodeId: "constructor" }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ nodeId: "constructor", declaredRows: [] }));
     expect(await read()).toMatchObject({ state: "pending", rows: [] });
   });
 });
@@ -360,7 +342,7 @@ describe("the artifacts row (C1b)", () => {
   beforeEach(() => storeMock.readAgentTemplateById.mockResolvedValue(WITH_ARTIFACTS));
 
   it("draws the row with a publish-decision island ref that names the run, the decision and the input", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { title: "About us", page: TARGETS } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page: TARGETS } }));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows[0]).toEqual({ label: "Title", value: "About us" });
@@ -378,7 +360,7 @@ describe("the artifacts row (C1b)", () => {
     ["an empty list", []],
     ["a list with a malformed entry", [...TARGETS, { artifactId: "art-2" }]],
   ])("a surfaced %s draws the row with no ref, never drops it", async (_name, page) => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { title: "About us", page } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page } }));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows).toEqual([
@@ -388,7 +370,7 @@ describe("the artifacts row (C1b)", () => {
   });
 
   it("a row whose input the stop did not surface is dropped, as every kind is", async () => {
-    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues: { title: "About us" } }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us" } }));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows).toEqual([{ label: "Title", value: "About us" }]);
@@ -396,7 +378,7 @@ describe("the artifacts row (C1b)", () => {
 
   it("a settled card keeps the row, with a ref for the same decision", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(
-      decision({ status: "released", decidedBy: "user-b", surfacedValues: { page: TARGETS } }),
+      decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, status: "released", decidedBy: "user-b", surfacedValues: { page: TARGETS } }),
     );
     const state = await read();
     if (state.state !== "approved") throw new Error("expected an approved card");
@@ -454,11 +436,9 @@ describe("a decision's rows are the ones its template declared at the park (revi
     expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
   });
 
-  it("an older decision with no stored declaration (null) falls back to the template's current rows", async () => {
+  it("draws no items for unknown declarations even when the template declares rows", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: null }));
-    expect((await read() as { rows: unknown }).rows).toEqual(STORED_ROWS);
-    storeMock.readAgentTemplateById.mockResolvedValue(RECOMPILED);
-    expect((await read() as { rows: unknown }).rows).toEqual([{ label: "Record", value: "row-77" }]);
+    expect(await read()).toMatchObject({ state: "pending", rows: [] });
   });
 });
 

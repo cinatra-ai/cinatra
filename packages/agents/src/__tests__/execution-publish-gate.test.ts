@@ -297,16 +297,17 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     decisions.readDispatchedPublishRows.mockResolvedValue([]);
     await pause(sign(GATE));
     expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: [] }));
-    // No recorded dispatch rows, or a read that faults, records nothing (null), and the park still goes on.
-    for (const read of [async () => null, async () => { throw new Error("run store down"); }]) {
-      vi.clearAllMocks();
-      decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: parkedRow() });
-      storeMock.transitionRunStatus.mockResolvedValue(undefined);
-      decisions.readDispatchedPublishRows.mockImplementation(read);
-      await pause(sign(GATE));
-      expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: null }));
-      expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
-    }
+    decisions.readDispatchedPublishRows.mockResolvedValue(null);
+    await pause(sign(GATE));
+    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({
+      declaredRows: [{ label: "Headline", input: "title" }, { label: "Body", input: "body" }],
+    }));
+    decisions.readDispatchedPublishRows.mockRejectedValueOnce(new Error("run store down"));
+    await pause(sign(GATE));
+    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: null }));
+    bindTemplate({ ...makeTemplate(["publish"]), publishRows: null });
+    await pause(sign(GATE));
+    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: null }));
   });
 
   it("a gate task whose stop a retry's reset already ended with its attempt fails the run, never wedges it running", async () => {

@@ -16,7 +16,7 @@ vi.mock("../store", () => storeMock);
 // The revision rows this run made (none by default: the items were approved in an earlier run).
 const made = vi.hoisted(() => ({ rows: [] as unknown[] }));
 // The read of the current revisions names `currentId`; nothing was replaced here.
-const reader = vi.hoisted(() => () => ({ select: (columns?: Record<string, unknown>) => ({ from: () => ({ where: async () =>
+const reader = vi.hoisted(() => () => ({ execute: vi.fn(), select: (columns?: Record<string, unknown>) => ({ from: () => ({ where: async () =>
   columns && "currentId" in columns
     ? [{ currentId: "rev-1", artifactId: "art-1" }, { currentId: "rev-2", artifactId: "art-2" }]
     : made.rows }) }) }));

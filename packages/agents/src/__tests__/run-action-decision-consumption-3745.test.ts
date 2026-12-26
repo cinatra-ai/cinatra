@@ -85,6 +85,7 @@ vi.mock("../org-write-run-seam", () => ({
     let holdsRun = false;
     const rowsOf = (table: unknown) => h.tables.get(table) ?? [];
     const tx = {
+      execute: vi.fn(),
       select: (columns?: Record<string, unknown>) => ({
         from: (table: unknown) => {
           let where: unknown = null; let order: unknown[] | null = null; let limit = Infinity; let lock: string | null = null;

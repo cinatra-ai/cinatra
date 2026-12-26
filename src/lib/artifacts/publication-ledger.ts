@@ -160,9 +160,19 @@ function cancelReplaced(scope: string, values: unknown[]): QueryInput {
     text: `UPDATE "${q()}"."artifact_publication_operations" AS op
       SET state = 'cancelled', cancellation_generation = cancellation_generation + 1,
           error = 'revision_replaced', settled_at = now(), updated_at = now()
-      WHERE state = 'pending' ${scope} AND ${pinMatches(false)}`,
+      WHERE state = 'pending' ${scope} AND ${pinMatches(false)} RETURNING ${COLS}`,
     values,
   };
+}
+
+async function notifyCancelled(result: QueryResult | undefined, port: PublicationStatusPort): Promise<void> {
+  for (const row of result?.rows ?? []) {
+    try {
+      await port.onUnscheduled(statusContext(mapRow(row)));
+    } catch {
+      // The cancellation is committed. Continue notifying the remaining operations.
+    }
+  }
 }
 
 // schedule (create) — pins a captured revision, locks the artifact
@@ -272,7 +282,7 @@ export async function schedulePublication(
       break;
     }
     // A conflicting schedule is visible in a fresh snapshot. A replaced pin ends the scheduling attempt.
-    const [, existing] = await run([
+    const [cancelled, existing] = await run([
       cancelReplaced("AND org_id = $1 AND idempotency_key = $2", [input.orgId, idempotencyKey]),
       {
         text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations" AS op
@@ -281,6 +291,7 @@ export async function schedulePublication(
         values: [input.orgId, idempotencyKey],
       },
     ], true);
+    await notifyCancelled(cancelled, port);
     const selRow = existing?.rows[0];
     if (selRow) {
       operation = mapRow(selRow);
@@ -322,9 +333,9 @@ export async function claimDueOperation(input: {
   orgId: string;
   operationId: string;
   expectedGeneration: number;
-}): Promise<PublicationOperationRow | null> {
+}, port: PublicationStatusPort = NOOP_PUBLICATION_STATUS_PORT): Promise<PublicationOperationRow | null> {
   const values = [input.operationId, input.orgId, input.expectedGeneration];
-  const [, claim] = await run([
+  const [cancelled, claim] = await run([
     cancelReplaced("AND id = $1 AND org_id = $2 AND cancellation_generation = $3", values),
     {
       text: `UPDATE "${q()}"."artifact_publication_operations" AS op
@@ -336,6 +347,7 @@ export async function claimDueOperation(input: {
       values,
     },
   ], true);
+  await notifyCancelled(cancelled, port);
   const raw = claim?.rows?.[0] as Row | undefined;
   return raw ? mapRow(raw) : null;
 }
@@ -545,8 +557,9 @@ export async function getPublicationOperation(
 export async function listPublicationOperationsForArtifact(
   orgId: string,
   artifactId: string,
+  port: PublicationStatusPort = NOOP_PUBLICATION_STATUS_PORT,
 ): Promise<PublicationOperationRow[]> {
-  const [, history] = await run([
+  const [cancelled, history] = await run([
     cancelReplaced("AND org_id = $1 AND artifact_id = $2", [orgId, artifactId]),
     {
       text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations"
@@ -554,6 +567,7 @@ export async function listPublicationOperationsForArtifact(
       values: [orgId, artifactId],
     },
   ], true);
+  await notifyCancelled(cancelled, port);
   return ((history?.rows ?? []) as Row[]).map(mapRow);
 }
 
@@ -562,12 +576,12 @@ export async function listPublicationOperationsForArtifact(
 export async function listDuePublicationOperations(input: {
   limit?: number;
   orgId?: string;
-}): Promise<PublicationOperationRow[]> {
+}, port: PublicationStatusPort = NOOP_PUBLICATION_STATUS_PORT): Promise<PublicationOperationRow[]> {
   const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
   const orgClause = input.orgId ? `AND org_id = $2` : "";
   const values: unknown[] = [limit];
   if (input.orgId) values.push(input.orgId);
-  const [, due] = await run([
+  const [cancelled, due] = await run([
     cancelReplaced(input.orgId ? "AND org_id = $1" : "", input.orgId ? [input.orgId] : []),
     {
       text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations" AS op
@@ -576,5 +590,6 @@ export async function listDuePublicationOperations(input: {
       values,
     },
   ], true);
+  await notifyCancelled(cancelled, port);
   return ((due?.rows ?? []) as Row[]).map(mapRow);
 }

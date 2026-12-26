@@ -23,6 +23,7 @@ vi.mock("../store", () => storeMock);
 // which reader ran it: the pool (the island's subject read) or the run-row lock's transaction (the release action).
 const revs = vi.hoisted(() => ({ rows: [] as unknown[], current: [] as unknown[], throws: false, readers: [] as string[] }));
 const reader = vi.hoisted(() => (name: string) => ({
+  execute: vi.fn(),
   select: (columns: Record<string, unknown>) => ({
     from: () => ({
       where: async () => {
@@ -177,7 +178,7 @@ const NOT_SHOWN: Array<[string, () => void]> = [
   ["the row has more items than the cap (51)", () => {
     useDecision(decision({ surfacedValues: { reviewTargets: Array.from({ length: 51 }, (_, i) => ({ artifactId: `a${i}`, representationRevisionId: `r${i}` })) } }));
   }],
-  ["the decision kept no rows and the template's current artifacts row is not made by the run", () => {
+  ["the decision recorded no declarations", () => {
     useDecision(decision({ declaredRows: null }));
     storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
     revs.rows = MADE.slice(0, 1);
@@ -188,6 +189,10 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
   // Pins publishRowItemsShown's current revision check for the island and locked Allow.
   it.each([1, 2])("withholds a row of %i items when its last revision was replaced", async (count) => {
     useDecision(decision({ surfacedValues: { reviewTargets: TARGETS.slice(0, count) } }));
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
+    const ask = { runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO };
+    expect(await readPublishDecisionIslandSubject(ask)).toMatchObject({ targets: TARGETS.slice(0, count) });
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: {} });
     revs.current = revs.current.slice(0, count - 1);
     expect(await readPublishDecisionIslandSubject({ runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO })).toBeNull();
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
@@ -266,14 +271,11 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(revs.readers).toEqual([]);
   });
 
-  // Pins approveWith's unknown declaration refusal and the template rows passed to decide.
-  it("requires a known card and records the template declarations used at release", async () => {
+  it("refuses unknown declarations even when the template now has a valid artifacts row", async () => {
     useDecision(decision({ declaredRows: null }));
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
     expect(released()).toHaveLength(0);
-    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
-    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
-    expect(decisions.decide).toHaveBeenCalledWith("d1", expect.objectContaining({ releasedRows: [ARTIFACTS_ROW] }), expect.anything());
   });
 });
 

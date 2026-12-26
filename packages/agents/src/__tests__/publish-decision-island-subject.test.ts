@@ -5,7 +5,7 @@
 //   - the run access door is the card's own (readAgentRunById with the reader); a reader who may not read the run
 //     reaches no decision;
 //   - the decision is the run's NEWEST and the named one, of this run, not run_ended, and of the run's organization;
-//   - the template declares an ARTIFACTS row over the named input on the decision's own node (own keys only);
+//   - the decision declares an ARTIFACTS row over the named input on the decision's own node (own keys only);
 //   - the targets are the decision's frozen value for that input, normalized like a gate's set: one malformed entry,
 //     an empty list or 51 entries refuse;
 //   - the revision read is keyed by organization AND creating run, and compares artifact and revision pair by pair.
@@ -59,6 +59,7 @@ function decision(over: Record<string, unknown> = {}) {
     orgId: "org-1",
     nodeId: "publish",
     status: "parked",
+    declaredRows: TEMPLATE.publishRows.publish,
     surfacedValues: { reviewTargets: TARGETS, pageTitle: "About us" },
     ...over,
   };
@@ -138,8 +139,8 @@ describe("readPublishDecisionIslandSubject", () => {
     ["an older decision than the newest", decision({ id: "dec-0" })],
     ["another run's decision", decision({ runId: "run-2" })],
     ["a decision recorded for another organization", decision({ orgId: "org-2" })],
-    ["a decision whose node declares no rows", decision({ nodeId: "other" })],
-    ["a decision on a node named after an Object.prototype member", decision({ nodeId: "constructor" })],
+    ["a decision whose node declares no rows", decision({ nodeId: "other", declaredRows: [] })],
+    ["a decision on a node named after an Object.prototype member", decision({ nodeId: "constructor", declaredRows: [] })],
     ["a decision that surfaced no value for the input", decision({ surfacedValues: { pageTitle: "About us" } })],
     ["a target list with one malformed entry", decision({ surfacedValues: { reviewTargets: [...TARGETS, { artifactId: "art-3" }] } })],
     ["an empty target list", decision({ surfacedValues: { reviewTargets: [] } })],
@@ -166,9 +167,7 @@ describe("readPublishDecisionIslandSubject", () => {
     expect(await readPublishDecisionIslandSubject(ASK)).toBeNull();
   });
 
-  // cinatra#4738 on main's declared rows: the island reads the rows the decision kept at its park, as the card does;
-  // only a decision with none recorded (null) reads the template's current rows.
-  it("reads the decision's stored rows before the template's current ones", async () => {
+  it("reads only the decision's recorded rows", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", publishRows: { publish: [{ label: "Page", input: "pageTitle" }] } });
     decisions.readLatestDecisionForRun.mockResolvedValue(
       decision({ declaredRows: [{ kind: "artifacts", label: "Proposed page", input: "reviewTargets" }] }),
@@ -178,7 +177,7 @@ describe("readPublishDecisionIslandSubject", () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: [{ label: "Page", input: "pageTitle" }] }));
     expect(await readPublishDecisionIslandSubject(ASK)).toBeNull();
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: null }));
-    expect(await readPublishDecisionIslandSubject(ASK)).toMatchObject({ targets: TARGETS });
+    expect(await readPublishDecisionIslandSubject(ASK)).toBeNull();
   });
 
   it("an empty or over-long id is refused before any read", async () => {
