@@ -217,34 +217,18 @@ export function buildAuditorInjectionPorts(
     /** Only delivered skills qualify. Stored selections narrow the list and pin revisions. */
     async resolveRecordedRunSkills({ runId }) {
       const delivered = new Set<string>();
-      try {
-        for (const row of listSkillsUsedForRun({ runId })) {
-          if (row.deliveryMode != null) delivered.add(row.skillId);
-        }
-      } catch (err) {
-        console.warn(
-          `[skill-injection] audited-run ledger read failed for ${runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        return [];
+      for (const row of listSkillsUsedForRun({ runId })) {
+        if (row.deliveryMode != null) delivered.add(row.skillId);
       }
-      try {
-        const selected = readRunSelectedSkillRevisions(runId);
-        if (selected.length > 0) {
-          const refs: InjectionSkillRef[] = [];
-          for (const row of selected) {
-            if (!delivered.delete(row.skillId)) continue;
-            refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
-          }
-          return refs;
-        }
-      } catch (err) {
-        console.warn(
-          `[skill-injection] audited-run selection read failed for ${runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
+      const selected = readRunSelectedSkillRevisions(runId);
+      if (!selected.length) return Array.from(delivered, (skillId) => ({ skillId }));
+
+      const refs: InjectionSkillRef[] = [];
+      for (const row of selected) {
+        if (!delivered.delete(row.skillId)) continue;
+        refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
       }
-      return Array.from(delivered, (skillId) => ({ skillId }));
+      return refs;
     },
   };
 }
@@ -314,33 +298,33 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   // Audit only skills delivered to this run. Ignore skill IDs from the request.
-  const injectedSkills = await resolveInjectedSkillSet(
-    {
-      kind: "explicit-purpose",
-      purpose: "auditor-run-skills",
-      subject: { runId: run.id },
-    },
-    buildAuditorInjectionPorts({ run: { id: run.id } }),
-  );
-  const skillIds = injectedSkillSetCatalogIds(injectedSkills);
-
-  // Derive `edited` — whether the user applied changes to the artifact the
-  // parent agent offered for review. The run's captured HITL amendment prompts
-  // (scoped to the parent agent) are the host-side record of user-applied
-  // changes / guidance; a non-empty set means the user acted on the offered
-  // artifact. The auditor OAS `edited_gate` BranchingNode surfaces the review
-  // HITL ONLY when this is "edited" (owner ruling 2026-07-19: no user changes →
-  // no audit HITL).
-  let editedSignal: "edited" | "clean" = "clean";
+  let injectedSkills;
+  let amendmentPrompts;
   try {
-    const amendmentPrompts = await readAllHitlPromptsForRun(
+    injectedSkills = await resolveInjectedSkillSet(
+      {
+        kind: "explicit-purpose",
+        purpose: "auditor-run-skills",
+        subject: { runId: run.id },
+      },
+      buildAuditorInjectionPorts({ run: { id: run.id } }),
+    );
+    amendmentPrompts = await readAllHitlPromptsForRun(
       parsed.agent_run_id,
       parsed.parentPackageName,
     );
-    if (amendmentPrompts.length > 0) editedSignal = "edited";
   } catch (err) {
-    console.warn("[auditor.run-skills] amendment-prompt read failed", err);
+    console.warn(
+      `[auditor.run-skills] read failed for ${run.id}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return Response.json(
+      { error: "The audit could not read what this run recorded." },
+      { status: 503 },
+    );
   }
+  const skillIds = injectedSkillSetCatalogIds(injectedSkills);
+  const editedSignal = amendmentPrompts.length > 0 ? "edited" : "clean";
 
   let suggestions: z.infer<typeof SuggestionPatchSchema>[] = [];
   let generatedPreview: GeneratedPreview = { name: "", description: "", content: "" };

@@ -55,6 +55,7 @@ describe.skipIf(!HAS_DB)("the audit names only delivered skills", () => {
         })),
       });
     }
+    expect(await audit()).toEqual([]);
     snapshotSkillsAtRunStart({ runId, skills });
     expect(await audit()).toEqual([]);
     recordSkillInjectionDrops({
