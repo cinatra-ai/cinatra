@@ -1434,8 +1434,6 @@ Stated limits:
 - A schema object that reaches a call through a parameter, an import from another module or an
   object property is not followed; on main every `.table` receiver is a `const` of the same file.
 - A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
-- `vendor-name-in-raw-table` reads literal `CREATE TABLE` names in product code.
-  Migration modules are outside its roots.
 - A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
   none.
 
@@ -1640,7 +1638,7 @@ The Twenty and Plane connectors declare no connection key. The word `plane` also
 core's own execution plane. Both connectors need a manifest field naming the outside system
 for this check to identify it.
 
-### Five more positions of a vendor name (cinatra#7326, stage 1)
+### Four more positions of a vendor name (cinatra#7326, stage 1)
 
 These rules use one set of host-derived names, declared provider names and the connection
 keys retained above. They compare consecutive whole word parts joined together, ignoring
@@ -1654,21 +1652,29 @@ string order.
 A place consists of the rule, file and named item, plus the owner for a member. Repetitions
 share a place. The code roots are `src/` and `packages/<name>/src/`.
 
-- `vendor-name-in-sdk-member` reads members of named top-level types in `packages/sdk-*/src/`.
-  It reads properties and methods in interfaces and type literals, including nested literals.
-  It also reads class properties, methods, accessors and enum members. For named top-level
-  functions it reads type literals in parameter types, return types and type parameters.
-  For top-level constants it reads the type annotation and the same parts of an arrow or
-  function expression's signature. The function or constant owns those members. Function
-  and method bodies are out of scope. Member names must be identifiers or string literals.
-  Each owner records a member name once per file.
+- `vendor-name-in-sdk-member` reads top-level declarations in product files under
+  `packages/sdk-*/src/`, whether exported or local. Interfaces, type aliases, classes,
+  enums and functions own their members. Anonymous default classes and functions and
+  default export expressions use `default`. Each identifier in a `const`, `let` or `var`
+  declaration owns members from its annotation and value. Namespace and module blocks,
+  including `declare module` and `declare global`, prefix inner owners with their name
+  and a dot. Imports, re-exports and destructured variables are outside the rule.
+  In interfaces, type literals and classes it counts property, method, getter and setter
+  names. It also counts enum member names and constructor
+  parameters marked `public`, `protected`, `private`, `readonly` or `override`. It counts each
+  name once per owner per file. Identifiers, string literals and computed string literals
+  count. Private `#` names, numeric names, other computed names and mapped keys are out of scope.
+  It follows nested types through type parameters, parameter and return types, call,
+  construct and index signatures, and `extends` and `implements` type arguments. This includes
+  type literals in unions, arrays, generic arguments, function types, conditional types
+  and mapped values. For variable, class property and default export values, it unwraps
+  parentheses, `as` and `satisfies` and reads only arrow and function expression signatures
+  and class expression members under the same owner. It skips bodies (including concise
+  arrows and static blocks), empty class elements, parameter defaults and enum initializers.
 - `vendor-name-in-host-service-id` reads a whole `@cinatra-ai/host:<id>` string literal
   or a template literal without substitutions.
   The id is one or more non-whitespace characters and may include a version such as `/v1`.
   It records each literal id once per file.
-- `vendor-name-in-raw-table` reads `CREATE TABLE` in strings and templates. It accepts `IF NOT EXISTS`,
-  `UNLOGGED`, `TEMP` and `TEMPORARY`. Schema and table names may be quoted. The schema may be
-  a template substitution. The rule records each literal table name once per file.
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
 - `vendor-named-module-import` follows one hop using the page rules' import forms and resolution.
@@ -1678,6 +1684,8 @@ share a place. The code roots are `src/` and `packages/<name>/src/`.
   At each step the rule removes each short name already present in the importing file's path.
   It chooses among the remaining names at the first step that has any. Each importing file
   records a given target module once.
+
+The next stage covers raw SQL table names.
 
 ### Retired word rules (cinatra#5060)
 

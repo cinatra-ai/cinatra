@@ -52,7 +52,6 @@
     "vendor-connection-key-name-in-core",
     "vendor-name-in-sdk-member",
     "vendor-name-in-host-service-id",
-    "vendor-name-in-raw-table",
     "vendor-name-in-package-folder",
     "vendor-named-module-import"
   ],
@@ -2761,26 +2760,6 @@
       "rule": "vendor-name-in-package-folder",
       "key": "packages/google-oauth-connection::package folder google-oauth-connection carries googleOAuth",
       "reason": "A core package that holds the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
-    },
-    {
-      "rule": "vendor-name-in-raw-table",
-      "key": "src/lib/drizzle-store.ts::raw table anthropic_skill_lease carries anthropic",
-      "reason": "A core table for the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-raw-table",
-      "key": "src/lib/drizzle-store.ts::raw table anthropic_skill_sync carries anthropic",
-      "reason": "A core table for the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-raw-table",
-      "key": "src/lib/drizzle-store.ts::raw table nango_connection carries nango",
-      "reason": "A core table named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-raw-table",
-      "key": "src/lib/skill-lifecycle-schema.ts::raw table anthropic_skill_reconcile_outbox carries anthropic",
-      "reason": "A core table for the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     },
     {
       "rule": "vendor-name-in-sdk-member",

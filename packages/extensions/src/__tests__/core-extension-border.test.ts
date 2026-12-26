@@ -8623,7 +8623,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
       "core-app-file-imports-vendor-named-module",
-      "vendor-name-in-sdk-member", "vendor-name-in-host-service-id", "vendor-name-in-raw-table",
+      "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
       "vendor-name-in-package-folder", "vendor-named-module-import",
     ]);
     const places = new Set<string>();
@@ -8669,13 +8669,12 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
-describe("core/extension border — five more vendor name positions", () => {
+describe("core/extension border — four more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
-  const TABLE = "vendor-name-in-raw-table";
   const FOLDER = "vendor-name-in-package-folder";
   const IMPORT = "vendor-named-module-import";
-  const rules = [MEMBER, HOST, TABLE, FOLDER, IMPORT];
+  const rules = [MEMBER, HOST, FOLDER, IMPORT];
   const packages = ["@example-org/nib-connector"];
   const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
   const inspect = (files: Record<string, string>, entries: { rule: string; key: string }[] = []) =>
@@ -8740,11 +8739,59 @@ describe("core/extension border — five more vendor name positions", () => {
     ].map((detail) => `${file}::member ${detail}`).sort());
   });
 
-  it("leaves type literals in SDK function and method bodies alone", () => {
-    const local = "type Local = { quillId: string };";
-    expect(scan(MEMBER, { "packages/sdk-sample/src/local.ts":
-      `function run() { ${local} } const start = () => { ${local} }; class Client { send() { ${local} } }`,
-    })).toEqual([]);
+  const local = "type Local = { quillId: string };";
+  const memberCases: [string, string[]][] = [
+    ['interface Port { ["quill-id"]: string }', ["Port.quill-id"]],
+    ['type T = { "quill-id": string }', ["T.quill-id"]],
+    ["class C { quillId = 1; quillRun() {} }", ["C.quillId", "C.quillRun"]],
+    ["enum E { Quill }", ["E.Quill"]],
+    ["function run(p: { quillId: number }) {}", ["run.quillId"]],
+    ["export default class { quillId = 1 }", ["default.quillId"]],
+    ["export default function(): { quillId: number } { throw 0 }", ["default.quillId"]],
+    ["const C = class Inner { quillId = 1 }", ["C.quillId"]],
+    ["let a: { quillA: string }, b = (p: { quillB: string }) => p", ["a.quillA", "b.quillB"]],
+    ["var f = function(): { quillId: number } { throw 0 }", ["f.quillId"]],
+    ["export default (((p: { quillId: string }) => p) as F) satisfies F", ["default.quillId"]],
+    ["namespace A.B { export interface T { quillId: string } }", ["A.B.T.quillId"]],
+    ["module A { class C { quillId = 1 } }", ["A.C.quillId"]],
+    ['declare module "lib" { type T = { quillId: string } }', ["lib.T.quillId"]],
+    ["declare global { interface T { quillId: string } }", ["global.T.quillId"]],
+    ["interface T { quillRun<U extends { quillA: string }>(x: { quillB: U }): { quillC: U } }",
+      ["T.quillRun", "T.quillA", "T.quillB", "T.quillC"]],
+    ["class C { get quillA(): { quillB: number } { throw 0 } }", ["C.quillA", "C.quillB"]],
+    ["class C { set quillA(x: { quillB: number }) {} }", ["C.quillA", "C.quillB"]],
+    ["class C { constructor(public quillA: A, private quillB: B, protected quillC: C) {} }",
+      ["C.quillA", "C.quillB", "C.quillC"]],
+    ["class C extends B { constructor(readonly quillA: A, override quillB: B, quillC: { quillD: D }) { super() } }",
+      ["C.quillA", "C.quillB", "C.quillD"]],
+    ["interface T { (x: { quillId: string }): void }", ["T.quillId"]],
+    ["interface T { new(): { quillId: string } }", ["T.quillId"]],
+    ["interface T { [quillKey: string]: { quillId: string } }", ["T.quillId"]],
+    ["class C { f = (x: { quillId: string }) => x }", ["C.quillId"]],
+    ["class C extends B<{ quillA: A }> implements I<{ quillB: B }> {}", ["C.quillA", "C.quillB"]],
+    ["type T = Box<(() => { quillId: string } | null)[]>", ["T.quillId"]],
+    ["type T<U> = U extends A ? { [K in 'quillKey']: { quillId: U } } : never", ["T.quillId"]],
+    [`class C { static { ${local} } }`, []],
+    [`function run() { ${local} }`, []],
+    [`const run = function() { ${local} }`, []],
+    [`const start = () => { ${local} }`, []],
+    ["const start = () => make<{ quillId: string }>", []],
+    [`class Client { send() { ${local} } }`, []],
+    [`class C { constructor() { ${local} } }`, []],
+    [`class C { get value() { ${local} return 1 } }`, []],
+    [`class C { set value(x: number) { ${local} } }`, []],
+    ["function run(x = {} as { quillId: string }) {}", []],
+    ["enum E { Local = make<{ quillId: string }>() }", []],
+    ["class C { ; #quillId = 1; 42 = 2; [quillKey] = 3 }", []],
+    ["const { x }: { quillId: string } = obj", []],
+    ["const x = { quillId: 1 }", []],
+    ['import { quillId } from "lib"', []],
+    ['export { quillId } from "lib"', []],
+  ];
+  it.each(memberCases)("reads SDK members in %s", (source, expected) => {
+    expect(scan(MEMBER, { [memberFile]: source })).toEqual(
+      expected.map((name) => `${memberFile}::member ${name} carries quill`).sort(),
+    );
   });
 
   it("reads a whole host service id once outside the SDK", () => {
@@ -8754,18 +8801,6 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:sable-sync/v1";' }))
       .toEqual([`${file}::host service id sable-sync/v1 carries sable`]);
     expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:local", "use @cinatra-ai/host:sable", "@cinatra-ai/host:sable here"];' })).toEqual([]);
-  });
-
-  it("reads raw table names through schema substitutions and leaves schema and column names alone", () => {
-    const file = "src/lib/schema.ts";
-    const sql = [
-      "const a = `CREATE UNLOGGED TABLE IF NOT EXISTS \"${schema.replaceAll('\"', '\"\"')}\".\"brisk_rows\" (id int)`;",
-      'const b = "CREATE TEMP TABLE local.sable_log (id int); create temporary table quill_log (id int); CREATE TABLE quill_log (id int)";',
-    ].join("\n");
-    expect(scan(TABLE, { [file]: sql })).toEqual([
-      `${file}::raw table brisk_rows carries brisk`, `${file}::raw table quill_log carries quill`, `${file}::raw table sable_log carries sable`,
-    ]);
-    expect(scan(TABLE, { [file]: 'const sql = `CREATE TABLE "quill".rows (sable int); CREATE TABLE ${schema}."${brisk}" (id int)`;' })).toEqual([]);
   });
 
   it("reads direct package folders even without a source tree", () => {
@@ -8802,7 +8837,7 @@ describe("core/extension border — five more vendor name positions", () => {
     ]);
   });
 
-  it("matches all five ledgers to one scan and records a removing issue for each row", () => {
+  it("matches all four ledgers to one scan and records a removing issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {

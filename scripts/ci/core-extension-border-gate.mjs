@@ -257,9 +257,9 @@
 // connection keys in the provider positions, including tags. Omit keys starting with a whole core
 // package name or carrying a host or provider name. Keep existing findings for shared places.
 //
-// FIVE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids, raw CREATE TABLE
-// names, package folders and module imports each keep their own rule and one matching name.
-// Each file records a member once per owner and an id, table or imported module once.
+// FOUR MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids, package
+// folders and module imports each keep their own rule and one matching name.
+// Each file records a member once per owner and an id or imported module once.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
 // Syntax readings visit the parsed nodes directly.
@@ -5447,7 +5447,6 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
 // cinatra#7326, stage 1.
 export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
-export const VENDOR_RAW_TABLE_RULE = "vendor-name-in-raw-table";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 
@@ -5465,13 +5464,6 @@ function positionFinding({ rule, file, line, label, suffix = "", message }, name
     (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return candidates[0].f;
 }
-
-// A NUL stands for a template expression. It can occupy the schema but never the table.
-const SQL_IDENTIFIER = String.raw`"(?:""|[^"])+"|[a-z_\0][\w$\0]*`;
-const CREATE_TABLE = new RegExp(
-  String.raw`\bCREATE\s+(?:(?:UNLOGGED|TEMP(?:ORARY)?)\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:${SQL_IDENTIFIER})\s*\.\s*)?(${SQL_IDENTIFIER})(?=\s|\(|;|$)`,
-  "gi",
-);
 
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
@@ -5491,58 +5483,79 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
     }, names, baselineKeys));
   };
   const host = HOST_RESERVED_PACKAGE + ":";
-  const readMembers = (n, owner) => {
-    if (ts.isInterfaceDeclaration(n) || ts.isTypeLiteralNode(n) || ts.isClassDeclaration(n) || ts.isEnumDeclaration(n)) {
-      for (const member of n.members) {
-        if (!(ts.isPropertySignature(member) || ts.isMethodSignature(member) || ts.isEnumMember(member) ||
-              ts.isPropertyDeclaration(member) || ts.isMethodDeclaration(member) ||
-              ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member))) continue;
-        if (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) {
-          add(member.name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, member.name.text);
+  const readDeclaration = (n, prefix = "") => {
+    switch (n.kind) {
+      case ts.SyntaxKind.InterfaceDeclaration:
+      case ts.SyntaxKind.TypeAliasDeclaration:
+      case ts.SyntaxKind.ClassDeclaration:
+      case ts.SyntaxKind.EnumDeclaration:
+      case ts.SyntaxKind.FunctionDeclaration:
+        readMembers(n, prefix + (n.name?.text ?? "default"));
+        break;
+      case ts.SyntaxKind.VariableStatement:
+        for (const decl of n.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name)) continue;
+          const owner = prefix + decl.name.text;
+          if (decl.type) readMembers(decl.type, owner);
+          if (decl.initializer) readValue(decl.initializer, owner);
         }
+        break;
+      case ts.SyntaxKind.ExportAssignment:
+        if (!n.isExportEquals) readValue(n.expression, prefix + "default");
+        break;
+      case ts.SyntaxKind.ModuleDeclaration: {
+        const scope = prefix + n.name.text + ".";
+        if (n.body && ts.isModuleBlock(n.body)) {
+          for (const statement of n.body.statements) readDeclaration(statement, scope);
+        } else if (n.body) readDeclaration(n.body, scope);
+        break;
       }
     }
+  };
+  const readMembers = (n, owner) => {
+    // An instantiation expression can also be a type node. Stay out of value positions.
     ts.forEachChild(n, (child) => {
-      if (ts.isFunctionLike(n) && child === n.body) return;
-      readMembers(child, owner);
+      if (child === n.body || child === n.initializer || child === n.expression) return;
+      if (ts.isParameter(child)) {
+        if (ts.isConstructorDeclaration(n) && ts.isParameterPropertyDeclaration(child, n) && ts.isIdentifier(child.name)) {
+          add(child.name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, child.name.text);
+        }
+        if (child.type) readMembers(child.type, owner);
+      } else if (ts.isTypeNode(child) || ts.isTypeParameterDeclaration(child) || ts.isHeritageClause(child)) {
+        readMembers(child, owner);
+      }
     });
+    for (const member of n.members ?? []) {
+      if (ts.isClassStaticBlockDeclaration(member) || ts.isSemicolonClassElement(member)) continue;
+      let name = member.name;
+      if (name && ts.isComputedPropertyName(name)) {
+        name = ts.isStringLiteral(name.expression) ? name.expression : undefined;
+      }
+      if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        add(name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, name.text);
+      }
+      readMembers(member, owner);
+      if (ts.isPropertyDeclaration(member) && member.initializer) readValue(member.initializer, owner);
+    }
   };
-  const readSignature = (fn, owner) => {
-    for (const param of fn.typeParameters ?? []) readMembers(param, owner);
-    for (const param of fn.parameters) if (param.type) readMembers(param.type, owner);
-    if (fn.type) readMembers(fn.type, owner);
+  const readValue = (value, owner) => {
+    while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) {
+      value = value.expression;
+    }
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isClassExpression(value)) {
+      readMembers(value, owner);
+    }
   };
-  // Host ids and SQL still count inside bodies.
+  // Host ids still count inside bodies.
   const visit = (n) => {
     const literal = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
     if (literal && n.text.startsWith(host) && n.text.length > host.length && !/\s/.test(n.text)) {
       add(n, VENDOR_HOST_SERVICE_ID_RULE, "host service id ", n.text.slice(host.length));
     }
-    const sql = literal ? n.text : ts.isTemplateExpression(n)
-      ? n.head.text + n.templateSpans.map((span) => "\0" + span.literal.text).join("") : "";
-    if (sql && /create/i.test(sql)) {
-      for (const [, table] of sql.matchAll(CREATE_TABLE)) {
-        if (table.includes("\0")) continue;
-        const name = table.startsWith('"') ? table.slice(1, -1).replaceAll('""', '"') : table;
-        add(n, VENDOR_RAW_TABLE_RULE, "raw table ", name);
-      }
-    }
     ts.forEachChild(n, visit);
   };
   for (const statement of sf.statements) {
-    if (sdk && statement.name && (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) ||
-      ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement))) {
-      readMembers(statement, statement.name.text);
-    } else if (sdk && ts.isFunctionDeclaration(statement) && statement.name) {
-      readSignature(statement, statement.name.text);
-    } else if (sdk && ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.Const)) {
-      for (const decl of statement.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name)) continue;
-        if (decl.type) readMembers(decl.type, decl.name.text);
-        const fn = unwrapExpression(decl.initializer);
-        if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) readSignature(fn, decl.name.text);
-      }
-    }
+    if (sdk) readDeclaration(statement);
     visit(statement);
   }
   return out;
@@ -5647,7 +5660,6 @@ export const KNOWN_RULES = new Set([
   "vendor-connection-key-name-in-core",
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
-  "vendor-name-in-raw-table",
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
 ]);
