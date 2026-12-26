@@ -1,0 +1,13 @@
+{
+  "note": "cinatra#7223: the hints of every pinned connector tool that declares at least one, one entry per tool, item `<package>: <tool>`, sorted by item. The list equals what the pinned connectors declare: a pin that changes a value, adds a tool or drops one edits it in the same pull request. A hint that turns less careful needs a \"reason\" of one sentence in the entry. The failure of the check prints the lines to paste.",
+  "values": [
+    {"item":"@cinatra-ai/email-connector: email_replies_check","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+    {"item":"@cinatra-ai/plane-connector: plane_instances_list","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+    {"item":"@cinatra-ai/plane-connector: plane_projects_list","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+    {"item":"@cinatra-ai/plane-connector: plane_status","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+    {"item":"@cinatra-ai/plane-connector: plane_work_item_close","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true},
+    {"item":"@cinatra-ai/plane-connector: plane_work_item_comment_add","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
+    {"item":"@cinatra-ai/plane-connector: plane_work_item_create","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+    {"item":"@cinatra-ai/plane-connector: plane_work_items_list","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+  ]
+}

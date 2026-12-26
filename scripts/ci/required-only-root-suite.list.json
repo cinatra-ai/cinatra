@@ -15,7 +15,7 @@
     },
     "packages/sdk-ui/src/__tests__/field-renderer-props.test.ts": {
       "@cinatra-ai/sdk-ui field-renderer props contract RendererMode is the closed edit|view union": "a type-level check (expectTypeOf), no runtime assertion",
-      "@cinatra-ai/sdk-ui field-renderer props contract root and leaf export the identical props/context/mode/alias types": "a type-level check (expectTypeOf), no runtime assertion"
+      "@cinatra-ai/sdk-ui field-renderer props contract root and leaf export the identical props/context/mode types": "a type-level check (expectTypeOf), no runtime assertion"
     },
     "scripts/__tests__/prepare-dev-database.test.mjs": {
       "a failed authentication migration stops before the baseline and hides connection credentials": "asserts through node:assert, no expect call",
@@ -209,7 +209,6 @@
     "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts": "cinatra#4853",
-    "src/app/design-fixtures/conformance/__tests__/gate-field-fixtures.test.tsx": "cinatra#4853",
     "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts": "cinatra#4853",
     "src/lib/__tests__/assistant-widget-handles.test.ts": "cinatra#4853",
     "src/lib/__tests__/auth-route-guard-public-paths.test.ts": "cinatra#4853",

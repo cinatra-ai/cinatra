@@ -520,7 +520,6 @@ export {
   type FieldRendererProps,
   type FieldRendererCondition,
   type FieldRendererContext,
-  type GmailSendAsAliasOption,
 } from "./field-renderer-registry";
 export { ensureDefaultFieldRenderersRegistered } from "./register-default-renderers";
 

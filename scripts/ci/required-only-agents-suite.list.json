@@ -19,7 +19,7 @@
       "extractAuthorDraftFromText — rejection paths (typed-artifact gate) rejects invalid package.name regex (invalid_name_shape)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
     },
     "packages/agents/src/__tests__/field-renderer-props-sdk-mirror.test.ts": {
-      "field-renderer props — host mirror of @cinatra-ai/sdk-ui re-exports type-identical props/context/mode/alias from the SDK leaf": "a type-level check (expectTypeOf), no runtime assertion"
+      "field-renderer props — host mirror of @cinatra-ai/sdk-ui re-exports type-identical props/context/mode from the SDK leaf": "a type-level check (expectTypeOf), no runtime assertion"
     },
     "packages/agents/src/__tests__/oas-runtime-invariants-environment-placeholders-5062.test.ts": {
       "compileOasAgentJson refuses another environment placeholder (cinatra#5062) does not refuse a flow that carries only the base URL placeholder": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
@@ -54,7 +54,6 @@
   "files": {
     "packages/agents/src/__tests__/agent-hitl-screen-card-idea-hold-3035.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/agent-hitl-screen-card-idea-row-type-3035.test.tsx": "cinatra#4853",
-    "packages/agents/src/__tests__/agentic-run-panel-setup-continue-3532.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/agentic-run-panel.idea-step-holds-continue-3035.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/agentic-run-panel.placeholder-through-working-moment.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/artifact-binding-fanout.test.ts": "cinatra#4853",
@@ -71,17 +70,14 @@
     "packages/agents/src/__tests__/field-renderer-binding-parity.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/field-renderer-bindings-server.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/gemini-model-train.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/grouped-renderer-registration.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-adoption-gate.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-bridge-output-declarations.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/orchestrator-stepper-isMidRunHitl.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/orchestrator-stepper-panel-setup-continue-3532.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/recipients-review-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/renderer-loader-run-access-audit.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/run-page-idea-step-holds-continue-3035.test.tsx": "cinatra#4853",
-    "packages/agents/src/__tests__/send-confirmation-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/source-oas-cinatra-llm-injection.test.ts": "cinatra#4853"
   }
 }
