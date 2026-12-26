@@ -8490,7 +8490,7 @@ describe("core/extension border — settings-id-key-in-core", () => {
     deriveSettingsIdShortNames?: (root: string, pinned: string[], known: Names) => Names;
     scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
   };
-  const scan = (text: string) => {
+  const scanTable = (text: string, vendorShortNames: Names = new Map()) => {
     const pinned = ["@example-org/quill-ink-connector", "@example-org/nib-connector"];
     return withDeclaredTree(pinned, {
       "extensions/example-org/quill-ink-connector/package.json": "{}",
@@ -8503,11 +8503,72 @@ describe("core/extension border — settings-id-key-in-core", () => {
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       return settingsGate.scanRepository({
         repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
-        declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: new Map(),
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames,
         settingsIdShortNames: settingsGate.deriveSettingsIdShortNames?.(root, pinned, new Map()) ?? new Map(),
-      }).violations.filter((f) => f.rule === "settings-id-key-in-core");
+      }).violations.filter((f) => f.file === "src/lib/table.ts");
     });
   };
+  const scan = (text: string) => scanTable(text).filter((f) => f.rule === "settings-id-key-in-core");
+
+  it("ignores writes and deletes when no access reads the element", () => {
+    expect(scan([
+      "const flags = { quill_ink: false };",
+      "flags[field] = true;",
+      "((flags[field]! as boolean) satisfies boolean) = false;",
+      "({ active: [flags[field] = false] } = source);",
+      "for (flags[field] of values) {}",
+      "for ([flags[field]] in source) {}",
+      "delete (flags[field]);",
+    ].join("\n"))).toEqual([]);
+  });
+
+  it.each([
+    "flags[field] = true; use(flags[field]);",
+    "flags[field] ??= true;",
+    "flags[field] += 1;",
+    "flags[field]++;",
+    "--flags[field];",
+    "flags[field].active = true;",
+    "flags[field][other] = true;",
+  ])("counts a value read in %s", (usage) => {
+    const found = scan(`const flags = { quill_ink: false }; ${usage}`);
+    // red-first-expect: quill_ink vs flags (object key)
+    expect(found.map((f) => f.detail)).toEqual(["quill_ink vs flags (object key)"]);
+  });
+
+  it.each(["use(flags[field]);", "flags[field] = true;"])("reports a shared id once under the vendor rule for %s", (usage) => {
+    const vendors = new Map([["relay_vault", { packages: ["@example-org/nib-connector"], host: "fixture" }]]);
+    const found = scanTable(`const flags = { relay_vault: false }; ${usage}`, vendors);
+    expect(found.map((f) => [f.rule, f.detail])).toEqual([
+      ["vendor-short-name-key-in-core", "relay_vault vs flags (object key)"],
+    ]);
+  });
+
+  it("derives settings ids from the pinned manifests during a repository scan", () => {
+    const pinned = ["@example-org/nib-connector", "@example-org/folio-artifact"];
+    const found = withDeclaredTree(pinned, {
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        name: pinned[0], cinatra: { kind: "connector", secretSettingsFields: { plume_ink: [] } },
+      }),
+      "extensions/example-org/folio-artifact/package.json": JSON.stringify({
+        name: pinned[1], cinatra: { artifact: { objectTypes: [{ type: `${pinned[1]}:note` }] } },
+      }),
+      "src/lib/table.ts": "const INKS: Record<string, number> = { plume_ink: 1 };",
+      "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;',
+      "packages/sdk-extensions/src/register.ts": [
+        "export interface ExtensionServerContext { readonly logger: { info(message: string): void }; }",
+        "export interface ExtensionServerEntry { register(ctx: ExtensionServerContext): void | Promise<void>; }",
+      ].join("\n"),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+    }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return settingsGate.scanRepository({ repoRoot: root, baselinePath, coreToolRegistrations: [] })
+        .violations.filter((f) => f.rule === "settings-id-key-in-core");
+    });
+    // red-first-expect: plume_ink vs INKS (object key)
+    expect(found.map((f) => f.detail)).toEqual(["plume_ink vs INKS (object key)"]);
+  });
 
   it("reads a hyphenated connector slug as an underscored settings id", () => {
     const found = scan("const FIELDS: Record<string, number> = { quill_ink: 1 };");

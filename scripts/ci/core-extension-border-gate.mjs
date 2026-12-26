@@ -2200,9 +2200,8 @@ function memberKey(member) {
   return null;
 }
 
-/** The object and array literals that are an assignment TARGET (a destructuring pattern, not a value
- *  being built), found top down: the left side of `=`, the initializer of `for (... of/in ...)` without
- *  a declaration, and inside a target an array element, a spread and a property value, through unwrap. */
+/** Collect element accesses and destructuring patterns in a plain assignment target.
+ *  Follow wrappers, array elements, spreads and property values down to each target. */
 function collectAssignmentTargets(node, out) {
   const u = unwrap(node);
   if (ts.isObjectLiteralExpression(u)) {
@@ -2214,8 +2213,17 @@ function collectAssignmentTargets(node, out) {
   } else if (ts.isArrayLiteralExpression(u)) {
     out.add(u);
     for (const el of u.elements) collectAssignmentTargets(ts.isSpreadElement(el) ? el.expression : el, out);
+  } else if (ts.isElementAccessExpression(u)) {
+    out.add(u); // Stop here: the receiver and index are themselves read.
   } else if (ts.isBinaryExpression(u) && u.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
     collectAssignmentTargets(u.left, out); // a default value inside a pattern: `[x = 1]`
+  }
+}
+
+function collectPlainAssignmentTargets(n, targets) {
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) collectAssignmentTargets(n.left, targets);
+  if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+    collectAssignmentTargets(n.initializer, targets);
   }
 }
 
@@ -2274,10 +2282,7 @@ function closedSets(sf) {
     } else values.push(ts.isLiteralTypeNode(u) ? stringValue(u.literal) : null);
   };
   const visit = (n) => {
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) collectAssignmentTargets(n.left, targets);
-    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
-      collectAssignmentTargets(n.initializer, targets);
-    }
+    collectPlainAssignmentTargets(n, targets);
     if (ts.isArrayLiteralExpression(n)) {
       if (!targets.has(n)) sets.push({ node: n, position: "array literal", values: n.elements.map(stringValue) });
     } else if (ts.isObjectLiteralExpression(n)) {
@@ -3027,11 +3032,17 @@ function objectLiteralPlaces(sf, resolve = null) {
  *  is resolved to its declaration by the TypeScript checker over this file alone, so a parameter or
  *  local that shadows a table's name reads that parameter or local, and `this.table` reads the property
  *  of the class `this` stands for (not inside a nested `function`). */
-function lookedUpDeclarations(file, text, isTag) {
+function lookedUpDeclarations(file, text, isTag, readsOnly = false) {
   const { sf, checker } = singleFileChecker(file, text);
   const out = new Set();
+  const writes = readsOnly ? new Set() : null;
   walk(sf, (n) => {
-    if (!ts.isElementAccessExpression(n)) return;
+    // walk visits the assignment or delete before its target.
+    if (writes) {
+      collectPlainAssignmentTargets(n, writes);
+      if (ts.isDeleteExpression(n)) writes.add(unwrap(n.expression));
+    }
+    if (!ts.isElementAccessExpression(n) || writes?.has(n)) return;
     if (stringValue(n.argumentExpression) !== null || isTag(n.argumentExpression)) return;
     const receiver = unwrap(n.expression);
     let at = null;
@@ -3078,7 +3089,7 @@ function lookedUpDeclarations(file, text, isTag) {
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
  *  property of cinatra#5481. */
-export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
+export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false, readsOnly = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   // The declarations this file reads by a computed key that is no string and no tag operand, resolved
@@ -3100,7 +3111,9 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (declared) {
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (decl !== null) {
+      lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand, readsOnly);
+      if (!lookedUp.has(`${decl.getStart(sf)}:${decl.end}`)) return;
       table = name;
       lookup = true;
     } else return;
@@ -4769,7 +4782,10 @@ export const SETTINGS_ID_KEY_RULE = "settings-id-key-in-core";
 
 /** cinatra#7395: a pinned connector's multi-part slug with underscores, and every settings id
  *  a pinned extension declares in its own manifest. Only scanVendorObjectKeys reads these names,
- *  in both table positions with the same exemptions. Leave names already read to their rules. */
+ *  in both table positions with the same exemptions. Leave names already read to their rules.
+ *  Only the looked-up position requires use of the element's value. Compound assignments, ++/--,
+ *  and writes through x[id].y or x[id][other] read x[id]. Plain assignment targets (including
+ *  wrapped targets, destructuring and for-of/in heads) and delete x[id] do not. */
 export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
   const names = new Map();
   for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
@@ -5901,7 +5917,7 @@ export function scanRepository({
           findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
         }
         if (settingsIds.size && holdsName(text, settingsIds.keys())) {
-          findings.push(...scanVendorObjectKeys({ file, text, vendors: settingsIds, portNames, shortNames })
+          findings.push(...scanVendorObjectKeys({ file, text, vendors: settingsIds, portNames, shortNames, readsOnly: true })
             .map((f) => asSettingsIdFinding(f, settingsIds)));
         }
       }

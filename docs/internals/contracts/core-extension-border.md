@@ -674,7 +674,12 @@ vendor set are not read. A table whose key type is named against its meaning tak
 
 The rule `settings-id-key-in-core` (cinatra#7395) reads a connector's settings id in the same two
 object-key positions, declared and looked up, with the same exemptions, in core product source
-files under `src/` and `packages/`. For a pinned package ending in `-connector` or `-connectors`,
+files under `src/` and `packages/`. Only the looked-up position requires a computed access that
+uses the element's value. Compound assignments (`+=`, `??=`, `||=`), `++`, `--` and writes through
+`x[id].y` or `x[id][other]` all read `x[id]`. A plain assignment to `x[id]` and `delete x[id]`
+do not. This holds through parentheses, `!`, `as` and `satisfies`, including assignment targets
+inside destructuring patterns and `for ... of` or `for ... in` heads.
+For a pinned package ending in `-connector` or `-connectors`,
 it drops the scope and suffix and replaces every hyphen in the remaining slug with an underscore
 if the slug holds a hyphen. It also reads every key of the object `cinatra.secretSettingsFields`
 in each pinned extension's own `package.json`. Names already read as vendor names, provider names
