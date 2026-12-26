@@ -599,15 +599,21 @@ export function ScheduleProposalCard({
   // TIME ALONE CAN CHANGE THIS CARD (cinatra#6981). Once the moment that the
   // answer names has passed, a visible card reads again and again until a new
   // answer arrives. A failed read keeps the old answer, and so this timer. A read
-  // that is still running is never cancelled for the next one.
+  // that is still running is never cancelled for the next one. The moment is
+  // counted from the request: when it passed on the way, the card reads at once.
   useEffect(() => {
     const delay = resolved?.aside?.nextReadInMs;
-    if (delay === undefined) return;
-    const due = Date.now() + delay;
-    const timer = window.setInterval(() => {
+    if (!resolved || delay === undefined) return;
+    const due = resolved.askedAt + delay;
+    const readWhenDue = () => {
       if (Date.now() >= due && document.visibilityState !== "hidden") setPollToken((n) => n + 1);
-    }, PARK_READ_RECOVERY_SPACING_MS);
-    return () => window.clearInterval(timer);
+    };
+    const first = window.setTimeout(readWhenDue, 0);
+    const timer = window.setInterval(readWhenDue, PARK_READ_RECOVERY_SPACING_MS);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
   }, [resolved]);
 
   const state: LifecycleCardState | null = resolved?.state ?? null;
@@ -1255,6 +1261,17 @@ function SettledPhase({
   // on the body, and it is sent only for that case — a schedule that is over
   // sends none, because that card has no floor for one to sit on.
   const readerRefusal = body.saveRefusal ?? null;
+  // THE NEWER LINE STANDS (cinatra#6981). An answer that arrives with a sentence
+  // of its own is about the schedule as it is now, so what an earlier press left
+  // here goes. An answer without one leaves it.
+  const [readBody, setReadBody] = useState(body);
+  if (readBody !== body) {
+    setReadBody(body);
+    if (readerRefusal !== null) {
+      setRefusal(null);
+      setSaved(false);
+    }
+  }
 
   const act = async (op: "cancel") => {
     setRefusal(null);
@@ -1371,10 +1388,10 @@ function SettledPhase({
           className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3"
         >
           {/* THE READER-SHAPED REASON, beside the control it explains (plan (A)
-              §1.2). It stands where a live refusal would, and only one of the
-              two is ever on the floor at a time — a card that just refused a
-              press is showing that refusal. */}
-          {!refusal && readerRefusal ? (
+              §1.2). It stands where a live refusal would, and only one line is
+              ever on the floor at a time — a card that just answered a press is
+              showing that answer, until a newer sentence arrives. */}
+          {!refusal && !saved && readerRefusal ? (
             <p
               data-conformance-id="schedule-proposal-refusal"
               role="status"

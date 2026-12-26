@@ -1559,6 +1559,8 @@ export function useLifecycleCardColorScheme(): LifecycleColorScheme | null {
  *
  * `pollToken` asks for a read only when none is outstanding (cinatra#6981). It
  * never cancels one, so an answer that takes longer than the poll still lands.
+ * `askedAt` is the moment the answered request was sent: a time that the answer
+ * counts down is counted from there, not from its arrival.
  */
 export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(params: {
   viewType: K;
@@ -1566,7 +1568,7 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
   enabled: boolean;
   reloadToken?: number;
   pollToken?: number;
-}): LifecycleResolveAnswerFor<K> | null {
+}): (LifecycleResolveAnswerFor<K> & { askedAt: number }) | null {
   const { viewType, ref, enabled, reloadToken = 0, pollToken = 0 } = params;
   // The host's credential declaration (cinatra#2577). Read here so the resolve
   // callback closes over ONE value; a host that declares none keeps S1's exact
@@ -1599,7 +1601,7 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
   const identity = `${viewType}\u0000${ref}\u0000${enabled ? "1" : "0"}\u0000${activationRef.current}`;
   const [resolved, setResolved] = useState<{
     identity: string;
-    envelope: LifecycleResolveAnswerFor<K>;
+    envelope: LifecycleResolveAnswerFor<K> & { askedAt: number };
   } | null>(null);
   // Monotonic request id. Mount and focus can overlap, and a slow earlier
   // answer must never overwrite a fresher one — otherwise a card could settle
@@ -1619,6 +1621,7 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
       // ref at commit time would let a slow request for the old ref be filed
       // under the new one during the window before the effect cleanup aborts it.
       const requestIdentity = identity;
+      let askedAt = Date.now();
       try {
         // cinatra#4217 fold 3 (pre-3 MUST-FIX 2): a resolve refused while the
         // host's renewal was on its way, or after it replaced the credential,
@@ -1633,6 +1636,7 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
             // A broker declaration with no widget user token now sends nothing.
             const credential = lifecycleRequestCredential(auth);
             if (credential === null) return null;
+            askedAt = Date.now();
             return fetch(LIFECYCLE_VIEW_RESOLVE_PATH, {
               method: "POST",
               headers: { "Content-Type": "application/json", ...credential.headers },
@@ -1653,7 +1657,7 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
         const envelope = parseLifecycleResolveEnvelope(viewType, payload);
         if (envelope === null) return;
         if (signal.aborted || requestId !== latestRequestRef.current) return;
-        setResolved({ identity: requestIdentity, envelope });
+        setResolved({ identity: requestIdentity, envelope: { ...envelope, askedAt } });
       } catch {
         // Aborted or transport-failed — stay silent (see the doc above).
       } finally {

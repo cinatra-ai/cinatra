@@ -261,6 +261,7 @@ describe("the run-scoped resolve", () => {
     expect(resolveProposalForRun).not.toHaveBeenCalled();
   });
 
+  // red-first-expect: instead of rejecting
   it("a store failure is a failed read, never an `absent` -6981", async () => {
     resolveProposalForRun.mockRejectedValue(new Error("store down"));
     await expect(resolveTriggerScheduleProposalCard({ ref: RUN_REF, ...READER })).rejects.toThrow("store down");
