@@ -467,6 +467,10 @@ function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): 
   if (req.primitiveName !== req.primitiveName.toLowerCase()) return false;
   const registration = extensionToolRegistrationFor(req.primitiveName, packageName, target);
   if (!registration) return false;
+  // cinatra#6880: an admission is an install's. The image's copy of the package has no installed version, so the
+  // record an install of the same version wrote never covers it.
+  if (target.kind === "extension-default" &&
+      (registration as { resolvedVersion?: string | null }).resolvedVersion !== target.version) return false;
   const planned = {
     name: req.primitiveName,
     registeredName: req.primitiveName,

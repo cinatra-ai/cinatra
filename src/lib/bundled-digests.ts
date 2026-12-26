@@ -19,7 +19,8 @@
 //     loud warn + that entry dropped, the rest kept.
 //
 // The digest value itself is TRUST-NEUTRAL (like the store sidecar and the
-// `current` file): it is provenance/identity metadata on the anchor row, never
+// `current` file): it is provenance/identity metadata on the anchor row and in
+// the loaded identity of the image's copy (cinatra#6880), never
 // an input to the loader's activation decision.
 //
 // Pure module (fs + console only) — unit-testable without a host.

@@ -2092,7 +2092,7 @@ export class OutwardActionRefusal extends Error {
  * carry a loaded identity that the host's loader stamped from a verified install
  * id and digest, and that identity must still be the current one of its package
  * version. Refuses `action_loaded_identity_missing_or_stale` when there is no
- * such identity (a legacy, dev or bundled load has none; any value that is not
+ * such identity (a legacy or dev load has none; any value that is not
  * the very object the loader minted, a copy with equal fields included), and
  * `action_loaded_identity_stale` for a minted identity that was replaced,
  * retired or torn down. Returns the checked identity. It is one step of the admission

@@ -63,6 +63,7 @@ import {
   // co-located in that registry so it costs no new route-graph module.
   recordServingImplementation,
   // cinatra#3745: the loaded identity of a verified install.
+  closeBundledExtensionIdentity,
   promoteLoadedExtensionIdentity,
   recordLoadedExtensionIdentity,
   retireLoadedExtensionIdentity,
@@ -194,6 +195,8 @@ export async function loadRuntimePackageExtensions(
   storeRoot?: string,
   hostDeps: RuntimeLoaderHostDeps = {},
 ): Promise<ActivationResult[]> {
+  // cinatra#6880: a targeted attempt closes the image copy's identity before anything else.
+  if (hostDeps.onlyPackage) closeBundledExtensionIdentity(hostDeps.onlyPackage);
   // The extension DATA ROOT (cinatra#791): env > DB metadata > /data/extensions.
   const dataRoot =
     storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
@@ -293,6 +296,10 @@ export async function loadRuntimePackageExtensions(
       refused.push(`${packageName}: no trusted install record`);
       continue;
     }
+    // cinatra#6880: a live install of the package is about to be loaded, so its
+    // image copy has no identity from here on, whatever this attempt comes to. A
+    // store dir left on disk without a live install (above) is no such attempt.
+    closeBundledExtensionIdentity(packageName);
     for (const anchor of anchors) {
       const label = `${packageName}@${anchor.version ?? "(unversioned)"}`;
       // cinatra#792 — ANCHOR KIND BINDING. The V2 store is kind-segregated, so

@@ -605,6 +605,8 @@ export function __resetCapabilityRegistry(): void {
   servingRecords.clear();
   loadedIdentities.current.clear();
   loadedIdentities.latest.clear();
+  loadedIdentities.bundled.clear();
+  loadedIdentities.bundledClosed.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -849,8 +851,12 @@ export function __resetServingRecords(): void {
 // loaded: the package, its version, the canonical install row and the digest
 // of the verified bytes, plus a generation the host assigns. Only the loader
 // stamps one, from a trusted install anchor that carries an install id and a
-// digest, for a record whose bytes were verified against that anchor. A legacy,
-// dev or bundled load has no install id or digest, so it has no loaded identity.
+// digest, for a record whose bytes were verified against that anchor. A legacy
+// or dev load has no install id or digest, so it has no loaded identity.
+//
+// The copy of a package that is part of the image (cinatra#6880) has one of its
+// own, kept apart from those below, and only while the package has had no
+// runtime lifecycle event in this process (`closeBundledExtensionIdentity`).
 //
 // One identity is current per (package, version). Each stamp mints a new frozen
 // object and replaces the current one. The loader stamps PENDING: the stamp
@@ -881,6 +887,10 @@ type LoadedIdentityRegistry = {
   /** The newest stamp per (package, version); only this one may be promoted. */
   latest: Map<string, LoadedExtensionIdentity>;
   minted: WeakSet<LoadedExtensionIdentity>;
+  /** The current identity of each package's image copy (cinatra#6880). */
+  bundled: Map<string, LoadedExtensionIdentity>;
+  /** The packages whose image copy can have no identity any more in this process. */
+  bundledClosed: Set<string>;
 };
 const loadedIdentityHolder = globalThis as unknown as {
   [LOADED_IDENTITIES_KEY]?: LoadedIdentityRegistry;
@@ -890,9 +900,13 @@ const loadedIdentities: LoadedIdentityRegistry = (loadedIdentityHolder[LOADED_ID
   current: new Map<string, LoadedExtensionIdentity>(),
   latest: new Map<string, LoadedExtensionIdentity>(),
   minted: new WeakSet<LoadedExtensionIdentity>(),
+  bundled: new Map<string, LoadedExtensionIdentity>(),
+  bundledClosed: new Set<string>(),
 });
-// A registry from an older module copy on the same global has no `latest`.
+// A registry from an older module copy on the same global lacks the later fields.
 loadedIdentities.latest ??= new Map<string, LoadedExtensionIdentity>();
+loadedIdentities.bundled ??= new Map<string, LoadedExtensionIdentity>();
+loadedIdentities.bundledClosed ??= new Set<string>();
 
 function loadedIdentityKey(packageName: string, version: string): string {
   return `${packageName}\u0000${version}`;
@@ -910,14 +924,26 @@ function loadedIdentityFieldValid(value: unknown): value is string {
  * identity and its own is not current until `promoteLoadedExtensionIdentity`.
  */
 export function recordLoadedExtensionIdentity(
-  input: {
-    packageName: unknown;
-    version: unknown;
-    installId: unknown;
-    digest: unknown;
-  },
+  input: LoadedIdentityInput,
   opts: { pending?: boolean } = {},
 ): LoadedExtensionIdentity {
+  const identity = mintLoadedExtensionIdentity(input);
+  const { packageName, version } = identity;
+  const key = loadedIdentityKey(packageName, version);
+  if (opts.pending) {
+    retireLoadedExtensionIdentity(packageName, version);
+  } else {
+    loadedIdentities.current.set(key, identity);
+  }
+  loadedIdentities.latest.set(key, identity);
+  return identity;
+}
+
+type LoadedIdentityInput = { packageName: unknown; version: unknown; installId: unknown; digest: unknown };
+
+/** A new frozen identity, current nowhere yet. Host loaders only. Throws
+ * `action_loaded_identity_invalid` when a field is missing or malformed. */
+export function mintLoadedExtensionIdentity(input: LoadedIdentityInput): LoadedExtensionIdentity {
   const { packageName, version, installId, digest } = input;
   if (
     !loadedIdentityFieldValid(packageName) ||
@@ -935,14 +961,29 @@ export function recordLoadedExtensionIdentity(
     generation: ++loadedIdentities.next,
   });
   loadedIdentities.minted.add(identity);
-  const key = loadedIdentityKey(packageName, version);
-  if (opts.pending) {
-    retireLoadedExtensionIdentity(packageName, version);
-  } else {
-    loadedIdentities.current.set(key, identity);
-  }
-  loadedIdentities.latest.set(key, identity);
   return identity;
+}
+
+/**
+ * Make the identity of a package's image copy current (cinatra#6880), after the
+ * copy fully activated. Does nothing once the package is closed. The check and
+ * the write are one synchronous step.
+ */
+export function promoteBundledExtensionIdentity(identity: LoadedExtensionIdentity): void {
+  if (!isLoadedExtensionIdentityMinted(identity) || loadedIdentities.bundledClosed.has(identity.packageName)) return;
+  loadedIdentities.bundled.set(identity.packageName, identity);
+}
+
+/**
+ * A runtime lifecycle event of the package began: an attempt to load an install
+ * of it, or a teardown (archive, uninstall, purge, update, reactivation). From
+ * here on its image copy has no current identity in this process, whatever the
+ * event's outcome, so its outward tools are refused in agent runs. Never undone;
+ * a restart starts afresh. It touches no identity of an install.
+ */
+export function closeBundledExtensionIdentity(packageName: string): void {
+  loadedIdentities.bundledClosed.add(packageName);
+  loadedIdentities.bundled.delete(packageName);
 }
 
 /**
@@ -973,13 +1014,15 @@ export function isLoadedExtensionIdentityMinted(value: unknown): value is Loaded
 
 /**
  * Whether a value is the very object the loader minted and still the current
- * loaded identity of its (package, version). Object identity, never field
- * equality: a copy with equal fields is false, as is a retired or replaced
- * identity. A minted identity is frozen, so its fields are its own.
+ * loaded identity of its (package, version), or of its package's image copy.
+ * Object identity, never field equality: a copy with equal fields is false, as
+ * is a retired or replaced identity. A minted identity is frozen, so its fields
+ * are its own.
  */
 export function isLoadedExtensionIdentityCurrent(value: unknown): boolean {
   if (!isLoadedExtensionIdentityMinted(value)) return false;
-  return loadedIdentities.current.get(loadedIdentityKey(value.packageName, value.version)) === value;
+  return loadedIdentities.current.get(loadedIdentityKey(value.packageName, value.version)) === value ||
+    loadedIdentities.bundled.get(value.packageName) === value;
 }
 
 /**
@@ -1002,6 +1045,7 @@ export function retireLoadedExtensionIdentity(
 }
 
 function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
+  closeBundledExtensionIdentity(packageName);
   const versions = new Set<string>();
   for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
     for (const identity of map.values()) {

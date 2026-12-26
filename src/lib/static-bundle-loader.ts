@@ -35,6 +35,12 @@ import {
 // cinatra#2762: what this loader puts in service, recorded where the version is
 // known. Descriptive only — nothing gates on it.
 import { recordServingImplementation } from "@/lib/extension-capabilities-registry";
+// cinatra#6880: the loaded identity of each bundled load.
+import {
+  mintLoadedExtensionIdentity,
+  promoteBundledExtensionIdentity,
+  type LoadedExtensionIdentity,
+} from "@/lib/extension-capabilities-registry";
 
 /**
  * Split-brain guard — the StaticBundleLoader lifecycle gate, now a STRICT
@@ -147,7 +153,7 @@ export async function loadStaticBundleExtensions(): Promise<ActivationResult[]> 
     );
   }
 
-  const results = await runStaticBundleActivation(records, staticActivationOptions());
+  const results = await activateBundledRecords(records);
   // cinatra#2762: record WHAT this pass put in service. At boot the bundled
   // records activate first and the RuntimePackageLoader's installs then replace
   // them, so the last successful writer per package is the truth — and a package
@@ -202,9 +208,111 @@ function recordBundledActivations(
   }
 }
 
+type BundledIdentityFields = { version: string; installId: string; digest: string };
+
+/**
+ * cinatra#6880: what the loaded identity of each bundled record is stamped from.
+ * The version and the digest are the ones the IMAGE BUILD recorded over the
+ * sealed payload (`readRecordedBundledDigests`); the install id is the package's
+ * own live bundled install row. Nothing is taken from the extension's code.
+ *
+ * A record gets no entry, and its load therefore no identity, when the image
+ * recorded no digest (every dev boot), the recorded version or kind is not the
+ * generated record's, or its one bundled row is not the package's ONLY live
+ * row. Any other live row is an install, of whatever source and organization:
+ * the runtime loader may never reach it (its anchor is refused or ambiguous, its
+ * bytes are missing, a read fails, the loader is switched off), so it counts
+ * here. Every status but `archived` counts as live for this, an unknown one too,
+ * while the bundled row itself must be `active` or `locked`. A
+ * failed read gives no entry. Never throws: activation does not depend on it.
+ */
+async function readBundledIdentityFields(
+  records: readonly LoaderRecord[],
+): Promise<Map<string, BundledIdentityFields>> {
+  const out = new Map<string, BundledIdentityFields>();
+  try {
+    const { readRecordedBundledDigests } = await import("@/lib/bundled-digests");
+    const recorded = readRecordedBundledDigests();
+    if (recorded.size === 0) return out;
+    const { readInstalledExtensionsByPackageName } = await import(
+      "@cinatra-ai/extensions/canonical-store"
+    );
+    const { isStaticBundleAnchorSource } = await import(
+      "@cinatra-ai/extensions/static-bundle-anchor"
+    );
+    for (const { packageName, serverEntry } of records) {
+      if (!serverEntry) continue;
+      const build = recorded.get(packageName);
+      const generated = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === packageName);
+      if (!build || !generated?.version || build.version !== generated.version) continue;
+      if ((build.kind ?? null) !== (generated.kind ?? null)) continue;
+      try {
+        const rows = await readInstalledExtensionsByPackageName(packageName);
+        const live = rows.filter((row) => row.status !== "archived");
+        const [own] = live;
+        if (!own || live.length !== 1 || !isStaticBundleAnchorSource(own.source)) continue;
+        if (own.status !== "active" && own.status !== "locked") continue;
+        out.set(packageName, { version: build.version, installId: own.id, digest: build.digest });
+      } catch (err) {
+        console.warn(
+          "[static-bundle-loader] could not read the bundled install row of %s; it loads without an identity: %s",
+          packageName,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+  } catch (err) {
+    console.warn(
+      "[static-bundle-loader] could not read what the image recorded; bundled extensions load without an identity: %s",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  return out;
+}
+
+/**
+ * Run the shared driver over bundled records, for the boot pass and the targeted
+ * reactivation alike, with the loaded identity of each (cinatra#6880). It is
+ * current nowhere while the pass runs, and becomes current only when its record
+ * fully activated (register and bootstrap) and the package has had no runtime
+ * lifecycle event in this process: `promoteBundledExtensionIdentity` decides
+ * that in one synchronous step, so no event before, during or after this pass
+ * is missed. A reactivation follows a teardown, so it never gets one. There is
+ * one record per package here, so results bind by name.
+ */
+async function activateBundledRecords(records: readonly LoaderRecord[]): Promise<ActivationResult[]> {
+  const fields = await readBundledIdentityFields(records);
+  const minted = new Map<string, LoadedExtensionIdentity>();
+  const results = await runStaticBundleActivation(
+    records,
+    staticActivationOptions((packageName) => {
+      const own = fields.get(packageName);
+      if (!own) return null;
+      try {
+        const identity = mintLoadedExtensionIdentity({ packageName, ...own });
+        minted.set(packageName, identity);
+        return identity;
+      } catch {
+        return null; // a malformed field: this load has no identity.
+      }
+    }),
+  );
+  for (const [packageName, identity] of minted) {
+    const own = results.filter((r) => r.packageName === packageName);
+    const activated =
+      own.some((r) => r.status === "registered" || r.status === "bootstrapped") &&
+      !own.some((r) => r.status === "failed");
+    if (activated) promoteBundledExtensionIdentity(identity);
+  }
+  return results;
+}
+
 /** The activation options BOTH the boot pass and the targeted reactivation seam
- *  use, so a package reactivated on its own is wired exactly as boot wires it. */
-function staticActivationOptions() {
+ *  use, so a package reactivated on its own is wired exactly as boot wires it.
+ *  `stampIdentity` mints the loaded identity of the attempt (null: none). */
+function staticActivationOptions(
+  stampIdentity: (packageName: string) => LoadedExtensionIdentity | null,
+) {
   return {
     // A `guardedOptional` server entry whose module is absent post-build
     // resolves the standardized degraded result — convert it to a THROWN
@@ -228,11 +336,18 @@ function staticActivationOptions() {
     // `record` carries the manifest-declared env-override input (cinatra#982),
     // validated inside `createExtensionHostContext` before the settings/secrets
     // ports are wired.
+    // The loaded identity (cinatra#6880) rides beside each MCP tool the attempt
+    // registers; the rest of the record identity stays the DEFAULT one.
     makeContext: (packageName, grantedPorts, record) =>
-      createExtensionHostContext(packageName, grantedPorts, {
-        envOverrides: record.envOverrides,
-        resolution: record.resolution,
-      }, { imageCode: true }),
+      createExtensionHostContext(
+        packageName,
+        grantedPorts,
+        {
+          envOverrides: record.envOverrides,
+          resolution: record.resolution,
+        },
+        { loadedIdentity: stampIdentity(packageName), imageCode: true },
+      ),
     // ABI verdict: does the frozen host SDK ABI satisfy the record's declared
     // sdkAbiRange? Unpinned ranges permit; a declared-but-incompatible range
     // (or a host below the range floor) is refused before any extension code runs.
@@ -324,7 +439,7 @@ export async function reactivateBundledFallbackInProcess(
     };
     let results: ActivationResult[];
     try {
-      results = await runStaticBundleActivation([loaderRecord], staticActivationOptions());
+      results = await activateBundledRecords([loaderRecord]);
     } catch (err) {
       return {
         ok: false as const,
