@@ -330,6 +330,7 @@ export function extensionActivationPhases(
         if (process.env.CINATRA_DISABLE_INSTALL_OP_BOOT_CLEANUP === "true") {
           return SKIPPED_BY_KILL_SWITCH("CINATRA_DISABLE_INSTALL_OP_BOOT_CLEANUP");
         }
+        const { withBootExtensionLock } = await import("@cinatra-ai/agents/materialize-agent-package");
         const { listUnfinalizedInstallOps, compensateOrphanInstallOp } = await import(
           "@/lib/extension-install-ops"
         );
@@ -348,7 +349,7 @@ export function extensionActivationPhases(
         // compensating a live batch member out from under its running install.
         let activeBatchKeys: Set<string> | null;
         try {
-          activeBatchKeys = await collectActiveBatchMemberKeys();
+          activeBatchKeys = await withBootExtensionLock(() => collectActiveBatchMemberKeys());
         } catch (err) {
           console.warn(
             "[boot] active-batch key collection failed — SKIPPING per-op orphan cleanup this boot (fail-closed; retries next boot):",
@@ -377,14 +378,22 @@ export function extensionActivationPhases(
           console.warn("[boot] side-by-side capsule orphan-GC failed (non-fatal):", err);
         }
 
-        const orphansAll = activeBatchKeys === null ? [] : await listUnfinalizedInstallOps(STALE_MS);
-        const orphans = orphansAll.filter(
-          (op) => !activeBatchKeys!.has(`${op.packageName}::${op.orgId ?? "(global)"}`),
-        );
+        if (!activeBatchKeys) return;
+        const list = () => listUnfinalizedInstallOps(STALE_MS);
+        const orphans: Awaited<ReturnType<typeof list>> = [];
+        for (const op of await withBootExtensionLock(list)) {
+          const key = `${op.packageName}::${op.orgId ?? "(global)"}`;
+          if (activeBatchKeys.has(key)) continue;
+          await withBootExtensionLock(async () => {
+            if ((await collectActiveBatchMemberKeys()).has(key)) return;
+            const current = (await list()).find((row) => row.installOpId === op.installOpId);
+            if (!current || current.phase !== op.phase ||
+                JSON.stringify(current.updatedAt) !== JSON.stringify(op.updatedAt)) return;
+            await compensateOrphanInstallOp(current);
+            orphans.push(current);
+          });
+        }
         if (orphans.length) {
-          for (const op of orphans) {
-            await compensateOrphanInstallOp({ installOpId: op.installOpId, packageName: op.packageName });
-          }
           console.info(
             `[boot] install-ops: rolled back ${orphans.length} orphan install op(s) — ` +
               orphans.map((o) => `${o.packageName.replace("@cinatra-ai/", "")}(${o.phase})`).join(", "),

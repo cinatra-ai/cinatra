@@ -31,6 +31,7 @@
 // Deliberately NOT importing "server-only": vitest unit tests import this module
 // directly (mirrors core-migrations.ts).
 
+import { duringBootPhase } from "./boot-phase-context";
 import { recordBootPhaseResult } from "@/lib/boot/boot-state";
 
 /** The declared failure policy of a boot phase. See the module docstring. */
@@ -126,7 +127,7 @@ export async function runBootPhase(
   };
 
   try {
-    const outcome = await phase.run();
+    const outcome = await duringBootPhase(() => phase.run());
     if (outcome && typeof outcome === "object" && "skipped" in outcome) {
       return finish("skipped", outcome.skipped);
     }

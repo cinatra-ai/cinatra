@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./materialize-agent-package": "./src/materialize-agent-package.ts",
+    "./extension-lifecycle-database-lock": "./src/extension-lifecycle-database-lock.ts",
     "./agent-runtime-mount": "./src/agent-runtime-mount.ts",
     "./wayflow-reload-client": "./src/wayflow-reload-client.ts",
     "./installed-oas-path": "./src/installed-oas-path.ts",

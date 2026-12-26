@@ -125,7 +125,7 @@ export function agentMountProjectionPhases(): BootPhase[] {
             const staging = await mkdtemp(path.join(tmpdir(), "cinatra-agent-mount-projection-"));
             try {
               await cp(payload.storeDir, staging, { recursive: true });
-              await withInstallLock(packageName, async () => {
+              const project = async () => {
                 const result = await materializeAgentPackageToDisk({
                   extractedTempDir: staging,
                   packageName,
@@ -139,6 +139,11 @@ export function agentMountProjectionPhases(): BootPhase[] {
                     `[agent-mount-projection] ${packageName}: not projected (${result.reason})`,
                   );
                 }
+              };
+              await withInstallLock(packageName, project).catch((err) => {
+                // Without the lock nobody can install either, and this step writes no installation record.
+                if (err?.code === "EXTENSION_DATABASE_SESSION_UNAVAILABLE") return project();
+                throw err;
               });
             } finally {
               await rm(staging, { recursive: true, force: true }).catch(() => undefined);

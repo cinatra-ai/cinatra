@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Dependency-BATCH install saga (#180 PR-2, items 1/2/3/7).
 //
@@ -1729,6 +1730,7 @@ export async function installExtensionWithDependencies(
         // outside the lock would let an unrelated concurrent insert be
         // mis-attributed to this batch.
         await deps.withPackageInstallLock(member.packageName, async () => {
+          await assertExtensionLifecycleLockHeld();
           const memberScope = memberScopeOf(member);
           const preRowIds = await deps.listScopedRowIds(member.packageName, memberScope);
           {
@@ -1933,6 +1935,7 @@ export async function installExtensionWithDependencies(
         ...(failedMemberWithRows ? [failedMemberWithRows] : []),
       ].reverse();
       for (const m of compensationQueue) {
+        await assertExtensionLifecycleLockHeld();
         const isFailedMember = m === failedMemberWithRows;
         const ledgerMember = batch!.members.find((x) => x.packageName === m.packageName);
         const decision = decideMemberCompensation(m.action, ledgerMember);
@@ -2204,9 +2207,21 @@ export async function sweepStaleInstallBatches(
       });
     });
 
-  const stale = await listStale(olderThanMs);
+  const { withBootExtensionLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+  const stale = await withBootExtensionLock(() => listStale(olderThanMs));
   let swept = 0;
-  for (const batch of stale) {
+  for (const snapshot of stale) {
+    await withBootExtensionLock(async () => {
+      const current = (await listStale(olderThanMs)).find((b) => b.batchId === snapshot.batchId);
+      if (!current || current.phase !== snapshot.phase ||
+          JSON.stringify(current.updatedAt) !== JSON.stringify(snapshot.updatedAt)) return;
+      await compensate(current);
+      swept += 1;
+    });
+  }
+  return { swept };
+
+  async function compensate(batch: InstallBatch) {
     // Inverse install order = reverse ledger order (the ledger is topo-ordered).
     // Which members are torn down is decided by the SAME pure rule the live
     // abort path uses (cinatra#2415): the durable per-member provenance
@@ -2221,6 +2236,7 @@ export async function sweepStaleInstallBatches(
       .filter((m) => m.status === "installed" || m.status === "installing");
     let failures = 0;
     for (const m of candidates) {
+      await assertExtensionLifecycleLockHeld();
       const decision = decideMemberCompensation(m.action, m);
       if (decision.kind === "skip") continue;
       if (decision.kind === "refuse") {
@@ -2297,9 +2313,7 @@ export async function sweepStaleInstallBatches(
       }
     }
     await setPhase(batch.batchId, failures === 0 ? "compensated" : "failed").catch(() => undefined);
-    swept += 1;
   }
-  return { swept };
 }
 
 /**

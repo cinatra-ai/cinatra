@@ -51,6 +51,7 @@ export default defineConfig({
   ...baseConfig,
   test: {
     ...baseConfig.test,
+    setupFiles: [],
     include: ["src/**/*.integration.test.ts"],
     exclude: filteredExclude,
     env: {

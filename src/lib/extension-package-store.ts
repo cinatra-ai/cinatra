@@ -1,4 +1,5 @@
 import "server-only";
+import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // The runtime extension package-store materializer (the runtime installer).
 //
@@ -533,7 +534,9 @@ export async function materializePackageToStore(
         };
       }
       // Present but invalid → remove + re-publish from the verified staging.
+      await assertExtensionLifecycleLockHeld();
       await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
+      await assertExtensionLifecycleLockHeld();
       await rm(targetTarball, { force: true }).catch(() => undefined);
     }
 
@@ -556,10 +559,13 @@ export async function materializePackageToStore(
     // so boot never discovers a package dir without its trusted tarball
     // (verifyMaterializedPackageIntegrity fails closed on a missing tarball).
     await mkdir(path.dirname(targetDir), { recursive: true });
+    await assertExtensionLifecycleLockHeld();
     await writeFile(targetTarball, bytes);
     try {
+      await assertExtensionLifecycleLockHeld();
       await atomicReplaceDir(extractDir, targetDir);
     } catch (error) {
+      await assertExtensionLifecycleLockHeld();
       await rm(targetTarball, { force: true }).catch(() => undefined);
       throw error;
     }
