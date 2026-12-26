@@ -664,6 +664,12 @@ describe("connected-address-path", () => {
   it("skips client and test files for paths", () => {
     passes('"use client"; row.instanceUrl + "/kites/view"', { more: { "src/f.test.ts": 'row.instanceUrl + "/kites/view"' } });
   });
+  it.each(['"use strict"; "use client";', '"use client"; "use strict";'])("skips paths after %s", (directives) => {
+    passes(directives + ' row.instanceUrl + "/kites/view"');
+  });
+  it("checks paths when use client follows a declaration", () => {
+    rejects('"use strict"; const x = 1; "use client"; row.instanceUrl + "/kites/view"');
+  });
   it("counts repeated findings under one key", () => {
     const options = { recordedPaths: [entry] };
     const r = scan('function open() { row.instanceUrl + "/kites/view"; row.instanceUrl + "/kites/view" }', options);

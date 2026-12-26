@@ -42,7 +42,7 @@
 // WHAT THE HOST RULE READS (the stated scope, parsed with the TypeScript parser):
 //   - Files: `.ts/.tsx/.mts/.js/.mjs` under `src/**` and `packages/*/src/**`, minus test
 //     files, test/mock/fixture/stub folders, declarations, `src/lib/generated/**` and files
-//     whose first statement is the `"use client"` directive (browser code).
+//     whose leading sequence of string-literal expression statements includes `"use client"`.
 //   - Call positions: the first argument of `fetch` or `globalThis.fetch` (or of a same-file
 //     alias: `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`,
 //     and, since stage 2, a parameter or destructured field whose default is the global
@@ -391,8 +391,11 @@ function scriptKind(rel) {
 }
 
 function isUseClient(sf) {
-  const first = sf.statements[0];
-  return Boolean(first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use client");
+  for (const statement of sf.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break;
+    if (statement.expression.text === "use client") return true;
+  }
+  return false;
 }
 
 function unwrap(e) {

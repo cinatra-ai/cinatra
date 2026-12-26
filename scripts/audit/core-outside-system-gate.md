@@ -64,7 +64,8 @@ not match the source text with regular expressions.
 - **Files.** `.ts`, `.tsx`, `.mts`, `.js` and `.mjs` under `src/**` and `packages/*/src/**`.
   Not read: test files, `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, `test(s)`,
   `mock(s)` and `fixture(s)` folders, declarations, `src/lib/generated/**`, and a file whose
-  first statement is the `"use client"` directive (browser code). Since stage 3, a route,
+  leading sequence of string-literal expression statements includes `"use client"`.
+  Since stage 3, a route,
   page or other framework entry file under `src/app` (`route`, `page`, `layout`, `template`,
   `loading`, `error`, `global-error`, `not-found`, `default`, as `.ts`, `.tsx`, `.js` or
   `.jsx`) is read whatever its folder is called (`dist` included); only a `__tests__`,
