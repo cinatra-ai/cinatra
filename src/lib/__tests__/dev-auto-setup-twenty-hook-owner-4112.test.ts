@@ -102,6 +102,7 @@ const h = vi.hoisted(() => {
     publicBaseUrl: { value: null as string | null },
     surfaces: { registry: null as unknown, nango: null as unknown },
     hookPath: { value: "" },
+    inspectionPackages: ["@other-vendor/example-connector", "@cinatra-ai/example"],
     inspect: null as ((context: ExtensionDevSetupContext) => Promise<void>) | null,
   };
 });
@@ -321,6 +322,15 @@ vi.mock("node:child_process", async (importOriginal) => ({
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   GENERATED_DEV_SETUP_MODULES: {
+    ...Object.fromEntries(h.inspectionPackages.map((name) => [name, {
+      resolution: "guardedOptional",
+      load: async () => ({
+        async runDevSetup(context: ExtensionDevSetupContext) {
+          await h.inspect?.(context);
+          return { status: "skipped", reason: "inspection complete" };
+        },
+      }),
+    }])),
     "@cinatra-ai/twenty-connector": {
       resolution: "guardedOptional",
       load: async () => {
@@ -402,14 +412,6 @@ beforeAll(async () => {
   root = mkdtempSync(path.join(tmpdir(), "dev-auto-setup-4112-hook-"));
   // The host services read the repository's own package.json from the root.
   copyFileSync(path.resolve(__dirname, "../../../package.json"), path.join(root, "package.json"));
-  // Discovery reads `<cwd>/extensions/<vendor>/<slug>/package.json`: declare
-  // ONLY the Twenty connector, so no other connector's hook runs.
-  const pkgDir = path.join(root, "extensions", "cinatra-ai", "twenty-connector");
-  mkdirSync(pkgDir, { recursive: true });
-  writeFileSync(
-    path.join(pkgDir, "package.json"),
-    JSON.stringify({ name: "@cinatra-ai/twenty-connector", cinatra: { devSetup: "./src/dev-setup" } }),
-  );
   // The host services are a large graph: load it once here, so that no boot
   // spends its own time limit on the first load.
   await import("@/lib/register-host-connector-services");
@@ -466,7 +468,13 @@ afterEach(() => {
 });
 
 /** One boot: a fresh process over the stored state. */
-async function boot() {
+async function boot(packageName = "@cinatra-ai/twenty-connector") {
+  const pkgDir = path.join(root, "extensions", "cinatra-ai", "twenty-connector");
+  mkdirSync(pkgDir, { recursive: true });
+  writeFileSync(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({ name: packageName, cinatra: { devSetup: "./src/dev-setup" } }),
+  );
   vi.resetModules();
   delete (globalThis as Record<string, unknown>).__cinatraExternalMcpServerCache;
   const reg = await import("@/lib/external-mcp-registry");
@@ -488,9 +496,7 @@ async function boot() {
   };
   const { runDevAutoSetup } = await import("@/lib/dev-auto-setup");
   const result = await runDevAutoSetup();
-  // The REAL Twenty hook ran: discovered, loaded and returned a status of its
-  // own (an import failure or a missing entry point would be an "error").
-  expect(result.hooks.map((r) => r.packageName)).toEqual(["@cinatra-ai/twenty-connector"]);
+  expect(result.hooks.map((r) => r.packageName)).toEqual([packageName]);
   expect(result.hooks[0]?.status.status).not.toBe("error");
   return { resolveBearer, published };
 }
@@ -562,6 +568,39 @@ async function resolvesWorkingKey(): Promise<boolean> {
   const key = await reg.resolveExternalMcpServerBearer(row, call);
   return key != null && h.twenty.validKeys.has(key);
 }
+
+it.each(h.inspectionPackages)(
+  "limits %s to its full-name workspace server",
+  async (packageName) => {
+    // red-first-expect: Expected only the package's own workspace key
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+    existingConnection(ADMIN_ID, true);
+    const ownId = `${packageName}-workspace`;
+    h.db.servers.set("example-workspace", { ...twentyRow(), id: "example-workspace" });
+    h.db.servers.set(ownId, { ...twentyRow(), id: ownId, nango_connection_id: "own" });
+    h.identities.push({ ...h.identities[0], id: "own-id", connectionId: "own" });
+    h.nango.set("own", "own-key");
+    const reads = vi.spyOn(h.nango, "get");
+    spies.push(reads);
+    let refusal: unknown;
+    let bearer: unknown;
+    h.inspect = async ({ capabilities }) => {
+      const [provider] = capabilities.resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+      const registry = provider.impl as Registry;
+      const resolve = (id: string) => registry.resolveBearer(registry.getServerById(id)!);
+      refusal = await resolve("example-workspace").catch((error: Error) => error.message);
+      bearer = await resolve(ownId).catch(() => null);
+    };
+    await boot(packageName);
+    expect({ refusal, bearer, reads: reads.mock.calls }, "Expected only the package's own workspace key")
+      .toEqual({
+        refusal: "Development setup can only use its own workspace server.",
+        bearer: "own-key",
+        reads: [["own"]],
+      });
+  },
+);
 
 const hookPresent = existsSync(TWENTY_HOOK_SOURCE);
 

@@ -473,7 +473,7 @@ async function readExternalMcpStoredKey(connectionId: string): Promise<string | 
 
 /**
  * A refusal throws ConnectionUseDeniedError. A saved key requires a live
- * identity. A keyless server follows its sharing when it has an identity.
+ * identity. Only a current, never-owned keyless registration is open.
  * Returns the connection id whose key the caller may fetch, or null.
  */
 async function enforceExternalMcpServerUse(
@@ -482,17 +482,31 @@ async function enforceExternalMcpServerUse(
 ): Promise<string | null> {
   // Read once: the decision and the key are for the same connection, also when
   // the caller's object changes while the decision is made.
-  const { id, nangoConnectionId: connectionId } = row;
-  const identity = await readExternalMcpConnectionIdentity(connectionId ?? externalMcpKeylessConnectionId(id));
+  const { id, nangoConnectionId: connectionId, createdAt, scope, orgId, userId } = row;
+  const identityId = connectionId ?? externalMcpKeylessConnectionId(id);
+  const identity = await readExternalMcpConnectionIdentity(identityId);
   const source = "external-mcp-registry";
   if (!identity) {
-    if (!connectionId) return null;
+    if (connectionId === null) {
+      const stored = getExternalMcpServerByIdFresh(id);
+      const stamp = normalizeExternalMcpRowStamp(createdAt);
+      if (
+        stored?.nangoConnectionId === null &&
+        stamp !== null && normalizeExternalMcpRowStamp(stored.createdAt) === stamp &&
+        stored.scope === scope && stored.orgId === orgId && stored.userId === userId
+      ) {
+        const { hasRetiredNangoConnection } = await import("@cinatra-ai/extensions/connection-identity-store");
+        if (!(await hasRetiredNangoConnection("externalMcp", identityId))) return null;
+      }
+    }
     const { requireConnectionCall, refuseConnectionForCall } = await import("@/lib/connection-use-gate");
-    const asked = { connectorKey: "externalMcp", connectionId, source };
+    const asked = { connectorKey: "externalMcp", connectionId: identityId, source };
     return refuseConnectionForCall({
       ...asked,
       call: call?.userId && call.organizationId ? call : await requireConnectionCall(asked),
-      message: "This server's saved connection has no recorded owner. An administrator must save it again.",
+      message: connectionId === null
+        ? "This server is no longer registered as it was. Load it again, or ask an administrator to save it again."
+        : "This server's saved connection has no recorded owner. An administrator must save it again.",
     });
   }
   const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
@@ -531,7 +545,8 @@ async function offeredServerHeaders(
  *
  * Returns null for an allowed server without a key, when the credential
  * service is unconfigured or when the key cannot be read. A saved connection
- * without a live identity is refused.
+ * without a live identity is refused. A keyless server without a live
+ * identity must still match its registration and have no retired identity.
  */
 export async function resolveExternalMcpServerBearer(
   row: ExternalMcpServerRecord,

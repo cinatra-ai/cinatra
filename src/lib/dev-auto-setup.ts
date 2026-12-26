@@ -45,6 +45,7 @@ import type {
   ExtensionDevSetupStatus,
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
+import { FIRST_PARTY_PACKAGE_SCOPE } from "@cinatra-ai/registries/src/scope";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES } from "@cinatra-ai/sdk-extensions/internal";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
@@ -364,6 +365,15 @@ async function discoverDevSetupExtensions(): Promise<DeclaringDevSetupExtension[
   return out;
 }
 
+function devWorkspaceServerId(packageName: string): string {
+  const prefix = `${FIRST_PARTY_PACKAGE_SCOPE}/`;
+  const suffix = "-connector";
+  const name = packageName.startsWith(prefix) && packageName.endsWith(suffix)
+    ? packageName.slice(prefix.length, -suffix.length)
+    : packageName;
+  return `${name}-workspace`;
+}
+
 /**
  * Build the dev-only `ExtensionDevSetupContext` the host shell hands to a
  * connector's `runDevSetup`. `capabilities` wraps the host's real per-process
@@ -377,8 +387,7 @@ function buildDevSetupContext(packageName: string, isRunning: () => boolean): Ex
   // A boot is nobody's call. Only this hook's own service names the owner
   // of the connections the boot makes, and only while the hook runs.
   const owner = getDevInstallConnectionOwner();
-  const short = packageName.slice(packageName.indexOf("/") + 1).replace(/-connector$/, "");
-  const serverId = `${short}-workspace`;
+  const serverId = devWorkspaceServerId(packageName);
   const refusal = "Development setup can only use its own workspace server.";
   return {
     capabilities: {

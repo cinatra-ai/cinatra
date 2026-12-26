@@ -12,10 +12,9 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-// external-mcp-registry.ts pulls the postgres/url/mcp-base layers at MODULE LOAD;
-// stub them so the import resolves (the helpers under test never touch them).
+const storedRows: Record<string, unknown>[] = [];
 vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: () => [{ rows: [], rowCount: 0 }],
+  runPostgresQueriesSync: () => [{ rows: storedRows, rowCount: storedRows.length }],
 }));
 vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
@@ -50,6 +49,7 @@ vi.mock("@/lib/connection-identity-seam", () => ({
 const readNangoConnectionByNaturalKey = vi.fn();
 const softDeleteNangoConnection = vi.fn();
 vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  hasRetiredNangoConnection: async () => false,
   readNangoConnectionByNaturalKey: (...a: unknown[]) => readNangoConnectionByNaturalKey(...a),
   softDeleteNangoConnection: (...a: unknown[]) => softDeleteNangoConnection(...a),
 }));
@@ -87,6 +87,7 @@ const CONN = "external-mcp-abc123";
 const IDENTITY = { ownerUserId: "u1", organizationId: null, seed: "owner" as const };
 
 beforeEach(() => {
+  storedRows.length = 0;
   vi.clearAllMocks();
   isNangoConfigured.mockReturnValue(true);
   ensureNangoIntegration.mockResolvedValue(undefined);
@@ -308,7 +309,12 @@ describe("a KEYLESS external-MCP registration (cinatra#3485)", () => {
 
   it("a keyless server without a recorded identity stays usable", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(null);
-    const keyless: ExternalMcpServerRecord = { ...bearerRow("user"), nangoConnectionId: null };
+    const keyless = { ...bearerRow("user"), nangoConnectionId: null, createdAt: "2026-01-01T00:00:00Z" };
+    storedRows.push({
+      id: keyless.id, label: keyless.label, server_url: keyless.serverUrl, nango_connection_id: null,
+      scope: keyless.scope, org_id: keyless.orgId, user_id: keyless.userId, enabled: true,
+      created_at: new Date(keyless.createdAt), updated_at: keyless.createdAt,
+    });
     expect(await resolveExternalMcpServerBearer(keyless)).toBeNull();
     expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });

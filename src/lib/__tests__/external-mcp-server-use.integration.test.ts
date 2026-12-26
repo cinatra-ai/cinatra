@@ -8,6 +8,8 @@ import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-acces
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { ConnectionUseDeniedError } from "@/lib/connection-use-gate";
+import * as postgres from "@/lib/postgres-sync";
 import { writeConnectorConfigToDatabase } from "@/lib/database";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
@@ -18,6 +20,7 @@ import {
   externalMcpKeylessConnectionId,
   getExternalMcpServerByIdFresh,
   importExternalMcpApiKeyConnection,
+  listExternalMcpServers,
   registerExternalMcpKeylessConnectionIdentity,
   resolveExternalMcpServerBearer,
   upsertExternalMcpServer,
@@ -85,7 +88,8 @@ const BASE = "https://app.example.test";
 const KEY = "fixture";
 let db: Client;
 
-type Sharing = "organization" | "owner" | "missing" | "removed" | "unowned";
+type Sharing = "organization" | "owner" | "missing" | "removed" | "unowned"
+  | "deleted-owned" | "deleted-unowned" | "replaced";
 
 async function newServer(id: string, keyed: boolean, sharing: Sharing) {
   const connectionId = keyed ? randomUUID() : externalMcpKeylessConnectionId(id);
@@ -94,28 +98,35 @@ async function newServer(id: string, keyed: boolean, sharing: Sharing) {
     h.vault.set(connectionId, KEY);
   } else if (keyed) {
     await importExternalMcpApiKeyConnection(connectionId, KEY, identity);
-  } else if (sharing !== "unowned") {
+  } else if (["owner", "organization", "removed", "deleted-owned"].includes(sharing)) {
     await registerExternalMcpKeylessConnectionIdentity(connectionId, identity);
   }
-  if (sharing === "removed" || sharing === "owner") {
+  if (sharing === "owner") {
     const row = await identities.readNangoConnectionByNaturalKey("externalMcp", connectionId);
     if (!row) throw new Error("Expected a live connection for the server.");
-    if (sharing === "removed") {
-      await identities.softDeleteNangoConnection(row.id);
-    } else {
-      await writeExtensionAccessPolicy("connection", row.id, {
-        ...defaultAccessPolicyForKind("connection"),
-        runListVisibility: ["owner"],
-        runDataVisibility: ["owner"],
-        runExecuteVisibility: ["owner"],
-      });
-    }
+    await writeExtensionAccessPolicy("connection", row.id, {
+      ...defaultAccessPolicyForKind("connection"),
+      runListVisibility: ["owner"],
+      runDataVisibility: ["owner"],
+      runExecuteVisibility: ["owner"],
+    });
   }
   return {
     id, label: id, serverUrl: `https://server.example.test/${id}`,
     nangoConnectionId: keyed ? connectionId : null,
     orgId: null, userId: null, enabled: true, allowedTools: null,
   };
+}
+
+async function registrationDenials(principalId: string) {
+  const result = await db.query(
+    `SELECT 1 FROM "${SCHEMA}".audit_events
+     WHERE operation = 'use' AND resource_id = 'connector:externalMcp' AND decision = 'denied'
+       AND actor_principal_id = $1 AND organization_id = $2
+       AND metadata->>'reason' = 'no_candidate' AND metadata->>'source' = 'external-mcp-registry'`,
+    [principalId, OWN],
+  );
+  return result.rows.length;
 }
 
 describe.skipIf(!DB_URL)("registered servers use the connection for the person and organization of the call", () => {
@@ -173,10 +184,10 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     expect(row.nangoConnectionId).toBe(other);
   });
 
-  it("omits only the server whose identity cannot be read", async () => {
-    // red-first-expect: Expected the other servers to remain
-    const ids = [randomUUID(), randomUUID(), randomUUID()];
-    const failed = ids[1];
+  it("omits only the servers whose identity or registration cannot be read", async () => {
+    // red-first-expect: Expected only readable registrations
+    const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [, failed, unavailable] = ids;
     for (const id of ids) {
       const server = await newServer(id, false, "unowned");
       upsertExternalMcpServer({ ...server, scope: "global", allowedCatalogTools: null });
@@ -188,9 +199,22 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
       return read(key, id);
     });
     onTestFinished(() => spy.mockRestore());
+    const cached = listExternalMcpServers().find((row) => row.id === unavailable)!;
+    const query = postgres.runPostgresQueriesSync;
+    const fault = vi.spyOn(postgres, "runPostgresQueriesSync").mockImplementation((input) => {
+      if (input.queries.some((q) =>
+        q.text.startsWith("SELECT") && q.text.includes('"external_mcp_servers"') && q.values?.[0] === unavailable
+      )) {
+        throw new Error("Registration unavailable");
+      }
+      return query(input);
+    });
+    onTestFinished(() => fault.mockRestore());
     const tools = await buildRegisteredExternalMcpServerTools();
-    expect(tools.map((tool) => tool.serverLabel).sort(), "Expected the other servers to remain")
-      .toEqual(ids.filter((id) => id !== failed).map((id) => `external-${id}`).sort());
+    expect(tools.map((tool) => tool.serverLabel).sort(), "Expected only readable registrations")
+      .toEqual([ids[0], ids[3]].map((id) => `external-${id}`).sort());
+    await expect(resolveExternalMcpServerBearer(cached, { userId: OWNER, organizationId: OWN }),
+      "Expected only readable registrations").rejects.toThrow("Registration unavailable");
   });
 
   it.each<[string, string, boolean, Sharing, boolean]>([
@@ -204,7 +228,15 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     ["a member uses a shared keyless server", MEMBER, false, "organization", true],
     ["a colleague cannot use a private keyless server", MEMBER, false, "owner", false],
     ["the owner uses a private keyless server", OWNER, false, "owner", true],
+    ["a retired identity closes a stored keyless server", OWNER, false, "removed", false],
+    ["a deleted shared keyless server stays closed", MEMBER, false, "deleted-owned", false],
+    ["a deleted unowned keyless server stays closed", OWNER, false, "deleted-unowned", false],
+    ["a replacement does not authorize the cached keyless server", OWNER, false, "replaced", false],
+    // red-first-pin: a deleted keyed server with a retired identity stays closed
+    ["a deleted keyed server with a retired identity stays closed", OWNER, true, "deleted-owned", false],
   ])("%s", async (_, principalId, keyed, sharing, allowed) => {
+    // red-first-expect: Expected the call to respect the current registration
+    const message = "Expected the call to respect the current registration";
     const organizationId = principalId === OUTSIDER ? OTHER : OWN;
     h.session = {
       principalType: "HumanUser",
@@ -217,32 +249,66 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     h.agents.length = h.proxy.length = 0;
     const id = randomUUID();
     const server = await newServer(id, keyed, sharing);
+    const reads = vi.spyOn(h.vault, "get");
+    onTestFinished(() => reads.mockRestore());
     onTestFinished(() => deleteExternalMcpServer(id));
     const proxyUrl = `${BASE}/api/external-mcp/proxy/${id}`;
     const authorization = keyed ? `Bearer ${KEY}` : null;
     const contacts = allowed ? [{ url: server.serverUrl, authorization }] : [];
+    const deleted = sharing === "deleted-owned" || sharing === "deleted-unowned" || sharing === "replaced";
+    const auditRefusal = sharing === "missing" || sharing === "removed" || deleted;
+    const before = auditRefusal ? await registrationDenials(principalId) : 0;
+    let retire = sharing === "removed" || sharing === "deleted-owned";
+
+    async function cacheServer(scope: "global" | "workspace", allowedCatalogTools: string[] | null) {
+      upsertExternalMcpServer({ ...server, scope, allowedCatalogTools });
+      const cached = listExternalMcpServers().find((row) => row.id === id)!;
+      if (deleted) {
+        await db.query(`DELETE FROM "${SCHEMA}".external_mcp_servers WHERE id = $1`, [id]);
+      }
+      if (sharing === "replaced") {
+        await db.query(
+          `INSERT INTO "${SCHEMA}".external_mcp_servers
+           (id, label, server_url, scope, allowed_catalog_tools, created_at)
+           VALUES ($1, $1, $2, $3, $4, $5::timestamptz + interval '1 second')`,
+          [id, server.serverUrl, scope, allowedCatalogTools, cached.createdAt],
+        );
+      }
+      if (retire) {
+        const connectionId = server.nangoConnectionId ?? externalMcpKeylessConnectionId(id);
+        const identity = await identities.readNangoConnectionByNaturalKey("externalMcp", connectionId);
+        await identities.softDeleteNangoConnection(identity!.id);
+        retire = false;
+      }
+      return cached;
+    }
 
     await withActorContext(h.session, async () => {
       // The list and agent discovery read global rows. Named access and the
       // proxy read a workspace row visible to every signed-in person.
       for (const scope of ["global", "workspace"] as const) {
         for (const allowedCatalogTools of [null, ["find"]]) {
-          upsertExternalMcpServer({ ...server, scope, allowedCatalogTools });
+          const cached = await cacheServer(scope, allowedCatalogTools);
           const expected = {
             serverUrl: allowedCatalogTools ? proxyUrl : server.serverUrl,
             headers: allowedCatalogTools || !authorization ? undefined : { Authorization: authorization },
           };
           if (scope === "global") {
-            expect(await buildRegisteredExternalMcpServerTools()).toMatchObject(allowed ? [expected] : []);
+            expect(await buildRegisteredExternalMcpServerTools(), message).toMatchObject(allowed ? [expected] : []);
+            if (!allowedCatalogTools) {
+              const bearer = resolveExternalMcpServerBearer(cached, { userId: principalId, organizationId });
+              if (allowed) await expect(bearer, message).resolves.toBe(keyed ? KEY : null);
+              else await expect(bearer, message).rejects.toBeInstanceOf(ConnectionUseDeniedError);
+            }
           } else {
             const tool = await buildSingleExternalMcpTool(id);
             if (allowed) expect(tool).toMatchObject(expected);
-            else expect(tool).toBeNull();
+            else expect(tool, message).toBeNull();
           }
         }
         if (scope === "global") {
-          expect(await fetchExternalMcpToolNames()).toEqual(allowed ? ["find"] : []);
-          expect(h.agents).toEqual(contacts);
+          expect(await fetchExternalMcpToolNames(), message).toEqual(allowed ? ["find"] : []);
+          expect(h.agents, message).toEqual(contacts);
         }
       }
       const request = new NextRequest(proxyUrl, {
@@ -253,20 +319,17 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
         }),
       });
       const response = await POST(request, { params: Promise.resolve({ serverId: id }) });
-      expect(response.status).toBe(allowed ? 200 : 403);
-      expect(h.proxy).toEqual(contacts);
+      if (!allowed && response.status === 200) {
+        expect((await response.json()).error?.message, message).toContain("unknown server");
+      } else {
+        expect(response.status, message).toBe(allowed ? 200 : 403);
+      }
+      expect(h.proxy, message).toEqual(contacts);
+      if (!allowed) expect(reads, message).not.toHaveBeenCalled();
     });
 
-    if (sharing === "missing" || sharing === "removed") {
-      const { rows } = await db.query(
-        `SELECT decision, organization_id, actor_principal_id, metadata FROM "${SCHEMA}".audit_events
-         WHERE operation = 'use' AND resource_id = 'connector:externalMcp' AND actor_principal_id = $1`,
-        [principalId],
-      );
-      expect(rows).toMatchObject([{
-        decision: "denied", organization_id: OWN, actor_principal_id: principalId,
-        metadata: { reason: "no_candidate", source: "external-mcp-registry" },
-      }]);
+    if (auditRefusal) {
+      expect(await registrationDenials(principalId), message).toBe(before + 1);
     }
   });
 });
