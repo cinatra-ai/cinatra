@@ -759,8 +759,8 @@ such a form is not blocked by this check.
 
 An extension can also receive host services through `ctx.capabilities`. The rule reads every
 interface, type alias and class exported by `packages/sdk-extensions/src/host-connector-services-contract.ts`.
-In other SDK source modules under `packages/sdk-extensions/src` it reads those exported under a
-name of the form `Host…Service`. It skips test files, `__tests__` directories and declaration files
+In other SDK source modules under `packages/sdk-extensions/src` it reads those whose export name
+or declared name has the form `Host…Service`, a default export and a renamed export included. It skips test files, `__tests__` directories and declaration files
 when selecting modules. It follows export aliases and re-exports to the original declaration.
 A missing contract file, a contract with no exported types or an unresolved type encountered
 by the member check fails the scan.

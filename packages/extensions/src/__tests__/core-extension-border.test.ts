@@ -2427,6 +2427,22 @@ describe("host service members with a free name", () => {
     })).toEqual(["HostJobsService.run", "HostQueueService.put"].map((key) => `${RULE}::${file}::${key}`));
   });
 
+  it.each([
+    ["a default export", `export default interface HostJobsService { ${RUN} }`, ["HostJobsService.run"]],
+    ["a renamed export", `interface HostJobsService { ${RUN} } export type { HostJobsService as Jobs };`, ["HostJobsService.run"]],
+    ["a constructor parameter property", "export declare class HostJobsService { constructor(run: (name: string, input: unknown) => void); }", []],
+    ["a public constructor parameter property", "export class HostJobsService { constructor(public run: (name: string, input: unknown) => void) {} }", ["HostJobsService.run"]],
+    ["a default export under another name", `export default interface Jobs { ${RUN} }`, []],
+    ["a type inside a body", `export class HostJobsService { send(): void { interface Local { ${RUN} } } }`, []],
+  ])("reads %s in another SDK module by its declared name and members", (_form, text, members) => {
+    const file = `${SDK}/jobs.ts`;
+    expect(found({ [CONTRACT]: "export type Local = string;", [file]: text })).toEqual(members.map((key) => `${RULE}::${file}::${key}`));
+  });
+
+  it("reads a default export of the contract without a name", () => {
+    expect(found({ [CONTRACT]: `export default class { ${RUN.replace(": void", " {}")} }` })).toEqual([`${RULE}::${CONTRACT}::default.run`]);
+  });
+
   it("fails closed on a missing contract, no exported type or an unresolved type", () => {
     expect(() => found({})).toThrow(/host service contract file .* is missing/);
     expect(() => found({ [CONTRACT]: "export const id = 1;" })).toThrow(/exports no type/);

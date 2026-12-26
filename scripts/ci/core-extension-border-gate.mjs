@@ -4263,8 +4263,8 @@ function unboundedMembers({ program, checker, rel, flat, typeOf, isRest }, kind,
   return { judge, walk, out };
 }
 
-/** cinatra#7329: host services available through ctx.capabilities. Select by export name,
- *  then use the declaration for identity, including through a renamed re-export. */
+/** cinatra#7329: host services available through ctx.capabilities. Select by the export name
+ *  or the declared name, then use the declaration for identity, including through a renamed re-export. */
 export function unboundedHostServiceMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, reading = null } = {}) {
   const sdk = reading ?? readSdkTypes(repoRoot, SERVICE_CONTRACT);
   const { program, checker, sdkFiles, rel, checked } = sdk;
@@ -4278,8 +4278,10 @@ export function unboundedHostServiceMemberFindings({ repoRoot = DEFAULT_REPO_ROO
     const mod = source && checker.getSymbolAtLocation(source);
     let hasType = false;
     for (const exp of mod ? checker.getExportsOfModule(mod) : []) {
-      if (file !== contract && !/^Host.+Service$/.test(exp.name)) continue;
       const sym = exp.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exp) : exp;
+      // The export name or the declared one: a default or a renamed export keeps its declared name.
+      const named = [exp.name, sym.name, sym.declarations?.[0]?.name?.text];
+      if (file !== contract && !named.some((name) => /^Host.+Service$/.test(name ?? ""))) continue;
       if (!sym.declarations?.length) throw new Error(`[core-extension-border] the border check could not resolve export ${exp.name} in ${rel(file)}`);
       if (!(sym.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Class))) continue;
       hasType = true;
