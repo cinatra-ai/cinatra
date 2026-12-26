@@ -12,20 +12,20 @@ import pytest
 from . import assert_flow_starts as check
 
 
-def inside(tmp_path, mode, flow=None, *, expected_log=None):
+def inside(tmp_path, mode, flow=None, *, expected_log=None, launch=(), timeout=120):
     if flow is not None:
         path = tmp_path / check.OAS
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(flow))
     result = subprocess.run(
-        [sys.executable, check.__file__, "--inside", mode, "--source", str(tmp_path)],
+        [sys.executable, *launch, check.__file__, "--inside", mode, "--source", str(tmp_path)],
         env={
             **os.environ,
             "CINATRA_AGENT_STATE_DIR": str(tmp_path / ".state"),
             "CINATRA_ALLOW_NO_BRIDGE_TOKEN": "1",
             "CINATRA_ALLOW_NO_CONTEXT_ATTEST_KEY": "1",
         },
-        capture_output=True, text=True, errors="replace", timeout=120, check=True,
+        capture_output=True, text=True, errors="replace", timeout=timeout, check=True,
     )
     assert "[agent_loader]" in result.stderr
     if expected_log:
@@ -172,6 +172,40 @@ def test_edited_flow_starts_with_stale_marker(package):
     path.write_text(json.dumps(flow))
     edited = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
     result = inside(package, "package", expected_log=f"backfill marker package/under-test (oasSha256={edited}")
+    assert result == {"started": True, "answer": "", "templates": []}
+
+
+STALLED_SHUTDOWN = """
+import asyncio, contextlib, runpy, sys
+sys.path.insert(0, "/app")
+import agent_loader
+
+build = agent_loader.build_parent_app
+
+def build_stalled(tree):
+    app = build(tree)
+    lifespan = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def stalled(app):
+        async with lifespan(app) as state:
+            try:
+                yield state
+            finally:
+                await asyncio.sleep(3600)
+
+    app.router.lifespan_context = stalled
+    return app
+
+agent_loader.build_parent_app = build_stalled
+script = sys.argv.pop(1)
+sys.argv[0] = script
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def test_slow_shutdown_is_no_slow_start(package):
+    result = inside(package, "package", launch=["-c", STALLED_SHUTDOWN], timeout=60)
     assert result == {"started": True, "answer": "", "templates": []}
 
 

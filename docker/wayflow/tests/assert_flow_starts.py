@@ -5,6 +5,7 @@ import asyncio
 from contextlib import contextmanager, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -70,7 +71,8 @@ def check_templates(tree):
         patch.object(Sandbox, "parse", record(Sandbox.parse)),
         patch.object(Sandbox, "from_string", record(Sandbox.from_string)),
     ):
-        started, answer = asyncio.run(start(tree))
+        # asyncio.run would wait for the open lifespan to end.
+        started, answer = asyncio.new_event_loop().run_until_complete(start(tree))
 
     findings = []
     for text, env in sorted(texts.items()):
@@ -116,8 +118,10 @@ async def start(tree):
     agent_loader._enter_lifespan = enter_lifespan
     try:
         app = agent_loader.build_parent_app(tree)
-        async with LifespanManager(app, startup_timeout=None, shutdown_timeout=None):
-            health = app.state.registry.health()
+        # Never exited: the process ends after its answer, so a slow shutdown
+        # cannot use up the time limit of the start.
+        await LifespanManager(app, startup_timeout=None, shutdown_timeout=None).__aenter__()
+        health = app.state.registry.health()
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
     return health["agents"] == 1 and health["failed"] == 0, answer
@@ -282,7 +286,9 @@ def main():
     args = parser.parse_args()
     if args.inside:
         inside(args.inside, args.source)
-        return 0
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     return host(args.package, args.enforce == "true")
 
 
