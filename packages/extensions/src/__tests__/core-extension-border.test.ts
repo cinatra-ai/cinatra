@@ -56,6 +56,7 @@ type Finding = {
 };
 
 type GateModule = {
+  unboundedHostServiceMemberFindings: (input: { repoRoot: string }) => Finding[];
   maskComments: (text: string, file?: string) => string;
   packNameTokens: (packs: Iterable<string>) => Set<string>;
   admissionCrossesBorder: (tool: string, tokens: Set<string>) => string | null;
@@ -2389,6 +2390,133 @@ describe("core/extension border — unbounded-port-member", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
     }, 60_000);
+  });
+});
+
+describe("host service members with a free name", () => {
+  const rule = "unbounded-host-service-member";
+  const src = "packages/sdk-extensions/src";
+  const contract = "host-connector-services-contract.ts";
+  const other = "quill.ts";
+  const method = "run(name: string, input: unknown): void";
+  const fn = "(name: string, input: unknown) => void";
+  const service = `export interface HostQuillService { ${method} }`;
+  const body = (member: string) => `export interface Quill { ${member} }`;
+
+  function read(files: Record<string, string>) {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), "border-services-"));
+    try {
+      for (const [file, text] of Object.entries(files)) {
+        const target = path.join(repoRoot, src, file);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, text);
+      }
+      return gate.unboundedHostServiceMemberFindings({ repoRoot }).map(gate.keyOf);
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  }
+  const scan = (file: string, text: string) => read({ [contract]: body(""), [file]: text });
+  const typed = "run(name: string, input: number): void";
+  const safeFn = "(name: string, input: number) => void";
+  it.each([
+    ["contract interface", contract, body(method), body(typed), "Quill.run"],
+    ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, "Ink.run"],
+    ["service name", other, service, body(method), "HostQuillService.run"],
+    ["callable alias", contract, `export type Ink = ${fn}`, `export type Ink = ${safeFn}`, "Ink"],
+    ["call signature", contract, body("(n: string, v: unknown): void"), body("(n: string, v: number): void"), "Quill"],
+    ["method", contract, body(method), body("emit(event: unknown): void"), "Quill.run"],
+    ["optional method", contract, body("run?(n: string, v: unknown): void"), body("run?(n: string): void"), "Quill.run"],
+    ["overload", contract, body(`${typed}; ${method}`), body("run(n: string): void; run(v: unknown): void"), "Quill.run"],
+    ["function property", contract, body(`run: ${fn}`), body(`run: ${safeFn}`), "Quill.run"],
+    ["string name", contract, body('"ink-it"(n: string, v: unknown): void'), body('"ink-it"(n: string): void'), "Quill.ink-it"],
+    ["parentheses", contract, "export type Ink = ({ run: ((n: (string), v: (unknown)) => void) })",
+      "export type Ink = ({ run: ((n: (string), v: (number)) => void) })", "Ink.run"],
+    ["any", contract, body("run(v: any, n: string): void"), body("run(v: object, n: string): void"), "Quill.run"],
+    ["unknown", contract, body("run(n: string, v?: unknown): void"), body("run(n: string, v?: {}): void"), "Quill.run"],
+    ["own parameter", contract, body("run<T>(n: string, v: T): void"), body("run<T extends unknown>(n: string, v: T): void"), "Quill.run"],
+    ["string", contract, body(method), body('run(n: "ink" | "wash", v: unknown): void'), "Quill.run"],
+  ])("%s refuses only the free name and untyped value together", (_, file, refused, accepted, detail) => {
+    expect(scan(file, refused)).toEqual([`${rule}::${src}/${file}::${detail}`]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it.each([
+    ["test", "quill.test.ts", service],
+    ["test folder", "__tests__/quill.ts", service],
+    ["declaration", "quill.d.ts", service],
+    ["private type", other, `interface HostQuillService { ${method} }`],
+    ["export list", other, `interface HostQuillService { ${method} } export { HostQuillService }`],
+    ["re-export", other, 'export { Ink as HostQuillService } from "./ink"'],
+    ["default", other, `export default interface HostQuillService { ${method} }`],
+    ["class", other, `export class HostQuillService { ${method} {} }`],
+    ["inheritance", other, `interface Ink { ${method} } export interface HostQuillService extends Ink {}`],
+    ["nested object", other, `export interface HostQuillService { ink: { ${method} } }`],
+    ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
+    ["rest", contract, body("run(n: string, ...v: unknown): void")],
+    ["this", contract, body("run(this: string, v: unknown): void")],
+    ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
+    ["union", other, `export type HostQuillService = { ${method} } | {}`],
+    ["intersection", other, `export type HostQuillService = { ${method} } & {}`],
+    ["optional union", contract, body(`run?: (${fn}) | undefined`)],
+    ["default argument", other, `export interface HostQuillService<T = ${fn}> { run: T }`],
+    ["outer parameter", other, "export interface HostQuillService<T> { run(n: string, v: T): void }"],
+    ["named function", other, `type Ink = ${fn}; export interface HostQuillService { run: Ink }`],
+    ["namespace", other, `export namespace Ink { ${service} }`],
+    ["ambient module", other, `declare module "ink" { ${service} }`],
+  ])("skips %s", (_, file, text) => {
+    expect(scan(file, text)).toEqual([]);
+  });
+
+  it("reports repeated signatures once per file and key", () => {
+    expect(read({ [contract]: service, [other]: `${service}\n${service}` }).sort()).toEqual(
+      [contract, other].map((file) => `${rule}::${src}/${file}::HostQuillService.run`),
+    );
+  });
+
+  it("requires the contract and a selected type in it", () => {
+    expect(() => read({ [other]: service })).toThrow(/Missing host service contract/);
+    expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
+  });
+
+  it("matches the real ledger and names the issue removing each entry", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule);
+    const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
+    expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${rule}::${e.key}`).sort());
+    for (const e of entries) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
+  });
+
+  const row = { rule, key: `${src}/${contract}::Quill.run`, reason: "A fixture service accepts any input." };
+  it("allows the seed once and refuses a new row after that", () => {
+    const rules = [...gate.KNOWN_RULES];
+    const growth = (baseRules: string[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules, entries: [row] } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    expect(growth(rules.filter((r) => r !== rule)).ok).toBe(true);
+    expect(growth(rules).growth).toEqual([`new entry: ${rule}::${row.key}`]);
+  });
+
+  it("reports a stale row", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "border-service-ledger-"));
+    try {
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      doc.entries.push(row);
+      const baselinePath = path.join(dir, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify(doc));
+      const { stale } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath });
+      expect(stale).toEqual([`${rule}::${row.key}`]);
+      expect(gate.staleVerdict(stale).ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -5048,6 +5176,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}\n",
         "packages/sdk-extensions/src/register.ts":
           "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
       },
@@ -7970,6 +8099,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}\n",
         "packages/sdk-extensions/src/register.ts":
           "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
       },
