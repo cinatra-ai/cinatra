@@ -5435,6 +5435,17 @@ function positionMatches(name, combined) {
   return [...combined.keys()].filter((short) => carriesShortName(parts, short));
 }
 
+function namesInText(text, combined) {
+  const names = new Set();
+  // Read shell escapes both literally and as separators.
+  for (const reading of new Set([text, text.replace(/\\[abfnrtv]/g, " ")])) {
+    for (const piece of reading.match(/[\p{L}\p{Nd}._-]+/gu) ?? []) {
+      for (const name of positionMatches(piece, combined)) names.add(name);
+    }
+  }
+  return names;
+}
+
 function positionFinding({ rule, file, line, label, message }, names, baselineKeys) {
   const candidates = names.map((name) => {
     const f = finding(rule, file, line, `${label} carries ${name}`, message);
@@ -5559,19 +5570,20 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
 }
 
 // cinatra#7328: keep the entry and its line fixed below the second level.
-function vendorStackPositions(file, text, combined, baselineKeys) {
+function vendorStackPositions(file, text, combined) {
   const rule = VENDOR_STACK_RULE;
   const message = "core's stack file names an outside system of an extension; the extension brings its own service declaration";
   const found = new Map();
-  const add = (label, line, names) => {
-    if (!names.length) return;
-    const f = positionFinding({ rule, file, line, label, message }, names, baselineKeys);
-    if (!found.has(f.detail)) found.set(f.detail, f);
+  const add = (label, line, value) => {
+    for (const name of namesInText(value, combined)) {
+      const f = finding(rule, file, line, `${label} carries ${name}`, message);
+      if (!found.has(f.detail)) found.set(f.detail, f);
+    }
   };
   if (file === "Dockerfile" || file === "Makefile") {
     text.split(/\r?\n/).forEach((line, i) => {
       if (/^\s*#/.test(line)) return;
-      for (const name of positionMatches(line, combined)) add("text", i + 1, [name]);
+      add("text", i + 1, line);
     });
     return [...found.values()];
   }
@@ -5584,7 +5596,7 @@ function vendorStackPositions(file, text, combined, baselineKeys) {
     if (isScalar(node)) {
       const value = node.value;
       if (typeof value === "string" && (key || !matrix || !/\s/.test(value))) {
-        add(`entry ${entry}`, line, positionMatches(value, combined));
+        add(`entry ${entry}`, line, value);
       }
     } else if (isMap(node)) {
       for (const pair of node.items) {
@@ -6111,7 +6123,7 @@ export function scanRepository({
       }),
     );
     if (vendors && combined.size && file === "config/upgrade/upgrade-matrix.json") {
-      positions.push(...vendorStackPositions(file, text, combined, baseline.keys));
+      positions.push(...vendorStackPositions(file, text, combined));
     }
   }
   // cinatra#5354, stage 1: core's own tool registrations by `server.registerTool("<name>", ...)`.
@@ -6139,7 +6151,7 @@ export function scanRepository({
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanYamlFile({ file, text, packs }));
     if (vendors && combined.size && file.startsWith("docker-compose")) {
-      positions.push(...vendorStackPositions(file, text, combined, baseline.keys));
+      positions.push(...vendorStackPositions(file, text, combined));
     }
   }
   // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile, for the
@@ -6149,7 +6161,7 @@ export function scanRepository({
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanBuildTextFile({ file, text, lockNames: buildTextNames }));
     if (vendors && combined.size && (file === "Dockerfile" || file === "Makefile")) {
-      positions.push(...vendorStackPositions(file, text, combined, baseline.keys));
+      positions.push(...vendorStackPositions(file, text, combined));
     }
   }
   keepRecordedKindDetails(findings, baseline.entries);

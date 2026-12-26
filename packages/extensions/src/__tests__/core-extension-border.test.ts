@@ -8894,6 +8894,7 @@ describe("vendor names in stack files", () => {
       ["entry services.quill-db carries quill", 2],
       ["entry services.worker carries sable", 3],
       ["entry services.worker carries brisk", 3],
+      ["entry volumes.quill-login carries quill", 9],
       ["entry volumes.quill-login carries quillLogin", 9],
       ["entry name carries brisk", 10],
     ]);
@@ -8901,6 +8902,59 @@ describe("vendor names in stack files", () => {
     expect(scan(compose, 'services: { "a.b": quill }\n"services.a": { b: quill }')).toEqual([
       ['entry services."a.b" carries quill', 1], ['entry "services.a".b carries quill', 2],
     ]);
+  });
+
+  it.each([
+    [compose, "quill: {}", "quills: {}"],
+    [compose, "command: run quill", "command: run libquill"],
+    [compose, "args: [quill]", "args: [qui, ll]"],
+    [compose, "command: |\n  run\n  quill", "command: |\n  qui\n  ll"],
+    [matrix, '{"use quill":true}', '{"use quills":true}'],
+    [matrix, '{"image":"quill"}', '{"notes":"Use quill here."}'],
+    ["Dockerfile", 'RUN pip install "quill"', 'RUN pip install "quills"'],
+    ["Dockerfile", "ENV IMAGE=quill", "ENV IMAGE=libquill"],
+    ["Dockerfile", "RUN x='quill'", "RUN x='qui'\"ll\""],
+    ["Dockerfile", "RUN echo ${QUILL_KEY}", "RUN echo ${QUILLS_KEY}"],
+    ["Dockerfile", "RUN echo $(quill)", "RUN echo $(libquill)"],
+    ["Dockerfile", "RUN quill;", "# RUN quill;"],
+    ["Dockerfile", "RUN a|quill", "RUN qui|ll"],
+    ["Dockerfile", "RUN <quill>", "RUN <équill>"],
+    ["Dockerfile", "RUN fetch https://quill.example/pkg", "RUN fetch https://libquill.example/pkg"],
+    ["Dockerfile", "RUN printf 'a\\nquill'", "RUN printf 'a\\nquills'"],
+    ["Makefile", "IMAGE := quill", "IMAGE := quills"],
+    ["Makefile", "IMAGE:=quill", "IMAGE:=libquill"],
+    ["Makefile", "quill: build", "# quill: build"],
+  ])("reads whole names in %s with %s", (file, refused, accepted) => {
+    expect(scan(file, refused)).toEqual([[expect.stringMatching(/ carries quill$/), 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it("keeps literal matches and does not join quoted pieces", () => {
+    expect(scan("Dockerfile", 'RUN quill "login" \\brisk')).toEqual([
+      ["text carries quill", 1], ["text carries brisk", 1],
+    ]);
+  });
+
+  it.each([
+    [compose, "command: run quill sable", "entry command", "command: run qui ll"],
+    [matrix, '{"quill sable":true}', "entry quill sable", '{"qui ll":true}'],
+    [matrix, '{"image":"quill/sable"}', "entry image", '{"image":"qui/ll"}'],
+    ["Dockerfile", "RUN build --with=quill,sable", "text", "RUN build --with=quills,libquill"],
+  ])("reports both names in %s with %s", (file, text, label, accepted) => {
+    expect(scan(file, text)).toEqual([[`${label} carries quill`, 1], [`${label} carries sable`, 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it.each([
+    [compose, "services:\n  worker:\n    command: run quill", "entry services.worker"],
+    ["Dockerfile", "RUN run quill", "text"],
+  ])("keeps the recorded name and refuses the added name in %s", (file, text, label) => {
+    const key = `${file}::${label} carries quill`;
+    const inspect = (value: string) => inspectVendorPositions({ [file]: value }, [{ rule, key }]);
+    expect(inspect(text)).toMatchObject({ violations: [], stale: [] });
+    expect(inspect(`${text} sable`)).toMatchObject({
+      violations: [{ rule, detail: `${label} carries sable` }], stale: [],
+    });
   });
 
   it("names matrix items by string id or index and reads keys even with whitespace", () => {

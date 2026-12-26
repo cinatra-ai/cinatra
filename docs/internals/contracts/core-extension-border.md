@@ -1709,7 +1709,13 @@ when present.
 - In `config/upgrade/upgrade-matrix.json`, it reads every key and each string value
   without whitespace. It treats values containing whitespace as prose.
 
-Each string selects one matching name using the ledger preference and tie rules above.
+The rule splits each string or build line at every character except Unicode letters,
+decimal digits, `.`, `_` and `-`. It reads the text as written and again with
+`\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v` treated as spaces. Each matching
+name gets its own ledger entry. For example, `quill-login` carries both `quill` and
+`quillLogin`. The rule misses names glued to other letters in one word, such as
+`libquill`, and never assembles a name from separate pieces or across lines.
+
 The key is `<file>::entry <entry> carries <vendor>`. The second level identifies the
 entry, for example `services.<name>` or `volumes.<name>`. A top-level key with a plain
 value is its own entry. A matrix list item uses its string `id`, as in `services[<id>]`,
