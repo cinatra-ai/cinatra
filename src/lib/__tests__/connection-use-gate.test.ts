@@ -511,22 +511,25 @@ describe("configuration-only preflight resolves the activated owner", () => {
     googlePresence.mockReset().mockResolvedValue({ state: "present" });
   });
 
-  it("reports UNKNOWN when no configuration reader is registered", async () => {
+  async function expectNotConfigured(preflight: Promise<boolean>) {
+    expect(await preflight).toBe(false);
+    expect(logDeniedAuditEventStrictWithCooldown).toHaveBeenCalledTimes(1);
+    expect(logDeniedAuditEventStrictWithCooldown).toHaveBeenCalledWith(expect.objectContaining({
+      resourceId: `connector:${packageId}`, metadata: expect.objectContaining({ reason: "no_candidate" }),
+    }));
+  }
+
+  it("reports not configured when no configuration reader is registered", async () => {
     configurationProviders.mockReturnValue([]);
-    googlePresence.mockResolvedValue({ state: "present" });
-    await expect(hasRequiredConnectorConnectionForUse({
-      packageId: "@cinatra-ai/google-oauth-connector", actor,
-    })).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    await expectNotConfigured(use());
     expect(googlePresence).not.toHaveBeenCalled();
-    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
   });
 
-  it("uses only the descriptor's package owner and never another reader", async () => {
+  it("reports not configured when only a foreign reader is registered", async () => {
     const foreign = vi.fn().mockResolvedValue({ state: "present" });
     configurationProviders.mockReturnValue([{ packageName: "unrelated-connector", impl: { readPresence: foreign } }]);
-    await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    await expectNotConfigured(use());
     expect(foreign).not.toHaveBeenCalled();
-    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
   });
 
   it("accepts registered presence without reading an account or credentials", async () => {
@@ -585,17 +588,20 @@ describe("configuration-only preflight resolves the activated owner", () => {
     googlePresence.mockResolvedValue({ state: "absent" });
     expect(await use()).toBe(false);
     configurationProviders.mockReturnValue([]);
-    await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    expect(await use()).toBe(false);
     expect(configurationProviders).toHaveBeenCalledTimes(3);
     expect(googlePresence).toHaveBeenCalledTimes(2);
   });
-  it("refuses ambiguous owner registrations rather than selecting one", async () => {
+  it("reports UNKNOWN with two owner readers and not configured after both are removed", async () => {
     configurationProviders.mockReturnValue([
       { packageName: packageId, impl: { readPresence: googlePresence } },
       { packageName: packageId, impl: { readPresence: googlePresence } },
     ]);
     await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
     expect(googlePresence).not.toHaveBeenCalled();
+    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
+    configurationProviders.mockReturnValue([]);
+    await expectNotConfigured(use());
   });
 
   it.each(["present", "absent"])("refuses inherited state %s with an unrelated own key", async state => {
