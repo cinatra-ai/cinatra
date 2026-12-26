@@ -44,6 +44,7 @@ import {
   decideConnectionUse,
   enforceConnectionUse,
   resolveConnectionAccessDeclaration,
+  rowsNoOtherConnectorClaims,
 } from "@/lib/connection-use-gate";
 import {
   listSavedNangoConnections,
@@ -123,9 +124,11 @@ export async function resolveConnectionForUse(input: {
 }): Promise<ResolvedConnectionForUse> {
   const { connectorKey, actor, runId, source } = input;
   const subjectUserId = connectionSubjectUserId(actor);
-  const rows = await listNangoConnectionsByConnector(
-    actor.organizationId ?? null,
+  // A row another installed connector's declaration of the key takes out of use
+  // is no candidate, so it cannot stand in front of a usable one (cinatra#5317).
+  const rows = await rowsNoOtherConnectorClaims(
     connectorKey,
+    await listNangoConnectionsByConnector(actor.organizationId ?? null, connectorKey),
   );
 
   // 1. OWN connections first (existing per-user primary semantics: first

@@ -24,8 +24,7 @@ const OUTWARD = "example_outward_send";
 const OTHER_OUTWARD = "example_outward_publish";
 const PLAIN = "example_plain_read";
 const NEVER_ADMITTED = ["agent_run_resume", "approvals_decide", "agent_creation_request_decide",
-  "permissions_members_invite", "email_outreach_system_jobs_initial_send_run",
-  "email_outreach_system_process_due_follow_ups"];
+  "permissions_members_invite"];
 const REASON = "outward_effect_requires_recorded_decision";
 
 const h = vi.hoisted(() => {
@@ -54,8 +53,7 @@ vi.mock("@/lib/mcp-server", async () => {
       [OUTWARD, entry(OUTWARD, { subject: { artifactId: "postId", representationRevisionId: "revisionId" } })],
       [OTHER_OUTWARD, entry(OTHER_OUTWARD, { subject: null })],
       [PLAIN, entry(PLAIN, null)],
-      ...["agent_run_resume", "approvals_decide", "agent_creation_request_decide", "permissions_members_invite",
-        "email_outreach_system_jobs_initial_send_run", "email_outreach_system_process_due_follow_ups"]
+      ...["agent_run_resume", "approvals_decide", "agent_creation_request_decide", "permissions_members_invite"]
         .map((n) => [n, entry(n, null)] as [string, unknown]),
     ]),
   };

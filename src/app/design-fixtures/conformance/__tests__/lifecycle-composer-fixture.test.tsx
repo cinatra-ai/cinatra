@@ -93,10 +93,13 @@ describe("the conformance harness mount for the review-composer row", () => {
       '[data-conformance-id="chat-composer-primary"]',
     );
     expect(field).not.toBeNull();
-    // §I's primary input takes the heavier edge; a card's subordinate note field
-    // never does. The token is the shipped component's, chosen by its `primary`
-    // declaration — the harness passes the declaration, not the class.
-    expect(field!.className).toContain("border-line-strong");
+    // §I's primary input is the filled field primitive. The classes are the
+    // shipped component's, chosen by its `primary` declaration — the harness
+    // passes the declaration, not the class.
+    const classes = field!.className.split(/\s+/);
+    expect(classes).toContain("bg-input/50");
+    expect(classes).toContain("border-transparent");
+    expect(classes).not.toContain("border-line-strong");
   });
 
   it("the harness names NO reading, NO control and NO outcome", () => {
@@ -118,7 +121,7 @@ describe("the conformance harness mount for the review-composer row", () => {
       "review-composer-bound",
       "review-composer-ambiguous",
       "review-composer-unbound",
-      "border-line-strong",
+      "bg-input/50",
     ]) {
       expect(source, `the harness must not write "${named}"`).not.toContain(
         `"${named}"`,

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { contrastAgainst } from "../../../../src/lib/color-contrast";
@@ -19,7 +19,16 @@ import { contrastAgainst } from "../../../../src/lib/color-contrast";
  */
 
 const HERE = __dirname;
-const THEME = readFileSync(join(HERE, "..", "components", "dashboard-theme.css"), "utf-8");
+// Every stylesheet of ours the dashboards shell loads, in its order: the token
+// block sits beside the read-only composition (cinatra#3092), and the home's own
+// file could still declare a token a second time.
+const THEME = [
+  join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css"),
+  join(HERE, "..", "components", "dashboard-theme.css"),
+]
+  .filter((file) => existsSync(file))
+  .map((file) => readFileSync(file, "utf-8"))
+  .join("\n");
 const TOKENS = readFileSync(
   join(HERE, "..", "..", "..", "design", "src", "tokens.css"),
   "utf-8",

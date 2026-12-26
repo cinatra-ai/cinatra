@@ -36,7 +36,11 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import { discoverStoreRecordsV2, realStoreFs, type PackageStoreRecordV2 } from "@/lib/extension-store-io";
 import { isExtensionStoreKind } from "@/lib/extension-package-store-core";
-import { createExtensionHostContext, createNonDefaultVersionHostContext } from "@/lib/extension-host-context";
+import {
+  createExtensionHostContext,
+  createNonDefaultVersionHostContext,
+  storeCopyRefusal,
+} from "@/lib/extension-host-context";
 import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consumes";
 // TYPE-ONLY (erased): the version-keyed sink handle threaded from makeContext to
 // the per-record settle hook. The VALUE import is dynamic (see the wiring below)
@@ -277,6 +281,13 @@ export async function loadRuntimePackageExtensions(
   const bootstrapTrust = allowMarketplaceBootstrapTrust();
   const refused: string[] = [];
   for (const [packageName, recs] of byName) {
+    // A pinned extension runs from the image only (cinatra#6790): its store copy
+    // is refused here, before any import, so the image copy stays as it registered.
+    const pinned = storeCopyRefusal(packageName, recs.find((r) => r.serverEntry)?.serverEntry);
+    if (pinned) {
+      refused.push(pinned);
+      continue;
+    }
     const anchors = await resolveAnchors(packageName);
     if (anchors.length === 0) {
       refused.push(`${packageName}: no trusted install record`);

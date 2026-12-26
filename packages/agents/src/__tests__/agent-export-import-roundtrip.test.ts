@@ -29,7 +29,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-export-import-roundtrip.test.ts
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -228,7 +228,7 @@ vi.mock("../auth-policy", () => ({
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
-import { readZipFiles } from "../zip-helpers";
+import { createZipBuffer, readZipFiles } from "../zip-helpers";
 import { __resetRegistryCacheForTests } from "../oas-compiler";
 
 // ---------------------------------------------------------------------------
@@ -719,5 +719,52 @@ describe("schema doc drift (#130)", () => {
   it("agent_import description documents upsert-by-packageName", () => {
     const desc = AGENT_BUILDER_TOOL_META["agent_import"].description;
     expect(desc).toMatch(/upsert/i);
+  });
+});
+
+// cinatra#7068: a compressed member was taken for its own content.
+describe("agent_import refuses an archive with a compressed member", () => {
+  const archive = () =>
+    createZipBuffer([
+      { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+      { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license: "MIT" }) },
+      { name: "skills/notes.md", content: "Notes" },
+    ]);
+  const outcomeOf = (zip: Buffer) =>
+    runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
+  // A temporary folder that does not exist yet: the first staged file creates it,
+  // and the import's own cleaning up leaves it in place.
+  let base: string;
+  let staging: string;
+  beforeEach(() => {
+    base = mkdtempSync(path.join(tmpdir(), "zip-7068-"));
+    staging = path.join(base, "staging");
+    vi.stubEnv("TMPDIR", staging);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it.each([
+    [8, "method 8, deflate"],
+    [93, "method 93"],
+  ])("names the member and the method (%i), and writes nothing", async (method, words) => {
+    // The last member; the ones before it can be read.
+    for (const [signature, offset] of [[[0x50, 0x4b, 0x01, 0x02], 10], [[0x50, 0x4b, 0x03, 0x04], 8]] as const) {
+      const zip = archive();
+      zip.writeUInt16LE(method, zip.lastIndexOf(Buffer.from(signature)) + offset);
+      const outcome = await outcomeOf(zip);
+      expect(outcome).toContain('"skills/notes.md"');
+      expect(outcome).toContain(words);
+      expect(existsSync(staging)).toBe(false);
+      expect(state.createCalls).toHaveLength(0);
+    }
+  });
+
+  // red-first-pin: imports the same archive without compression as before
+  it("imports the same archive without compression as before", async () => {
+    expect(await outcomeOf(archive())).toBe("accepted");
+    expect(existsSync(staging)).toBe(true);
   });
 });

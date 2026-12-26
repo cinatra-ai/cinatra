@@ -65,7 +65,11 @@ const REQUIRED_ENV: string[] = [
   "SUPABASE_DB_URL",
 ];
 
-for (const key of REQUIRED_ENV) {
+// `next typegen` writes the route types and reads no database, so it runs without
+// the address, as in a fresh clone or in the dead-code report.
+const isTypegen = process.argv[2] === "typegen";
+
+for (const key of isTypegen ? [] : REQUIRED_ENV) {
   if (!process.env[key]) {
     throw new Error(
       `Missing required environment variable: ${key}\n` +
@@ -211,6 +215,8 @@ const nextConfig: NextConfig = {
   // Docker image only needs the modules actually traced from the app
   // (vs. the full node_modules tree). https://nextjs.org/docs/app/api-reference/config/next-config-js/output
   output: "standalone",
+  // `next dev` would otherwise add a block of its own to AGENTS.md in the work tree.
+  agentRules: false,
   // Skip `next build`'s redundant in-build TypeScript check IN CI ONLY. Types are
   // gated by the separate REQUIRED "Typecheck and unit tests" job, which runs
   // `next typegen` before `tsgo --noEmit` so generated route types
@@ -310,19 +316,20 @@ const nextConfig: NextConfig = {
     // Turbopack BUILD filesystem cache — opt-IN, for the design suite
     // (cinatra#3771).
     //
-    // The Next release this repository pins keeps
-    // `turbopackFileSystemCacheForBuild` off by default and reads it from this
+    // The Next release this repository pins turns
+    // `turbopackFileSystemCacheForBuild` on by default and reads it from this
     // config alone: no environment variable and no `next build` flag reaches
-    // it. So a CI job that keeps `.next/cache` between builds keeps nothing a
-    // later build can reuse unless the config turns it on. The design suite's
+    // it. The cache of one build is about 1.8 GB, and only a job that keeps
+    // `.next/cache` between builds has a use for it. The design suite's
     // self-hosted build sets CINATRA_TURBOPACK_BUILD_FS_CACHE=1 and keeps the
     // cache between jobs (scripts/ci/design-build-cache.sh). Every other build
-    // leaves it unset, and only "1" spreads the option in, so an untouched
-    // build resolves the same config as before.
+    // leaves it unset, and anything but "1" states the option as off.
     // ---------------------------------------------------------------------
-    ...(process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1"
-      ? { turbopackFileSystemCacheForBuild: true }
-      : {}),
+    turbopackFileSystemCacheForBuild: process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",
+    // The dev server and the build can otherwise ask an outside advisory service
+    // and print upgrade instructions for coding agents. Renovate raises the
+    // framework here.
+    agentUpgrade: false,
     // cinatra#2607 constrained-host build knob — see the block above this
     // config object. Spread in ONLY when set, so an untouched build's resolved
     // config is unchanged.

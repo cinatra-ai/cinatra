@@ -1,0 +1,417 @@
+{
+  "note": "Every key a flow can declare under metadata.cinatra and core reads (counted on main), with the lifecycle functions it crosses (cinatra#6457; see scripts/audit/declared-key-lifecycle-gate.mjs). A crossing names the tests that prove a person's setting still holds, or is an open item with its issue. A key with the remark \"not read by stage 1\" is on the list by hand: core reads it in a form the check does not read yet. An open item has a name and only turns into a proven one. No key read today crosses permissions, notifications or limits.",
+  "functions": {
+    "assigned-skills": "the skills a person assigns to the agent at a scope",
+    "run-start-skills": "the skills a person chooses when a run starts",
+    "context": "the context a person assigns for a slot at a scope, or selects for a run",
+    "model": "the provider and model a person sets",
+    "code-execution": "the code execution switch of an agent",
+    "review-policy": "the review of an output, and its waiver",
+    "publish-decision": "the publish decision and the confirmation card",
+    "stop": "a person's Stop of a run",
+    "schedule": "the schedule and the triggers of a run",
+    "permissions": "who may start, read, answer and stop a run",
+    "notifications": "what a person is told about a run",
+    "limits": "the limits set for an agent's runs"
+  },
+  "keys": {
+    "a2uiSurfaceId": {
+      "remark": "not read by stage 1",
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "a2uiSurfaceIdOverride": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "approvalPolicy": {
+      "remark": "not read by stage 1",
+      "crossesNone": "Read only when a package is published, and only when the compiler gives no policy; a run reads the compiled one."
+    },
+    "artifactReview": {
+      "crosses": [
+        {
+          "function": "review-policy",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(e) a review the flow itself declares: waived, the step passes with no human gate; not waived, it stops for the review"
+            },
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(e) a waived review passes every review step the flow of any pinned agent declares"
+            }
+          ]
+        }
+      ]
+    },
+    "choice": {
+      "crossesNone": "Names the list a person picks from inside the run; it reads no setting made on a lifecycle screen."
+    },
+    "contextSlots": {
+      "crosses": [
+        {
+          "function": "context",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(b) a context assigned for a slot at any scope reaches that slot of every pinned agent's runs"
+            },
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(d) the context a person selects for a run reaches the run, for every slot of every pinned agent that asks a person"
+            }
+          ]
+        },
+        {
+          "function": "context",
+          "item": "two-slots-of-one-type",
+          "open": "cinatra#6457",
+          "note": "Two slots that accept one type, the first accumulating: the first takes the context a person bound to the second (src/lib/artifacts/context-allocation-planner.ts). No pinned agent declares it; the lifecycle test reports such an agent."
+        },
+        {
+          "function": "context",
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "The model step gets the ids of the item a person picked and not its text; the lifecycle test proves that the ids arrive."
+        }
+      ]
+    },
+    "description": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "drawingHintFrom": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "executionProvider": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "schedule",
+          "item": "stands-in-for-the-runtime",
+          "open": "cinatra#6457",
+          "note": "The published value stands in for a missing runtime when the trigger mode is derived; no test declares it."
+        }
+      ]
+    },
+    "gateSteps": {
+      "crosses": [
+        {
+          "function": "schedule",
+          "item": "risk-class-of-a-gate-step",
+          "open": "cinatra#6457",
+          "note": "The risk class of a gate step makes the step wait for the schedule; no test declares gate steps."
+        }
+      ]
+    },
+    "hidden": {
+      "crosses": [
+        {
+          "function": "schedule",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times under every declaration core reads on this road"
+            }
+          ]
+        }
+      ]
+    },
+    "hitlOwnedBy": {
+      "crossesNone": "Says whether a step or its child agent draws the question; who may answer is not read from it."
+    },
+    "hitlScreens": {
+      "crossesNone": "The names of the screens on the agent's card, also read to list the agents page; a run does not read them."
+    },
+    "inputDataSources": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "inputMessageSchema": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "inputRenderers": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "inputTitles": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "llm": {
+      "crosses": [
+        {
+          "function": "model",
+          "item": "declared-model",
+          "open": "cinatra#6993",
+          "note": "The declared provider and model are used in place of the default a person set (src/app/api/llm-bridge/route.ts); no setting for one agent exists yet."
+        },
+        {
+          "function": "assigned-skills",
+          "tests": [
+            {
+              "file": "src/app/api/llm-bridge/__tests__/media-input-routing.test.ts",
+              "name": "$road: an assigned skill reaches the model, resolved for the run's own actor and scopes"
+            }
+          ]
+        },
+        {
+          "function": "run-start-skills",
+          "tests": [
+            {
+              "file": "src/app/api/llm-bridge/__tests__/media-input-routing.test.ts",
+              "name": "$road: a skill chosen at run start reaches the model at its pinned revision, in place of the assignment"
+            }
+          ]
+        }
+      ]
+    },
+    "optional": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "assigned-skills",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(a) inside an optional step an assigned skill reaches a model step under the list it keeps"
+            }
+          ]
+        },
+        {
+          "function": "run-start-skills",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(c) inside an optional step a skill chosen at run start reaches a model step under the list it keeps"
+            }
+          ]
+        },
+        {
+          "function": "assigned-skills",
+          "item": "tool-named-container-skills",
+          "open": "cinatra#6457",
+          "note": "A model step inside an optional step keeps its tool list; a list that names container_skills while a declared connector serves a tool of that name loses the skills. No pinned agent declares it; the lifecycle test reports such an agent."
+        },
+        {
+          "function": "run-start-skills",
+          "item": "tool-named-container-skills",
+          "open": "cinatra#6457",
+          "note": "As for the assigned skills."
+        },
+        {
+          "function": "context",
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "A model step inside an optional step keeps its tool list. Whatever the list names, the step gets only the ids of the item a person picked: no tool of core's server returns the item's text."
+        },
+        {
+          "function": "code-execution",
+          "item": "sandbox-not-listed",
+          "open": "cinatra#6457",
+          "note": "A model step inside an optional step keeps its tool list; without the sandbox in it, the step has none although a person switched code execution on. Not read by a test."
+        },
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "the publish stop is not bypassed: the next step of an optional step stays a publishing step"
+            }
+          ]
+        },
+        {
+          "function": "stop",
+          "item": "stop-while-it-runs",
+          "open": "cinatra#6415",
+          "note": "A person's Stop while an optional step runs: no test proves that the step's tolerance does not carry the run on."
+        }
+      ]
+    },
+    "packageName": {
+      "crosses": [
+        {
+          "function": "context",
+          "tests": [
+            {
+              "file": "src/lib/artifacts/__tests__/context-route-declaration-gate.test.ts",
+              "name": "token-served composed call anchors via declaration and binds the child package"
+            }
+          ]
+        }
+      ]
+    },
+    "packageVersion": {
+      "crossesNone": "The version a definition or a copy says it has; it selects no setting."
+    },
+    "parentSatisfiedContextSlots": {
+      "crosses": [
+        {
+          "function": "context",
+          "tests": [
+            {
+              "file": "docker/wayflow/tests/test_parent_satisfied_context_slots.py",
+              "name": "test_the_parents_finalized_selection_reaches_each_child"
+            }
+          ]
+        }
+      ]
+    },
+    "produces": {
+      "crossesNone": "Only compared with the package manifest's list, which is the one a run reads."
+    },
+    "publishRows": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/publish-decision-card-core.test.ts",
+              "name": "a parked decision is PENDING, with the agent's name and its declared rows in order"
+            },
+            {
+              "file": "packages/agents/src/__tests__/publish-decision-card-core.test.ts",
+              "name": "a step that declares no rows, or a template with no declaration, shows the card with no rows"
+            }
+          ]
+        }
+      ]
+    },
+    "publishes": {
+      "crosses": [
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/execution-publish-gate.test.ts",
+              "name": "writes ONE parked decision first, then waits in pending_approval, with no review offered"
+            },
+            {
+              "file": "packages/agents/src/__tests__/publish-call-guard.test.ts",
+              "name": "is refused while its newest decision is %s"
+            },
+            {
+              "file": "packages/agents/src/__tests__/publish-call-guard.test.ts",
+              "name": "is served once its newest decision is released"
+            }
+          ]
+        }
+      ]
+    },
+    "purpose": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "context",
+          "item": "step-the-author-placed",
+          "open": "cinatra#6457",
+          "note": "The marker of a context step the author placed keeps the loader from adding its own; no test shows that a person's choice arrives through such a step."
+        }
+      ]
+    },
+    "renderer": {
+      "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
+    },
+    "required": {
+      "crosses": [
+        {
+          "function": "schedule",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times under every declaration core reads on this road"
+            }
+          ]
+        }
+      ]
+    },
+    "requiresApproval": {
+      "crosses": [
+        {
+          "function": "schedule",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times under every declaration core reads on this road"
+            }
+          ]
+        }
+      ]
+    },
+    "riskClass": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "schedule",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times under every declaration core reads on this road"
+            }
+          ]
+        }
+      ]
+    },
+    "runtime": {
+      "crosses": [
+        {
+          "function": "schedule",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
+              "name": "the runs start at the person's times under every declaration core reads on this road"
+            }
+          ]
+        }
+      ]
+    },
+    "surfaceGateInputs": {
+      "crossesNone": "Says whether a question carries its step's inputs in its message; the settings are not read there."
+    },
+    "toolboxes": {
+      "crosses": [
+        {
+          "function": "context",
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "The declared list replaces the default toolbox of every model step (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). With or without cinatra-mcp in it, the step gets only the ids of the item a person picked: no tool of that server returns the item's text. A list written on the step itself (data.toolbox_ids) acts the same and is a next stage."
+        }
+      ]
+    },
+    "tools": {
+      "crosses": [
+        {
+          "function": "assigned-skills",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(a) outside an optional step an assigned skill reaches a model step whatever it lists"
+            },
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(a) a skill assigned at any scope reaches every model step of every pinned agent, on every delivery way"
+            }
+          ]
+        },
+        {
+          "function": "run-start-skills",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(c) outside an optional step a skill chosen at run start reaches a model step whatever it lists"
+            },
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(c) the skills chosen at run start reach every model step of every pinned agent, on every delivery way"
+            }
+          ]
+        },
+        {
+          "function": "context",
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "The lifecycle test shows that a step is offered core's server whatever it lists; that is no proof that the item's text arrives, because no tool of that server returns it."
+        }
+      ]
+    },
+    "type": {
+      "crossesNone": "The kind of flow, for the compiler, the agent list and the run page's way of opening; no setting is read by it."
+    }
+  }
+}

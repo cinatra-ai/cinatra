@@ -1,0 +1,20 @@
+{
+  "name": "@cinatra-ai/extension-check",
+  "description": "The shared rules of the Cinatra extension check, over a list of files. No process, no disk, no network.",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./rules": "./src/conformance-rules.mjs",
+    "./assistant-declaration": "./src/assistant-declaration.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "typescript": "6.0.3"
+  }
+}

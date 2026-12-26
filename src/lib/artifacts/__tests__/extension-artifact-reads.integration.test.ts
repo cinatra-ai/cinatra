@@ -23,14 +23,43 @@
  * `listArtifactsPage` chain, and the content read resolves through the same
  * `resolveArtifactVersionForServe` + blob-store range read the serve route uses.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// Of the stored-file read (cinatra#4893) only two things are not the product's own: the manifest of the run's package,
+// which an installation reads from its registry, and what happens while the file is read. Every row is a real one.
+const h = vi.hoisted(() => ({ manifest: {} as Record<string, unknown>, whileReading: async (): Promise<void> => {} }));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getAgentPackage: async () => ({ manifest: h.manifest }),
+}));
+vi.mock("@/lib/verdaccio-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  loadVerdaccioConfigForReads: async () => ({}),
+}));
+vi.mock("@/lib/artifacts/local-disk-blob-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/artifacts/local-disk-blob-store")>();
+  return {
+    ...real,
+    createLocalDiskBlobStore: (...args: Parameters<typeof real.createLocalDiskBlobStore>) => {
+      const store = real.createLocalDiskBlobStore(...args);
+      const open = store.openRangeByStorageKey.bind(store);
+      return Object.assign(store, {
+        openRangeByStorageKey: async (input: Parameters<typeof open>[0]) => {
+          const handle = await open(input);
+          await h.whileReading();
+          return handle;
+        },
+      });
+    },
+  };
+});
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -53,9 +82,11 @@ const IDEA_PKG = "@cinatra-ai/w7-idea-artifact";
 const IDEA_TYPE = `${IDEA_PKG}:idea`;
 const POST_PKG = "@cinatra-ai/w7-post-artifact";
 const POST_TYPE = `${POST_PKG}:post`;
-const ORG = "org-w7-reads";
-const OTHER_ORG = "org-w7-reads-other";
-const PERSON = "usr-w7-reads";
+const SUFFIX = randomUUID();
+const ORG = `org-w7-reads-${SUFFIX}`;
+const OTHER_ORG = `org-w7-reads-other-${SUFFIX}`;
+const PERSON = `usr-w7-reads-${SUFFIX}`;
+const USERNAME = `w7reads${SUFFIX.replaceAll("-", "").slice(0, 24)}`;
 const RUN_ID = "run-w7-reads";
 
 const PUBLIC_FLOOR: readonly string[] = [
@@ -70,6 +101,17 @@ const PUBLIC_FLOOR: readonly string[] = [
 let admin: Client;
 let dataRoot: string;
 const auditEvents: Record<string, unknown>[] = [];
+
+async function insertPublic(table: string, row: Record<string, unknown>) {
+  const { rows } = await admin.query<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+    [table],
+  );
+  const columns = rows.map((r) => r.column_name).filter((key) => Object.hasOwn(row, key));
+  const names = columns.map((key) => `"${q(key)}"`).join(", ");
+  const params = columns.map((_, i) => `$${i + 1}`).join(", ");
+  await admin.query(`INSERT INTO public."${q(table)}" (${names}) VALUES (${params})`, columns.map((key) => row[key]));
+}
 
 /** The admission the reads run under: ONE declared artifact dependency. */
 async function admissionFor(deps: unknown[]) {
@@ -105,6 +147,42 @@ async function readCtx(deps?: unknown[]) {
   };
 }
 
+/** One revision of an item: its bytes on the disk, their blob, resource and representation rows. */
+async function seedRevision(input: {
+  artifactId: string;
+  orgId: string;
+  revisionId: string;
+  revision: number;
+  bytes: Buffer;
+  mime: string;
+}) {
+  const s = q(SCHEMA);
+  const { artifactId, orgId, revisionId, bytes, mime } = input;
+  const blobId = `blob-${revisionId}`;
+  const resourceId = `res-${revisionId}`;
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const storageKey = `orgs/${orgId}/artifacts/${artifactId}/versions/${revisionId}/${blobId}.bin`;
+  const abs = join(dataRoot, storageKey);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, bytes);
+  await admin.query(
+    `INSERT INTO "${s}"."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
+     VALUES ($1,$2,'local-disk',$3,$4,$5,$6,$7)`,
+    [blobId, orgId, storageKey, sha, bytes.length, mime, PERSON],
+  );
+  await admin.query(
+    `INSERT INTO "${s}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
+     VALUES ($1,$2,'blob',$3,$4,$5,$6::jsonb,$7)`,
+    [resourceId, orgId, sha, mime, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON],
+  );
+  await admin.query(
+    `INSERT INTO "${s}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
+     VALUES ($1,$2,$3,$4,$5,'file',$6)`,
+    [revisionId, orgId, artifactId, resourceId, input.revision, PERSON],
+  );
+  return abs;
+}
+
 /** One artifact row, with the substance a content read resolves through. */
 async function seedArtifact(input: {
   id: string;
@@ -112,36 +190,24 @@ async function seedArtifact(input: {
   orgId: string;
   createdAt: string;
   text?: string;
+  /** A binary file instead of a text. */
+  file?: { bytes: Buffer; mime: string };
   /** Further keys of the row's data, as a run's objects_update merges them. */
   data?: Record<string, unknown>;
 }) {
   const s = q(SCHEMA);
   let latestRevision: string | null = null;
-  if (input.text !== undefined) {
+  const mime = input.file?.mime ?? "text/markdown";
+  if (input.text !== undefined || input.file) {
     const revisionId = `rev-${input.id}`;
-    const blobId = `blob-${input.id}`;
-    const resourceId = `res-${input.id}`;
-    const bytes = Buffer.from(input.text, "utf8");
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    const storageKey = `orgs/${input.orgId}/artifacts/${input.id}/versions/${revisionId}/${blobId}.bin`;
-    const abs = join(dataRoot, storageKey);
-    await mkdir(join(abs, ".."), { recursive: true });
-    await writeFile(abs, bytes);
-    await admin.query(
-      `INSERT INTO "${s}"."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
-       VALUES ($1,$2,'local-disk',$3,$4,$5,'text/markdown',$6)`,
-      [blobId, input.orgId, storageKey, sha, bytes.length, PERSON],
-    );
-    await admin.query(
-      `INSERT INTO "${s}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
-       VALUES ($1,$2,'blob',$3,'text/markdown',$4,$5::jsonb,$6)`,
-      [resourceId, input.orgId, sha, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON],
-    );
-    await admin.query(
-      `INSERT INTO "${s}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
-       VALUES ($1,$2,$3,$4,1,'file',$5)`,
-      [revisionId, input.orgId, input.id, resourceId, PERSON],
-    );
+    await seedRevision({
+      artifactId: input.id,
+      orgId: input.orgId,
+      revisionId,
+      revision: 1,
+      bytes: input.file?.bytes ?? Buffer.from(input.text ?? "", "utf8"),
+      mime,
+    });
     latestRevision = revisionId;
   }
   await admin.query(
@@ -152,7 +218,7 @@ async function seedArtifact(input: {
       input.type,
       JSON.stringify({
         title: input.id,
-        mime: "text/markdown",
+        mime,
         size: input.text?.length ?? 0,
         artifactType: "file",
         originKind: "agent_generated",
@@ -179,17 +245,9 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     for (const stmt of PUBLIC_FLOOR) await admin.query(stmt);
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
     for (const stmt of buildCreateStoreSchemaQueries(SCHEMA)) await admin.query(stmt.text);
-    await admin.query(
-      `INSERT INTO public."user" (id, username, name, email, "emailVerified")
-       VALUES ($1,$2,$3,$4,false) ON CONFLICT (id) DO NOTHING`,
-      [PERSON, "w7reads", "w7reads", "w7reads@example.test"],
-    );
+    await insertPublic("user", { id: PERSON, username: USERNAME, name: "w7reads", email: `${USERNAME}@example.test`, emailVerified: false });
     for (const org of [ORG, OTHER_ORG]) {
-      await admin.query(
-        `INSERT INTO public."organization" (id, slug, name, "createdAt")
-         VALUES ($1,$1,$1, now()) ON CONFLICT (id) DO NOTHING`,
-        [org],
-      );
+      await insertPublic("organization", { id: org, slug: org, name: org, createdAt: new Date() });
     }
 
     // Two artifact TYPES, each owned by its own package — which is what makes
@@ -270,8 +328,13 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
   afterAll(async () => {
     delete process.env.CINATRA_ARTIFACT_DATA_ROOT;
     if (!admin) return;
-    await admin.query(`DROP SCHEMA IF EXISTS "${q(SCHEMA)}" CASCADE`).catch(() => {});
-    await admin.end().catch(() => {});
+    try {
+      await admin.query(`DROP SCHEMA IF EXISTS "${q(SCHEMA)}" CASCADE`).catch(() => {});
+      await admin.query(`DELETE FROM public."organization" WHERE id IN ($1, $2)`, [ORG, OTHER_ORG]);
+      await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
+    } finally {
+      await admin.end().catch(() => {});
+    }
   });
 
   it("lists the artifacts of its DECLARED dependency, and nothing else", async () => {
@@ -382,6 +445,274 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       /^[0-9a-f]{64}$/,
     );
     expect(auditEvents[1]).toMatchObject({ decision: "denied" });
+  });
+
+  // THE STORED FILE A RUN'S TOOL IS GIVEN BY REFERENCE (cinatra#4893).
+  describe("the stored-file read", () => {
+    const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const READER = "@fixture-org/site-connector";
+    const TEAM = `team-w7-reads-${SUFFIX}`;
+    const MEMBER = `mem-w7-${SUFFIX}`;
+    const TEAM_MEMBER = `tm-w7-${SUFFIX}`;
+    const TEMPLATE = "tpl-w7-files";
+    const PROJECT = "prj-w7-files";
+    const FILES = [
+      { id: "file-ok", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-other-org", type: IDEA_TYPE, orgId: OTHER_ORG },
+      { id: "file-undeclared", type: POST_TYPE, orgId: ORG },
+      { id: "file-gone", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-team", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-private", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-project", type: IDEA_TYPE, orgId: ORG },
+    ];
+    const s = q(SCHEMA);
+    let runId = "";
+
+    const joinAll = async () => {
+      await insertPublic("member", { id: MEMBER, organizationId: ORG, userId: PERSON, createdAt: new Date(), role: "member" });
+      await insertPublic("teamMember", { id: TEAM_MEMBER, teamId: TEAM, userId: PERSON });
+      await admin.query(
+        `INSERT INTO "${s}"."project_co_owners" (project_id, user_id, granted_by) VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`,
+        [PROJECT, PERSON],
+      );
+    };
+    const leaveProject = () => admin.query(`DELETE FROM "${s}"."project_co_owners" WHERE project_id = $1`, [PROJECT]);
+    const leaveOrg = () => admin.query(`DELETE FROM public."member" WHERE id = $1`, [MEMBER]);
+    const leaveTeam = () => admin.query(`DELETE FROM public."teamMember" WHERE id = $1`, [TEAM_MEMBER]);
+    const setRun = (column: string, value: string | null) =>
+      admin.query(`UPDATE "${s}"."agent_runs" SET ${column} = $2 WHERE id = $1`, [runId, value]);
+
+    beforeAll(async () => {
+      const createdAt = "2026-08-01T10:00:00Z";
+      for (const [i, f] of FILES.entries()) {
+        // One stored substance per organisation, so each file has bytes of its own.
+        const bytes = i === 0 ? PNG : Buffer.from([...PNG.subarray(0, 9), i]);
+        await seedArtifact({ ...f, createdAt, file: { bytes, mime: "image/png" } });
+      }
+      await rm(join(dataRoot, `orgs/${ORG}/artifacts/file-gone`), { recursive: true });
+      await seedArtifact({ id: "file-none", type: IDEA_TYPE, orgId: ORG, createdAt });
+      await insertPublic("team", { id: TEAM, organizationId: ORG, name: TEAM, slug: TEAM, createdAt: new Date() });
+      await admin.query(
+        `UPDATE "${s}"."objects" SET owner_level = 'team', owner_id = $1, visibility = 'team' WHERE id = 'file-team'`,
+        [TEAM],
+      );
+      await admin.query(
+        `UPDATE "${s}"."objects" SET owner_level = 'user', owner_id = 'usr-w7-someone-else', visibility = 'private'
+          WHERE id IN ('file-private', 'file-project')`,
+      );
+      // The same private file, but shared with the members of a project of another person.
+      await admin.query(
+        `INSERT INTO "${s}"."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1, $1, $1, 'user', 'usr-w7-someone-else', $2)`,
+        [PROJECT, ORG],
+      );
+      await admin.query(`UPDATE "${s}"."objects" SET project_id = $1 WHERE id = 'file-project'`, [PROJECT]);
+      await admin.query(
+        `INSERT INTO "${s}"."agent_templates" (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, package_version)
+         VALUES ($1, $2, $1, '', '[]', '{}', '{}', $3, '1.0.0')`,
+        [TEMPLATE, ORG, CALLER],
+      );
+    });
+    beforeEach(async () => {
+      runId = `run-${randomUUID()}`;
+      h.whileReading = async () => {};
+      h.manifest = {
+        name: CALLER,
+        version: "1.0.0",
+        cinatra: {
+          dependencies: [{ packageName: IDEA_PKG, kind: "artifact", edgeType: "runtime", versionConstraint: { kind: "semver-range", range: "^1.0.0" }, requirement: "required" }],
+        },
+      };
+      await joinAll();
+      await admin.query(
+        `INSERT INTO "${s}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling) VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
+        [runId, TEMPLATE, ORG, PERSON, JSON.stringify([{ tier: "organization", id: ORG }])],
+      );
+    });
+    afterEach(async () => {
+      await leaveTeam();
+      await leaveOrg();
+    });
+    afterAll(async () => {
+      await admin.query(`DELETE FROM public."team" WHERE id = $1`, [TEAM]);
+      const ids = [...FILES.map(({ id }) => id), "file-none"];
+      await admin.query(`DELETE FROM "${s}"."objects" WHERE id = ANY($1::text[])`, [ids]);
+      await admin.query(`DELETE FROM "${s}"."agent_runs" WHERE template_id = $1`, [TEMPLATE]);
+      await admin.query(`DELETE FROM "${s}"."agent_templates" WHERE id = $1`, [TEMPLATE]);
+    });
+
+    async function readFile(artifactId: string, over: Record<string, unknown> = {}) {
+      const { readStoredFileForRun } = await import("@/lib/artifacts/extension-artifact-reads");
+      return readStoredFileForRun({
+        runId,
+        reader: { packageName: READER, version: null },
+        request: { artifactId, mimeTypes: ["image/png", "image/jpeg"], maxBytes: 1024, ...over },
+      });
+    }
+    /** What the audit log itself holds of this run's stored-file reads. */
+    const recorded = async () =>
+      (
+        await admin.query(
+          `SELECT organization_id AS org, actor_principal_id AS actor, resource_id AS item, decision, metadata FROM "${s}"."audit_events"
+            WHERE run_id = $1 AND operation = 'stored_file_read' ORDER BY created_at`,
+          [runId],
+        )
+      ).rows as { org: string | null; actor: string | null; item: string | null; decision: string; metadata: Record<string, unknown> }[];
+
+    it("hands over the stored bytes, unchanged, of the latest and of an older version", async () => {
+      const older = Buffer.from([...PNG.subarray(0, 8), 7, 7]);
+      await seedRevision({ artifactId: "file-ok", orgId: ORG, revisionId: "rev-file-ok-older", revision: 0, bytes: older, mime: "image/png" });
+      const old = await readFile("file-ok", { representationRevisionId: "rev-file-ok-older" });
+      expect(Buffer.from(old.bytes).equals(older)).toBe(true);
+      expect(old.representationRevisionId).toBe("rev-file-ok-older");
+      const file = await readFile("file-ok");
+      expect(Buffer.from(file.bytes).equals(PNG)).toBe(true);
+      expect(file).toMatchObject({ mimeType: "image/png", sizeBytes: PNG.length, representationRevisionId: "rev-file-ok" });
+      // A file of exactly the limit is still handed over whole.
+      const named = await readFile("file-ok", { representationRevisionId: "rev-file-ok", maxBytes: PNG.length });
+      expect(Buffer.from(named.bytes).equals(PNG)).toBe(true);
+      expect(await recorded()).toEqual(
+        ["rev-file-ok-older", "rev-file-ok", "rev-file-ok"].map((representationRevisionId) => ({
+          org: ORG,
+          actor: PERSON,
+          item: "file-ok",
+          decision: "allowed",
+          metadata: {
+            reader: READER,
+            readerVersion: null,
+            objectType: IDEA_TYPE,
+            representationRevisionId,
+            mimeType: "image/png",
+            bytesRead: PNG.length,
+          },
+        })),
+      );
+    });
+
+    it.each([
+      ["an unknown item", "file-never-was", {}, "not-found", "there is no such item that this run may read."],
+      ["another organisation's file", "file-other-org", {}, "not-found", "there is no such item that this run may read."],
+      ["another person's private file", "file-private", {}, "not-found", "there is no such item that this run may read."],
+      ["a type the agent does not declare", "file-undeclared", {}, "type-not-declared", `the agent of this run does not declare items of the type ${POST_TYPE}.`],
+      ["a type the tool does not take", "file-ok", { mimeTypes: ["image/webp"] }, "type-not-accepted", "its type is image/png, and the tool takes image/webp."],
+      ["a file one byte over the limit", "file-ok", { maxBytes: 9 }, "too-large", "it is 10 bytes large, and the limit is 9 bytes."],
+      ["a text, even when the tool asks for it", "idea-1", { mimeTypes: ["text/markdown"] }, "not-binary", "its type is text/markdown, which is text and not a binary file."],
+      ["an item that holds no file", "file-none", {}, "no-file", "the item holds no file."],
+      ["another item's version", "file-ok", { representationRevisionId: "rev-idea-1" }, "no-file", "the named version of the item holds no file."],
+      ["a file that is gone from the disk", "file-gone", {}, "read-failed", "the read failed."],
+      ["a reference that names nothing", " ", {}, "invalid-request", "the reference names no item."],
+      ["a wildcard type", "file-ok", { mimeTypes: ["image/*"] }, "invalid-request", "the tool must name the exact file types it takes."],
+      ["no size limit", "file-ok", { maxBytes: undefined }, "invalid-request", "the tool must name its size limit in bytes."],
+    ])("refuses %s with one sentence and a stable code, and records it", async (_name, id, over, code, why) => {
+      const refusal = { code, message: `The stored file cannot be read: ${why}` };
+      await expect(readFile(id, over)).rejects.toMatchObject(refusal);
+      // A repeated refusal is recorded again.
+      await expect(readFile(id, over)).rejects.toMatchObject(refusal);
+      const row = { org: ORG, decision: "denied", metadata: expect.objectContaining({ reader: READER, reason: code }) };
+      expect(await recorded()).toEqual([expect.objectContaining(row), expect.objectContaining(row)]);
+    });
+
+    const ENDINGS: [string, string, () => Promise<unknown>, string][] = [
+      ["the run was completed", "file-ok", () => setRun("status", "completed"), "run-ended"],
+      ["the run was stopped", "file-ok", () => setRun("status", "stopped"), "run-ended"],
+      ["the run failed", "file-ok", () => setRun("status", "failed"), "run-ended"],
+      ["the run is gone", "file-ok", () => admin.query(`DELETE FROM "${s}"."agent_runs" WHERE id = $1`, [runId]), "no-run"],
+      ["the run has no person", "file-ok", () => setRun("run_by", null), "no-run"],
+      ["the run has no stored scope", "file-ok", () => setRun("obo_ceiling", null), "no-scope"],
+      ["the person left the organisation", "file-ok", leaveOrg, "not-member"],
+      ["the person left the team that owns the item", "file-team", leaveTeam, "not-found"],
+      ["the person left the project that holds the item", "file-project", leaveProject, "not-found"],
+      ["the run's scope was narrowed", "file-ok", () => setRun("obo_ceiling", JSON.stringify([{ tier: "user", id: "someone-else" }])), "not-found"],
+      ["the agent no longer declares the type", "file-ok", async () => { h.manifest = { ...h.manifest, cinatra: { dependencies: [] } }; }, "type-not-declared"],
+    ];
+    it.each(ENDINGS)("gives nothing when %s before the read", async (_name, id, change, code) => {
+      let opened = false;
+      h.whileReading = async () => { opened = true; };
+      await expect(readFile(id)).resolves.toMatchObject({ artifactId: id });
+      opened = false;
+      await change();
+      await expect(readFile(id)).rejects.toMatchObject({ code });
+      expect(opened).toBe(false);
+    });
+    it.each(ENDINGS)("gives nothing when %s while the file is read", async (name, id, change, code) => {
+      let opened = false;
+      h.whileReading = async () => {
+        opened = true;
+        await change();
+      };
+      await expect(readFile(id)).rejects.toMatchObject({ code });
+      expect(opened).toBe(true);
+      const gone = name === "the run is gone";
+      expect(await recorded()).toMatchObject([{
+        org: gone ? null : ORG,
+        actor: gone || name === "the run has no person" ? null : PERSON,
+        decision: "denied",
+        metadata: { reason: code },
+      }]);
+    });
+
+    it("records only the run id when the run disappears while a damaged file is read", async () => {
+      const revisionId = "rev-damaged-deleted-run";
+      const bytes = Buffer.from([...PNG, 42]);
+      const path = await seedRevision({ artifactId: "file-ok", orgId: ORG, revisionId, revision: 100, bytes, mime: "image/png" });
+      h.whileReading = async () => {
+        await admin.query(`DELETE FROM "${s}"."agent_runs" WHERE id = $1`, [runId]);
+      };
+      try {
+        await writeFile(path, Buffer.alloc(bytes.length));
+        await expect(readFile("file-ok", { representationRevisionId: revisionId })).rejects.toMatchObject({ code: "damaged" });
+        expect(await recorded()).toMatchObject([{
+          org: null, actor: null, decision: "denied", metadata: { reason: "damaged" },
+        }]);
+      } finally {
+        await writeFile(path, bytes);
+      }
+    });
+
+    it("gives nothing when the item was removed while its file is read", async () => {
+      h.whileReading = async () => { await admin.query(`UPDATE "${s}"."objects" SET deleted_at = now() WHERE id = 'file-team'`); };
+      try {
+        await expect(readFile("file-team")).rejects.toMatchObject({ code: "not-found" });
+      } finally {
+        await admin.query(`UPDATE "${s}"."objects" SET deleted_at = NULL WHERE id = 'file-team'`);
+      }
+    });
+
+    it.each([
+      ["a file shorter than its record", PNG.subarray(0, 6), null],
+      ["other bytes of the recorded size", Buffer.alloc(10, 1), null],
+      ["a file whose record has an empty digest", null, ""],
+      ["other bytes of the recorded size under an empty digest", Buffer.alloc(10, 1), ""],
+      ["a file whose record has a digest of another form", null, "sha256:unknown"],
+    ])("refuses %s as damaged", async (name, onDisk, digest) => {
+      const revisionId = `rev-damaged-${name.length}`;
+      const bytes = Buffer.from([...PNG.subarray(0, 8), 9, name.length]);
+      const path = await seedRevision({ artifactId: "file-ok", orgId: ORG, revisionId, revision: name.length, bytes, mime: "image/png" });
+      const readIt = () => readFile("file-ok", { representationRevisionId: revisionId });
+      await expect(readIt()).resolves.toMatchObject({ sizeBytes: 10 });
+      if (onDisk) await writeFile(path, onDisk);
+      if (digest !== null) await admin.query(`UPDATE "${s}"."artifact_blobs" SET sha256 = $2 WHERE id = $1`, [`blob-${revisionId}`, digest]);
+      await expect(readIt()).rejects.toMatchObject({
+        code: "damaged",
+        message: "The stored file cannot be read: its stored bytes are not the recorded file.",
+      });
+    });
+
+    it("hands nothing over when the audit log cannot take the record, and does when it can", async () => {
+      const table = `"${s}"."audit_events"`;
+      await admin.query(`ALTER TABLE ${table} ADD CONSTRAINT refuse_4893 CHECK (run_id IS DISTINCT FROM '${runId}') NOT VALID`);
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await expect(readFile("file-ok")).rejects.toMatchObject({ code: "not-recorded" });
+        // A refusal that cannot be recorded stays the refusal, and it is not silent.
+        await expect(readFile("file-other-org")).rejects.toMatchObject({ code: "not-found" });
+        expect(warned.mock.lastCall?.[0]).toContain("not-found");
+      } finally {
+        warned.mockRestore();
+        await admin.query(`ALTER TABLE ${table} DROP CONSTRAINT refuse_4893`);
+      }
+      await expect(readFile("file-ok")).resolves.toMatchObject({ sizeBytes: PNG.length });
+      expect((await recorded()).map((r) => `${r.decision} ${r.item}`)).toEqual(["allowed file-ok"]);
+    });
   });
 
   it("THE LISTING PAGES WITH A CURSOR — every row once, in order, no gap", async () => {
