@@ -29,6 +29,7 @@ test("Dialog runs unmount autofocus before teardown with real timers", () => {
   });
 
   renderOpenDialog(onUnmountAutoFocus);
+  expect(onUnmountAutoFocus).not.toHaveBeenCalled();
 });
 
 test("Dialog runs unmount autofocus before teardown with fake timers", () => {
@@ -40,4 +41,5 @@ test("Dialog runs unmount autofocus before teardown with fake timers", () => {
   });
 
   renderOpenDialog(onUnmountAutoFocus);
+  expect(onUnmountAutoFocus).not.toHaveBeenCalled();
 });
