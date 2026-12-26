@@ -147,22 +147,11 @@ export type PlannedMember = {
   edges: ExtensionDependency[];
   /** Already installed at exactly the pinned version — the saga skips it. */
   alreadyInstalled: boolean;
-  /**
-   * The resolved ROW-OWNERSHIP tuple this member is installed/updated at
-   * (cinatra#1039 decision 4). This is the ROOT install's tuple, forced onto
-   * every transitive member — manifests, install callbacks, and existing-row
-   * selection may NEVER override it — with ONE refinement (cinatra#2696): for a
-   * WORKSPACE-ANCHORED root, an AGENT-kind dependency stays org-anchored at the
-   * installer's active organization, because the epic keeps agent installs
-   * organization/team/project. See `resolveMemberRowOwnership`.
-   *
-   * The executor STAMPS each install/update member at this tuple — since #2696
-   * it is the LIVE anchor the canonical row is written at, not merely a ledger
-   * record. On the extension-saga path without a workspace target it is the
-   * canonical default (`ownerLevel: orgId ? "organization" : "platform"`), so
-   * every pre-existing plan carries the same tuple it already installs at
-   * (behavior-neutral); the agent path (Phase 2) threads its real tuple.
-   */
+  /** The installed row judged for an upgrade, checked again at dispatch. */
+  installedRowId?: string;
+  /** The anchor of the row that makes this member already installed. */
+  installedRowOwnership?: RowOwnership;
+  /** Planned install anchor. Batch preflight replaces it with an existing row's anchor. */
   rowOwnership: RowOwnership;
   /**
    * How the saga realizes this member (#1039 Option B, dev/non-gatekept path):
@@ -553,14 +542,11 @@ export type InstalledVersionConflictClass =
  * manifest dependency edges; `installedRows` is the pre-install canonical
  * snapshot; `isAutoInstallableEdge` is the shared required-edge predicate.
  *
- * `orgId` is the scope of the RESOLVED conflict row (the row actually
- * installed) — NOT necessarily the requesting install's org: a scope-aware
- * install check resolves the org's own row first, else the platform row, so an
- * org install can conflict with a PLATFORM row. Dependent-admissibility and
- * self-satisfiability are both evaluated at this resolved scope (a platform
- * conflict is checked against platform dependents/rows).
+ * The conflict row identifies the update. Its scope determines which
+ * dependencies the new version can use.
  */
 export function classifyInstalledVersionConflict(args: {
+  conflictRow?: InstalledExtension;
   packageName: string;
   installedVersion: string;
   pin: string;
@@ -574,8 +560,6 @@ export function classifyInstalledVersionConflict(args: {
    * version's OWN required deps ladder-aware for the self-satisfiability check.
    * OPTIONAL: when absent, each dep resolves via the `[organization, platform]`
    * binary derived from `orgId` (behavior-neutral — the extension-saga default).
-   * The dependent-break admissibility check always uses `orgId` (the resolved
-   * level's org), unchanged.
    */
   depScopeChain?: ResolvedScopeLevel[];
 }): InstalledVersionConflictClass {
@@ -601,7 +585,10 @@ export function classifyInstalledVersionConflict(args: {
   // canonical update gate — its error already NAMES the dependents + the exact
   // violated constraints (the conflict evidence outcome 5 requires).
   try {
-    assertUpdateDoesNotBreakDependents(packageName, pin, installedRows, { organizationId: orgId });
+    assertUpdateDoesNotBreakDependents(packageName, pin, installedRows, {
+      installedRow: args.conflictRow,
+      organizationId: orgId,
+    });
   } catch (err) {
     if (err instanceof DependencyClosureError && err.code === "UPDATE_BREAKS_DEPENDENTS") {
       return { kind: "disjoint-dependents", dependents: err.dependents, detail: err.message };
@@ -942,6 +929,8 @@ export async function planDependencyInstall(
     //    update member (#1039 Option B update-time slice), routed through the
     //    durable update pipeline instead of a fresh install.
     let alreadyInstalled = false;
+    let installedRowId: string | undefined;
+    let installedRowOwnership: RowOwnership | undefined;
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
@@ -1006,6 +995,7 @@ export async function planDependencyInstall(
         // hard refusal (INSTALLED_VERSION_CONFLICT). The refusal now names the
         // conflicting or admitting dependents so the operator knows WHY.
         const conflict = classifyInstalledVersionConflict({
+          conflictRow: row,
           packageName,
           installedVersion,
           pin,
@@ -1055,6 +1045,7 @@ export async function planDependencyInstall(
           }
           if (rowMutationAuthorized) {
             action = "update";
+            installedRowId = row.id;
           } else {
             const requestedFrom = requestedBy?.from ?? root.packageName;
             throw new DependencyPlanError(
@@ -1128,6 +1119,9 @@ export async function planDependencyInstall(
         // A live row with no verdaccio version (dev/local source) counts as
         // present — never auto-reinstall over a dev-managed install.
         alreadyInstalled = true;
+        installedRowOwnership = {
+          ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId,
+        };
       }
     }
     const member: PlannedMember = {
@@ -1147,6 +1141,8 @@ export async function planDependencyInstall(
       // conflict class, not the member's ownership.
       rowOwnership: memberRowOwnership,
       action,
+      ...(installedRowId !== undefined ? { installedRowId } : {}),
+      ...(installedRowOwnership ? { installedRowOwnership } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
     };

@@ -226,7 +226,7 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
       await matchAgentsToSkills();
     },
 
-    async update(ref: PackageRef, actor: Actor): Promise<void> {
+    async update(ref, actor, options): Promise<void> {
       // upsert semantics — same as install per source kind.
       const source = resolveSkillPackageSource(ref);
       if (takesLegacyGitHubRoad(ref, source.kind)) {
@@ -235,7 +235,8 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
         await installSkillPackageFromVerdaccio({
           packageName: ref.packageName,
           packageVersion: ref.version,
-          orgId: actor.orgId ?? null,
+          // cinatra#7108: the scope of the installed row, as in install above.
+          orgId: await resolveSkillInstallAnchorOrgId(actor, options?.rowOwnership ?? null),
         });
       }
       await rebuildSkillsCatalog({ reason: "skill-extension-update" });
