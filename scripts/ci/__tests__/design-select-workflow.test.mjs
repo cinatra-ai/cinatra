@@ -229,7 +229,7 @@ describe("the selection is bound to the event's frozen base commit", () => {
   });
 
   it("lets a selector failure fail the job rather than degrade to a skip", () => {
-    expect(SELECT).not.toContain("continue-on-error");
+    expect(SELECT.replace(/^      - id: checkout\n(?:        .*\n)*/m, "")).not.toContain("continue-on-error");
     expect(SELECT).not.toMatch(/design-select\.mjs[^\n]*\|\|/);
   });
 

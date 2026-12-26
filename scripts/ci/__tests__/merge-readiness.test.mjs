@@ -851,10 +851,13 @@ describe("coordinated immutable queue engine pins", () => {
     expect(callers.map(job => [job.uses.slice(ENGINE_CALLER.length), job.with?.ref])).toEqual([[pin, pin]]);
     expect(engineSteps(read(".github/workflows/attribution-record-reverify.yml")).map(step => step.with.ref)).toEqual([pin]);
     const workflow = read(".github/workflows/merge-readiness-reusable.yml");
-    expect(engineSteps(workflow).map(step => [step.with.ref, step.with.path])).toEqual([[pin, readiness.QUEUE_ENGINE_DIRECTORY]]);
+    expect(engineSteps(workflow).map(step => [step.with.ref, step.with.path])).toEqual([
+      [pin, readiness.QUEUE_ENGINE_DIRECTORY],
+      [pin, readiness.QUEUE_ENGINE_DIRECTORY],
+    ]);
     expect(workflow).toContain("fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}");
     expect(workflow).not.toMatch(/(?:contents|checks|actions|pull-requests): write/);
-    expect(workflow).toContain("timeout-minutes: 115");
+    expect(workflow).toContain("timeout-minutes: 118");
   });
 });
 

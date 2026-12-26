@@ -39,19 +39,42 @@ jobs:
     # Shorter than the queue's check_response_timeout_minutes (120): this job
     # must report before the queue times the entry out. The script's wait
     # follows the longest job budget of the workflows it evaluates, capped at
-    # MAX_WAIT_MINUTES (105), and that cap plus this job's setup phase sits
-    # inside this ceiling.
-    timeout-minutes: 115
+    # MAX_WAIT_MINUTES (105), and that cap plus this job's setup phase (two
+    # checkouts of two tries each, 12 at most) sits inside this ceiling.
+    timeout-minutes: 118
     steps:
-      - name: Checkout
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
 
-      - name: Checkout queue authority engine
+      - id: checkout-gate
+        name: Checkout queue authority engine
         if: github.event_name == 'merge_group'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repository: cinatra-ai/ci
+          ref: b04160fe6696b25c7229b39a26afd321c92b5dba
+          path: .merge-readiness-engine
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: ${{ (github.event_name == 'merge_group') && steps.checkout-gate.outcome != 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
         with:
           repository: cinatra-ai/ci
           ref: b04160fe6696b25c7229b39a26afd321c92b5dba
