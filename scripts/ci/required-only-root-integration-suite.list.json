@@ -5,6 +5,7 @@
     "test:async-notification-seam": {},
     "test:email-fanout-history": {},
     "test:extension-tables": {},
+    "test:install-semantics": {},
     "test:lent-action-grant": {},
     "test:lifecycle-c-w2": {},
     "test:lifecycle-c-w3": {},

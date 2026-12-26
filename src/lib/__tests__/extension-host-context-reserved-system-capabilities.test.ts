@@ -182,6 +182,19 @@ describe("extension-facing capability port — reserved system credential capabi
     }
   });
 
+  it("connector-access (cinatra#7121) is RESERVED: third-party code cannot ask who may use a connector", () => {
+    const ACCESS = HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorAccess;
+    registerCapabilityProvider(ACCESS, {
+      packageName: "@cinatra-ai/host",
+      impl: { mayUseConnector: async () => ({ allowed: true }) },
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const thirdParty = createExtensionHostContext(THIRD_PARTY, [CAP]);
+    const firstParty = createExtensionHostContext(FIRST_PARTY_CONSUMER, [CAP]);
+    expect(thirdParty.capabilities.resolveProviders(ACCESS)).toEqual([]);
+    expect(firstParty.capabilities.resolveProviders(ACCESS)).toHaveLength(1);
+  });
+
   it("instance-connection-gate (#975 Wave 3, epic #978) is RESERVED: third-party resolve fails closed ([]), first-party resolves; register through the port is denied for everyone (host namespace)", () => {
     const GATE = HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate;
     // The host published the seam (register-host-connector-services binds the

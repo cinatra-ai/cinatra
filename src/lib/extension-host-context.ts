@@ -364,6 +364,9 @@ const RESERVED_SYSTEM_CAPABILITIES: ReadonlySet<string> = new Set<string>([
   // extension must not ambiently seed identities or probe authorization
   // (codex round-0 finding on the instance-connection-gate contract).
   HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
+  // Who may use a connector (cinatra#7121): the answer is about any person,
+  // team or project the caller names, so marketplace code must not probe it.
+  HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorAccess,
   // The LLM provider ADAPTER surface (llm-providers S4, cinatra#1715): a
   // registered adapter IS the LLM dispatch data plane for its provider — it
   // builds requests with the connector's tenant API credential and sees every

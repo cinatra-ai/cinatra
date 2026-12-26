@@ -65,6 +65,7 @@ import type { EMAIL_SENDER_IDENTITIES_CAPABILITY_ID } from "./email-sender-ident
 import type { APPOINTMENT_SCHEDULES_CAPABILITY_ID } from "./appointment-schedules-contract";
 
 import type {
+  HostConnectorAccessService,
   HostInstanceConnectionGateService,
   LlmToolboxProvider,
   ObjectTypeRegistrarProvider,
@@ -122,6 +123,7 @@ export type CapabilityContractMap = {
   // Only the ids whose resolvers benefit from a typed `impl` are mapped;
   // adding another `@cinatra-ai/host:*` entry here stays purely additive.
   [HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate]: HostInstanceConnectionGateService;
+  [HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorAccess]: HostConnectorAccessService;
 };
 
 /** A first-party capability id that has a TYPED contract in the map above
