@@ -36,15 +36,35 @@ function connectorOf(provider: string): string | undefined {
 
 const present = (packageName: string) => existsSync(resolve(ROOT, "extensions", packageName.slice(1)));
 
-/** A tree without some of the pinned optional packs (the required-only run). */
-function optionalPacksPruned(): boolean {
-  const lock = JSON.parse(readFileSync(resolve(ROOT, "cinatra-dev-extensions.lock.json"), "utf8"));
-  return (lock.packages as Array<{ packageName: string }>).some((p) => !present(p.packageName));
+function optionalConnector(
+  packages: Array<{ packageName: string }>,
+  provider: string,
+  isPresent: (packageName: string) => boolean,
+) {
+  const matches = packages.filter(({ packageName }) =>
+    packageName.split("/")[1]?.startsWith(`${provider}-`),
+  );
+  if (matches.length !== 1) {
+    throw new Error(`Expected one lock entry for ${provider}, found ${matches.length}`);
+  }
+  const { packageName } = matches[0]!;
+  return { packageName, skip: !isPresent(packageName) };
 }
 
-/** The image model connector is optional: absent only in a pruned tree. */
-const imageConnector = connectorOf("gemini");
-const imageConnectorPruned = (!imageConnector || !present(imageConnector)) && optionalPacksPruned();
+const lock = JSON.parse(readFileSync(resolve(ROOT, "cinatra-dev-extensions.lock.json"), "utf8"));
+const imageConnector = optionalConnector(lock.packages, "gemini", present);
+
+it("requires one lock entry and skips only when its folder is absent", () => {
+  const own = { packageName: "@example/gemini-connector" };
+  const other = { packageName: "@example/geminiother-connector" };
+  const packages = [other, own];
+  const hasOwnFolder = (name: string) => name === own.packageName;
+  expect(optionalConnector(packages, "gemini", hasOwnFolder).skip).toBe(false);
+  expect(optionalConnector(packages, "gemini", (name) => name === other.packageName).skip).toBe(true);
+  expect(() => optionalConnector([other], "gemini", hasOwnFolder)).toThrow("found 0");
+  const second = { packageName: "@example/gemini-images" };
+  expect(() => optionalConnector([own, second], "gemini", hasOwnFolder)).toThrow("found 2");
+});
 
 async function registerPinned(provider: string): Promise<void> {
   const packageName = connectorOf(provider);
@@ -77,8 +97,9 @@ describe("a default installation is still priced by the pinned connectors", () =
     expect(await computeLlmCostUsd(call)).toBe(5);
   });
 
-  it.skipIf(imageConnectorPruned)("the pinned gemini connector states the price of its image model", async () => {
+  it.skipIf(imageConnector.skip)("the pinned gemini connector states the price of its image model", async () => {
     await registerPinned("gemini");
+    expect(connectorOf("gemini")).toBe(imageConnector.packageName);
     const model = "gemini-2.5-flash-image";
     expect(readStatedModelPrice("gemini", model)).toMatchObject({ perImageUsd: 0.039, inputPerMillion: 0.3 });
     expect(computeImageCostUsd({ provider: "gemini", model, images: 2, inputTokens: 1_000_000 })).toBeCloseTo(0.378, 8);

@@ -1567,15 +1567,13 @@ function DynamicSelectRow({
       }
       const opts = optionsFromResult(r.result);
       setOptions(opts);
-      // Choose the selected value only from the fetched options: the saved value,
-      // else the declared defaultValue, else the first option. With NO servable
-      // option the saved value is kept as-is rather than cleared — the empty
-      // state renders no picker either.
+      // Keep the saved value even if the list omits it. Without a saved value,
+      // use the declared default if offered, then the first option.
       const pick =
-        (initialValue && opts.some((o) => o.value === initialValue) && initialValue) ||
+        initialValue ||
         (field.defaultValue && opts.some((o) => o.value === field.defaultValue) && field.defaultValue) ||
         opts[0]?.value;
-      setValue(pick || initialValue || undefined);
+      setValue(pick || undefined);
     })();
     return () => {
       active = false;
@@ -1626,6 +1624,9 @@ function DynamicSelectRow({
             <SelectValue placeholder={field.placeholder ?? field.label} />
           </SelectTrigger>
           <BoundedSelectContent>
+            {initialValue && !options.some((opt) => opt.value === initialValue) && (
+              <SelectItem value={initialValue}>{initialValue}</SelectItem>
+            )}
             {options.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}
