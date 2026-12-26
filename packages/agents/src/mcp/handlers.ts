@@ -2430,15 +2430,16 @@ async function handleAgentBuilderExport(
     // restore upserts by packageName. Only files that actually exist on disk
     // are included — never synthesized. The name list mirrors exactly what
     // importAgentTemplateCore stages alongside cinatra/oas.json.
-    const zipEntries: { name: string; content: string }[] = [
+    const zipEntries: { name: string; content: string | Uint8Array }[] = [
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    for (const sidecar of ["package.json", "LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
+    const { listPackageLicenseFiles } = await import("@cinatra-ai/extensions/license-files");
+    for (const sidecar of ["package.json", ...(await listPackageLicenseFiles(resolved.rootDir))]) {
       try {
         zipEntries.push({
           name: sidecar,
-          content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, sidecar), "utf8"),
+          content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, sidecar)),
         });
       } catch {
         // Sidecar absent on disk — skip it.
@@ -4061,7 +4062,7 @@ async function handleAgentBuilderGitPublish(
   try {
     const licenseResult = await detectSpdxLicense(agentDir);
     if (licenseResult.tier === "reject") {
-      throw new LicenseDetectionRejectedError(licenseResult.reason);
+      throw new LicenseDetectionRejectedError(licenseResult.reason, licenseResult.message);
     }
     if (licenseResult.tier === "copyleft" && !licenseAcknowledged) {
       throw new LicenseAcknowledgementRequiredError(licenseResult.spdxId);
@@ -5159,7 +5160,7 @@ async function publishDeclarativePackage(
   try {
     const licenseResult = await detectSpdxLicense(resolved.rootDir);
     if (licenseResult.tier === "reject") {
-      throw new LicenseDetectionRejectedError(licenseResult.reason);
+      throw new LicenseDetectionRejectedError(licenseResult.reason, licenseResult.message);
     }
     if (licenseResult.tier === "copyleft" && !licenseAcknowledged) {
       throw new LicenseAcknowledgementRequiredError(licenseResult.spdxId);

@@ -622,17 +622,22 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
   it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
     const answers: Record<string, unknown> = {};
-    for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "Freeware", "GPL-3.0", "MIT OR UNLICENSED"].entries()) {
+    for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "SEE LICENSE IN EULA.txt", "Freeware", "GPL-3.0", "MIT AND GPL-3", "MIT OR UNLICENSED", undefined].entries()) {
       const input = proposal(`lantern-terms-${index}-agent`, "0.1.0") as { packageJson: Record<string, unknown> };
-      input.packageJson.license = license;
+      if (license === undefined) delete input.packageJson.license;
+      else input.packageJson.license = license;
       const out = await propose(input, author);
-      answers[license] = (out.structuredContent?.buildError as { error?: string } | undefined)?.error ?? "published";
+      answers[license ?? "none"] = (out.structuredContent?.buildError as { error?: string } | undefined)?.error ?? "published";
     }
     expect(answers).toEqual({
       "MIT OR Apache-2.0": "published",
       "BUSL-1.1": "published",
-      UNLICENSED: "published",
+      // A proposal holds no other file, so the refusal says what to write instead.
+      UNLICENSED: expect.stringMatching(/cannot carry a license file.*"Acme Commercial License"/),
+      "SEE LICENSE IN EULA.txt": expect.stringMatching(/cannot carry a license file.*"Acme Commercial License"/),
       "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
+      "MIT AND GPL-3": expect.stringContaining("needs no copyleft acknowledgement"),
+      none: expect.stringMatching(/^package\.json names no license\. .*"Acme Commercial License"/),
       Freeware: "published",
       "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
     });
@@ -804,7 +809,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
       expect(await admit("0.1.0")).toHaveProperty("refusal");
     });
   });
-  // red-first-pin: a registry that is neither the own one nor the private destination is not filtered and not checked
   // cinatra#6400 — a configured private destination: where the publish tools and
   // a proposal build publish when one is configured. The approved-versions rule
   // covers it as it covers the own registry, so the listing, the direct

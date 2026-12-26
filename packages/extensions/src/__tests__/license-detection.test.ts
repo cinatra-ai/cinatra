@@ -2,13 +2,16 @@
 
 import { describe, it, expect } from "vitest";
 import { detectSpdxLicense, LicenseDetectionRejectedError, type LicenseDetectionResult } from "@cinatra-ai/extensions/license-detection";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+
+/** A file of the package: its content, a folder (null) or a link to another file of the package. */
+type Files = Record<string, string | Buffer | null | { link: string }>;
 
 function createPackageDir(
   license: unknown,
-  files: Record<string, string> = {},
+  files: Files = {},
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "license-test-"));
   const pkg = license !== undefined
@@ -16,7 +19,10 @@ function createPackageDir(
     : { name: "x", version: "0.0.0" };
   writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
   for (const [name, content] of Object.entries(files)) {
-    writeFileSync(join(dir, name), content);
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    if (content === null) mkdirSync(join(dir, name));
+    else if (typeof content === "object" && "link" in content) symlinkSync(content.link, join(dir, name));
+    else writeFileSync(join(dir, name), content);
   }
   return dir;
 }
@@ -45,7 +51,12 @@ describe("detectSpdxLicense - reject", () => {
   it("returns tier: 'reject' reason: 'missing' when license absent", async () => {
     const dir = createPackageDir(undefined);
     const result = await detectSpdxLicense(dir);
-    expect(result).toEqual({ tier: "reject", reason: "missing" });
+    expect(result).toEqual({
+      tier: "reject",
+      reason: "missing",
+      message:
+        'package.json names no license. Add a "license" entry with the name of the license, for example "MIT" or "Acme Commercial License".',
+    });
   });
 
   it("falls back to LICENSE file with SPDX header when package.json#license is absent", async () => {
@@ -60,19 +71,22 @@ describe("detectSpdxLicense - reject", () => {
 // cinatra#6986: the `license` entry of package.json. No type of license is
 // excluded, a name nobody knows included.
 describe("the license entry of package.json", () => {
-  const answerFor = async (fields: Record<string, unknown>, files: Record<string, string> = {}) => {
+  const answerFor = async (fields: Record<string, unknown>, files: Files = {}) => {
     const manifest = JSON.stringify({ name: "x", version: "0.0.0", ...fields });
     const result = await detectSpdxLicense(createPackageDir(undefined, { "package.json": manifest, ...files }));
     return result.tier === "reject" ? result.reason : result.tier;
   };
-  const read = (license: unknown, files?: Record<string, string>) => answerFor({ license }, files);
+  const read = (license: unknown, files?: Files) => answerFor({ license }, files);
+  const bytes = (...values: number[]) => Buffer.from(values);
   const seeFile = (name: string) => `SEE LICENSE IN ${name}`;
 
   // The whole table by which the marketplace judges a submission, row by row,
   // with its answer: what it accepts must not be refused at the installation.
-  // "file" is a refusal for the files of the archive, which nothing here reads.
+  // "file" is a refusal for the files of the archive, which are the last column.
   type Answer = "accepted" | "missing" | "too long" | "unclear" | "file";
-  const table: Array<[name: string, entry: unknown, marketplace: Answer]> = [
+  const TERMS: Files = { LICENSE: "Terms." };
+  const EULA: Files = { "EULA.txt": "Terms." };
+  const table: Array<[name: string, entry: unknown, marketplace: Answer, files?: Files]> = [
     ["null", null, "missing"],
     ["number", 5, "missing"],
     ["true", true, "missing"],
@@ -118,29 +132,29 @@ describe("the license entry of package.json", () => {
 
     ["UNLICENCED, no file", "UNLICENCED", "file"],
     ["small letters, no file", "unlicensed", "file"],
-    ["UNLICENCED, LICENSE", "UNLICENCED", "accepted"],
-    ["zero-width space behind it", "UNLICENSED\u200b", "accepted"],
+    ["UNLICENCED, LICENSE", "UNLICENCED", "accepted", TERMS],
+    ["zero-width space behind it", "UNLICENSED\u200b", "accepted", TERMS],
 
-    ["other spelling, small letters", "see licence in EULA.txt", "accepted"],
-    ["tab and line break in the phrase", "SEE\tLICENSE  IN\nEULA.txt", "accepted"],
+    ["other spelling, small letters", "see licence in EULA.txt", "accepted", EULA],
+    ["tab and line break in the phrase", "SEE\tLICENSE  IN\nEULA.txt", "accepted", EULA],
     ["no file named", "SEE LICENSE IN", "unclear"],
-    ['name with "and", whole', seeFile("Terms and Conditions.txt"), "accepted"],
-    ['name with "and", only a part', seeFile("Terms and Conditions.txt"), "file"],
-    ["text behind the name", seeFile("EULA.txt OR MIT"), "file"],
-    ["two phrases", seeFile("EULA.txt OR SEE LICENSE IN B"), "file"],
-    ["name with brackets", seeFile("EULA (EU).txt"), "accepted"],
-    ["name in <>", seeFile("<EULA.txt>"), "file"],
+    ['name with "and", whole', seeFile("Terms and Conditions.txt"), "accepted", { "Terms and Conditions.txt": "Terms." }],
+    ['name with "and", only a part', seeFile("Terms and Conditions.txt"), "file", { Terms: "Terms." }],
+    ["text behind the name", seeFile("EULA.txt OR MIT"), "file", EULA],
+    ["two phrases", seeFile("EULA.txt OR SEE LICENSE IN B"), "file", EULA],
+    ["name with brackets", seeFile("EULA (EU).txt"), "accepted", { "EULA (EU).txt": "Terms." }],
+    ["name in <>", seeFile("<EULA.txt>"), "file", EULA],
     ["name in quotes", seeFile('"./EULA.txt"'), "unclear"],
-    ["one quote only", seeFile('"EULA.txt'), "file"],
-    ["name with an apostrophe", seeFile("Acme's terms"), "accepted"],
-    ["file called UNLICENSED", seeFile("UNLICENSED"), "accepted"],
+    ["one quote only", seeFile('"EULA.txt'), "file", EULA],
+    ["name with an apostrophe", seeFile("Acme's terms"), "accepted", { "Acme's terms": "Terms." }],
+    ["file called UNLICENSED", seeFile("UNLICENSED"), "accepted", { UNLICENSED: "Terms." }],
     ["folder", seeFile("legal/EULA.txt"), "unclear"],
-    ["the folder itself", seeFile("legal"), "file"],
+    ["the folder itself", seeFile("legal"), "file", { legal: null }],
     ["path out of the package", seeFile("../EULA.txt"), "unclear"],
     ["path from the root", seeFile("/EULA.txt"), "unclear"],
-    ["wrong case", seeFile("eula.txt"), "file"],
+    ["wrong case", seeFile("eula.txt"), "file", EULA],
     ["web address", seeFile("https://example.com"), "unclear"],
-    ["the name with ./", seeFile("./EULA.txt"), "accepted"],
+    ["the name with ./", seeFile("./EULA.txt"), "accepted", EULA],
     ["twice ./", seeFile("././EULA.txt"), "unclear"],
     ["a dot segment inside", seeFile("legal/./EULA.txt"), "unclear"],
     ["backslash", seeFile("legal\\EULA.txt"), "unclear"],
@@ -148,43 +162,77 @@ describe("the license entry of package.json", () => {
     ["only two dots", seeFile(".."), "unclear"],
     ["package.json", seeFile("package.json"), "file"],
     ["package.json in a folder", seeFile("docs/package.json"), "unclear"],
-    [".env", seeFile(".env.local"), "file"],
-    ["a name of digits", seeFile("2026"), "accepted"],
+    [".env", seeFile(".env.local"), "file", { ".env.local": "Terms." }],
+    ["a name of digits", seeFile("2026"), "accepted", { "2026": "Terms." }],
     [".env in a folder", seeFile("config/.env.local"), "unclear"],
-    ["Package.json", seeFile("Package.json"), "file"],
+    ["Package.json", seeFile("Package.json"), "file", { "Package.json": "Terms." }],
     ["cinatra/oas.json", seeFile("cinatra/oas.json"), "unclear"],
 
-    // Rows of one entry each that differ only in the files of the archive.
-    ...[
-      "UNLICENSED, LICENSE", "License.TXT", "copying", "./LICENSE in the archive", "filler letters only",
-      "byte order mark and text", "UTF-16 mark and text", "Windows-1252 text", "byte order mark, old encoding",
-      "half a UTF-16 character", "UTF-16 text", "old encoding", "exactly 1 MiB", "over 1 MiB, and a good one",
-      "twice, and a good one",
-    ].map((name): [string, string, Answer] => [name, "UNLICENSED", "accepted"]),
-    ...[
-      "UNLICENSED, no file", "LICENCE is no known name", "LICENSE in a folder", "LICENSE outside package/",
-      "LICENSE is a symbolic link", "LICENSE is a hard link", "LICENSE is a folder", "empty file",
-      "UTF-8 byte order mark only", "UTF-16 byte order mark only", "the other UTF-16 mark only",
-      "byte order mark and blanks", "UTF-16 mark and blanks", "over 1 MiB", "the same path twice",
-      "the same path twice, other name", "broken archive",
-    ].map((name): [string, string, Answer] => [name, "UNLICENSED", "file"]),
-    ...["named file, mark and text", "named file present"].map((name): [string, string, Answer] => [name, seeFile("EULA.txt"), "accepted"]),
-    ...[
-      "named file, mark only", "named file absent", "named file is a link", "named file is blank", "named file twice",
-      "named file over 1 MiB", "NUL bytes only",
-    ].map((name): [string, string, Answer] => [name, seeFile("EULA.txt"), "file"]),
+    ["UNLICENSED, no file", "UNLICENSED", "file"],
+    ["UNLICENSED, LICENSE", "UNLICENSED", "accepted", TERMS],
+    ["License.TXT", "UNLICENSED", "accepted", { "License.TXT": "Terms." }],
+    ["copying", "UNLICENSED", "accepted", { copying: "Terms." }],
+    ["LICENCE is no known name", "UNLICENSED", "file", { LICENCE: "Terms." }],
+    ["LICENSE in a folder", "UNLICENSED", "file", { "docs/LICENSE": "Terms." }],
+    ["LICENSE is a symbolic link", "UNLICENSED", "file", { "docs/terms": "Terms.", LICENSE: { link: "docs/terms" } }],
+    ["LICENSE is a folder", "UNLICENSED", "file", { LICENSE: null }],
+    ["empty file", "UNLICENSED", "file", { LICENSE: "" }],
+    ["filler letters only", "UNLICENSED", "accepted", { LICENSE: "\u3164\n\u2800" }],
+    ["UTF-8 byte order mark only", "UNLICENSED", "file", { LICENSE: bytes(0xef, 0xbb, 0xbf) }],
+    ["UTF-16 byte order mark only", "UNLICENSED", "file", { LICENSE: bytes(0xff, 0xfe) }],
+    ["the other UTF-16 mark only", "UNLICENSED", "file", { LICENSE: bytes(0xfe, 0xff) }],
+    ["byte order mark and blanks", "UNLICENSED", "file", { LICENSE: "\ufeff \t\r\n" }],
+    ["UTF-16 mark and blanks", "UNLICENSED", "file", { LICENSE: bytes(0xff, 0xfe, 0x20, 0, 0x0d, 0, 0x0a, 0) }],
+    ["byte order mark and text", "UNLICENSED", "accepted", { LICENSE: "\ufeffTerms." }],
+    ["UTF-16 mark and text", "UNLICENSED", "accepted", { LICENSE: bytes(0xff, 0xfe, 0x54, 0) }],
+    ["Windows-1252 text", "UNLICENSED", "accepted", { LICENSE: Buffer.from("Lizenz f\u00fcr K\u00e4ufer", "latin1") }],
+    ["byte order mark, old encoding", "UNLICENSED", "accepted", { LICENSE: bytes(0xef, 0xbb, 0xbf, 0xa0, 0x20) }],
+    ["half a UTF-16 character", "UNLICENSED", "accepted", { LICENSE: bytes(0xff, 0xfe, 0, 0xd8, 0x20) }],
+    ["UTF-16 text", "UNLICENSED", "accepted", { LICENSE: bytes(0xfe, 0xff, 4, 0x23) }],
+    ["old encoding", "UNLICENSED", "accepted", { LICENSE: bytes(0xcb, 0xe8, 0xf6) }],
+    ["exactly 1 MiB", "UNLICENSED", "accepted", { LICENSE: "T".padEnd(1024 * 1024) }],
+    ["over 1 MiB, and a good one", "UNLICENSED", "accepted", { LICENSE: "T".padEnd(1024 * 1024 + 1), COPYING: "Terms." }],
+    ["named file present", seeFile("EULA.txt"), "accepted", EULA],
+    ["named file absent", seeFile("EULA.txt"), "file", TERMS],
+    ["named file is a link", seeFile("EULA.txt"), "file", { "docs/terms": "Terms.", "EULA.txt": { link: "docs/terms" } }],
+    ["named file is blank", seeFile("EULA.txt"), "file", { "EULA.txt": " \n" }],
+    ["named file, mark only", seeFile("EULA.txt"), "file", { "EULA.txt": "\ufeff" }],
+    ["named file, mark and text", seeFile("EULA.txt"), "accepted", { "EULA.txt": "\ufeffTerms." }],
+    ["NUL bytes only", seeFile("EULA.txt"), "file", { "EULA.txt": "\0\0 \n" }],
+    // Not here, because only an archive can hold them: a hard link, the same path
+    // twice, a file outside package/ and a broken archive. The marketplace also
+    // refuses a license text above 1 MiB; the app has no such limit.
   ];
 
-  it("gives every entry of the marketplace's table its answer, apart from the files", async () => {
+  it("gives every entry of the marketplace's table its answer, with the same files", async () => {
     const here: Record<string, string> = {};
-    for (const [name, entry] of table) {
-      const answer = await read(entry);
+    for (const [name, entry, , files] of table) {
+      const answer = await read(entry, files);
       // Any other refusal stays visible under its own name.
       here[name] =
-        { permissive: "accepted", copyleft: "accepted", other: "accepted", "no-name": "missing", "too-long": "too long" }[answer] ?? answer;
+        {
+          permissive: "accepted", copyleft: "accepted", other: "accepted",
+          "no-name": "missing", "too-long": "too long", "no-text": "file",
+        }[answer] ?? answer;
     }
-    expect(here).toEqual(Object.fromEntries(table.map(([name, , answer]) => [name, answer === "file" ? "accepted" : answer])));
+    expect(here).toEqual(Object.fromEntries(table.map(([name, , answer]) => [name, answer])));
     expect(Object.keys(here)).toHaveLength(table.length);
+  });
+
+  it("names the missing file, and says what counts for UNLICENSED", async () => {
+    expect(await detectSpdxLicense(createPackageDir(seeFile("EULA.txt")))).toMatchObject({
+      reason: "no-text", message: expect.stringContaining('"SEE LICENSE IN EULA.txt"'),
+    });
+    expect(await detectSpdxLicense(createPackageDir("UNLICENSED"))).toMatchObject({
+      reason: "no-text", message: expect.stringContaining("LICENSE, LICENSE.md, LICENSE.txt or COPYING"),
+    });
+  });
+
+  it("takes no license header from a link", async () => {
+    const header = { "docs/terms": "SPDX-License-Identifier: MIT\n" };
+    for (const name of ["LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
+      expect(await read(undefined, { ...header, [name]: { link: "docs/terms" } }), name).toBe("missing");
+    }
   });
 
   // The old `licenses` field counts as no entry, here and at the marketplace.
@@ -203,8 +251,6 @@ describe("the license entry of package.json", () => {
     ["the list as one string", { licenses: "MIT" }],
     ["the list as one object", { licenses: { type: "UNLICENSED" } }],
   ];
-
-  // red-first-pin: a package with only the old list has no license entry, as before
   it("a package with only the old list has no license entry, as before", async () => {
     for (const [name, fields] of lists) expect(await answerFor(fields), name).toBe("missing");
   });
@@ -224,6 +270,13 @@ describe("the license entry of package.json", () => {
       "GPL-2.0-only WITH Classpath-exception-2.0": "copyleft",
       // One name that begins like a copyleft license, listed or not.
       "GPL-3": "copyleft",
+      "(GPL-3)": "copyleft",
+      "MIT AND GPL-3": "copyleft",
+      "GPL-3.0-only AND Commons-Clause": "copyleft",
+      "MIT AND GPL-3.0-only WITH fictional": "copyleft",
+      "GPL-3 OR (MIT AND AGPL-3)": "copyleft",
+      "GPL-3-OR-later": "copyleft",
+      "GPL-3 (or later)": "copyleft",
       "GPL-v3": "copyleft",
       "gpl-3": "copyleft",
       "AGPL-3": "copyleft",
@@ -240,14 +293,15 @@ describe("the license entry of package.json", () => {
       "CC0-1.0": "other",
       "LicenseRef-Acme": "other",
       "MIT OR LicenseRef-Acme": "other",
-      UNLICENSED: "other",
-      "SEE LICENSE IN EULA.txt": "other",
       // Not a known expression: the name of another license.
       Freeware: "other",
       Proprietary: "other",
       "Apache 2.0": "other",
       "MIT OR GPL-fictional": "other",
-      "MIT AND GPL-fictional": "other",
+      "GPL-3 OR MIT": "other",
+      "GPL-3 OR \u041b\u0438\u0446\u0435\u043d\u0437\u0438\u044f": "other",
+      "GPL-3 OR (MIT": "other",
+      "MIT AND Freeware": "other",
       // Blanks and tabs separate; one letter outside ASCII makes the text no expression.
       "MIT  OR\tISC": "permissive",
       "MIT OR ISC\u00e4": "other",
@@ -309,8 +363,6 @@ describe("the license entry of package.json", () => {
     });
     expect(await detectSpdxLicense(dir)).toMatchObject({ tier: "reject", reason: "unclear" });
   });
-
-  // red-first-pin: a package without the entry is decided by its header, as before
   it("a package without the entry is decided by its header, as before", async () => {
     for (const none of [undefined, null, ""]) {
       const header = (value: string) => read(none, { LICENSE: `SPDX-License-Identifier: ${value}\n` });

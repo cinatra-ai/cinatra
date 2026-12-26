@@ -34,7 +34,7 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
-import { readZipFiles } from "./zip-helpers";
+import { readZipBytes, readZipFiles } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
@@ -281,7 +281,7 @@ export async function importAgentTemplateCore(
   // directory are refused rather than written. A root `agent.json` is not
   // staged: it is not part of the package any more (cinatra#4920).
   const stagedAgentRoot = join(tmpRoot, "agents", slug);
-  for (const [entryName, entryContent] of files) {
+  for (const [entryName, entryContent] of readZipBytes(zipBuf)) {
     if (
       entryName === "agent.json" ||
       entryName === OAS_ARCHIVE_ENTRY ||
@@ -298,25 +298,18 @@ export async function importAgentTemplateCore(
       );
     }
     await mkdir(dirname(stagedPath), { recursive: true });
-    await writeFile(stagedPath, entryContent, "utf8");
+    await writeFile(stagedPath, entryContent);
   }
 
   // SPDX license detection gate.
-  // Write any LICENSE / LICENSE.md / COPYING / .spdx files from the ZIP into the
-  // temp agent dir so detectSpdxLicense can find them alongside package.json.
+  // The license files of the ZIP are staged above, byte for byte.
   // Runs BEFORE compile so detection failures abort early. The server
   // re-validates licenseAcknowledged flag here; client cannot bypass the modal.
   const tmpAgentDir = join(tmpRoot, "agents", slug);
-  for (const licenseFile of ["LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
-    const licenseContent = files.get(licenseFile);
-    if (licenseContent) {
-      await writeFile(join(tmpAgentDir, licenseFile), licenseContent, "utf8");
-    }
-  }
   const licenseResult = await detectSpdxLicense(tmpAgentDir);
   if (licenseResult.tier === "reject") {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-    throw new LicenseDetectionRejectedError(licenseResult.reason);
+    throw new LicenseDetectionRejectedError(licenseResult.reason, licenseResult.message);
   }
   if (licenseResult.tier === "copyleft" && !options?.licenseAcknowledged) {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});

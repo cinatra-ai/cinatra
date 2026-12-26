@@ -15,7 +15,8 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, type LicenseEntryRefusal } from "./license-entry";
+import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, NO_LICENSE_ENTRY, type LicenseEntryRefusal } from "./license-entry";
+import { holdsLicenseText, isRegularFile } from "./license-files";
 
 export { licenseEntryText };
 
@@ -23,7 +24,7 @@ export { licenseEntryText };
 // LicenseDetectionResult — discriminated union for the tiers.
 // ---------------------------------------------------------------------------
 
-export type LicenseRejectReason = "unknown" | "missing" | "ambiguous" | "multi-license" | LicenseEntryRefusal;
+export type LicenseRejectReason = "unknown" | "missing" | "ambiguous" | "multi-license" | "no-text" | LicenseEntryRefusal;
 
 export type LicenseDetectionResult =
   | { tier: "permissive"; spdxId: string }
@@ -93,6 +94,8 @@ function classify(raw: string): LicenseDetectionResult {
 }
 
 async function tryReadFile(filePath: string): Promise<string | null> {
+  // A link is not read: the publishers ship none.
+  if (!(await isRegularFile(filePath))) return null;
   try {
     // Read the file; truncate to first 10KB to guard against large LICENSE files.
     const content = await readFile(filePath, "utf8");
@@ -102,10 +105,19 @@ async function tryReadFile(filePath: string): Promise<string | null> {
   }
 }
 
+function noTextMessage(file: string | null): string {
+  return file === null
+    ? 'package.json declares "UNLICENSED", but the package holds no license text. ' +
+        "Add a LICENSE, LICENSE.md, LICENSE.txt or COPYING file with the terms to the top level of the package."
+    : `package.json declares "SEE LICENSE IN ${file}", but the top level of the package holds no such file with text in it. ` +
+        "Add the file with the license text (a link does not count), or correct the name.";
+}
+
 function extractSpdxFromContent(content: string): LicenseDetectionResult | null {
   const match = SPDX_HEADER_RE.exec(content);
   if (!match) return null;
-  return classify(match[1]);
+  const result = classify(match[1]);
+  return result.tier === "reject" ? { ...result, message: NO_LICENSE_ENTRY } : result;
 }
 
 // ---------------------------------------------------------------------------
@@ -142,6 +154,9 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
         if (!verdict.ok) {
           return { tier: "reject", reason: verdict.reason, message: LICENSE_ENTRY_REFUSALS[verdict.reason] };
         }
+        if (verdict.text && !(await holdsLicenseText(packageDir, entry, verdict.text.file))) {
+          return { tier: "reject", reason: "no-text", message: noTextMessage(verdict.text.file) };
+        }
         const spdxId = (licenseEntryText(entry) ?? "").trim();
         if (verdict.copyleft) return { tier: "copyleft", spdxId };
         return { tier: verdict.class === "open-source" ? "permissive" : "other", spdxId };
@@ -174,7 +189,7 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
   }
 
   // No source found.
-  return { tier: "reject", reason: "missing" };
+  return { tier: "reject", reason: "missing", message: NO_LICENSE_ENTRY };
 }
 
 // ---------------------------------------------------------------------------
@@ -185,11 +200,11 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
 
 export class LicenseDetectionRejectedError extends Error {
   readonly code = "LICENSE_DETECTION_REJECTED";
-  constructor(public readonly reason: LicenseRejectReason) {
+  constructor(public readonly reason: LicenseRejectReason, message?: string) {
     super(
-      reason in LICENSE_ENTRY_REFUSALS
+      message ?? (reason in LICENSE_ENTRY_REFUSALS
         ? LICENSE_ENTRY_REFUSALS[reason as LicenseEntryRefusal]
-        : `License could not be determined (${reason}). Clarify the license upstream or use a different package.`,
+        : `License could not be determined (${reason}). Clarify the license upstream or use a different package.`),
     );
     this.name = "LicenseDetectionRejectedError";
   }

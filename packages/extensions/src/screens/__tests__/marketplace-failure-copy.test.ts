@@ -273,6 +273,7 @@ describe("classifyMarketplaceFailure — mirrors the marketplace#152 taxonomy ca
     ["cinatra.install_upstream_unavailable", "retryable"],
     ["cinatra.broker_unavailable", "retryable"],
     ["cinatra.install_rate_limited", "retryable"],
+    ["cinatra.install_price_unreadable", "retryable"],
     // #1539: unavailable-version SURVIVES only for codes that affirmatively mean
     // "not available to install at this version".
     ["cinatra.install_not_found", "unavailable-version"],

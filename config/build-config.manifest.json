@@ -267,6 +267,7 @@
     { "alias": "@cinatra-ai/extensions/promotion-errors", "target": "./packages/extensions/src/promotion-errors.ts" },
     { "alias": "@cinatra-ai/extensions/destination-resolver", "target": "./packages/extensions/src/destination-resolver.ts" },
     { "alias": "@cinatra-ai/extensions/license-detection", "target": "./packages/extensions/src/license-detection.ts" },
+    { "alias": "@cinatra-ai/extensions/license-files", "target": "./packages/extensions/src/license-files.ts" },
     { "alias": "@cinatra-ai/extensions/components/license-warning-dialog", "target": "./packages/extensions/src/components/license-warning-dialog.tsx" },
     { "alias": "@cinatra-ai/metric-cost-api", "target": "./packages/metric-cost-api/src/index.ts" },
     { "alias": "@cinatra-ai/metric-cost-api/pricing", "target": "./packages/metric-cost-api/src/pricing/index.ts" },

@@ -285,4 +285,13 @@ describe("the declared license of the published package", () => {
     const { packument, tarball } = await publishedManifests();
     expect([packument.license, tarball.license]).toEqual(["Acme Commercial License", "Acme Commercial License"]);
   });
+
+  it("ships a license text that is not UTF-8 byte for byte", async () => {
+    const terms = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
+    const agentDir = await writeAgentDir({});
+    await fs.writeFile(path.join(agentDir, "LICENSE"), terms);
+    await publishAgentPackageFromGitDir({ agentDir }, CONFIG);
+    await publishedManifests();
+    expect(await fs.readFile(path.join(tmpRoot, "extracted", "package", "LICENSE"))).toEqual(terms);
+  });
 });
