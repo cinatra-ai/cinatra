@@ -207,9 +207,9 @@ the condition with `&&` at any depth of plain parentheses, with no `||` above
 it. Its `runs-on` reads each runner variable only behind the condition, as in
 `${{ CONDITION && fromJSON(vars.CI_RUNNER_<CLASS> || '"ubuntu-latest"') || 'ubuntu-latest' }}`.
 
-A workflow without a pull request trigger needs no condition, so
-`design-baselines-refresh.yml` and `hosted-build-size-trial.yml`, both started
-by hand only, carry none. `__tests__/runner-class-own-branches.test.mjs` reads
+A workflow without a pull request trigger needs no condition, so the manual
+`design-baselines-refresh.yml` workflow carries none.
+`__tests__/runner-class-own-branches.test.mjs` reads
 every workflow and refuses, by name, such a job without the condition; each job
 carries it itself, and a job that only needs one that carries it does not
 count.
