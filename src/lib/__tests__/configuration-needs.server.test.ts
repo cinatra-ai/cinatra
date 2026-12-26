@@ -347,6 +347,7 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith(
       "@cinatra-ai/linkedin-connector",
       { userId: null },
+      undefined,
     );
   });
 });

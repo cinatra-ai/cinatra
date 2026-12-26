@@ -35,7 +35,7 @@ import "server-only";
 // **/capability-registry/**) — deliberately off the gate-suite highRiskPaths, so
 // adding the run gate is a normal-risk change.
 
-import type { ConnectorReadinessContext } from "@/lib/connectors-registry.server";
+import type { ConnectorReadinessContext, ProbeFailureReport } from "@/lib/connectors-registry.server";
 import type { ConfigurationNeedsSummary } from "@/lib/extension-dependency-ux";
 import type {
   ExtensionDependency,
@@ -162,6 +162,7 @@ export type AgentRunReadinessDeps = {
       dependencies: readonly ExtensionDependency[];
     },
     ctx: ConnectorReadinessContext,
+    onProbeFailure?: ProbeFailureReport,
   ) => Promise<ConfigurationNeedsSummary>;
   /**
    * Resolve an agent package's human-readable manifest displayName (cinatra
@@ -203,6 +204,8 @@ export async function assertAgentRunReadyByPackage(
   const resolveNeeds =
     deps.resolveNeeds ??
     (await import("@/lib/configuration-needs.server")).resolveAgentConfigurationNeeds;
+  // One line per start: the failed checks are named in it, not each in its own.
+  const failures = new Map<string, string>();
   const summary = await resolveNeeds(
     {
       kind: agentRow.kind,
@@ -210,8 +213,11 @@ export async function assertAgentRunReadyByPackage(
       dependencies: agentRow.dependencies,
     },
     ctx,
+    (connector, err) => failures.set(connector, err instanceof Error ? err.message : String(err)),
   );
-  const unread = summary.needs.filter((n) => n.unknown).map((n) => n.packageName);
+  const unread = summary.needs.filter((n) => n.unknown).map(({ packageName: name }) =>
+    failures.has(name) ? `${name} (${failures.get(name)})` : name,
+  );
   if (unread.length > 0) {
     console.warn(
       "[agent-run-readiness] could not read these connections of an agent, so they do not refuse its start:",

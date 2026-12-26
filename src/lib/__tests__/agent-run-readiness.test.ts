@@ -199,6 +199,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     expect(resolveNeeds).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "agent", packageName: "@cinatra-ai/social-agent" }),
       { userId: "u-owner" },
+      expect.any(Function),
     );
   });
 

@@ -284,21 +284,29 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
 export async function resolveConnectorBadgeState(
   packageId: string,
   ctx: ConnectorReadinessContext,
+  onProbeFailure: ProbeFailureReport = warnProbeFailure,
 ): Promise<ConnectorReadiness> {
   try {
     if (!hasConnectorReadinessProbe(packageId)) return { connected: false, unknown: true };
     return await getConnectorReadinessProbe(packageId)(ctx);
   } catch (err) {
-    // Same rule as the canonical-store read above: the user-provided
-    // packageId is a positional argument, never part of the format string.
-    console.warn(
-      "[connectors-registry] setup-page readiness probe failed for \"%s\" " +
-        "(rendering the badge as not connected):",
-      packageId,
-      err instanceof Error ? err.message : err,
-    );
+    onProbeFailure(packageId, err);
     return { connected: false, unknown: true };
   }
+}
+
+/** Takes the failure of one probe. A caller that logs for itself passes its own. */
+export type ProbeFailureReport = (packageId: string, err: unknown) => void;
+
+function warnProbeFailure(packageId: string, err: unknown): void {
+  // Same rule as the canonical-store read above: the user-provided
+  // packageId is a positional argument, never part of the format string.
+  console.warn(
+    "[connectors-registry] setup-page readiness probe failed for \"%s\" " +
+      "(rendering the badge as not connected):",
+    packageId,
+    err instanceof Error ? err.message : err,
+  );
 }
 
 /**

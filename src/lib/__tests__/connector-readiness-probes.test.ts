@@ -76,7 +76,7 @@ import {
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
-import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
+import { resolveDrupalInstanceAdmin, resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
 import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
@@ -140,7 +140,9 @@ describe("built-in connector readiness probes", () => {
     vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
       getAPISettings: () => ({ instances: [] }),
     } as unknown as ReturnType<typeof resolveWordPressInstanceAdmin>);
-    expect((await read("wordpress-mcp-connector")).unknown).toBeUndefined();
+    const empty = await read("wordpress-mcp-connector");
+    expect(empty.connected).toBe(false);
+    expect(empty.unknown).toBeUndefined();
   });
 
   it("the boot registers the probes, and a separately compiled start check reads them -6981", async () => {
@@ -149,21 +151,19 @@ describe("built-in connector readiness probes", () => {
     );
     vi.resetModules();
     const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
-    const check = (connector: string) =>
+    const check = (...connectors: string[]) =>
       assertAgentRunReadyByPackage("@test/some-agent", "@test/some-agent", CTX, {
         readInstalled: async () => [
           {
             kind: "agent",
             packageName: "@test/some-agent",
-            dependencies: [
-              {
-                packageName: getConnectorRegistryEntryBySlug(connector)!.packageId,
-                kind: "connector",
-                edgeType: "runtime",
-                versionConstraint: { kind: "semver-range", range: "*" },
-                requirement: "required",
-              },
-            ],
+            dependencies: connectors.map((slug) => ({
+              packageName: getConnectorRegistryEntryBySlug(slug)!.packageId,
+              kind: "connector" as const,
+              edgeType: "runtime" as const,
+              versionConstraint: { kind: "semver-range" as const, range: "*" },
+              requirement: "required" as const,
+            })),
           },
         ],
         resolveAgentDisplayName: async () => null,
@@ -175,6 +175,18 @@ describe("built-in connector readiness probes", () => {
     expect(await check("openai-connector")).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]!.at(-1)).toBe(getConnectorRegistryEntryBySlug("openai-connector")!.packageId);
+    // Two checks that throw still make one line, which names both causes.
+    warn.mockClear();
+    vi.mocked(resolveWordPressInstanceAdmin).mockImplementationOnce(() => {
+      throw new Error("first store is down");
+    });
+    vi.mocked(resolveDrupalInstanceAdmin).mockImplementationOnce(() => {
+      throw new Error("second store is down");
+    });
+    expect(await check("wordpress-mcp-connector", "drupal-mcp-connector")).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]!.at(-1)).toContain("first store is down");
+    expect(warn.mock.calls[0]!.at(-1)).toContain("second store is down");
     warn.mockRestore();
   });
 

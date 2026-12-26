@@ -35,6 +35,7 @@ import {
   resolveConnectorBadgeState,
   type ConnectorReadiness,
   type ConnectorReadinessContext,
+  type ProbeFailureReport,
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { connectorKeyFromPackageName } from "@/lib/connector-connection-declaration";
@@ -77,8 +78,9 @@ export type AgentConfigurationTarget = {
 export async function resolveAgentConfigurationNeeds(
   target: AgentConfigurationTarget,
   ctx: ConnectorReadinessContext,
+  onProbeFailure?: ProbeFailureReport,
 ): Promise<ConfigurationNeedsSummary> {
-  const [summary] = await resolveConfigurationNeedsBatch([target], ctx);
+  const [summary] = await resolveConfigurationNeedsBatch([target], ctx, onProbeFailure);
   return summary!;
 }
 
@@ -106,10 +108,11 @@ function probeOnce(
   cache: ProbeCache,
   packageId: string,
   ctx: ConnectorReadinessContext,
+  onProbeFailure?: ProbeFailureReport,
 ): Promise<ConnectorReadiness> {
   const inFlight = cache.get(packageId);
   if (inFlight) return inFlight;
-  const started = resolveConnectorBadgeState(packageId, ctx);
+  const started = resolveConnectorBadgeState(packageId, ctx, onProbeFailure);
   cache.set(packageId, started);
   return started;
 }
@@ -128,6 +131,7 @@ function probeOnce(
 async function resolveConfigurationNeedsBatch(
   targets: readonly AgentConfigurationTarget[],
   ctx: ConnectorReadinessContext,
+  onProbeFailure?: ProbeFailureReport,
 ): Promise<ConfigurationNeedsSummary[]> {
   const cache: ProbeCache = new Map();
 
@@ -174,7 +178,7 @@ async function resolveConfigurationNeedsBatch(
     async () => {
       while (next < distinctPackageIds.length) {
         const packageId = distinctPackageIds[next++]!;
-        await probeOnce(cache, packageId, ctx);
+        await probeOnce(cache, packageId, ctx, onProbeFailure);
       }
     },
   );
@@ -184,7 +188,7 @@ async function resolveConfigurationNeedsBatch(
     plans.map(async ({ target, edges }) => {
       const rows: ConnectorReadinessRow[] = [];
       for (const edge of edges) {
-        const readiness = await probeOnce(cache, edge.packageId, ctx);
+        const readiness = await probeOnce(cache, edge.packageId, ctx, onProbeFailure);
         rows.push({
           packageName: edge.packageName,
           displayName: edge.displayName,
