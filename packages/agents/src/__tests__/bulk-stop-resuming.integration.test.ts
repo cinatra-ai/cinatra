@@ -99,7 +99,11 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
     const t = await seedTemplate();
     const sending = await seedSending(t);
     const other = await seed("pending_approval", t);
-    const result = await store.bulkStopAgentRunsByTemplate(t, SESSION);
+    await seed("completed", t);
+    await seed("running", await seedTemplate());
+    const ids = await store.readStoppableRunIdsByTemplate(t);
+    expect(ids.sort()).toEqual([sending, other].sort());
+    const result = await store.bulkStopAgentRuns(ids, SESSION);
     expect(result).toMatchObject({ stopped: 1, alreadyTerminal: 0, resuming: 1, total: 2 });
     expect(await statusOf(sending)).toBe("running");
     expect(await statusOf(other)).toBe("stopped");

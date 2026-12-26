@@ -129,7 +129,7 @@ const storeMock = vi.hoisted(() => {
     rollbackAgentTemplateToVersion: vi.fn(),
     setAgentTemplatePackageName: vi.fn(),
     bulkStopAgentRuns: vi.fn(),
-    bulkStopAgentRunsByTemplate: vi.fn(),
+    readStoppableRunIdsByTemplate: vi.fn(),
     writeHitlPrompt: vi.fn(async () => undefined),
     readAllHitlPromptsForRun: vi.fn(async () => []),
     updateHitlPromptsExcludedForRunAgent: vi.fn(),

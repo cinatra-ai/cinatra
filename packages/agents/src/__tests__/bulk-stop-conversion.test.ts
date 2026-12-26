@@ -77,7 +77,7 @@ vi.mock("../run-transition", async (orig) => {
   };
 });
 
-import { bulkStopAgentRuns, bulkStopAgentRunsByTemplate } from "../store";
+import { bulkStopAgentRuns, readStoppableRunIdsByTemplate } from "../store";
 
 const AUTH = { orgId: ORG, can: () => true };
 
@@ -171,13 +171,16 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
   });
 });
 
-describe("bulkStopAgentRunsByTemplate — canonical transitions", () => {
+describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
   it("transitions every returned (pre-filtered stoppable) row, threading authority", async () => {
     shared.rows = [
       { id: "t-1", status: "running", orgId: ORG },
       { id: "t-2", status: "armed", orgId: ORG },
     ];
-    const res = await bulkStopAgentRunsByTemplate("tmpl-1", AUTH);
+    const ids = await readStoppableRunIdsByTemplate("tmpl-1");
+    expect(ids).toEqual(["t-1", "t-2"]);
+    expect(shared.calls).toHaveLength(0);
+    const res = await bulkStopAgentRuns(ids, AUTH);
     expect(res).toEqual({ stopped: 2, alreadyTerminal: 0, resuming: 0, total: 2 });
     expect(shared.calls).toEqual([
       { runId: "t-1", from: "running", to: "stopped", auth: AUTH },
@@ -187,7 +190,8 @@ describe("bulkStopAgentRunsByTemplate — canonical transitions", () => {
 
   it("no matching rows is a no-op", async () => {
     shared.rows = [];
-    const res = await bulkStopAgentRunsByTemplate("tmpl-empty", AUTH);
+    const ids = await readStoppableRunIdsByTemplate("tmpl-empty");
+    const res = await bulkStopAgentRuns(ids, AUTH);
     expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
     expect(shared.calls).toHaveLength(0);
   });
@@ -199,7 +203,8 @@ describe("bulkStopAgentRunsByTemplate — canonical transitions", () => {
     ];
     shared.behavior.set("t-1", "stale-terminal");
     shared.reread.set("t-1", "completed");
-    const res = await bulkStopAgentRunsByTemplate("tmpl-1", AUTH);
+    const ids = await readStoppableRunIdsByTemplate("tmpl-1");
+    const res = await bulkStopAgentRuns(ids, AUTH);
     expect(res).toEqual({ stopped: 1, alreadyTerminal: 1, resuming: 0, total: 2 });
   });
 });

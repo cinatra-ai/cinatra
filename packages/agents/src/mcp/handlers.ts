@@ -33,7 +33,7 @@ import {
   rollbackAgentTemplateToVersion,
   setAgentTemplatePackageName,
   bulkStopAgentRuns,
-  bulkStopAgentRunsByTemplate,
+  readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
   type AgentTemplateRecord,
   type AgentTemplateVersionRecord,
@@ -2219,13 +2219,9 @@ async function handleAgentBuilderRunsStop(
     return { error: "Provide either templateId or a non-empty runIds array." };
   }
   try {
-    // Gate the bulk stop handler with the same
-    // org-scope and per-run authorization checks used by the single-stop
-    // handler (handleAgentBuilderRunStop). Without this, any actor with an MCP
-    // token could terminate any run cross-org by knowing a UUID.
     const organizationId = await resolveOrgIdFromSession(
       request.actor as { orgId?: string | null } | undefined,
-);
+    );
     const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
     if (!organizationId && !isAdmin) {
       return { error: "Active organization required." };
@@ -2233,53 +2229,47 @@ async function handleAgentBuilderRunsStop(
     const actor = request.actor as PrimitiveActorContext;
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     // cinatra#1940 P1 (Decision 4): thread the MCP frame authority into the
-    // canonical transitionRunStatus primitive the bulk stop now loops through
-    // (the run_stop §2e pattern). chat/session frames carry a SESSION authority
-    // (no runId → may drive every allowed run); a frame lacking one fail-closes
-    // per-run at the seam. Per-run/template authz was already enforced above.
+    // canonical transitionRunStatus primitive the bulk stop loops through. A
+    // frame lacking one fail-closes per run at the seam.
     const frameAuthority = (request.actor as { orgWriteAuthority?: OrgWriteAuthority }).orgWriteAuthority;
 
-    let result: { stopped: number; alreadyTerminal: number; resuming: number; total: number };
-    if (hasRunIds) {
-      // Per-run authorization: load each run, enforce execute access, collect
-      // the allowed IDs, then bulk-stop only those.
-      const allowedIds: string[] = [];
-      for (const rid of runIds!) {
-        try {
-          const run = await readAgentRunById(rid, actor, roles);
-          if (!run) continue; // hidden by read gate — skip silently
-          await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
-          allowedIds.push(rid);
-        } catch (rowErr) {
-          if (rowErr instanceof AuthzError) {
-            void logAuditEvent({
-              actorPrincipalId: actor.userId,
-              actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-              authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-              resourceType: "agent_run",
-              resourceId: rid,
-              operation: "stop",
-              decision: "denied",
-              policyVersion: POLICY_VERSION,
-              runId: rid,
-            });
-            continue; // skip denied run
-          }
-          throw rowErr;
-        }
-      }
-      if (allowedIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
-      result = await bulkStopAgentRuns(allowedIds, frameAuthority);
-    } else {
-      // Template path: verify the template is owned by the actor's org (or
-      // isAdmin) before issuing the bulk stop.
+    let candidates = runIds ?? [];
+    if (!hasRunIds) {
       const tpl = await readAgentTemplateById(templateId!);
-      if (!tpl) return { error: `Template not found: ${templateId}` };
-      if (!isAdmin && tpl.orgId !== organizationId) {
-        return { error: `Template not found: ${templateId}` }; // hide-existence
+      if (!tpl || (!isAdmin && tpl.orgId !== organizationId)) {
+        return { error: `Template not found: ${templateId}` };
       }
-      result = await bulkStopAgentRunsByTemplate(templateId!, frameAuthority);
+      candidates = await readStoppableRunIdsByTemplate(templateId!);
     }
+
+    // One check for both inputs: each run's execute access decides (cinatra#6971).
+    const allowedIds: string[] = [];
+    for (const rid of candidates) {
+      try {
+        const run = await readAgentRunById(rid, actor, roles);
+        if (!run) continue;
+        await enforceRunAccess(await withRunAccess(run), actor, "execute", roles);
+        allowedIds.push(rid);
+      } catch (rowErr) {
+        if (rowErr instanceof AuthzError) {
+          void logAuditEvent({
+            actorPrincipalId: actor.userId,
+            actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+            authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
+            resourceType: "agent_run",
+            resourceId: rid,
+            operation: "stop",
+            decision: "denied",
+            policyVersion: POLICY_VERSION,
+            runId: rid,
+          });
+          continue;
+        }
+        throw rowErr;
+      }
+    }
+    if (allowedIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
+    const result = await bulkStopAgentRuns(allowedIds, frameAuthority);
 
     void logAuditEvent({
       actorPrincipalId: actor.userId,
