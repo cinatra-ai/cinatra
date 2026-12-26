@@ -10,15 +10,36 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
+import * as installGate from "@/lib/extension-kind-role-install-gate";
 import {
   installExtensionFromRegistry,
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, connectorConnectionProblems, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
+
+// red-first-pin: every sign-in method declared by a bundled connector is known
+it("every sign-in method declared by a bundled connector is known", () => {
+  const declarations = Object.entries(GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);
+  expect(declarations.length).toBeGreaterThan(0);
+  for (const [name, declaration] of declarations) {
+    if (!Object.hasOwn(declaration, "signInMethods")) continue;
+    expect(connectorConnectionProblems({ signInMethods: declaration.signInMethods }, name), name).toEqual([]);
+    expect(installGate.unknownSignInMethodFindings(declaration.signInMethods), name).toEqual([]);
+  }
+});
+
+it("reports each unknown sign-in method including inherited names", () => {
+  const { unknownSignInMethodFindings } = installGate;
+  expect(typeof unknownSignInMethodFindings).toBe("function");
+  expect(unknownSignInMethodFindings(["probe-unknown", "constructor"]).map((finding) => finding.detail)).toEqual([
+    '"probe-unknown" is not a sign-in method this Cinatra knows.',
+    '"constructor" is not a sign-in method this Cinatra knows.',
+  ]);
+});
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -503,7 +524,7 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   it("the values the rules compare with are those the check reads from the SDK sources", () => {
     const live = loadLiveRules(process.cwd());
     expect(live.ok).toBe(true);
-    const own = manifestRuleValues() as Record<string, unknown>;
+    const own = installGate.manifestRuleValues() as Record<string, unknown>;
     const plain = (v: unknown) => (v instanceof Set ? [...v].sort() : Array.isArray(v) ? [...v].sort() : v);
     for (const key of Object.keys(own)) {
       expect(plain(own[key]), key).toEqual(plain((live as Record<string, unknown>)[key]));
@@ -517,7 +538,7 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   });
 
   it("a package installed while the app runs is judged by what it holds: a display outside its files list and without exports installs", async () => {
-    const ui = { abiVersion: manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
+    const ui = { abiVersion: installGate.manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
     const dir = madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, ui } }), { "bundle.js": "export default 1;\n" });
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();

@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.17.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.19.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -155,6 +155,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   not known), the unit the service bills for and the quantity. The host stores
   the cost as given under the package name of the emitting extension; it drops
   a malformed event and counts it in its log (cinatra#5066).
+- **`2.19.0`** — added the optional connector manifest field
+  `cinatra.signInMethods`, a non-empty list of unique sign-in method ids for
+  which the connector supplies the OAuth client. The host checks the ids at
+  install and stores them on the installation row. Core does not read them yet
+  (cinatra#4526).
 
 ### ABI-evolution policy
 

@@ -105,6 +105,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { readFileSync } from "node:fs";
+import { socialProviders } from "better-auth/social-providers";
 import ts from "typescript";
 import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -115,6 +116,7 @@ import {
   checkKindRoles,
   checkManifest,
   checkManifestShape,
+  connectorConnectionProblems,
   extensionKindFindings,
   checkMoreRoleRules,
   isAgentPack,
@@ -206,6 +208,22 @@ async function regularFilesUnder(storeDir: string, rel: string): Promise<string[
   return out;
 }
 
+/** The shared manifest rule already reports malformed lists. */
+export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFinding[] {
+  if (!Array.isArray(signInMethods) || connectorConnectionProblems({ signInMethods }, undefined).length) return [];
+  const findings: KindRoleFinding[] = [];
+  for (const id of signInMethods) {
+    if (!Object.hasOwn(socialProviders, id)) {
+      findings.push({
+        rule: "manifest.connector-connection-fields",
+        file: "package.json",
+        detail: `${JSON.stringify(id)} is not a sign-in method this Cinatra knows.`,
+      });
+    }
+  }
+  return findings;
+}
+
 /**
  * The kind role findings of the package materialized at `storeDir`. A store
  * dir without a package.json has no manifest for these rules to read; the
@@ -248,6 +266,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
     // store dir. An advisory finding of the check does not refuse.
     ...manifestFindings(storeDir, judged, files),
+    ...(kind === "connector" ? unknownSignInMethodFindings(block?.signInMethods) : []),
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),

@@ -1,4 +1,4 @@
-// cinatra#5317 — the three optional fields a connector declares about its tools
+// cinatra#5317 — the five optional fields a connector declares about its tools
 // and its connection reach core on every road: the manifest generator (a source
 // checkout and the packages built into the image), the install road, the runtime
 // package store and the reader. Every package here is made up. The generator and
@@ -9,16 +9,15 @@
 // red-first-pin: the generator carries nothing for a connector that declares none of the fields
 // red-first-pin: the generator does not read the fields of a package of another kind
 // red-first-pin: installs a connector that declares none of the fields
-// red-first-pin: installs a connector that declares all three fields
+// red-first-pin: installs a connector that declares prefixes, a source and a configuration flag
 // red-first-pin: installs a connector that declares no tools
 // red-first-pin: installs a package of another kind, whose fields are not read
 // red-first-pin: a store record carries no field for a connector that declares none
-//
-// The fourth field, cinatra.connectionKeys (ABI 2.12.0, cinatra#5317 step 4b
-// prepared): accepted and judged on every road, carried, and not read by core yet.
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { socialProviders } from "better-auth/social-providers";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 const BUILT_IN = "@made-up/built-in-connector";
@@ -61,7 +60,21 @@ const DECLARED = {
 
 const KEYS = { connectionKeys: ["probeMail", "probeMailOauth"] };
 
+const KNOWN = Object.keys(socialProviders)[0];
+const UNKNOWN = "probe-unknown";
+const METHODS = { signInMethods: [KNOWN] };
+
 const WRONG: { what: string; cinatra: Record<string, unknown>; sentence: string }[] = [
+  ...["probe", [], null, [""], [7], ["Probe"], ["probe id"], ["probe/id"], ["-probe"], ["probe_id"]].map((signInMethods) => ({
+    what: `sign-in methods given as ${JSON.stringify(signInMethods)}`,
+    cinatra: { signInMethods },
+    sentence: `cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(signInMethods)}.`,
+  })),
+  {
+    what: "a sign-in method named twice",
+    cinatra: { signInMethods: ["probe", "probe"] },
+    sentence: 'cinatra.signInMethods must name each id once, but it is ["probe","probe"].',
+  },
   {
     what: "connection keys that are not in a list",
     cinatra: { connectionKeys: "probeMail" },
@@ -193,6 +206,11 @@ describe("the manifest generator", () => {
     expect((await generate("connector", { mcpPrimitivePrefixes: [] })).connectorConnectionDeclaration).toEqual({ mcpPrimitivePrefixes: [] });
   });
 
+  it("the generator carries the declared sign-in methods", async () => {
+    const fields = { ...DECLARED, ...KEYS, signInMethods: ["probe", "2-example"] };
+    expect((await generate("connector", fields)).connectorConnectionDeclaration).toEqual(fields);
+  });
+
   it("the generator carries the connection keys a connector declares", async () => {
     expect((await generate("connector", { ...DECLARED, ...KEYS })).connectorConnectionDeclaration).toEqual({ ...DECLARED, ...KEYS });
   });
@@ -222,7 +240,7 @@ describe("the install road", () => {
     expect(await install("connector", {})).toEqual({ begun: 1, error: null });
   });
 
-  it("installs a connector that declares all three fields", async () => {
+  it("installs a connector that declares prefixes, a source and a configuration flag", async () => {
     expect(await install("connector", DECLARED)).toEqual({ begun: 1, error: null });
   });
 
@@ -232,6 +250,25 @@ describe("the install road", () => {
 
   it("installs a connector that declares its connection keys", async () => {
     expect(await install("connector", { ...DECLARED, ...KEYS })).toEqual({ begun: 1, error: null });
+  });
+
+  // red-first-pin: installs a connector that declares a known sign-in method
+  it("installs a connector that declares a known sign-in method", async () => {
+    expect(await install("connector", METHODS)).toEqual({ begun: 1, error: null });
+  });
+
+  it("refuses an unknown sign-in method before installation begins", async () => {
+    const installed = await install("connector", { signInMethods: [UNKNOWN] });
+    expect(installed.begun).toBe(0);
+    expect(installed.error?.message).toContain(
+      `[manifest.connector-connection-fields] package.json: "${UNKNOWN}" is not a sign-in method this Cinatra knows.`,
+    );
+  });
+
+  it("refuses the whole list when one sign-in method is unknown", async () => {
+    const installed = await install("connector", { signInMethods: [KNOWN, UNKNOWN] });
+    expect(installed.begun).toBe(0);
+    expect(installed.error?.message).toContain(UNKNOWN);
   });
 
   it("installs a package of another kind, whose fields are not read", async () => {
@@ -252,6 +289,7 @@ describe("a wrong value", () => {
       const installed = await install("connector", w.cinatra);
       expect(installed.error?.message ?? "installed").toContain(w.sentence);
       expect(installed.error?.message).toContain(NAME);
+      expect(installed.error?.message).not.toContain("is not a sign-in method this Cinatra knows");
       expect(installed.begun).toBe(0);
       const generated = await generate("connector", w.cinatra).then(
         () => "generated",
@@ -277,6 +315,17 @@ describe("the runtime package store", () => {
 
   it("a store record carries the declared fields of its own manifest", async () => {
     expect((await discover(DECLARED)).connectorConnectionDeclaration).toEqual(DECLARED);
+  });
+
+  it("a store record carries the declared sign-in methods", async () => {
+    expect((await discover(METHODS)).connectorConnectionDeclaration).toEqual(METHODS);
+  });
+
+  // red-first-pin: the reader does not hand out sign-in methods
+  it("the reader does not hand out sign-in methods", async () => {
+    const read = await reader();
+    const record = await discover({ ...DECLARED, ...METHODS });
+    expect(await read(NAME, record)).not.toHaveProperty("signInMethods");
   });
 
   it("a store record carries the connection keys of its own manifest", async () => {

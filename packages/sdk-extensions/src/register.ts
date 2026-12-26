@@ -81,8 +81,12 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#5121).
  * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
  *   `source: "service"`: an extension reports a billed call together with its
- *   cost, and the host stores that cost as given (cinatra#5066). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
+ *   cost, and the host stores that cost as given (cinatra#5066).
+ * 2.19.0: added the optional connector manifest field `cinatra.signInMethods`
+ *   — the ids of the sign-in methods whose OAuth client the connector supplies.
+ *   The host checks and stores them at install. Core does not read them yet
+ *   (cinatra#4526). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.19.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
