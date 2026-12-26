@@ -67,43 +67,68 @@ type SkillSummary = {
    */
   source?: SkillSource | null;
   /**
-   * The SKILL.md text of the revision the run pinned for this skill, read from
-   * the revision store, active or not (cinatra#6534). Read once, when the
-   * skill is mounted; every read of the router file then returns it.
+   * The revision the run pinned for this skill, read from the revision store,
+   * active or not (cinatra#6534, cinatra#6966). Read once, when the skill is
+   * mounted; every read of the skill's files then comes from it, never from disk.
    */
-  pinnedBody?: string;
+  pinned?: PinnedSkillRevision;
 };
+
+/** The SKILL.md text and the other files of ONE stored revision of a skill. */
+export type PinnedSkillRevision = {
+  body: string;
+  /** Every stored file besides SKILL.md, by its path in the skill folder. */
+  files: ReadonlyMap<string, Buffer>;
+};
+
+/**
+ * Reads the files core stored with one revision of one skill; null when it
+ * stored none. Core owns that store and passes the read in (cinatra#6966).
+ */
+export type SkillRevisionFilesReader = (
+  skillId: string,
+  revisionId: string,
+) => { files: ReadonlyArray<{ path: string; bytes: Buffer }> } | null;
 
 // ---------------------------------------------------------------------------
 // Pinned revisions of the skills chosen for a run (cinatra#6534)
 //
 // The run-start choice pins each chosen skill to a revision
 // (`run_selected_skill_revisions`), and the injected member carries it. Every
-// delivery way delivers that revision's body: the instruction text way reads the
-// member's revision itself; the hosted reader and the provider container are
-// reached through the delivery adapter, whose contract carries skill ids only,
+// delivery way delivers that revision's body and files: the instruction text way
+// reads the member's revision itself; the hosted reader and the provider container
+// are reached through the delivery adapter, whose contract carries skill ids only,
 // so the caller runs the adapter inside `withPinnedSkillRevisions` and the core
 // reads below look the pin up. A pinned revision that cannot be delivered fails
 // the step; it never falls back to the current revision.
 // ---------------------------------------------------------------------------
 
-const pinnedRevisionScope = new AsyncLocalStorage<ReadonlyMap<string, string>>();
+const pinnedRevisionScope = new AsyncLocalStorage<{
+  pins: ReadonlyMap<string, string>;
+  readFiles: SkillRevisionFilesReader | undefined;
+}>();
 
-/** Run `fn` with the pinned revision of each chosen skill (skill id -> revision id) in scope. */
+/**
+ * Run `fn` with the pinned revision of each chosen skill (skill id -> revision
+ * id) in scope, and with the caller's read of a revision's stored files.
+ */
 export function withPinnedSkillRevisions<T>(
   pins: ReadonlyMap<string, string>,
   fn: () => Promise<T>,
+  readFiles?: SkillRevisionFilesReader,
 ): Promise<T> {
-  return pins.size > 0 ? pinnedRevisionScope.run(pins, fn) : fn();
+  return pins.size > 0 ? pinnedRevisionScope.run({ pins, readFiles }, fn) : fn();
 }
 
 /** The revision the delivery in progress must deliver for this skill, or null when it is not pinned. */
 export function pinnedSkillRevisionFor(skillId: string): string | null {
-  return pinnedRevisionScope.getStore()?.get(skillId) ?? null;
+  return pinnedRevisionScope.getStore()?.pins.get(skillId) ?? null;
 }
 
 const CONTENT_PIN_PREFIX = "content:";
 const UNPINNED_PREFIX = "unpinned:";
+/** The path a stored revision keeps its SKILL.md under. */
+const SKILL_ROUTER_FILE = "SKILL.md";
 
 /**
  * Where a pinned revision stands against the skill's current head:
@@ -134,17 +159,17 @@ export function pinnedRevisionState(
 }
 
 /**
- * The SKILL.md text of the revision a run pinned for a skill, read from the
- * revision store whether or not that revision is the skill's active one; null
- * only when nothing is pinned (deliver the installed skill). The installed copy
- * on disk is a projection a rollback does not rewrite, so a pinned revision is
- * never delivered from it (cinatra#6534). Throws when the pinned revision has no
- * readable content.
+ * The SKILL.md text of the revision a run pinned for a skill, and the id that
+ * revision is stored under, read from the revision store whether or not that
+ * revision is the skill's active one; null only when nothing is pinned (deliver
+ * the installed skill). The installed copy on disk is a projection a rollback
+ * does not rewrite, so a pinned revision is never delivered from it
+ * (cinatra#6534). Throws when the pinned revision has no readable content.
  */
-export function readPinnedSkillBody(
+function readPinnedSkillBody(
   skillId: string,
   revisionId: string | null | undefined,
-): string | null {
+): { body: string; storedRevisionId: string | null } | null {
   const state = pinnedRevisionState(skillId, revisionId);
   if (state === "none") return null;
   const pin = (revisionId as string).trim();
@@ -154,7 +179,7 @@ export function readPinnedSkillBody(
     if (typeof head?.content !== "string") {
       throw new PinnedSkillRevisionUnreadableError(skillId, pin, "the revision has no stored content");
     }
-    return head.content;
+    return { body: head.content, storedRevisionId: head.activeRevisionId };
   }
   const row = readSkillRevisionContentForRollback(skillId, pin);
   if (!row) {
@@ -163,7 +188,38 @@ export function readPinnedSkillBody(
   if (typeof row.content !== "string") {
     throw new PinnedSkillRevisionUnreadableError(skillId, pin, "the revision has no stored content");
   }
-  return row.content;
+  return { body: row.content, storedRevisionId: pin };
+}
+
+/**
+ * The ONE read of a skill a run pinned to a revision (cinatra#6966): its
+ * SKILL.md text and its files, both of that revision; null only when nothing is
+ * pinned (deliver the installed skill). Throws when either cannot be read: the
+ * files on disk belong to the current revision and never stand in.
+ */
+export function readPinnedSkillRevision(
+  skillId: string,
+  revisionId: string | null | undefined,
+  readFiles: SkillRevisionFilesReader | undefined,
+): PinnedSkillRevision | null {
+  const stored = readPinnedSkillBody(skillId, revisionId);
+  if (stored === null) return null;
+  const unreadable = (reason: string, cause?: unknown) =>
+    new PinnedSkillRevisionUnreadableError(skillId, (revisionId as string).trim(), reason, { cause });
+  if (!readFiles) throw unreadable("this call was given no way to read the revision's stored files");
+  if (!stored.storedRevisionId) throw unreadable("the store keeps no files for it");
+  let bundle: ReturnType<SkillRevisionFilesReader>;
+  try {
+    bundle = readFiles(skillId, stored.storedRevisionId);
+  } catch (err) {
+    throw unreadable("the revision's stored files could not be read", err);
+  }
+  if (!bundle) throw unreadable("the store keeps no files for it");
+  const files = new Map<string, Buffer>();
+  for (const file of bundle.files) {
+    if (file.path !== SKILL_ROUTER_FILE) files.set(file.path, file.bytes);
+  }
+  return { body: stored.body, files };
 }
 
 /**
@@ -185,10 +241,10 @@ export function uploadMatchesPinnedRevision(
   return !!row?.contentDigest && row.contentDigest === pin.slice(CONTENT_PIN_PREFIX.length);
 }
 
-/** The router file of a mounted skill: the file its catalog row names (SKILL.md). */
-function routerPathOf(skill: { directoryPath?: string; sourcePath?: string }): string | null {
-  if (!skill.directoryPath) return null;
-  return path.join(skill.directoryPath, path.basename(skill.sourcePath ?? "SKILL.md"));
+/** One file of a pinned revision as text, by its path in the skill folder; null when the revision has none there. */
+function pinnedFileText(pinned: PinnedSkillRevision, relativePath: string): string | null {
+  if (relativePath === SKILL_ROUTER_FILE) return pinned.body;
+  return pinned.files.get(relativePath)?.toString("utf8") ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +276,7 @@ export async function resolveSkillSummaries(
 
 async function resolveSkills(
   skillIds: string[],
-  options: { pinnedBodies?: boolean } = {},
+  options: { pinnedRevisions?: boolean } = {},
 ): Promise<SkillSummary[]> {
   const client = getSkillsClient();
   const skills: SkillSummary[] = [];
@@ -228,8 +284,12 @@ async function resolveSkills(
   for (const skillId of skillIds) {
     // A mount reads the pinned revision of a chosen skill BEFORE the model is
     // called, so an unreadable pin fails the step here (cinatra#6534).
-    const pinnedBody = options.pinnedBodies
-      ? readPinnedSkillBody(skillId, pinnedSkillRevisionFor(skillId))
+    const pinned = options.pinnedRevisions
+      ? readPinnedSkillRevision(
+          skillId,
+          pinnedSkillRevisionFor(skillId),
+          pinnedRevisionScope.getStore()?.readFiles,
+        )
       : null;
     const skill = await client.installed.get(skillId);
     if (skill) {
@@ -249,7 +309,7 @@ async function resolveSkills(
         sourcePath: skill.sourcePath,
         directoryPath,
         source,
-        ...(pinnedBody !== null ? { pinnedBody } : {}),
+        ...(pinned !== null ? { pinned } : {}),
       });
     }
   }
@@ -290,12 +350,12 @@ export function createLocalSkillShellTool(options: {
   const mountedSkills = options.mountedSkills;
   const onSkillRead = options.onSkillRead;
 
-  // Map virtual paths (exposed to the LLM) to real directory paths.
+  // Map virtual paths (exposed to the LLM) to the mounted skill behind them.
   // We never expose real filesystem paths to avoid confusion and privacy leakage.
-  const virtualToReal = new Map<string, string>();
+  const virtualToSkill = new Map<string, SkillSummary>();
   for (const s of mountedSkills) {
     if (s.directoryPath) {
-      virtualToReal.set(`/skills/${s.slug}`, s.directoryPath);
+      virtualToSkill.set(`/skills/${s.slug}`, s);
     }
   }
 
@@ -319,19 +379,14 @@ export function createLocalSkillShellTool(options: {
         slug: s.slug,
         description: s.description,
         resolveFiles: () =>
-          resolveStagedSkillFiles(
-            s.directoryPath as string,
-            s.pinnedBody !== undefined
-              ? { path: path.basename(s.sourcePath ?? "SKILL.md"), content: s.pinnedBody }
-              : undefined,
-          ),
+          resolveStagedSkillFiles(s.directoryPath as string, s.pinned, s.id),
         ...(onSkillRead ? { onRead: onSkillRead } : {}),
       })),
     execute: async (action): Promise<Array<{ stdout: string; stderr: string; outcome: { type: "exit"; exitCode: number } | { type: "timeout" } }>> => {
       return Promise.all(
         action.commands.map(async (command) => {
           try {
-            const result = await executeLocalSkillCommand(command, mountedSkills, virtualToReal, onSkillRead);
+            const result = await executeLocalSkillCommand(command, mountedSkills, virtualToSkill, onSkillRead);
             return {
               stdout: result,
               stderr: "",
@@ -572,6 +627,8 @@ async function confineToSkillDirectory(
   candidatePath: string,
   skillDirectory: string,
   targetPath: string,
+  /** The read comes from the revision store: links on disk say nothing about it. */
+  stored = false,
 ): Promise<string> {
   const refuse = () => {
     throw new Error(
@@ -582,6 +639,7 @@ async function confineToSkillDirectory(
   const resolved = path.resolve(candidatePath);
   const root = path.resolve(skillDirectory);
   if (resolved !== root && !resolved.startsWith(root + path.sep)) refuse();
+  if (stored) return resolved;
   // Layer 2 — canonical containment. A symlinked file or ancestor INSIDE the
   // matched skill passes the lexical check while its real target sits in a
   // SIBLING skill; both live under the same shared roots, so the downstream
@@ -595,7 +653,7 @@ async function confineToSkillDirectory(
 async function executeLocalSkillCommand(
   command: string,
   mountedSkills: SkillSummary[],
-  virtualToReal?: Map<string, string>,
+  virtualToSkill: ReadonlyMap<string, SkillSummary>,
   onSkillRead?: (skillId: string) => void,
 ): Promise<string> {
   // Strip `cd "<dir>" &&` or `cd <dir> &&` prefix the LLM commonly emits.
@@ -668,19 +726,17 @@ async function executeLocalSkillCommand(
   // directory of the mounted skill it matched.
   const normalizedTarget = normalizeSkillTargetPath(targetPath);
   let resolvedPath: string | undefined;
+  let matched: SkillSummary | undefined;
+  const resolveIn = (skill: SkillSummary, candidatePath: string): Promise<string> =>
+    confineToSkillDirectory(candidatePath, skill.directoryPath as string, targetPath, skill.pinned !== undefined);
 
   if (path.isAbsolute(normalizedTarget)) {
     // Check virtual path map (e.g. /skills/scrape-data/SKILL.md → real dir)
-    if (virtualToReal) {
-      for (const [virtual, real] of virtualToReal) {
-        if (normalizedTarget === virtual || normalizedTarget.startsWith(virtual + "/")) {
-          resolvedPath = await confineToSkillDirectory(
-            real + normalizedTarget.slice(virtual.length),
-            real,
-            targetPath,
-          );
-          break;
-        }
+    for (const [virtual, skill] of virtualToSkill) {
+      if (normalizedTarget === virtual || normalizedTarget.startsWith(virtual + "/")) {
+        matched = skill;
+        resolvedPath = await resolveIn(skill, `${skill.directoryPath}${normalizedTarget.slice(virtual.length)}`);
+        break;
       }
     }
     // Fall back to real directory paths (legacy — real path exposed directly)
@@ -696,11 +752,8 @@ async function executeLocalSkillCommand(
           nativeTarget.startsWith(nativeDirectory + path.sep) ||
           nativeTarget === nativeDirectory
         ) {
-          resolvedPath = await confineToSkillDirectory(
-            nativeTarget,
-            skill.directoryPath,
-            targetPath,
-          );
+          matched = skill;
+          resolvedPath = await resolveIn(skill, nativeTarget);
           break;
         }
       }
@@ -710,25 +763,27 @@ async function executeLocalSkillCommand(
     // and confine the join to that same directory.
     for (const skill of mountedSkills) {
       if (skill.directoryPath) {
-        resolvedPath = await confineToSkillDirectory(
-          path.join(skill.directoryPath, normalizedTarget),
-          skill.directoryPath,
-          targetPath,
-        );
+        matched = skill;
+        resolvedPath = await resolveIn(skill, path.join(skill.directoryPath, normalizedTarget));
         break;
       }
     }
   }
 
-  if (!resolvedPath) {
+  if (!resolvedPath || !matched) {
     throw new Error(`Path '${targetPath}' is not within any mounted skill directory.`);
   }
 
-  // The router of a pinned skill reads as the pinned revision's stored text (cinatra#6534).
-  const pinnedRouter = mountedSkills.find(
-    (s) => s.pinnedBody !== undefined && routerPathOf(s) === path.normalize(resolvedPath as string),
-  );
-  const content = pinnedRouter?.pinnedBody ?? (await readSkillFileContent(resolvedPath));
+  // Every file of a pinned skill reads as the pinned revision's stored one (cinatra#6966).
+  const content = matched.pinned
+    ? pinnedFileText(
+        matched.pinned,
+        path.relative(path.resolve(matched.directoryPath as string), resolvedPath).split(path.sep).join("/"),
+      )
+    : await readSkillFileContent(resolvedPath);
+  if (content === null) {
+    throw new Error(`Path '${targetPath}' is not a file of the skill revision chosen for this run.`);
+  }
 
   // Attribute this successful read to the mounted skill that owns the resolved
   // path — an attributable per-skill invocation (S10 efficacy loop). Matched by
@@ -777,22 +832,46 @@ async function executeLocalSkillCommand(
 const MAX_STAGED_FILES_PER_SKILL = 128;
 const MAX_STAGED_BYTES_PER_SKILL = 4 * 1024 * 1024;
 
+/** A skill whose SKILL.md alone is over the byte bound of a staged copy: there is nothing to deliver without it. */
+class SkillRouterTooLargeError extends Error {
+  constructor(skillId: string, bytes: number) {
+    super(
+      `The SKILL.md of the skill "${skillId}" is ${bytes} bytes; a skill's copy for a step may hold at most ` +
+        `${MAX_STAGED_BYTES_PER_SKILL} bytes. The skill is not delivered without its SKILL.md.`,
+    );
+    this.name = "SkillRouterTooLargeError";
+  }
+}
+
 /**
  * Resolve a skill directory into staged snapshot files (content + sha256),
  * lazily at stage time. Regular files only (symlinks are skipped — a staged
  * snapshot must not follow links out of the catalog directory); bounded by
  * file count and total bytes; deterministic order (sorted relative paths).
+ *
+ * SKILL.md is taken and counted first, so no other file can push it over a
+ * bound; if it is over the byte bound on its own, this throws. Any other file
+ * over a bound is left out.
+ *
+ * A skill the run pinned to a revision is staged from that revision's stored
+ * files under the same bounds; its directory is not read (cinatra#6966).
  */
 export async function resolveStagedSkillFiles(
   directoryPath: string,
-  /** The router file's text when the run pinned a revision (cinatra#6534). */
-  pinnedRouter?: { path: string; content: string },
+  pinned?: PinnedSkillRevision,
+  skillId: string = path.basename(directoryPath),
 ): Promise<SandboxStagedSkillFile[]> {
-  const collected: Array<{ rel: string; abs: string }> = [];
+  type Candidate = { rel: string; read: () => string | Promise<string> };
+  const routers: Candidate[] = [];
+  const others: Candidate[] = [];
+  const full = () => routers.length + others.length >= MAX_STAGED_FILES_PER_SKILL;
   const walk = async (dir: string, relBase: string): Promise<void> => {
     const entries = await fsPromises.readdir(dir, { withFileTypes: true });
+    if (!relBase && entries.some((e) => e.name === SKILL_ROUTER_FILE && e.isFile())) {
+      routers.push({ rel: SKILL_ROUTER_FILE, read: () => readSkillFileContent(path.join(dir, SKILL_ROUTER_FILE)) });
+    }
     for (const entry of entries) {
-      if (collected.length >= MAX_STAGED_FILES_PER_SKILL) return;
+      if (full()) return;
       const abs = path.join(dir, entry.name);
       const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
       // Dirent#isSymbolicLink: symlinks are skipped as such (never followed),
@@ -800,21 +879,31 @@ export async function resolveStagedSkillFiles(
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await walk(abs, rel);
-      } else if (entry.isFile()) {
-        collected.push({ rel, abs });
+      } else if (entry.isFile() && rel !== SKILL_ROUTER_FILE) {
+        others.push({ rel, read: () => readSkillFileContent(abs) });
       }
     }
   };
-  await walk(directoryPath, "");
-  collected.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  if (pinned) {
+    routers.push({ rel: SKILL_ROUTER_FILE, read: () => pinned.body });
+    for (const rel of [...pinned.files.keys()].sort()) {
+      if (full()) break;
+      others.push({ rel, read: () => pinnedFileText(pinned, rel) as string });
+    }
+  } else {
+    await walk(directoryPath, "");
+  }
+  const byPath = (a: { rel: string }, b: { rel: string }) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
 
   const files: SandboxStagedSkillFile[] = [];
   let totalBytes = 0;
-  for (const f of collected) {
-    const content =
-      pinnedRouter && f.rel === pinnedRouter.path ? pinnedRouter.content : await readSkillFileContent(f.abs);
+  for (const f of [...routers, ...others.sort(byPath)]) {
+    const content = await f.read();
     const bytes = Buffer.byteLength(content, "utf8");
-    if (totalBytes + bytes > MAX_STAGED_BYTES_PER_SKILL) continue;
+    if (totalBytes + bytes > MAX_STAGED_BYTES_PER_SKILL) {
+      if (f.rel === SKILL_ROUTER_FILE) throw new SkillRouterTooLargeError(skillId, bytes);
+      continue;
+    }
     totalBytes += bytes;
     files.push({
       path: f.rel,
@@ -822,7 +911,7 @@ export async function resolveStagedSkillFiles(
       digest: createHash("sha256").update(content, "utf8").digest("hex"),
     });
   }
-  return files;
+  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +964,7 @@ export async function buildSkillTools(input: {
     return [];
   }
 
-  const skills = await resolveSkills(skillIds, { pinnedBodies: true });
+  const skills = await resolveSkills(skillIds, { pinnedRevisions: true });
   const mountableSkills = skills.filter((s) => s.directoryPath);
   input.onMounted?.(mountableSkills.map((s) => s.id));
 
@@ -1107,8 +1196,9 @@ type ReferenceRead =
   | { kind: "absent" };
 
 /**
- * Read a ONE-HOP reference file, refusing anything that leaves the skill
- * directory.
+ * Read a ONE-HOP reference file: of a pinned revision from its stored files, of
+ * an installed skill from its directory (the two are never mixed, cinatra#6966),
+ * refusing anything that leaves the skill directory.
  *
  * Containment is checked on the FULLY RESOLVED (symlink-followed) path, not
  * lexically: `lstat` alone only rejects a final-component symlink, so a
@@ -1117,14 +1207,21 @@ type ReferenceRead =
  * lexical `path.relative` check. Both ends are realpath'd and compared, so a
  * symlink ANYWHERE in the chain is caught.
  */
-async function readReferenceFile(
-  directoryPath: string,
+export async function readSkillReferenceFile(
+  from: PinnedSkillRevision | string,
   relativePath: string,
   maxBytes: number,
 ): Promise<ReferenceRead> {
+  if (typeof from !== "string") {
+    const stored = from.files.get(relativePath);
+    if (!stored) return { kind: "absent" };
+    return stored.byteLength > maxBytes
+      ? { kind: "oversized" }
+      : { kind: "content", content: stored.toString("utf8") };
+  }
   let containedIn: string;
   try {
-    containedIn = await fsPromises.realpath(path.resolve(directoryPath));
+    containedIn = await fsPromises.realpath(path.resolve(from));
   } catch {
     return { kind: "absent" };
   }
@@ -1174,6 +1271,8 @@ export async function deliverInjectedSkillsInline(input: {
   set: ResolvedInjectedSkillSet;
   /** Defaults to the deployment-configured budget. Tests override. */
   budgetBytes?: number;
+  /** Reads a pinned revision's stored files; a pinned member cannot be delivered without it. */
+  readSkillRevisionFiles?: SkillRevisionFilesReader;
 }): Promise<InlineSkillDeliveryResult> {
   const members = injectedSkillMembers(input.set);
   if (members.length === 0) {
@@ -1194,20 +1293,17 @@ export async function deliverInjectedSkillsInline(input: {
       });
       continue;
     }
-    // A pinned chosen skill is delivered as its pinned revision's stored text,
-    // active or not; an unreadable pin fails the step (cinatra#6534).
-    const pinnedBody = readPinnedSkillBody(member.skillId, member.revisionId);
+    // A pinned chosen skill is delivered as its pinned revision's stored text
+    // and files, active or not; an unreadable pin fails the step (cinatra#6534).
+    const pinned = readPinnedSkillRevision(member.skillId, member.revisionId, input.readSkillRevisionFiles);
     const installed = await resolveSkillInlineSource(member.skillId);
-    const source = { body: pinnedBody ?? installed.body, directoryPath: installed.directoryPath };
+    const body = pinned?.body ?? installed.body;
+    const referencesFrom = pinned ?? installed.directoryPath;
     const references: Array<{ path: string; content: string }> = [];
     let oversized = false;
-    if (source.body && source.directoryPath) {
-      for (const relativePath of extractOneHopReferences(source.body)) {
-        const read = await readReferenceFile(
-          source.directoryPath,
-          relativePath,
-          budgetBytes,
-        );
+    if (body && referencesFrom) {
+      for (const relativePath of extractOneHopReferences(body)) {
+        const read = await readSkillReferenceFile(referencesFrom, relativePath, budgetBytes);
         // A named-but-ABSENT reference is simply not expanded; the router body
         // still ships (the file does not exist on this deployment). A reference
         // that EXISTS but cannot fit is different: shipping the router without
@@ -1223,7 +1319,7 @@ export async function deliverInjectedSkillsInline(input: {
     units.push({
       skillId: member.skillId,
       rank: member.rank,
-      body: source.body,
+      body,
       references,
       oversized,
     });
@@ -1280,8 +1376,17 @@ export async function inlineSkillReaderShells(input: {
 
   const budgetBytes = input.budgetBytes ?? resolveInlineSkillBudgetBytes(process.env);
   const units: InlineExpansionUnit[] = [];
+  const tooLarge: InjectedSkillDrop[] = [];
   for (const staged of readers.flatMap((t) => t.stagedSkills ?? [])) {
-    const files = await staged.resolveFiles();
+    let files: SandboxStagedSkillFile[];
+    try {
+      files = await staged.resolveFiles();
+    } catch (error) {
+      if (!(error instanceof SkillRouterTooLargeError)) throw error;
+      // Instruction text drops a skill that is over its size, by name; it does not stop the step.
+      tooLarge.push({ skillId: staged.skillId, rank: "declared_dependency", reason: "inline_budget_exhausted" });
+      continue;
+    }
     const body = files.find((f) => f.path === "SKILL.md")?.content ?? null;
     const byPath = new Map(files.map((f) => [f.path, f.content]));
     const references = body
@@ -1300,6 +1405,6 @@ export async function inlineSkillReaderShells(input: {
       deliveryMode: "system_prompt_inline" as const,
       invocationAttributable: false,
     })),
-    dropped: plan.dropped,
+    dropped: [...tooLarge, ...plan.dropped],
   };
 }
