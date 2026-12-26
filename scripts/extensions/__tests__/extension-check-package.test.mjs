@@ -123,7 +123,8 @@ describe("the extension check package stands alone", () => {
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
-      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
+      // The environment rule's own finding text names process.env; only that sentence is set aside.
+      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8").replace("reads process.env directly", "reads the environment");
       expect(forbiddenLoads(rel, code), rel).toEqual([]);
       expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
