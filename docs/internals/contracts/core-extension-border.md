@@ -675,6 +675,53 @@ vendor set are not read. A table whose key type is named against its meaning tak
 
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
 
+The rule `settings-id-key-in-core` (cinatra#7395) checks object literal keys in product source
+under `src/` and `packages/` (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`).
+It uses the product walk's directory, generated path, fixture path and filename exclusions.
+The parser also skips declaration files and modules named `fixtures`, `conformance-fixtures` or
+`testing`.
+
+The required and development extension locks supply the pinned package names, excluding workspace
+packages. Every pinned extension contributes the keys of its own `package.json` object
+`cinatra.secretSettingsFields`. For package names ending in `-connector` or `-connectors`, the gate
+also removes the scope and suffix. If the remaining slug contains a hyphen, it contributes the
+slug with every hyphen replaced by an underscore. Exact matches in the vendor, declared provider
+or derived connection-key sets stay with those rules.
+
+In a qualifying table, the rule reports each member whose key matches an id exactly. Properties,
+shorthand properties, methods, getters and setters can supply keys. A key can be an identifier,
+a quoted string or a bracketed string literal or template without substitutions. The rule unwraps
+parentheses, `!`, `as`, `<T>` and `satisfies` inside brackets. It skips the whole object when its
+keys include at least two distinct pack short names spanning at least two packs
+(`pack-short-name-set-in-core`).
+
+**Declared position.** The rule takes the first recognized table type, starting with the
+innermost `as`, `<T>` or `satisfies` and working out to the variable or class property annotation
+or the value type of an enclosing table property. An explicit assertion or `satisfies` also
+counts on an argument or return expression. The rule follows parentheses, `!` and the first
+argument of `Object.freeze`.
+
+For a nested property assignment, the first recognized enclosing table supplies the value
+type. A numeric literal key or a quoted key matching `^(?:0|[1-9][0-9]*)$` takes the first
+`number` signature if present. Otherwise the rule takes the first signature whose key type
+is neither `number` nor `symbol`.
+
+A table is an unqualified `Record<K, V>` or a type literal or interface with index signatures.
+The rule follows parentheses and the unqualified wrappers `Readonly<T>`, `Partial<T>` and
+`Required<T>`. It resolves unqualified names without type arguments in their own scope to a
+single non-generic alias or interface declaration in the same file. Interfaces must have no
+heritage clauses.
+
+At least one key type of that first table must be `string`, unqualified `PropertyKey`, a type
+reference whose final name ends in `provider`, `connectorId`, `connectorKey`, `slug`, `vendor`
+or `packageName` ignoring case, or a union containing such a type. Parentheses are transparent.
+
+**Limits.** The rule does not evaluate keys built at run time or infer table types from function
+parameters or return types. The text prefilter does not decode escapes.
+
+**Next stage.** Cover tables without a declared type that are read by a computed key and
+key types with other names, such as `SettingsId`.
+
 Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
 same derived set) in a type position that picks or names one extension's entry, in a product file of
 any source kind. The name is a string literal type (a string or a template without a substitution,

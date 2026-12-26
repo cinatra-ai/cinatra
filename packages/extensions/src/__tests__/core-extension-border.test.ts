@@ -8484,6 +8484,98 @@ const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>,
   }
 };
 
+describe("core/extension border — settings-id-key-in-core", () => {
+  type Names = Map<string, { packages: string[] }>;
+  const settingsGate = gate as unknown as {
+    deriveSettingsIdShortNames?: (root: string, pinned: string[], known: Names) => Names;
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
+  };
+  const scanTable = (text: string, vendorShortNames: Names = new Map()) => {
+    const pinned = ["@example-org/quill-ink-connector", "@example-org/nib-connector"];
+    return withDeclaredTree(pinned, {
+      "extensions/example-org/quill-ink-connector/package.json": "{}",
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        cinatra: { kind: "connector", secretSettingsFields: { relay_vault: [] } },
+      }),
+      "src/lib/table.ts": text,
+    }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return settingsGate.scanRepository({
+        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames,
+        settingsIdShortNames: settingsGate.deriveSettingsIdShortNames?.(root, pinned, new Map()) ?? new Map(),
+      }).violations.filter((f) => f.file === "src/lib/table.ts");
+    });
+  };
+  const scan = (text: string) => scanTable(text).filter((f) => f.rule === "settings-id-key-in-core");
+
+  it.each([
+    "const flags: Record<string, boolean> = { quill_ink: false };",
+    "const flags = { quill_ink: false } as Record<string, boolean>;",
+    "const flags = { quill_ink: false } satisfies Record<string, boolean>;",
+  ])("reports a declared settings table in %s", (text) => {
+    // red-first-expect: quill_ink vs flags (object key)
+    expect(scan(text).map((f) => f.detail)).toEqual(["quill_ink vs flags (object key)"]);
+  });
+
+  it("reports a shared id once under the vendor rule", () => {
+    const vendors = new Map([["relay_vault", { packages: ["@example-org/nib-connector"], host: "fixture" }]]);
+    const found = scanTable("const flags: Record<string, boolean> = { relay_vault: false };", vendors);
+    expect(found.map((f) => [f.rule, f.detail])).toEqual([
+      ["vendor-short-name-key-in-core", "relay_vault vs flags (object key)"],
+    ]);
+  });
+
+  it("derives settings ids from the pinned manifests during a repository scan", () => {
+    const pinned = ["@example-org/nib-connector", "@example-org/folio-artifact"];
+    const found = withDeclaredTree(pinned, {
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        name: pinned[0], cinatra: { kind: "connector", secretSettingsFields: { plume_ink: [] } },
+      }),
+      "extensions/example-org/folio-artifact/package.json": JSON.stringify({
+        name: pinned[1], cinatra: { artifact: { objectTypes: [{ type: `${pinned[1]}:note` }] } },
+      }),
+      "src/lib/table.ts": "const INKS: Record<string, number> = { plume_ink: 1 };",
+      "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;',
+      "packages/sdk-extensions/src/register.ts": [
+        "export interface ExtensionServerContext { readonly logger: { info(message: string): void }; }",
+        "export interface ExtensionServerEntry { register(ctx: ExtensionServerContext): void | Promise<void>; }",
+      ].join("\n"),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+    }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return settingsGate.scanRepository({ repoRoot: root, baselinePath, coreToolRegistrations: [] })
+        .violations.filter((f) => f.rule === "settings-id-key-in-core");
+    });
+    // red-first-expect: plume_ink vs INKS (object key)
+    expect(found.map((f) => f.detail)).toEqual(["plume_ink vs INKS (object key)"]);
+  });
+
+  it("reads a hyphenated connector slug as an underscored settings id", () => {
+    const found = scan("const FIELDS: Record<string, number> = { quill_ink: 1 };");
+    // red-first-expect: quill_ink vs FIELDS (object key)
+    expect(found.map((f) => f.detail)).toEqual(["quill_ink vs FIELDS (object key)"]);
+    expect(found[0].message).toContain("@example-org/quill-ink-connector");
+  });
+
+  it("reads a declared settings id independent of the slug", () => {
+    const found = scan("const BY_ID: Record<string, number> = { relay_vault: 1 };");
+    // red-first-expect: relay_vault vs BY_ID (object key)
+    expect(found.map((f) => f.detail)).toEqual(["relay_vault vs BY_ID (object key)"]);
+    expect(found[0].message).toContain("@example-org/nib-connector");
+  });
+
+  it("leaves core key types, single-word slugs and untyped objects alone", () => {
+    expect(scan([
+      "const LOCAL: Record<ShareNetwork, number> = { quill_ink: 1 };",
+      "const OTHER: Record<string, number> = { nib: 1 };",
+      "const plain = { quill_ink: 1 };",
+    ].join("\n"))).toEqual([]);
+  });
+});
+
 describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const RULE = "vendor-connection-key-name-in-core";
   const PROVIDER = "vendor-provider-name-in-core";

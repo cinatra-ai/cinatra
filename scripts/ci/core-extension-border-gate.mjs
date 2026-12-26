@@ -3081,7 +3081,7 @@ function lookedUpDeclarations(file, text, isTag) {
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
  *  property of cinatra#5481. */
-export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
+export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false, declaredOnly = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   // The declarations this file reads by a computed key that is no string and no tag operand, resolved
@@ -3103,7 +3103,7 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (declared) {
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (!declaredOnly && decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
       table = name;
       lookup = true;
     } else return;
@@ -4768,6 +4768,45 @@ function vendorFinding(name, ...args) {
 
 const asConnectionKeyFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_CONNECTION_KEY_RULE });
 
+export const SETTINGS_ID_KEY_RULE = "settings-id-key-in-core";
+
+/** cinatra#7395. Take cinatra.secretSettingsFields object keys from every pinned extension's
+ *  package.json. For names ending in -connector or -connectors, strip scope and suffix and
+ *  replace all remaining hyphens with underscores if any remain. Leave exact vendor, provider
+ *  and connection-key names to their rules.
+ *
+ *  Only scanVendorObjectKeys runs on these ids, in product JS/TS under src/ and packages/
+ *  with the product walk and parseLiteralRuleFile exclusions. Match memberKey exactly.
+ *  Skip objects with at least two distinct pack short names spanning at least two packs.
+ *  Only the first recognized table type in objectLiteralPlaces counts, innermost first.
+ *  It must have at least one key accepted by isIdentityKeyType. Types come from assertions,
+ *  satisfies, variable or class property annotations, or an enclosing table's member value
+ *  type. See tableTypeOf for the supported forms and tableTypeResolver for local names. */
+export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
+  const names = new Map();
+  for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
+    const leaf = pkg.replace(/^@[^/]+\//, "");
+    const fields = manifest?.cinatra?.secretSettingsFields;
+    const ids = new Set(fields && typeof fields === "object" && !Array.isArray(fields) ? Object.keys(fields) : []);
+    if (CONNECTOR_ROLE_RE.test(leaf)) {
+      const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
+      if (slug.includes("-")) ids.add(slug.replaceAll("-", "_"));
+    }
+    for (const id of ids) {
+      if (known.has(id)) continue;
+      if (!names.has(id)) names.set(id, { packages: [] });
+      names.get(id).packages.push(pkg);
+    }
+  }
+  return names;
+}
+
+const asSettingsIdFinding = (f, names) => ({
+  ...f,
+  rule: SETTINGS_ID_KEY_RULE,
+  message: `core keys a declared table by a settings id (${names.get(f.shortName).packages.join(", ")}). Read the extension's declaration instead.`,
+});
+
 /** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
  *  literal and no identifier of it. */
 const holdsName = (text, names) => {
@@ -5633,6 +5672,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
+  // cinatra#7395: a settings id as a declared table key.
+  "settings-id-key-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5915,6 +5956,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  settingsIdShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -5958,6 +6000,9 @@ export function scanRepository({
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
+  const settingsIds = settingsIdShortNames
+    ? new Map([...settingsIdShortNames].filter(([id]) => !combined.has(id)))
+    : vendors && !vendorShortNames ? deriveSettingsIdShortNames(repoRoot, pinnedPacks, combined) : new Map();
   const knownPaths = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
@@ -6009,6 +6054,12 @@ export function scanRepository({
         // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
         if (keys.size && holdsName(text, keys.keys())) {
           findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
+        }
+        if (settingsIds.size && holdsName(text, settingsIds.keys())) {
+          findings.push(...scanVendorObjectKeys({
+            file, text, vendors: settingsIds, shortNames, declaredOnly: true,
+          })
+            .map((f) => asSettingsIdFinding(f, settingsIds)));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
