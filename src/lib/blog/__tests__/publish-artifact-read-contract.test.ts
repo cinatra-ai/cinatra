@@ -20,41 +20,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
-describe("the publish-side schemas of the removed blog tools are gone (cinatra#4862)", () => {
-  // The schemas of the removed tools: their publish, generate,
-  // cancel, media and personal-skill inputs. The schema module keeps only what
-  // the one remaining tool reads.
-  const REMOVED_SCHEMAS = [
-    "postIdSchema",
-    "startDraftGenerationSchema",
-    "startWordPressDraftSchema",
-    "deleteWordPressDraftSchema",
-    "refreshWordPressDraftSchema",
-    "startLinkedInDraftSchema",
-    "updateLinkedInDraftSchema",
-    "publishLinkedInDraftSchema",
-    "saveImageToMediaSchema",
-    "listProjectsSchema",
-    "createProjectSchema",
-    "projectIdSchema",
-    "convertWordPressContentSchema",
-  ];
-
-  it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
-    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
-    // red-first-expect: expected ZodObject{
-    expect(schemas[name]).toBeUndefined();
-  });
-
-  it("the schema module still exports the inputs of the one remaining tool", async () => {
-    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
-    for (const name of [
-      "updateDraftContentSchema",
-      "updateDraftRefsSchema",
-      "blogPostUpdateToolSchema",
-    ]) {
-      expect(schemas[name], name).toBeDefined();
-    }
+describe("the blog tools' schema module is gone with the last blog tool (cinatra#4862)", () => {
+  it("core has no blog schema module, and the blog module the MCP server lists registers no input schema", async () => {
+    const schemaModule = fileURLToPath(new URL("../mcp/schemas.ts", import.meta.url));
+    // red-first-expect: blog tool schema module: expected true to be false
+    expect(existsSync(schemaModule), "blog tool schema module").toBe(false);
+    const { createBlogContentModule } = await import("../integration/module");
+    const blogModule = createBlogContentModule();
+    const inputSchemas: unknown[] = [];
+    blogModule.registerCapabilities({
+      registerTool: (_name: string, config: { inputSchema?: unknown }) => {
+        inputSchemas.push(config.inputSchema);
+      },
+    } as unknown as Parameters<typeof blogModule.registerCapabilities>[0]);
+    expect(inputSchemas).toEqual([]);
   });
 });
 

@@ -1042,7 +1042,7 @@ Next stage.
 Most core tools are registered from a table. The registry module loops over a handler map, looks
 each handler name up in a `TOOL_META` object literal whose keys are the tool names and whose values
 hold each tool's description and input schema, and calls `server.registerTool` with the variable
-name (for example `src/lib/blog/mcp/registry.ts` and `packages/agents/src/mcp/registry.ts`, whose
+name (for example `packages/agents/src/mcp/registry.ts`, whose
 loop reads `AGENTS_TOOL_META` and `AGENT_BUILDER_TOOL_META` from `schemas.ts`).
 `pack-named-core-tool` reads only a call with the name written in it, so it does not see these. This
 rule reads the tables.
@@ -1081,8 +1081,8 @@ with the file, the line and the specifier.
 The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
 (the test send, its parse, the drafts update and `email_outreach_recipients_update`; cinatra#4513
 has removed all four with their passthrough admissions) and the two blog tools of
-`src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
-removes them with the rest of `src/lib/blog`). When the rule landed, 12 registration loops of core
+`src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; both removed
+since, cinatra#4862). When the rule landed, 12 registration loops of core
 looked up 13 tables in 12 files, with 154 keys; no other key started with a package's words.
 (The other seven files with a `TOOL_META` object register each tool by an explicit call with the name
 written in it, which `pack-named-core-tool` reads.)

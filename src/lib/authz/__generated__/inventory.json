@@ -403,11 +403,6 @@
       "road": "mcp"
     },
     {
-      "primitiveName": "blog_post_update",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp"
-    },
-    {
       "primitiveName": "change_set_eligibility_get",
       "file": "packages/objects/src/mcp/registry.ts",
       "road": "mcp"

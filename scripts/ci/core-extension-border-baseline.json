@@ -662,11 +662,6 @@
       "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     },
     {
-      "rule": "pack-named-core-tool-table",
-      "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
-      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
       "rule": "pack-shaped-core-domain",
       "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
       "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
@@ -681,16 +676,14 @@
       "files": {
         "src/lib/blog/application/use-cases.ts": 173,
         "src/lib/blog/generation.ts": 631,
-        "src/lib/blog/index.ts": 11,
+        "src/lib/blog/index.ts": 10,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
         "src/lib/blog/integration/blog-content-adapters.ts": 120,
-        "src/lib/blog/integration/module.ts": 19,
+        "src/lib/blog/integration/module.ts": 11,
         "src/lib/blog/integration/register-object-types.ts": 200,
-        "src/lib/blog/mcp/client/deterministic-client.ts": 46,
-        "src/lib/blog/mcp/handlers.ts": 37,
-        "src/lib/blog/mcp/registry.ts": 58,
-        "src/lib/blog/mcp/schemas.ts": 47,
+        "src/lib/blog/mcp/handlers.ts": 5,
+        "src/lib/blog/mcp/registry.ts": 5,
         "src/lib/blog/ports/blog-content.ts": 126,
         "src/lib/blog/store.ts": 1605,
         "src/lib/blog/wordpress.ts": 465
