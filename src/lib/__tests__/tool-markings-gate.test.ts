@@ -203,7 +203,7 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
 
   const { registerPublishedAgentTools } = await import("../../../packages/agents/src/mcp/agent-tools-registry");
   await registerPublishedAgentTools(
-    recordingServer((name, config) => {
+    recordingServer(gate.snapshotMarkings, (name, config) => {
       core += 1;
       tools.push({ owner: CORE_OWNER, name, config });
     }),
