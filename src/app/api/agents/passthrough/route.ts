@@ -487,6 +487,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // confines that role to the agent's anchored scope.
       ...(membershipOrgRole ? { orgRole: membershipOrgRole } : {}),
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+      // cinatra#6464: an object this call saves is the run's own agent's, so its
+      // row keeps the origin a save of the run's model step over MCP keeps
+      // (`agent`), and the graph projector takes it. Only a call whose
+      // executing step and source verified above is one; the call's own `source`,
+      // its authority and its audit rows stay as they are.
+      ...(verifiedExecutedSource ? { storedSource: "agent" as const } : {}),
     };
   } catch (err) {
     // cinatra#4223: a fixed sentence for every error, never the exception's
