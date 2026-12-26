@@ -155,6 +155,38 @@ describe("createHttpMarketplaceMcpClient", () => {
     ).rejects.toBeInstanceOf(MarketplaceMcpError);
   });
 
+  // red-first-expect: checked refusal metadata
+  it("keeps only checked refusal metadata alongside the original error", async () => {
+    const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });
+    const code = "cinatra.deps_invalid";
+    const valid = { dep: "@a/b@1.0.0", reason: "not_published_or_submitted" };
+    const limit = { dep: "x".repeat(512), reason: "malformed_identity" };
+    const ability = "ability_" + "a".repeat(92);
+    const cases: [unknown, unknown][] = [
+      [{ code, deps: [
+        null, { ...valid, extra: "discard" }, { ...valid, dep: 42 },
+        { ...valid, reason: "other" }, { ...limit, dep: limit.dep + "x" }, limit,
+      ] }, { code, deps: [valid, limit] }],
+      [{ code, deps: Array(33).fill(valid) }, { code }],
+      [{ code, deps: "bad" }, { code }],
+      [{ code: ability, deps: [valid] }, { code: ability }],
+      [{ code: ability + "a" }, undefined],
+      [{ code: "cinatra.bad-code" }, undefined],
+      [{ code: 123 }, undefined],
+      [null, undefined],
+    ];
+    for (const [value, expected] of cases) {
+      callToolMock.mockResolvedValue({
+        isError: true,
+        content: [{ type: "text", text: "boom" }],
+        _meta: { "ai.cinatra/refusal": value },
+      });
+      const error = await client.vendorGetSelf().catch((err: MarketplaceMcpError) => err);
+      expect(error).toMatchObject({ httpStatus: 502, responseBody: "boom", message: expect.stringContaining("boom") });
+      expect(error instanceof MarketplaceMcpError && error.refusal, "checked refusal metadata").toStrictEqual(expected);
+    }
+  });
+
   it("closes the client even after a successful call", async () => {
     callToolMock.mockResolvedValue({ structuredContent: {} });
     await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" }).vendorGetSelf();
