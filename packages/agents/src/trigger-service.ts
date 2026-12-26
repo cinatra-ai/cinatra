@@ -24,6 +24,7 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
+import { agentStartRefusalSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
@@ -169,6 +170,8 @@ export type TriggerActorContext = {
   userId: string;
   role?: string | null;
   source?: string;
+  /** The verified envelope of a tool call: its limits narrow the access question. */
+  caller?: unknown;
 };
 
 export type SetTriggerForActorArgs = {
@@ -645,6 +648,26 @@ export async function setRunTriggerForActor(
   if (!run) return { ok: false, error: "run not found" };
   if (!isOwnerOrAdmin(actor, run.runBy ?? null)) {
     return { ok: false, error: "forbidden" };
+  }
+
+  // WHO MAY START THIS AGENT (cinatra#7093). Choosing when a run starts is a start of it, so the
+  // access setting is asked of the person who chooses, as the Run button asks it: for run now, a
+  // later time and a repeating one. Switching a schedule off starts nothing, and a run that
+  // another run started belongs to the start of that run.
+  if (args.enabled !== false && !run.parentRunId && !run.startedByRunId) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({
+        templateId: run.templateId,
+        orgId: run.orgId,
+        userId: actor.userId,
+        caller: actor.caller,
+      });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal };
+      throw err;
+    }
   }
 
   // IMMEDIATE TERMINAL-RUN GATE (cinatra#2482, closed by cinatra#2523).
