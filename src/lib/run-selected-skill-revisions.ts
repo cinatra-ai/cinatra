@@ -7,10 +7,8 @@
  * selection every delivery path consumes:
  *   - the execution-start snapshot materializes the run's skill ledger from it;
  *   - the llm-bridge delivers from it instead of recomputing when a set exists.
- * A confirmed/auto-applied set therefore changes what BOTH deliver; with NO set,
- * behavior is unchanged (each consumer falls back to today's computed
- * assignment). Distinct from the telemetry-only `agent_run_skills_used` ledger
- * (untouched — that stays exposure/invocation telemetry).
+ * Selection rows win even after a skip. A skip alone means no skills.
+ * Only an unanswered run uses the assigned skills.
  *
  * IMMUTABILITY: a selection is written once per (run_id, skill_id) — the insert
  * is `ON CONFLICT (run_id, skill_id) DO NOTHING`, so a re-emit on resume can
@@ -24,6 +22,8 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import type { OrgWriteTx } from "@cinatra-ai/org-write-kernel";
 
 import { SELECTION_SOURCES } from "@cinatra-ai/skills/recommendation";
 import { PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP } from "@cinatra-ai/agents/run-status";
@@ -93,17 +93,19 @@ export function writeRunSelectedSkillRevisions(input: {
   });
 }
 
+export type RunSkillChoice =
+  | { kind: "selected"; selections: RunSelectedSkillRevision[] }
+  | { kind: "none" }
+  | { kind: "unanswered" };
+
 /**
- * Read the authoritative per-run selection set. Ordered by skill_id for a
- * stable, reproducible delivery order. Empty array ⇒ no set exists (the
- * consumer falls back to its computed assignment).
+ * A run has selected skills, explicitly chose none, or is unanswered.
+ * Database errors throw and must never count as unanswered.
  */
-export function readRunSelectedSkillRevisions(
-  runId: string,
-): RunSelectedSkillRevision[] {
+export function readRunSkillChoice(runId: string): RunSkillChoice {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
-  const [result] = runPostgresQueriesSync({
+  const [result, skip] = runPostgresQueriesSync({
     connectionString,
     queries: [
       {
@@ -113,10 +115,14 @@ export function readRunSelectedSkillRevisions(
                ORDER BY skill_id ASC`,
         values: [runId],
       },
+      {
+        text: `SELECT 1 FROM "${schema.replaceAll('"', '""')}"."run_recommendation_skips"
+               WHERE run_id = $1`,
+        values: [runId],
+      },
     ],
   });
-  const rows = (result?.rows ?? []) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({
+  const selections = result.rows.map((r) => ({
     id: String(r.id),
     runId: String(r.run_id),
     skillId: String(r.skill_id),
@@ -124,6 +130,36 @@ export function readRunSelectedSkillRevisions(
     selectionSource: String(r.selection_source),
     selectedAt: String(r.selected_at),
   }));
+  if (selections.length) return { kind: "selected", selections };
+  return skip.rows.length ? { kind: "none" } : { kind: "unanswered" };
+}
+
+export function readRunSelectedSkillRevisions(runId: string): RunSelectedSkillRevision[] {
+  const choice = readRunSkillChoice(runId);
+  return choice.kind === "selected" ? choice.selections : [];
+}
+
+/**
+ * Copy the selections and skip marker in the transaction that creates the run.
+ * One statement reads both from the same snapshot.
+ */
+export async function copyRunSkillChoice(
+  tx: OrgWriteTx,
+  sourceRunId: string,
+  newRunId: string,
+): Promise<void> {
+  const schema = sql.identifier(postgresSchema);
+  await tx.execute(sql`
+    WITH copied AS (
+      INSERT INTO ${schema}.run_selected_skill_revisions
+        (id, run_id, skill_id, skill_revision_id, selection_source)
+      SELECT gen_random_uuid()::text, ${newRunId}, skill_id, skill_revision_id, selection_source
+      FROM ${schema}.run_selected_skill_revisions WHERE run_id = ${sourceRunId}
+    )
+    INSERT INTO ${schema}.run_recommendation_skips (run_id, skipped_by, candidate_count)
+    SELECT ${newRunId}, skipped_by, candidate_count
+    FROM ${schema}.run_recommendation_skips WHERE run_id = ${sourceRunId}
+  `);
 }
 
 /**
@@ -290,9 +326,7 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
 }
 
 /**
- * Whether an authoritative selection set exists for a run — the guard every
- * delivery path checks before choosing set-vs-computed. A single EXISTS probe
- * (cheaper than reading the full set when the consumer only needs the boolean).
+ * Whether the run has any selected rows. A skip alone has none.
  */
 export function hasRunSelectedSkillRevisions(runId: string): boolean {
   const connectionString = getPostgresConnectionString();
@@ -406,12 +440,7 @@ export function writeRunRejectedRecommendations(input: {
 
 /**
  * The recommendation_source stamp a DURABLE SKIP writes (cinatra#2067 item 4).
- * A human who SKIPS the run-start chip-row makes an explicit decision — "use the
- * computed default set" — that must be distinguishable from "no decision" (no
- * rows) AND from a confirm (which writes selection rows + `recommended_not_kept`
- * rejected rows). A skip writes NO selection row (the run falls back to the
- * computed default) and one `user_skipped` rejected row per recommended
- * candidate — the durable, queryable skip evidence.
+ * Per-skill rows record rejections. Delivery reads the run-level skip.
  */
 export const SKIP_RECOMMENDATION_SOURCE = "user_skipped" as const;
 

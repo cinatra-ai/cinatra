@@ -7,9 +7,8 @@ import "server-only";
 // HUMAN-PRESENT run PARKS at the run-start recommendation interception (reusing
 // the S0 parked-continuation machinery) until the human confirms / adjusts /
 // skips the recommended skill set; the decision RELEASES the park and the run
-// dispatches. A HEADLESS run NEVER reaches here (the interactive run-start seams
-// are the only callers, and `run.humanPresent` gates it a second time), so the
-// S3 headless auto-apply path stays byte-identical.
+// dispatches. Headless runs bypass the hold. The worker only auto-applies
+// recommendations when the run has no answer.
 //
 //   maybeHoldRunForRecommendation — the pre-dispatch decision. Evaluates the
 //     recommendation checkpoint with the SAME lattice the headless path uses

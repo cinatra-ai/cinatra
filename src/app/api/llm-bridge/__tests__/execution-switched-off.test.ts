@@ -85,7 +85,7 @@ vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
 }));
 vi.mock("@/lib/run-selected-skill-revisions", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  readRunSelectedSkillRevisions: () => [],
+  readRunSkillChoice: () => ({ kind: "unanswered" }),
 }));
 vi.mock("../../../../../packages/llm/src/mcp-access", async (importOriginal) => ({
   ...(await importOriginal<object>()),

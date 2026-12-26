@@ -6,12 +6,8 @@
  * + the request-aware scorer + the immutable per-run selection store into the
  * three run-start motions:
  *
- *   - HEADLESS auto-apply (`autoApplyHeadlessRecommendation`): the
- *     execution-worker path. A worker run has no present human, so the lattice
- *     default (`humanPresent:false ⇒ skip`) means this is a NO-OP unless an org
- *     `required` bound fires the checkpoint; when it fires, the top
- *     recommendations are auto-applied immediately. A headless run NEVER parks
- *     (epic decision 6).
+ *   - HEADLESS auto-apply only runs when the run has no answer and the
+ *     organization requires recommendations. It never parks.
  *   - HUMAN confirm (`confirmRunSkillSelection`): the chip-row path. A present
  *     human confirms/adjusts the recommendation set; the confirmed pinned
  *     revisions are written with `recommended_confirmed`/`user_forced`, and the
@@ -50,6 +46,7 @@ import { resolveOrgPolicyRule, POLICY_ARTIFACT_TYPE_WILDCARD } from "./lifecycle
 import {
   replaceRunSelectedSkillRevisionsBeforeStart,
   readRunRecommendationOfferedSet,
+  readRunSkillChoice,
   writeRunSelectedSkillRevisions,
   writeRunRejectedRecommendations,
 } from "@/lib/run-selected-skill-revisions";
@@ -140,18 +137,15 @@ export type AutoApplyHeadlessResult =
   | { mode: "auto_applied"; reason: string; written: number; selection: RunSkillSelectionEntry[] };
 
 /**
- * Evaluate the recommendation checkpoint for a HEADLESS run and, if the lattice
- * fires it (org `required`), auto-apply the top recommendations into the
- * immutable per-run selection set. A no-op (no write) when the checkpoint does
- * not fire — so the run falls back to today's computed assignment, unchanged.
- * NEVER parks.
- *
- * Best-effort by contract: a recommendation write must never fail a run, so the
- * caller wraps this; here we only surface the outcome.
+ * A failed choice read throws before any policy lookup or write.
  */
 export async function autoApplyHeadlessRecommendation(
   input: AutoApplyHeadlessInput,
 ): Promise<AutoApplyHeadlessResult> {
+  if (readRunSkillChoice(input.runId).kind !== "unanswered") {
+    return { mode: "skipped", reason: "The run already has a skill choice.", written: 0 };
+  }
+
   // Resolve the org bound for the recommendation checkpoint. Without an orgId we
   // cannot resolve an org `required` bound, so the checkpoint stays silent →
   // headless default skip (unchanged behavior).
@@ -344,10 +338,7 @@ function persistRejectedHalf(
  *     claimed OFFER - the set this hold put to the run - so the tally states
  *     what was actually asked rather than what a later scoring would have.
  *
- * A hold that OWNS no offer keeps the pre-#2906 behaviour, so a hold already
- * parked when this shipped stays decidable. That is the ONLY fall-through: an
- * offer that exists but cannot be READ refuses instead, so a database that did
- * not answer is never mistaken for a hold that offered nothing.
+ * Only a missing offer allows scoring at confirm time. A failed read refuses.
  *
  * Writes idempotently (first write per (run, skill) wins) — and because the
  * offer is claimed once and never replaced, a retried confirm derives the same
@@ -485,15 +476,7 @@ export async function confirmRunSkillSelection(
 }
 
 /**
- * THE NO-OFFERED-SET PATH — the pre-cinatra#2906 behaviour, kept verbatim for a
- * hold that has no recorded offer: one parked before the offer was recorded at
- * all, or one whose draw could not record it.
- *
- * It scores at confirm time and resolves the reader's ids against THAT result,
- * which is exactly the seam #2906 closes — so it is reached only where the
- * alternative is refusing a hold that is already live and otherwise perfectly
- * decidable. It is a compatibility path, not a fallback anything new may rely
- * on: every card drawn since #2906 records its offer as it draws it.
+ * Without a recorded offer, score now and refuse if no confirmed skill remains.
  */
 async function confirmWithoutOfferedSet(
   input: ConfirmRunSkillSelectionInput,
@@ -509,6 +492,12 @@ async function confirmWithoutOfferedSet(
     forcedRevisions: input.forcedRevisions,
     adjustedSkillIds: input.adjustedSkillIds,
   });
+  if (input.confirmedSkillIds.length > 0 && selection.length === 0) {
+    return {
+      ok: false,
+      refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: input.confirmedSkillIds },
+    };
+  }
   writeRunSelectedSkillRevisions({ runId: input.runId, selections: selection });
   const efficacy = summarizeRecommendationEfficacy({
     recommendations,

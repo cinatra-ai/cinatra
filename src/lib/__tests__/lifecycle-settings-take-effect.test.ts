@@ -73,8 +73,8 @@
  *   (c) The SKILLS a person chooses at run start reach every model step on
  *       each delivery way, whatever the step's tool list. The person's choice
  *       on the offered chips becomes the run's selection rows through the real
- *       confirm derivation (`deriveSelectionFromOfferedSet`); the run's selected
- *       set replaces the computed assignment as the bridge's port reads it
+ *       confirm derivation (`deriveSelectionFromOfferedSet`); only an unanswered
+ *       run gets the assigned skills through the bridge's port
  *       (src/app/api/llm-bridge/route.ts, `runSelectedSkills`); the real
  *       resolver and the real model orchestration then deliver it, as in (a).
  *       Each chosen skill is revised after the choice, and each way must
@@ -383,7 +383,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { declaredDependencies, declaredPrefixes, judgeTool, readCoreMcpTools } from "../../../scripts/audit/step-tools-provided-gate.mjs";
 import { artifactFitsScopeProject } from "@/lib/scope-assignment/scope-assignment-reads.server";
-import { deriveSelectionFromOfferedSet, type OfferedSkill } from "@cinatra-ai/skills/recommendation";
+import { deriveSelectionFromOfferedSet, resolveRunSkillDelivery, type OfferedSkill } from "@cinatra-ai/skills/recommendation";
 import { POST as contextResolvePost } from "@/app/api/context-resolve/route";
 import { POST as contextFinalizePost } from "@/app/api/context-finalize/route";
 import { planReviewForEvent } from "@/lib/lifecycle/lifecycle-orchestration";
@@ -581,17 +581,19 @@ function chosenSelectionRows() {
   return derived.selection;
 }
 
-async function chosenInjectedSet() {
-  const rows = chosenSelectionRows();
-  // The bridge's port (src/app/api/llm-bridge/route.ts, `runSelectedSkills`): a non-empty selected set
-  // replaces the computed assignment, each row with its pinned revision.
-  const selected = [...new Map(rows.map((r) => [r.skillId, { skillId: r.skillId, revisionId: r.skillRevisionId }])).values()];
+async function chosenInjectedSet(cleared = false) {
+  const rows = cleared ? [] : chosenSelectionRows();
+  const { skillIds } = resolveRunSkillDelivery({
+    choice: cleared ? { kind: "none" } : { kind: "selected", selections: rows },
+    computedAssignedIds: assignedSkillIds(),
+  });
+  const pins = new Map(rows.map((row) => [row.skillId, row.skillRevisionId]));
   return resolveInjectedSkillSet(
     { kind: "agent-run", agentId: "made-up-agent", runId: "run-1", userId: USER },
     {
       authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
       resolveDeclaredDependencySkills: async () => [{ skillId: DEPENDENCY }],
-      resolveRunRecommendedSkills: async () => (selected.length > 0 ? selected : assignedSkillIds().map((skillId) => ({ skillId }))),
+      resolveRunRecommendedSkills: async () => skillIds.map((skillId) => ({ skillId, revisionId: pins.get(skillId) })),
       resolvePersonalDelta: async () => null,
     } as never,
   );
@@ -1296,6 +1298,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the chosen at run start skill(s) ${CHOSEN.map(slugOf).join(", ")} do not reach the step`,
     ]);
   }, 60_000);
+
+  it("(c) every box cleared: no offered skill reaches the step", async () => {
+    const set = await chosenInjectedSet(true);
+    expect(injectedSkillMembers(set).map((member) => member.skillId)).toEqual([DEPENDENCY]);
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider, async () => set);
+      expect(call, way).toBeDefined();
+      for (const id of Object.values(ASSIGNED)) expect(await skillReached(call!, id), way).toBe(false);
+      for (const id of CHOSEN) {
+        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), way).toBe(false);
+      }
+    }
+  });
 
   it("(c) a chosen skill revised after the run-start choice reaches the step with its pinned revision's body, on every way", async () => {
     // The choice pinned the revision offered then; the skill's head has since moved to a later revision.

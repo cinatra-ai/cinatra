@@ -865,6 +865,10 @@ export async function confirmRecommendationForActor(input: {
   holdRef?: string;
   dispatch?: RecommendationDispatch;
 }): Promise<RunRecommendationDecisionResult> {
+  if (input.confirmedSkillIds.length === 0) {
+    const { runId, who, holdRef, dispatch } = input;
+    return skipRecommendationForActor({ runId, who, holdRef, dispatch });
+  }
   if (!input.who.actor.userId) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
   if (!input.runId) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
 
@@ -917,8 +921,8 @@ export async function confirmRecommendationForActor(input: {
 /**
  * SKIP for one verified reader: persist durable skip evidence — the RUN-LEVEL
  * skip record plus one `user_skipped` rejected row per candidate the row
- * actually offered — write NO selection row (the run falls back to the computed
- * default set), then release the hold and dispatch.
+ * actually offered. The skip alone delivers no assigned skills. Release the
+ * hold and dispatch.
  *
  * BOTH ENTRIES REACH THIS. The rules below are therefore the widget's rules too:
  * the broker entry does not get a laxer skip than the cookie entry, because

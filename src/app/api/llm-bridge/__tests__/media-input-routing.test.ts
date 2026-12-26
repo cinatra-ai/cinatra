@@ -242,7 +242,10 @@ vi.mock("@/lib/agents-store", () => ({
 }));
 
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: skillReads.chosen,
+  readRunSkillChoice: (runId: string) => {
+    const selections = skillReads.chosen(runId);
+    return selections.length ? { kind: "selected", selections } : { kind: "unanswered" };
+  },
 }));
 
 vi.mock("@/lib/agent-run-actor-resolve", () => ({

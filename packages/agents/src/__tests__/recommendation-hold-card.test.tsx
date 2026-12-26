@@ -1193,9 +1193,7 @@ describe("§V — one pill per skill, each with its own checkbox, and one Contin
   });
 
   it("a row whose every chip was SKIPPED releases through the skip path, not an empty confirm", async () => {
-    // An empty confirmed selection writes no selection row at all, which reads
-    // back as NO decision — so "the reader kept nothing" is recorded as the
-    // hold's skip evidence, which is exactly what it means.
+    // The card sends a skip directly when the reader keeps nothing.
     holdStateMock.mockImplementation(async () => HELD_THREE);
     await mountCard({ wireRef: "hold-ref-3" });
     await waitFor(() => expect(chips()).toHaveLength(3));
@@ -1883,9 +1881,6 @@ describe("§V on a credential-declaring host — the broker carries the decision
       expect(decisions[0].init.method).toBe("POST");
       expect(decisions[0].headers["X-Cinatra-Widget-User-Token"]).toBe("cwu_x");
       expect(decisions[0].init.credentials).toBe("omit");
-      // A row whose every chip was skipped releases through SKIP, not through an
-      // empty confirm — an empty selection writes no row and reads back as no
-      // decision at all.
       expect(decisions[0].body).toEqual({
         runId: "run-2568",
         decision: "skip",

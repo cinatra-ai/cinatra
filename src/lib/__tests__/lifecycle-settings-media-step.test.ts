@@ -163,7 +163,10 @@ vi.mock("@/lib/agents-store", async () => {
   };
 });
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: (runId: string) => (runId === world.run.id ? world.selected : []),
+  readRunSkillChoice: (runId: string) =>
+    runId === world.run.id && world.selected.length
+      ? { kind: "selected", selections: world.selected }
+      : { kind: "unanswered" },
 }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAssignedSkillsActorForRun: async () => ({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" }),

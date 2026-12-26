@@ -61,7 +61,7 @@ import { OrgWriteRefusedError, type OrgWriteAuthority } from "@cinatra-ai/org-wr
 // cinatra#1940 P3 (Decision 1, worker-start row): the archived-org pre-check
 // at job entry, before any dispatch work.
 import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
-import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { resolveRunSkillDelivery } from "@cinatra-ai/skills/recommendation";
 import {
   autoApplyHeadlessRecommendation,
@@ -4663,13 +4663,7 @@ async function runAgentBuilderExecutionJobInner(
   // ---------------------------------------------------------------------------
   // Point R — headless skill RECOMMENDATION (cinatra#2041, epic #2037 S3).
   //
-  // A worker run is HEADLESS (no present human): the recommendation lattice's
-  // core default is `humanPresent:false ⇒ skip`, so this is a NO-OP (writes
-  // nothing; the snapshot below falls back to the computed assignment) UNLESS an
-  // org `required` bound fires the checkpoint — in which case the top
-  // request-aware recommendations are auto-applied into the immutable per-run
-  // selection set BEFORE the ledger snapshot materializes from it. A headless
-  // run NEVER parks. Best-effort: a recommendation write must never fail a run.
+  // The worker can apply required recommendations only to unanswered runs.
   if (template.packageName) {
     // Resolve the agent's already-assigned, runtime-deliverable skill set ONCE:
     // it BOUNDS the headless auto-apply (a selection can never introduce a skill
@@ -4713,15 +4707,10 @@ async function runAgentBuilderExecutionJobInner(
     }
 
     try {
-      // S3 (cinatra#2041, epic #2037): when an AUTHORITATIVE per-run selected
-      // skill-revision set exists (Point R confirmed/auto-applied), materialize
-      // the ledger snapshot FROM IT and do NOT recompute the agent-wide
-      // assignment; with NO set, fall back to today's computed assignment so
-      // behavior is unchanged. `resolveRunSkillDelivery` is the single
-      // set-vs-computed seam the llm-bridge also uses.
-      const selectedSet = readRunSelectedSkillRevisions(runId);
+      // Only unanswered runs use the assigned skills. A skip leaves the ledger empty.
+      const choice = readRunSkillChoice(runId);
       const { skillIds } = resolveRunSkillDelivery({
-        selectedSet,
+        choice,
         computedAssignedIds: assignedSkillIds,
       });
       await snapshotSkillsAtRunStart({

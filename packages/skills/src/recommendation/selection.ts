@@ -13,10 +13,8 @@
  *     the immutable selection entries the store persists, stamping the
  *     `selection_source` that is the acceptance signal the efficacy surface
  *     consumes (AC-6).
- *   - resolves what a delivery path (execution snapshot, llm-bridge) actually
- *     delivers: the selected set when one exists, else today's computed
- *     assignment (AC-2 fallback) — so the bridge never recomputes when a set
- *     exists.
+ *   - resolves delivery from the run's choice. Only an unanswered run uses
+ *     the computed assignment.
  *
  * Leaf-safe: only `import type` from the sibling scorer. No server-only, no DB,
  * no clock — reachable via `@cinatra-ai/skills/recommendation`.
@@ -232,9 +230,7 @@ export type OfferedSetSelection =
  *   · a kept id that the offered set never contained, or that the caller reports
  *     can no longer be honoured (no longer assigned, no longer installed), makes
  *     the WHOLE confirm refuse. It is never dropped, because a dropped skill is
- *     a decision the reader took and the run did not record — and dropping the
- *     last one leaves an empty set that delivery reads as "no set" and replaces
- *     with the agent's computed assignment.
+ *     a decision the reader took and the run did not record.
  *
  * The refusal is all-or-nothing on purpose: a partially-honoured confirm is a
  * set nobody chose. Order is stable (confirmed order preserved) and the answer
@@ -297,36 +293,32 @@ export function deriveSelectionFromOfferedSet(input: {
 }
 
 // ---------------------------------------------------------------------------
-// Delivery resolution (AC-2: consumed end-to-end, fallback when no set).
+// Delivery resolution (AC-2).
 // ---------------------------------------------------------------------------
 
-export type DeliverySource = "selected_set" | "computed_fallback";
+export type DeliverySource = "selected_set" | "none" | "computed_fallback";
 
-/**
- * Resolve the authoritative skill-id list a delivery path delivers:
- *   - a NON-EMPTY selected set → its skill ids (dedup, first-seen order). The
- *     delivery path consumes the set and does NOT recompute.
- *   - an EMPTY set → the caller's computed assignment (today's behavior).
- *
- * The single seam both the execution snapshot and the llm-bridge call so the
- * "confirmed set changes what BOTH deliver; no set ⇒ unchanged" contract holds
- * from one implementation.
- */
+export type RunSkillChoice =
+  | { kind: "selected"; selections: ReadonlyArray<{ skillId: string }> }
+  | { kind: "none" }
+  | { kind: "unanswered" };
+
 export function resolveRunSkillDelivery(input: {
-  selectedSet: ReadonlyArray<{ skillId: string }>;
+  choice: RunSkillChoice;
   computedAssignedIds: string[];
 }): { skillIds: string[]; source: DeliverySource } {
-  if (input.selectedSet.length > 0) {
-    const seen = new Set<string>();
-    const skillIds: string[] = [];
-    for (const s of input.selectedSet) {
-      if (seen.has(s.skillId)) continue;
-      seen.add(s.skillId);
-      skillIds.push(s.skillId);
-    }
-    return { skillIds, source: "selected_set" };
+  const { choice } = input;
+  switch (choice.kind) {
+    case "selected":
+      return {
+        skillIds: [...new Set(choice.selections.map((row) => row.skillId))],
+        source: "selected_set",
+      };
+    case "none":
+      return { skillIds: [], source: "none" };
+    case "unanswered":
+      return { skillIds: input.computedAssignedIds, source: "computed_fallback" };
   }
-  return { skillIds: input.computedAssignedIds, source: "computed_fallback" };
 }
 
 // ---------------------------------------------------------------------------

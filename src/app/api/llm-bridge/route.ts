@@ -39,7 +39,7 @@ import {
   incrementSkillInvocation,
   type SkillKind,
 } from "@/lib/agent-run-skills-used";
-import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import {
   resolveInjectedSkillSet,
   injectedPersonalDelta,
@@ -603,8 +603,8 @@ async function readChosenOwnSkillBody(
   skillIds: readonly string[],
 ): Promise<string | null> {
   if (!run) return null;
-  const chosen = await runSelectedSkills({ runId: run.id });
-  const pick = chosen.find((ref) => skillIds.includes(ref.skillId));
+  const chosen = runSelectedSkills({ runId: run.id });
+  const pick = chosen?.find((ref) => skillIds.includes(ref.skillId));
   return pick ? readPinnedSkillBody(pick.skillId, pick.revisionId) : null;
 }
 
@@ -804,43 +804,16 @@ async function declaredDependencySkills(
   }
 }
 
-/**
- * The run's authoritative selected-revision set when one exists, else today's
- * computed assignment. This is the SAME set-vs-computed seam the execution
- * snapshot uses; the selected set additionally carries the PINNED revision id,
- * which now rides all the way into the injected member.
- */
-function runSelectedSkills(input: {
-  runId?: string;
-}): Promise<InjectionSkillRef[]> {
-  return (async () => {
-    if (input.runId) {
-      let selected: ReturnType<typeof readRunSelectedSkillRevisions> = [];
-      try {
-        selected = readRunSelectedSkillRevisions(input.runId);
-      } catch (err) {
-        // Best-effort, exactly as the pre-contract bridge read was: a
-        // selection-read failure falls back to the computed assignment rather
-        // than failing the request.
-        console.warn(
-          `[skill-injection] selected-skill-revision read failed for run ${input.runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        selected = [];
-      }
-      if (selected.length > 0) {
-        const seen = new Set<string>();
-        const refs: InjectionSkillRef[] = [];
-        for (const row of selected) {
-          if (seen.has(row.skillId)) continue;
-          seen.add(row.skillId);
-          refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
-        }
-        return refs;
-      }
-    }
-    return [];
-  })();
+/** Only null permits assigned skills. An empty list is an explicit choice. */
+function runSelectedSkills(input: { runId?: string }): InjectionSkillRef[] | null {
+  if (!input.runId) return null;
+  const choice = readRunSkillChoice(input.runId);
+  if (choice.kind === "unanswered") return null;
+  if (choice.kind === "none") return [];
+  return choice.selections.map(({ skillId, skillRevisionId }) => ({
+    skillId,
+    revisionId: skillRevisionId,
+  }));
 }
 
 export type AgentRunInjectionPortsInput = {
@@ -936,8 +909,8 @@ export function buildAgentRunInjectionPorts(
     },
 
     async resolveRunRecommendedSkills({ runId, actorUserId }) {
-      const selected = await runSelectedSkills({ runId });
-      if (selected.length > 0) return withoutExcluded(selected);
+      const selected = runSelectedSkills({ runId });
+      if (selected !== null) return withoutExcluded(selected);
       const assigned = await input.resolveAssignedSkillIds(
         actorUserId ?? null,
       );
@@ -2189,7 +2162,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // longer NAMES the skills it wants: it declares the `agent-run` INTENT and
     // `resolveInjectedSkillSet` derives the members itself — declared runtime
     // skill dependencies (the S3 projection) -> the run's authoritative
-    // selected-revision set (else today's computed assignment) -> the personal
+    // choice (assigned skills only if unanswered) -> the personal
     // delta — then ranks them and applies the hard cap of 8 TOTAL, delta
     // included. Every prior authorization property is preserved and now lives in
     // ONE place: the ports close over `runForPorts` (the run this request
