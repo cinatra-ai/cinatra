@@ -1448,17 +1448,23 @@ export function AgentHitlScreenCard({
     [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf],
   );
 
+  // Both Continues check the form. Setup sends the staged answer.
+  const readFormForContinue = useCallback(async () => {
+    const box = await readGateBox(gateBoxRef);
+    if (box.kind === "unsendable") {
+      toast.error(GATE_ANSWER_MISSING_TEXT);
+      return null;
+    }
+    return box;
+  }, [gateBoxRef]);
+
   const onContinue = useCallback(
     async (payload: Record<string, unknown>) => {
-      // What stands in the drawn form goes with this press (cinatra#6168).
-      const box = await readGateBox(gateBoxRef);
-      if (box.kind === "unsendable") {
-        toast.error(GATE_ANSWER_MISSING_TEXT);
-        return;
-      }
+      const box = await readFormForContinue();
+      if (box === null) return;
       await submit(withGateBoxAnswer(payload, box), undefined);
     },
-    [submit, gateBoxRef],
+    [submit, readFormForContinue],
   );
 
   // WHERE THE CARD OWNS THE SEND, the setup field's own change STAGES instead of
@@ -1500,6 +1506,7 @@ export function AgentHitlScreenCard({
     const pressedFor = gateKey;
     setSubmitting(true);
     try {
+      if ((await readFormForContinue()) === null) return;
       // ASK THE FIELD FOR ITS VALUE, the way the field's own button asks it.
       //
       // WHAT IS ALREADY STAGED IS NOT THROWN AWAY FIRST. A renderer that emits
@@ -1532,7 +1539,7 @@ export function AgentHitlScreenCard({
       setSubmitting(false);
       setupPressRef.current = false;
     }
-  }, [submit, gateKey, takeSetupAnswer]);
+  }, [submit, gateKey, takeSetupAnswer, readFormForContinue]);
 
   // The grouped-setup form's own submit lands here: the SAME approved envelope
   // the Continue builds, from the buffer the form just wrote.

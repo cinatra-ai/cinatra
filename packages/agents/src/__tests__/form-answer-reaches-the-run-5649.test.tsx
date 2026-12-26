@@ -193,7 +193,7 @@ import { AgenticRunPanel } from "../agentic-run-panel";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { approveReviewTask } from "../hitl-actions";
-import { carryGateAnswer } from "../hitl-gate-submit";
+import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
@@ -498,6 +498,22 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
     await pressContinue();
     expect(sentText()).toBe(MARKER);
   });
+});
+
+it("conversation card: Continue waits for the paused question's minimum length and sends the corrected text once", async () => {
+  ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "string", minLength: 5 });
+  SURFACES.find(([name]) => name === "conversation card")![1]();
+  await type("ab");
+  await pressPageContinue();
+  expect(flow.sendTask).not.toHaveBeenCalled();
+  expect(flow.claim).not.toHaveBeenCalled();
+  const { toast } = await import("@/lib/cinatra-toast");
+  expect(toast.error).toHaveBeenCalledWith(GATE_ANSWER_MISSING_TEXT);
+
+  await type("abcde");
+  await pressPageContinue();
+  expect(flow.sendTask).toHaveBeenCalledTimes(1);
+  expect(sentText()).toBe("abcde");
 });
 
 it("stepper: the declared fields are what the run resumes with, also where the values travel as a note too", async () => {
