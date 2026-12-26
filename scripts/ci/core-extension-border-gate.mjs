@@ -47,6 +47,11 @@
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
 // *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
 //
+// HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
+// for a free name paired with an untyped value. unbounded-host-service-member
+// (cinatra#7329, stage 1) checks that pair directly in SDK service declarations
+// with the TypeScript parser.
+//
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
 // from the pinned manifests (singleFamilyStepKinds: the bindings of `cinatra.fieldRenderers` and the
@@ -1702,11 +1707,12 @@ export const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/;
 /** The fixture and test helper modules that stand in product folders (cinatra#4531): fixtures are
  *  outside the scan (docs/internals/contracts/core-extension-border.md), and these modules are named
  *  so in the tree: `fixtures.<ext>` (packages/chat/src/renderable-views/fixtures.ts),
- *  `conformance-fixtures.<ext>` (packages/agent-ui-protocol/src/conformance-fixtures.ts) and the
- *  test fakes `testing.<ext>` (packages/org-write-kernel/src/testing.ts, exported as "./testing").
+ *  `conformance-fixtures.<ext>` (packages/agent-ui-protocol/src/conformance-fixtures.ts), the
+ *  test fakes `testing.<ext>` (packages/org-write-kernel/src/testing.ts, exported as "./testing")
+ *  and the SDK's test context `test-host-context.<ext>`.
  *  `pack-slug-in-core` and `single-package-declaration-reader` do not read them (one predicate for
  *  both). `dev-fixtures.ts` is the SDK's fixture contract and is read. */
-export const FIXTURE_OR_TEST_HELPER_MODULE_RE = /(?:^|\/)(?:fixtures|conformance-fixtures|testing)\.[cm]?[jt]sx?$/;
+export const FIXTURE_OR_TEST_HELPER_MODULE_RE = /(?:^|\/)(?:fixtures|conformance-fixtures|testing|test-host-context)\.[cm]?[jt]sx?$/;
 /** `pack-slug-in-core-template-span` (cinatra#4531, stage 2): the literal text spans of a template
  *  with a substitution (`TemplateHead`, `TemplateMiddle`, `TemplateTail`, cooked), in an expression,
  *  a tagged template or a template literal type. Its own rule id, because the base guard never lets
@@ -4097,6 +4103,73 @@ export function keepRecordedKindDetails(findings, baselineEntries) {
   return findings;
 }
 
+/** The tokens of a node, joined by one space: comments and line breaks do not count. */
+function writtenTokens(node, sf) {
+  const parts = node.getChildren(sf).filter((c) => !ts.isJSDoc(c));
+  return parts.length ? parts.map((c) => writtenTokens(c, sf)).filter(Boolean).join(" ") : node.getText(sf);
+}
+
+export function unboundedHostServiceMemberFindings({ repoRoot }) {
+  const src = "packages/sdk-extensions/src";
+  const contract = `${src}/host-connector-services-contract.ts`;
+  if (!existsSync(join(repoRoot, contract))) throw new Error(`Missing host service contract: ${contract}`);
+  let selected = false;
+  const out = new Map();
+  const unwrap = (type) => {
+    while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
+    return type;
+  };
+
+  for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
+    const file = relative(repoRoot, abs).split(sep).join("/");
+    const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
+    if (!sf) continue;
+    for (const decl of sf.statements) {
+      if (!ts.isInterfaceDeclaration(decl) && !ts.isTypeAliasDeclaration(decl)) continue;
+      if (!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      if (decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) continue;
+      const name = decl.name.text;
+      if (file !== contract && !/^Host.*Service$/.test(name)) continue;
+      const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
+      if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
+      if (file === contract) selected = true;
+
+      for (const member of ts.isFunctionTypeNode(body) ? [body] : body.members) {
+        let signature = member;
+        if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
+          if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
+          if (ts.isPropertySignature(member)) {
+            signature = unwrap(member.type);
+            if (!signature || !ts.isFunctionTypeNode(signature)) continue;
+          }
+        } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
+
+        let free = false;
+        let untyped = false;
+        for (const param of signature.parameters) {
+          if (!param.type || param.dotDotDotToken || param.name.text === "this") continue;
+          const type = unwrap(param.type);
+          if (type.kind === ts.SyntaxKind.StringKeyword) free = true;
+          else if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword) untyped = true;
+          else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
+            if (signature.typeParameters?.some((p) => !p.constraint && p.name.text === type.typeName.text)) untyped = true;
+          }
+        }
+        if (!free || !untyped) continue;
+        // The key holds the whole written member, so a recorded entry covers that text only.
+        const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
+        const f = finding(
+          "unbounded-host-service-member", file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
+          "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
+        );
+        out.set(keyOf(f), f);
+      }
+    }
+  }
+  if (!selected) throw new Error(`No host service type selected in ${contract}`);
+  return [...out.values()];
+}
+
 /** The registration contract (cinatra#4872): the SDK's registration module exports the entry
  *  type `ExtensionServerEntry`, whose `register` takes the context the product hands every
  *  extension. These three names and the module's path are the only names this rule knows. */
@@ -5573,6 +5646,8 @@ export const KNOWN_RULES = new Set([
   "pack-step-kind-in-core",
   "single-family-step-kind-in-core",
   "unbounded-port-member",
+  // cinatra#7329, stage 1.
+  "unbounded-host-service-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
@@ -6099,6 +6174,7 @@ export function scanRepository({
 
   // `ports: false` is only for a fixture tree of another rule that has no SDK package; the real run never sets it.
   if (ports) {
+    findings.push(...unboundedHostServiceMemberFindings({ repoRoot }));
     const reading = readPortContract({ repoRoot });
     findings.push(...unboundedPortMemberFindings({ reading }), ...portShapeFindings({ reading }));
   }
