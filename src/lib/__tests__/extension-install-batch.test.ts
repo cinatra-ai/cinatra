@@ -1608,6 +1608,18 @@ describe("installExtensionWithDependencies — concurrency contract", () => {
     expect(h.events).not.toContain(`install:${ROOT}`);
   });
 
+  it("checks every update target before starting the ledger or calling a member", async () => {
+    const dep = "@cinatra-ai/shared";
+    const h = makeHarness({
+      plan: [member(dep, { action: "update" }), member(ROOT, { action: "update" })],
+      preInstalled: [dep, ROOT],
+    });
+    h.deps.assertUpdateTarget = async (pkg) => { h.events.push(`check:${pkg}`); };
+    await installExtensionWithDependencies({ packageName: ROOT, rootAction: "update", actor }, h.deps);
+    const order = h.events.filter((e) => /^(check:|ledger:begin|update:)/.test(e));
+    expect(order).toEqual([`check:${dep}`, `check:${ROOT}`, "ledger:begin", `update:${dep}`, `update:${ROOT}`]);
+  });
+
   it("planning + ledger-begin happen under the GLOBAL lifecycle lock", async () => {
     const h = makeHarness({ plan: [member("@cinatra-ai/dep-a"), member(ROOT)] });
     await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);

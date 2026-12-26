@@ -249,8 +249,7 @@ async function assertRootVisible(packageName: string, summary: MemberSummary): P
  * cinatra#4920: refuse a plan in which this batch would create a row for a
  * package of a kind that needs an access target (`accessTargets: "require"`).
  * `createsRow` answers for a member the batch will act on (not already
- * installed); an update member creates a row only when the dispatcher would
- * install it fresh.
+ * installed). An update needs this check unless its row resolves.
  */
 async function assertNoMemberNeedsAccessTarget(
   plan: DependencyInstallPlan,
@@ -538,13 +537,9 @@ export type InstallBatchSagaDeps = {
   }) => Promise<void>;
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
-  /**
-   * cinatra#4920: does `extensionRegistry.update` find an existing row for this
-   * actor? It asks the same question the dispatcher asks
-   * (`resolveLifecycleScope`). No row means the dispatcher installs the package
-   * fresh at the actor's scope. Used only by `accessTargets: "require"`; when
-   * absent, every update counts as a fresh install.
-   */
+  /** Throws when the dispatcher would refuse to update this package for this actor. */
+  assertUpdateTarget?: (packageName: string, actor: Actor) => Promise<void>;
+  /** Only a resolved row exempts an update from the access target check. */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
@@ -1133,10 +1128,11 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
+    assertUpdateTarget: async (packageName, actor) => {
+      const { resolveUpdateTarget } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+      await resolveUpdateTarget(packageName, actor);
+    },
     updateFindsRow: async (packageName, actor) => {
-      // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
-      // is updated in place; no row (or a failed read, where the dispatcher
-      // falls back to the actor's scope) means a fresh install.
       try {
         const { readInstalledExtensionsByPackageName } = await import(
           "@cinatra-ai/extensions/canonical-store"
@@ -1236,8 +1232,8 @@ export async function installExtensionWithDependencies(
      * creates a row for is read with the workspace-wide fallback policy unless
      * its caller writes one afterwards. `"fallback"` (default): today's
      * behaviour. `"require"`: such a plan is refused before any work, for the
-     * root and for dependencies. An update counts when the dispatcher finds no
-     * row for the actor (`updateFindsRow`), because it then installs it fresh.
+     * root and for dependencies. An update counts unless `updateFindsRow`
+     * finds a row for the actor.
      */
     accessTargets?: "fallback" | "require";
     /**
@@ -1446,6 +1442,11 @@ export async function installExtensionWithDependencies(
 
       if (input.agentDependencies === "refuse") {
         await assertNoOtherAgentInstalled(plan, input.packageName);
+      }
+
+      // Before anything is written: an update member stays updated when a later one is refused.
+      for (const member of plan.ordered) {
+        if (member.action === "update") await deps.assertUpdateTarget?.(member.packageName, input.actor);
       }
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);

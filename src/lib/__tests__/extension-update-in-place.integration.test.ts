@@ -449,6 +449,98 @@ async function everythingOf(packageName: string) {
 }
 
 describeDb("an update stays on the installation it updates (cinatra#7108)", () => {
+  it.each(["active", "archived"])("updates the default installation beside an %s other version", async (status) => {
+    const { installExtensionManifest, transitionExtensionLifecycle } = await import(
+      "@cinatra-ai/extensions/lifecycle-primitive"
+    );
+    const pkg = nameOf("skill");
+    await publish("skill", pkg, "1.0.0");
+    await install("skill", pkg, ORG_A, WORKSPACE);
+    const [original] = await rowsOf(pkg);
+    const opts = { actor: { source: "test" }, reason: "side by side" };
+    const sibling = await installExtensionManifest({
+      ...WORKSPACE,
+      id: `iext_beside_${++n}`,
+      packageName: pkg,
+      kind: "skill",
+      isDefault: false,
+      source: { type: "verdaccio", registryUrl, packageName: pkg, version: "2.0.0", integrity: "sha512-x" },
+      requiredInProd: false,
+      dependencies: [],
+      manifestHash: null,
+    }, opts);
+    if (status === "archived") await transitionExtensionLifecycle(sibling.id, "archive", opts);
+    const other = (await rowsOf(pkg)).find((row) => row.id === sibling.id);
+    await publish("skill", pkg, "3.0.0");
+    const error = await update("skill", pkg, "3.0.0", ORG_A).then(() => null, (err) => err);
+    expect(error).toBeNull();
+    const after = await rowsOf(pkg);
+    expect(after).toHaveLength(2);
+    expect(after.find((row) => row.id === sibling.id)).toEqual(other);
+    expect(after.find((row) => row.id === original!.id)).toMatchObject({ source: { version: "3.0.0" } });
+  });
+
+  describe("updates with required dependencies", () => {
+    async function prepareBatch(scenario: "live" | "archived" | "workspace dependency") {
+      const org = { ownerLevel: "organization", ownerId: ORG_A, organizationId: ORG_A };
+      const root = nameOf("artifact");
+      const first = nameOf("artifact");
+      const dependencies = [first];
+      if (scenario === "workspace dependency") dependencies.push(`${SCOPE}/z-case${++n}-artifact`);
+      await publish("artifact", root, "1.0.0");
+      await install("artifact", root, ORG_A, org);
+      if (scenario === "archived") await registry.archive("artifact", ref(root, "1.0.0"), adminOf(ORG_A));
+      for (const dep of dependencies) {
+        await publish("artifact", dep, "1.0.0");
+        await install("artifact", dep, ORG_A, dep === first ? org : WORKSPACE);
+        await publish("artifact", dep, "1.1.0");
+      }
+      await publish("artifact", root, "2.0.0", {
+        dependencies: dependencies.map((packageName) => ({
+          packageName,
+          kind: "artifact",
+          edgeType: "runtime",
+          requirement: "required",
+          versionConstraint: { kind: "semver-range", range: "^1.1.0" },
+        })),
+      });
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const actor = scenario === "workspace dependency"
+        ? { actorType: "human", source: "ui", userId: "org-admin", orgId: ORG_A, orgRole: "org_admin" } as Actor
+        : adminOf(ORG_A);
+      requests.length = 0;
+      const run = () => installExtensionWithDependencies({
+        packageName: root, version: "2.0.0", rootAction: "update", actor,
+      });
+      return { root, dependencies, run };
+    }
+
+    it.each([
+      ["archived", "ARCHIVED_UPDATE_TARGET"],
+      ["workspace dependency", "NO_ADDRESSABLE_ROW"],
+    ] as const)("refuses %s before changing any member", async (scenario, code) => {
+      const { root, dependencies, run } = await prepareBatch(scenario);
+      const snapshot = () => Promise.all([root, ...dependencies].map(everythingOf));
+      const before = await snapshot();
+      const result = await run().catch((error) => error.cause ?? error);
+      const after = await snapshot();
+      const batches = await db.query(`SELECT * FROM ${T("extension_install_batches")} WHERE root_package = $1`, [root]);
+      const downloads = requests.filter((url) => url.endsWith(".tgz"));
+      expect(result).toMatchObject({ code });
+      if (scenario === "workspace dependency") expect(result.packageName).toBe(dependencies[1]);
+      expect(after).toEqual(before);
+      expect(batches.rows).toEqual([]);
+      expect(downloads).toEqual([]);
+    });
+
+    it("updates a live root and its dependency", async () => {
+      const { root, dependencies, run } = await prepareBatch("live");
+      await run();
+      expect(await rowsOf(root)).toMatchObject([{ source: { version: "2.0.0" } }]);
+      expect(await rowsOf(dependencies[0]!)).toMatchObject([{ source: { version: "1.1.0" } }]);
+    });
+  });
+
   it.each(KINDS)(
     "%s: a workspace installation updated from another organization keeps its row and owner",
     async (kind) => {
@@ -961,15 +1053,20 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(await edgesOfRow(bundled)).toEqual(["@x7108/needed-by-the-image"]);
     });
 
-    it("connector: the bundled row of a connector this image ships keeps what it declares", async () => {
+    it("connector: the bundled row of a connector this image ships keeps what it declares", async (ctx) => {
       // Whichever connector this image ships: only for one on that list is there a
       // declaration of the image to be written. Its own version and the next one stay inside
-      // the range a required connector is pinned to.
-      const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
+      // the range a required connector is pinned to. A pinned one runs only the image's own
+      // copy, so an image that ships no other connector has no such pair of rows.
+      const { STATIC_EXTENSION_RECORDS, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
       // (One without a fixed access scope: the made-up package declares an open one.)
       const shipped = STATIC_EXTENSION_RECORDS.find(
-        (r) => r.kind === "connector" && !JSON.stringify(r.accessConfig ?? {}).includes('"only"'),
-      )!;
+        (r) =>
+          r.kind === "connector" &&
+          (STATIC_EXTENSION_MANIFEST as Record<string, { resolution?: string }>)[r.packageName]?.resolution !== "required" &&
+          !JSON.stringify(r.accessConfig ?? {}).includes('"only"'),
+      );
+      if (!shipped) return ctx.skip();
       const pkg = shipped.packageName;
       const now = shipped.version!;
       const next = now.replace(/\d+$/, (patch) => String(Number(patch) + 1));

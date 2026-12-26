@@ -104,7 +104,7 @@ function packageScopeFromName(packageName: string): string {
  * absent version to the `"latest"` sentinel before calling here, but a raw
  * `undefined`/empty string is treated the same way defensively.
  */
-function isUnspecifiedVersion(version: string | undefined): boolean {
+export function isUnspecifiedVersion(version: string | undefined): boolean {
   if (version == null) return true;
   const trimmed = version.trim();
   return trimmed === "" || trimmed === "latest";

@@ -107,8 +107,9 @@ vi.mock("../required-in-prod", () => ({
 
 // --- mocked activate hook (the real-integrity pipeline) ---------------------
 const fireExtensionActivate = vi.fn();
+const getUpdatePrefetchHook = vi.fn();
 vi.mock("../activate-hook", () => ({
-  getUpdatePrefetchHook: () => undefined,
+  getUpdatePrefetchHook: () => getUpdatePrefetchHook(),
   fireExtensionActivate: (...a: unknown[]) => fireExtensionActivate(...(a as [string, string | null])),
 }));
 
@@ -610,6 +611,26 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(rows.filter((r) => r.packageName === "acme/cool-skill")).toHaveLength(0);
     expect(fireExtensionActivate).not.toHaveBeenCalled();
+  });
+
+  it("allows a rowless GitHub skill update but refuses a rowless registry update", async () => {
+    const handler = makeHandler("skill");
+    extensionRegistry.register(handler);
+    const ref = { registryUrl: "", packageName: "owner/repo" };
+    await extensionRegistry.install("skill", ref, orgActor);
+    const result = await extensionRegistry.update("skill", ref, orgActor).catch((error) => error);
+    expect(result).toBeUndefined();
+    expect(handler.update).toHaveBeenCalledWith(ref, orgActor);
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
+    expect(getUpdatePrefetchHook).not.toHaveBeenCalled();
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+
+    const missing = await extensionRegistry.update("skill", makeRef("@v/missing"), orgActor).catch((error) => error);
+    expect(missing).toMatchObject({ code: "NO_ADDRESSABLE_ROW" });
+    expect(handler.update).toHaveBeenCalledTimes(1);
+    expect(handler.install).toHaveBeenCalledTimes(1);
   });
 
   it("Finding 3: a verdaccio skill ref (@scope/pkg with a version) DOES create the canonical row + fires the store pipeline (carve-out is github/local-only)", async () => {

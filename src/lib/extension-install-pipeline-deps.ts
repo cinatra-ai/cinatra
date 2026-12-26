@@ -39,19 +39,30 @@ type Prefetched = import("@cinatra-ai/extensions").ExtensionActivateAnchor["pref
 
 export async function prefetchRegistryUpdate(packageName: string, version: string): Promise<Prefetched> {
   const { fetchExtensionTarballBytes, resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
-  const { isGatekeptInstallEnabled, resolveGatekeptInstallConfig } = await import("@/lib/gatekept-install");
-  const broker = isGatekeptInstallEnabled();
-  const config = broker
-    ? (await resolveGatekeptInstallConfig(packageName, version)).config
-    : await (await import("@/lib/verdaccio-config")).loadVerdaccioConfigForServer();
-  const dist = await resolveExtensionDistIntegrity({ packageName, packageVersion: version, includeManifest: true }, config);
-  const record = broker
-    ? { ...dist, registryUrl: (await import("@/lib/deployment-registry-config")).getPublicRegistryIdentityUrl() }
+  const { isGatekeptInstallEnabled, isUnspecifiedVersion, resolveGatekeptInstallConfig } = await import(
+    "@/lib/gatekept-install"
+  );
+  const grant = isGatekeptInstallEnabled() ? await resolveGatekeptInstallConfig(packageName, version) : null;
+  const packageVersion = grant ? grant.authorize.resolvedVersion : version;
+  if (grant && !isUnspecifiedVersion(version) && version !== packageVersion) {
+    throw new Error(`Broker authorized ${packageName}@${packageVersion}, but ${version} was requested`);
+  }
+  const config = grant ? grant.config : await (await import("@/lib/verdaccio-config")).loadVerdaccioConfigForServer();
+  const dist = await resolveExtensionDistIntegrity({ packageName, packageVersion, includeManifest: true }, config);
+  if (grant && [dist.resolvedVersion, dist.manifest?.version].some((v) => v != null && v !== packageVersion)) {
+    throw new Error(`Registry record does not match the authorized version of ${packageName}@${packageVersion}`);
+  }
+  const record = grant
+    ? {
+        ...dist,
+        resolvedVersion: packageVersion,
+        registryUrl: (await import("@/lib/deployment-registry-config")).getPublicRegistryIdentityUrl(),
+      }
     : dist;
   const { verifyRegistryRecord } = await import("@/lib/extension-registry-record");
   const { planExecutionOrder } = await import("@/lib/extension-materialization-plan-core");
   const { MAX_PLAN_TOTAL_TARBALL_BYTES } = await import("@/lib/extension-materialization-plan-executor");
-  const { resolvedVersion, plan } = verifyRegistryRecord({ packageName, version }, record);
+  const { resolvedVersion, plan } = verifyRegistryRecord({ packageName, version: packageVersion }, record);
   const files = new Map<string, import("@/lib/extension-package-store").FetchTarballResult>();
   const root = { name: packageName, version: resolvedVersion, integrity: record.integrity };
   let total = 0;

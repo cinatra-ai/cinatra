@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("@/lib/gatekept-install", () => ({
   isGatekeptInstallEnabled: h.isGatekeptInstallEnabled,
+  isUnspecifiedVersion: (version: string) => !version || version === "latest",
   resolveGatekeptInstallConfig: h.resolveGatekeptInstallConfig,
 }));
 vi.mock("@cinatra-ai/registries", () => ({
@@ -238,6 +239,7 @@ describe("makeDefaultInstallPipelineDeps — flag ON (broker grant/proxy)", () =
   beforeEach(() => {
     h.isGatekeptInstallEnabled.mockReturnValue(true);
     h.resolveGatekeptInstallConfig.mockResolvedValue({
+      authorize: { resolvedVersion: "1.0.0" },
       config: { registryUrl: BROKER_URL, packageScope: "@cinatra-ai", token: "opaque.grant", uiUrl: null },
     });
     // When gatekept, resolveExtensionDistIntegrity is called with the BROKER
@@ -250,6 +252,37 @@ describe("makeDefaultInstallPipelineDeps — flag ON (broker grant/proxy)", () =
       bytes: Buffer.from("tarball"),
       integrity: "sha512-abc",
     });
+  });
+
+  it("downloads the storefront version even when registry latest is newer", async () => {
+    const { prefetchRegistryUpdate } = await import("@/lib/extension-install-pipeline-deps");
+    h.resolveGatekeptInstallConfig.mockResolvedValueOnce({
+      config: { registryUrl: BROKER_URL }, authorize: { resolvedVersion: "1.5.0" },
+    });
+    h.resolveExtensionDistIntegrity.mockImplementationOnce(async ({ packageVersion }) => ({
+      integrity: "sha512-abc",
+      resolvedVersion: packageVersion === "latest" ? "2.0.0" : undefined,
+    }));
+    const result = await prefetchRegistryUpdate("@acme/foo", "latest").catch((error) => error);
+    expect(result).toMatchObject({ version: "latest", record: { resolvedVersion: "1.5.0" } });
+    expect(h.resolveExtensionDistIntegrity.mock.calls.map(([i]) => i.packageVersion)).toEqual(["1.5.0"]);
+    expect(h.fetchExtensionTarballBytes.mock.calls.map(([i]) => i.packageVersion)).toEqual(["1.5.0"]);
+  });
+
+  it.each([
+    ["latest", "2.0.0", "2.0.0"],
+    ["latest", "1.5.0", "2.0.0"],
+    ["2.0.0", "1.5.0", "1.5.0"],
+  ])("refuses a mismatch for request %s, record %s and manifest %s", async (requested, resolvedVersion, version) => {
+    const { prefetchRegistryUpdate } = await import("@/lib/extension-install-pipeline-deps");
+    h.resolveGatekeptInstallConfig.mockResolvedValueOnce({
+      config: { registryUrl: BROKER_URL }, authorize: { resolvedVersion: "1.5.0" },
+    });
+    h.resolveExtensionDistIntegrity.mockResolvedValue({ integrity: "sha512-abc", resolvedVersion, manifest: { version } });
+    const result = await prefetchRegistryUpdate("@acme/foo", requested).catch((error) => error);
+    expect(result).toBeInstanceOf(Error);
+    expect(result.message).toContain("1.5.0");
+    expect(h.fetchExtensionTarballBytes).not.toHaveBeenCalled();
   });
 
   it("verifies the plan before downloading and reuses broker bytes only at their exact coordinates", async () => {

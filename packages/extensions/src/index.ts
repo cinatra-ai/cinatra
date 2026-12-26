@@ -830,42 +830,6 @@ function suppliedRowSource(ref: PackageRef): InstalledExtension["source"] | null
   };
 }
 
-// ---------------------------------------------------------------------------
-// The UPDATE path's anchor (cinatra#2694 / S4 #2698, change 2).
-//
-// An update never creates an install identity — it rewrites an EXISTING row's
-// version in place. So its anchor is the EXISTING row's own tuple, resolved
-// through the SAME addressing rule (and the SAME operator row selector) every
-// other lifecycle op uses. Deriving it from the actor instead — what the
-// dispatcher did before this slice — silently RE-ANCHORS: a "Workspace: All"
-// install updated from an org-scoped platform-admin session would fork into an
-// org-anchored row carrying the new version, while the app-wide row stayed
-// behind at the old one.
-//
-// A missing, archived or superseded target refuses the update before any write.
-// ---------------------------------------------------------------------------
-async function resolveUpdateTarget(
-  packageName: string,
-  actor: Actor,
-  selector?: LifecycleRowSelector | null,
-): Promise<{ rows: InstalledExtension[]; row: InstalledExtension; anchor: InstallRowOwnership }> {
-  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-  const { pickLifecycleTargetRow, lifecycleRowAnchor, findLiveWorkspaceRow } = await import("./lifecycle-target-resolver");
-  const rows = await readInstalledExtensionsByPackageName(packageName);
-  const row = pickLifecycleTargetRow(rows, actor, selector, packageName);
-  if (row.status === "archived") {
-    throw Object.assign(new Error(`"${packageName}" is archived. Activate it first, then update it.`), {
-      code: "ARCHIVED_UPDATE_TARGET",
-    });
-  }
-  if (row.ownerLevel !== "workspace" && findLiveWorkspaceRow(rows)) {
-    throw Object.assign(new Error(`"${packageName}" is installed for the whole workspace, and that installation is the one in use.`), {
-      code: "SUPERSEDED_UPDATE_TARGET",
-    });
-  }
-  return { rows, row, anchor: lifecycleRowAnchor(row) };
-}
-
 // Ensure EXACTLY ONE canonical row (at the install's RESOLVED ROW ANCHOR) before
 // the native handler + the real pipeline run (the host installer owns this
 // ordering). The anchor is the actor's org scope UNLESS the caller threaded a
@@ -1654,6 +1618,7 @@ class ExtensionRegistryImpl {
       if (prefetch) {
         try {
           early = null;
+          const { resolveUpdateTarget } = await import("./lifecycle-target-resolver");
           const { row } = await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector);
           early = { rowId: row.id };
           if (row.source.type === "verdaccio") {
@@ -1750,8 +1715,8 @@ class ExtensionRegistryImpl {
       if (!pin.ok) throw new Error(pin.reason);
     }
 
-    const updateTarget = op === "update"
-      ? await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
+    const updateTarget = op === "update" && resolveRefSourceRoad(ref) !== "handler-owned"
+      ? await (await import("./lifecycle-target-resolver")).resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
       : null;
 
     // Installed only after the update began: the early refusal stands.
@@ -2004,6 +1969,8 @@ class ExtensionRegistryImpl {
           installedRowId: updateTarget.row.id,
           ...(prefetched ? { registryManifest: "record" in prefetched ? prefetched.record.manifest : null } : {}),
         });
+      } else if (op === "update") {
+        await handler.update(ref, actor);
       } else {
         await handler.install(ref, actor, options);
       }
