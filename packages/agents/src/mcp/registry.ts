@@ -135,6 +135,8 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        // The tool's own statement that it acts outward (cinatra#6473).
+        ...(meta.outward === undefined ? {} : { outward: meta.outward }),
         ...(meta.annotations ? { annotations: meta.annotations } : {}),
       },
       (async (input: unknown) => {

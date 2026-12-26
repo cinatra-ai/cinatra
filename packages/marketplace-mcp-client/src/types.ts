@@ -633,6 +633,12 @@ export interface MarketplaceVendorRegisterSelfInput {
   terms_url?: string;
   store_name?: string;
   display_name?: string;
+  /**
+   * The vendor's declaration whether it acts as a trader (marketplace#354).
+   * Omit it when the person gave no answer: the marketplace then keeps the
+   * recorded one, or refuses while none is recorded.
+   */
+  is_trader?: boolean;
 }
 
 export interface MarketplaceVendorRegisterSelfOutput {
@@ -657,6 +663,8 @@ export interface MarketplaceVendorGetSelfOutput {
   published_count: number;
   has_registry_token: boolean;
   registry_url: string;
+  /** The recorded trader declaration (marketplace#354); null while none is recorded. */
+  is_trader?: boolean | null;
 }
 
 export type MarketplaceVendorVisibility = "private" | "public";

@@ -29,6 +29,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
+import { loadUpgradeMatrix } from "../../../lib/upgrade-matrix.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..", "..");
 const RESOLVE = resolve(REPO_ROOT, "scripts/upgrade/resolve-transition.mjs");
@@ -99,13 +101,17 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
     ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)"],
     ["wordpress-mariadb", "11.8", "11.4", "downgrade"],
     ["platform-redis", "8", "7", "downgrade (explicitly unsupported)"],
-    ["plane-redis", "7.2.11", "8", "valkey: no supported non-hold hop"],
     ["twenty-redis", "7", "8", "unlisted hop"],
     ["no-such-service", "1", "2", "unknown service"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
   }
+});
+
+test("the matrix classifies no Plane service for a path to take", () => {
+  const ids = loadUpgradeMatrix().services.map((s) => s.id);
+  assert.deepEqual(ids.filter((id) => id.startsWith("plane-")), []);
 });
 
 test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {
