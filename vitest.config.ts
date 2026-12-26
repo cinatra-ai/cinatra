@@ -395,6 +395,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: [path.join(__dirname, "vitest/setup-focus-scope-timer.ts")],
     // The wholesale `pnpm test:root` runs the entire root include (~4200 tests /
     // ~400 files) in one process. Several guards are repo-wide source scanners
     // (e.g. toast-import-guard) whose filesystem walk gets starved under that
