@@ -603,8 +603,7 @@ describe.skipIf(!hasDb)("access while a resource is unavailable", () => {
     const runId = await createRun(newRunId());
     const templateId = (await agents.readAgentRunById(runId))!.templateId;
     const id = kind === "agent_run" ? runId : templateId;
-    const packageName = `access-${randomUUID()}`;
-    if (road === "purge") await agents.setAgentTemplatePackageName(templateId, packageName);
+    const packageName = (await agents.readAgentTemplateById(templateId))!.packageName!;
     if (road === "delete") await db.query(`DELETE FROM ${table("agent_runs")} WHERE id = $1`, [runId]);
     await savePolicy(kind, id, policy("owner"));
 
