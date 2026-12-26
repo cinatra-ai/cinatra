@@ -116,6 +116,8 @@ function gateFor(runId: string, projectId: string) {
   return {
     actor: { organizationId: "org-1" } as never,
     runId,
+    slotId: SLOT_ID,
+    runPackageName: AGENT,
     trustedSlotPackageName: AGENT,
     projectId,
     assignmentScope: {
@@ -150,6 +152,25 @@ function allocated(gate: Awaited<ReturnType<typeof planAllocationForGate>>) {
 }
 
 describe("an assigned context reaches the runs of that agent in that scope", () => {
+  it("plans the embedded declaration with the child's assigned context", async () => {
+    const runPackageName = "@example-org/parent-agent";
+    const child = { id: "child", nodes: [], metadata: { cinatra: { contextSlots: [slot()] } } };
+    readInstalledOasForPackage.mockResolvedValueOnce({
+      $referenced_components: {
+        child,
+        caller: { subflow: { $component_ref: "child" }, metadata: { cinatra: { packageName: AGENT } } },
+      },
+    });
+    const reader = await vi.importActual<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(
+      "@cinatra-ai/extensions/agent-context-slots-reader",
+    );
+    readAgentContextSlotsFromOas.mockImplementationOnce(reader.readAgentContextSlotsFromOas);
+    const gate = await planAllocationForGate({ ...gateFor("run-p", "project-p"), runPackageName });
+    expect(readInstalledOasForPackage).toHaveBeenCalledWith(runPackageName);
+    expect(readAgentContextSlotsFromOas).toHaveBeenCalledWith(child);
+    expect(allocated(gate)).toEqual([["org-voice", "assigned"]]);
+  });
+
   it("a run in the assigned project gets the assigned artifact as its context", async () => {
     const gate = await planAllocationForGate(gateFor("run-p", "project-p"));
     expect(allocated(gate)).toEqual([["org-voice", "assigned"]]);

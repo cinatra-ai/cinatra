@@ -10,10 +10,7 @@ import {
   type AgentRunRecord,
 } from "@cinatra-ai/agents";
 import { verifyRunToken, RUN_TOKEN_HEADER } from "@/lib/agent-run-token";
-import {
-  readAgentContextSlotsFromOas,
-  type AgentContextSlot,
-} from "@cinatra-ai/extensions/agent-context-slots-reader";
+import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
 import { resolveAgentRunMcpActor } from "@/lib/agent-run-actor-resolve";
@@ -31,6 +28,7 @@ import { getInstalledExtensionDescriptors } from "./context-mcp";
 import {
   ContextRouteError,
   findBoundChildPackageForSlot,
+  readContextSlotsOfRunFlow,
   normalizeProjectId,
   type ContextCandidate,
 } from "./context-route-support";
@@ -102,45 +100,44 @@ async function readInstalledOas(
 }
 
 /** The trusted installed OAS for a package, or null when it is missing or
- *  unreadable (both already logged by the miss recorder above). Exported for
- *  the manifest-wide allocation gate (cinatra#2815 S3 part 3), which must read
- *  EVERY declared slot rather than the one a callback names — it reads through
- *  this so there is still exactly ONE trust root for an installed OAS. */
+ *  unreadable (both already logged by the miss recorder above). */
 export async function readInstalledOasForPackage(
   packageName: string,
 ): Promise<Record<string, unknown> | null> {
   return readInstalledOas(packageName);
 }
 
-/** Load + validate the trusted slot from the parent package's installed OAS.
- *  Throws ContextRouteError(404) when missing/duplicate. NEVER trusts a
- *  caller-supplied OAS body. */
+/** Read the server-installed flow for the template identified by the run token,
+ *  never a flow, declaration or package name supplied by the request.
+ *  `slotPackageName` is the slot's verified owner: the run package itself, or
+ *  the embedded agent that the run's own flow binds to the slot. */
 export async function loadTrustedSlot(
-  parentPackageName: string,
+  runPackageName: string,
   slotId: string,
+  slotPackageName: string = runPackageName,
 ): Promise<AgentContextSlot> {
-  const oas = await readInstalledOas(parentPackageName);
+  const oas = await readInstalledOas(runPackageName);
   if (!oas) {
     throw new ContextRouteError(
       404,
       "oas_missing",
-      `no installed OAS for parent package '${parentPackageName}'`,
+      `no installed OAS for run package '${runPackageName}'`,
     );
   }
-  const slots = readAgentContextSlotsFromOas(oas);
+  const slots = readContextSlotsOfRunFlow(oas, { runPackageName, slotPackageName, slotId });
   const matches = slots.filter((s) => s.slotId === slotId);
   if (matches.length === 0) {
     throw new ContextRouteError(
       404,
       "slot_missing",
-      `no contextSlot '${slotId}' on parent package '${parentPackageName}'`,
+      `no contextSlot '${slotId}' on package '${slotPackageName}'`,
     );
   }
   if (matches.length > 1) {
     throw new ContextRouteError(
       404,
       "slot_ambiguous",
-      `duplicate contextSlot '${slotId}' on '${parentPackageName}'`,
+      `duplicate contextSlot '${slotId}' on '${slotPackageName}'`,
     );
   }
   return matches[0];
@@ -229,11 +226,8 @@ function enforceContextAttestation(input: {
   }
 }
 
-/** Authorize the request, resolve the parent run (preferring the auth-injected
- *  context-id over the body, like /api/llm-bridge), build the run-user actor,
- *  and reject any caller-supplied parentPackageName that disagrees with the
- *  run's TEMPLATE package (forged-body defense). Throws ContextRouteError on
- *  any failure.
+/** Resolve the run by token, build its actor and verify the slot owner
+ *  against the run template and its installed flow.
  *
  *  `expectedKind` is the endpoint this call serves ("resolve" for
  *  /api/context-resolve, "finalize" for /api/context-finalize) — bound into the
@@ -374,19 +368,7 @@ export async function deriveContextRouteContext(
       `run template '${run.templateId}' has no package name — cannot trust a slot source`,
     );
   }
-  // #822: an orchestrator run resolves context slots that belong to a CHILD
-  // agent it composes; that child's inlined subflow calls context-resolve with
-  // its OWN package (the slot's owner), not the run package. Accept a non-run
-  // package ONLY when the run package's OWN installed OAS binds THIS slotId to
-  // exactly that package — i.e. the author-placed context-resolution subflow
-  // inlined by the composition names it (see findBoundChildPackageForSlot).
-  // This is an execution-STRUCTURE binding, not a declared-deps allow-list, and
-  // it fails closed on: an undeclared/arbitrary package, a declared package that
-  // is not context-composed in THIS workflow, a MISMATCHED (package, slot) pair
-  // (the claimed package is not slotId's bound owner), and an unbound/ambiguous
-  // slot — all 403. The verified owner is the slot source; the run package stays
-  // the trust root for actor + audit-store scoping (a run's composed slotIds are
-  // compiler-distinct, so the run-package-scoped selection key does not collide).
+  // The run's installed flow must bind the slot to the claimed child package.
   //
   // KNOWN RESIDUAL (cinatra#907, architectural — needs a WayFlow change, out of
   // scope here): the run shares one bridge auth with no per-child identity

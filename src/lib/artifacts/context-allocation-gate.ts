@@ -1,9 +1,7 @@
 import "server-only";
 
-import {
-  readAgentContextSlotsFromOas,
-  type AgentContextSlot,
-} from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { readContextSlotsOfRunFlow } from "./context-route-support";
+import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
   effectiveAssignmentScopes,
   resolveAssignmentScopeChain,
@@ -26,8 +24,9 @@ import {
 // THE GATE HALF of the manifest-wide planner (cinatra#2815 S3 part 3).
 //
 // The planner itself is pure; this is the one place that feeds it. It reads
-// EVERY slot the trusted package declares — not just the one the callback
-// names — resolves each slot's candidates, and plans the whole manifest once.
+// every slot that is asked by the flow which declares the callback's slot — not
+// just the one the callback names — resolves each slot's candidates, and plans
+// them together once.
 //
 // CACHED PER GATE. One human gate produces several callbacks (a resolve for
 // the slot being drawn, then the finalize when the human answers, and in a
@@ -157,7 +156,8 @@ async function readAssignedArtifactsBySlot(
 }
 
 /**
- * Plan the WHOLE manifest for one gate and content-address the result.
+ * Plan the slots of the flow that declares the asked slot, and
+ * content-address the result.
  *
  * Throws whatever the OAS read or the resolver throws. Both routes fail
  * closed on it, each under its own stable code: resolve refuses the gate
@@ -172,6 +172,8 @@ export async function planAllocationForGate(
   input: {
     actor: ActorContext;
     runId: string;
+    runPackageName: string;
+    slotId: string;
     trustedSlotPackageName: string;
     projectId: string | undefined;
     /** The run's frozen assignment scopes (its snapshot and durable
@@ -182,10 +184,14 @@ export async function planAllocationForGate(
 ): Promise<GateAllocation> {
   // Read the manifest FIRST, on every call: its digest is part of the gate's
   // identity, so a declaration that moved cannot be served from the memo.
-  const oas = await readInstalledOasForPackage(input.trustedSlotPackageName);
+  const oas = await readInstalledOasForPackage(input.runPackageName);
   // A manifest that declares nothing still plans — to an empty allocation with
   // its own stable token, which is a perfectly good thing to compare.
-  const slots = oas ? readAgentContextSlotsFromOas(oas) : [];
+  const slots = oas ? readContextSlotsOfRunFlow(oas, {
+    runPackageName: input.runPackageName,
+    slotId: input.slotId,
+    slotPackageName: input.trustedSlotPackageName,
+  }) : [];
   const key = gateCacheKey({ ...input, manifestDigest: computeContextManifestDigest(slots) });
   const now = Date.now();
   if (!options.fresh) {

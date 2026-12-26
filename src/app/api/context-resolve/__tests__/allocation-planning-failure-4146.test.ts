@@ -135,7 +135,7 @@ beforeEach(() => {
     run: { id: RUN_ID, orgId: "org-1", runBy: "user-1" },
     servedBy: "run_token",
     projectId: undefined,
-    trustedPackageName: PACKAGE,
+    trustedPackageName: "@example-org/parent-agent",
     trustedSlotPackageName: PACKAGE,
   });
   loadTrustedSlot.mockResolvedValue(slot());
@@ -152,6 +152,10 @@ describe("cinatra#4146 — a failed allocation planning at /api/context-resolve"
   it("answers 409 allocation_planning_failed, never a 200 without the token", async () => {
     planAllocationForGate.mockRejectedValue(new Error(PLANNER_FAULT));
     const res = await RESOLVE(resolveRequest());
+    expect(loadTrustedSlot).toHaveBeenCalledWith("@example-org/parent-agent", SLOT_ID, PACKAGE);
+    expect(planAllocationForGate).toHaveBeenCalledWith(expect.objectContaining({
+      runPackageName: "@example-org/parent-agent", trustedSlotPackageName: PACKAGE,
+    }));
     expect(res.status).toBe(409);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.error).toBe("allocation_planning_failed");

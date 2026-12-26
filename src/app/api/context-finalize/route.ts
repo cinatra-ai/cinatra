@@ -96,10 +96,13 @@ export async function POST(req: Request): Promise<Response> {
   let ctx: DerivedContext | undefined;
   try {
     ctx = await deriveContextRouteContext(req, body, "finalize");
-    // Load the slot from the VERIFIED owner (the run package, or the composed
-    // child that the run package's own OAS binds to this slotId), never the body.
+    // Read the verified owner's slots from the run's installed flow.
     // Actor + audit-store scoping below stays on the run package (trustedPackageName).
-    const slot = await loadTrustedSlot(ctx.trustedSlotPackageName, body.slotId);
+    const slot = await loadTrustedSlot(
+      ctx.trustedPackageName,
+      body.slotId,
+      ctx.trustedSlotPackageName,
+    );
 
     // Parse the selection envelope; reject a slotId / resolutionMode that
     // disagrees with the trusted slot.
@@ -148,6 +151,8 @@ export async function POST(req: Request): Promise<Response> {
         {
           actor: ctx.actor,
           runId: ctx.run.id,
+          slotId: body.slotId,
+          runPackageName: ctx.trustedPackageName,
           trustedSlotPackageName: ctx.trustedSlotPackageName,
           projectId: ctx.projectId,
           assignmentScope: {

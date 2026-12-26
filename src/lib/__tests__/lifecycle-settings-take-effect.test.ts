@@ -738,6 +738,8 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
       {
         actor,
         runId: `run-${scope}`,
+        slotId: offered.slots[0]?.slotId ?? "",
+        runPackageName: name,
         trustedSlotPackageName: name,
         projectId: PROJECT,
         assignmentScope: { snapshot: SNAPSHOT, durableOrgId: ORG },

@@ -17,6 +17,7 @@
  * shared computation under concurrency, the `fresh` recompute finalize asks
  * for, and that a failed computation is never the cached answer.
  */
+import ownerCases from "../../../../docker/wayflow/tests/fixtures/context_owner_parity.json";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 
@@ -24,14 +25,13 @@ vi.mock("server-only", () => ({}));
 
 const readInstalledOasForPackage = vi.fn();
 const resolveCandidates = vi.fn();
-const readAgentContextSlotsFromOas = vi.fn();
+function manifest(...contextSlots: AgentContextSlot[]) {
+  readInstalledOasForPackage.mockResolvedValue({ metadata: { cinatra: { contextSlots } } });
+}
 
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: (...a: unknown[]) => readInstalledOasForPackage(...a),
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
-}));
-vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
-  readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
 vi.mock("@/lib/agent-assigned-context-store", () => ({
   readAssignedContextForAgentScope: async () => [],
@@ -67,10 +67,13 @@ function candidate(id: string) {
   };
 }
 
+const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
 const GATE = {
   actor: { organizationId: "org-1" } as never,
   runId: "run-1",
-  trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  slotId: SLOT_ID,
+  runPackageName: PACKAGE,
+  trustedSlotPackageName: PACKAGE,
   projectId: undefined,
   assignmentScope: { snapshot: null, durableOrgId: "org-1" },
 };
@@ -78,9 +81,21 @@ const GATE = {
 beforeEach(() => {
   vi.clearAllMocks();
   __clearContextAllocationGateCache();
-  readInstalledOasForPackage.mockResolvedValue({});
-  readAgentContextSlotsFromOas.mockReturnValue([slot()]);
+  manifest(slot());
   resolveCandidates.mockResolvedValue([candidate("a")]);
+});
+
+it.each([
+  ["parent supplies one of two child slots", "notes"],
+  ["uncalled copy of the child has another slot", "brief"],
+])("allocates the only readable note to the called flow when %s", async (name, slotId) => {
+  const { flow, runPackageName } = ownerCases.find((row) => row.name === name)!;
+  readInstalledOasForPackage.mockResolvedValue(flow);
+  resolveCandidates.mockResolvedValue([{ ...candidate("only"), extension: "@example-org/note" }]);
+  const gate = await planAllocationForGate({
+    ...GATE, runPackageName, trustedSlotPackageName: "@example-org/child", slotId,
+  });
+  expect(gate.allocation.slots).toMatchObject([{ slotId, refs: [{ artifactId: "only" }] }]);
 });
 
 describe("the manifest digest is part of the gate's identity", () => {
@@ -94,7 +109,7 @@ describe("the manifest digest is part of the gate's identity", () => {
   it("MISSES when a slot's bounds change, and the token changes with them", async () => {
     const first = await planAllocationForGate(GATE);
     // Same run, same package, same project, same second. Only the manifest moved.
-    readAgentContextSlotsFromOas.mockReturnValue([slot({ minItems: 2, maxItems: 2 })]);
+    manifest(slot({ minItems: 2, maxItems: 2 }));
     const second = await planAllocationForGate(GATE);
     expect(second.token).not.toBe(first.token);
     expect(resolveCandidates).toHaveBeenCalledTimes(2);
@@ -166,7 +181,7 @@ describe("the gate plans over the FULL eligible pool", () => {
   it("fills a later slot from the pool the earlier slot did not claim", async () => {
     const first = slot({ slotId: "first", maxItems: 1 });
     const second = slot({ slotId: "second", maxItems: 1, minItems: 0 });
-    readAgentContextSlotsFromOas.mockReturnValue([first, second]);
+    manifest(first, second);
     resolveCandidates.mockImplementation(async (input: { slot: { slotId: string } }) =>
       input.slot.slotId === "first" ? [candidate("a")] : [candidate("a"), candidate("b")],
     );

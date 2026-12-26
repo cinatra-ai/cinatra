@@ -119,7 +119,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
       servedBy: "run_token",
       projectId: undefined,
-      trustedPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      trustedPackageName: "@example-org/parent-agent",
       trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
     });
     loadTrustedSlot.mockResolvedValue(slot());
@@ -205,6 +205,14 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       gateAllocation("ContextAllocationTokenV1.same", [candidate("a")]),
     );
     await FINALIZE(finalizeRequest("ContextAllocationTokenV1.same"));
+    const { trustedPackageName: runPackageName, trustedSlotPackageName } =
+      await deriveContextRouteContext.mock.results[0].value;
+    expect(runPackageName).not.toBe(trustedSlotPackageName);
+    expect(loadTrustedSlot).toHaveBeenCalledWith(runPackageName, SLOT_ID, trustedSlotPackageName);
+    expect(planAllocationForGate.mock.calls[0][0]).toMatchObject({
+      runPackageName,
+      trustedSlotPackageName,
+    });
     expect(planAllocationForGate).toHaveBeenCalledTimes(1);
     expect(planAllocationForGate.mock.calls[0][1]).toEqual({ fresh: true });
   });

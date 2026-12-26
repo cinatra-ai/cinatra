@@ -1,7 +1,12 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { resolveContextNodeProvenance } from "../context-attestation";
 import { describe, it, expect } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
+  findBoundChildPackageForSlot,
   normalizeProjectId,
+  readContextSlotsOfRunFlow,
   buildSlotMeta,
   computeAutonomousSelectedRefs,
   computeRouteSelectedRefs,
@@ -42,6 +47,136 @@ function slot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
     ...over,
   };
 }
+
+// red-first-expect: readContextSlotsOfRunFlow) is not a function
+describe("readContextSlotsOfRunFlow", () => {
+  const runPackageName = "@example-org/parent-agent";
+  const slotPackageName = "@example-org/child-agent";
+  const names = { runPackageName, slotPackageName, slotId: "one" };
+  const definition = (id: string) => ({
+    id, nodes: [], metadata: { cinatra: { contextSlots: [slot({ slotId: id })] } },
+  });
+  const caller = (id: string, packageName = slotPackageName) => ({
+    subflow: { $component_ref: id }, metadata: { cinatra: { packageName } },
+  });
+  const flow = { ...definition("root"), nodes: [caller("one"), definition("one")] };
+
+  it("reads only root slots for the run package", () => {
+    expect(readContextSlotsOfRunFlow(flow, { runPackageName, slotPackageName: runPackageName, slotId: "root" }))
+      .toEqual([slot({ slotId: "root" })]);
+  });
+
+  it("reads the nested owner's slots", () => {
+    expect(readContextSlotsOfRunFlow(flow, names)).toEqual([slot({ slotId: "one" })]);
+  });
+
+  const inlineCaller = (packageName = slotPackageName) => ({
+    ...caller("one", packageName), subflow: definition("one"),
+  });
+
+  it("reads slots from a flow held in place by its owner", () => {
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes: [inlineCaller()] }, names))
+      .toEqual([slot({ slotId: "one" })]);
+  });
+
+  it("excludes inline flows with the same id and different owners", () => {
+    const nodes = [inlineCaller(), inlineCaller("@example-org/other-agent")];
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names)).toEqual([]);
+  });
+
+  it("reads only the declaring flow of a package with two definitions", () => {
+    const nodes = [...flow.nodes, definition("two"), caller("two")];
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names))
+      .toEqual([slot({ slotId: "one" })]);
+  });
+
+  it("leaves out a supplied slot unless its flow has its own context step", () => {
+    const supplied = (nodes: unknown[]) => {
+      const child = definition("one");
+      const cinatra = { ...child.metadata.cinatra, packageName: slotPackageName };
+      const line = { parentSlotId: "root", childPackage: slotPackageName, childSlotId: "one" };
+      const root = definition("root");
+      return {
+        ...root,
+        metadata: { cinatra: { ...root.metadata.cinatra, parentSatisfiedContextSlots: [line] } },
+        nodes: [caller("one"), { ...child, metadata: { cinatra }, nodes }],
+      };
+    };
+    expect(readContextSlotsOfRunFlow(supplied([]), names)).toEqual([]);
+    const ownStep = { metadata: { cinatra: { purpose: "author-placed-context-resolution-for-one" } } };
+    expect(readContextSlotsOfRunFlow(supplied([ownStep]), names)).toEqual([slot({ slotId: "one" })]);
+  });
+
+  it("excludes a definition referenced by two packages", () => {
+    const nodes = [...flow.nodes, caller("one", "@example-org/other-agent")];
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names)).toEqual([]);
+  });
+
+  it("excludes another package's definition", () => {
+    expect(readContextSlotsOfRunFlow(flow, { ...names, slotPackageName: "@example-org/other-agent" }))
+      .toEqual([]);
+  });
+});
+
+type SlotOwner = { slotId: string; packageName: string };
+type OwnerCase = {
+  name: string;
+  flow: Record<string, unknown>;
+  runPackageName: string;
+  expected: {
+    loader: { asks: SlotOwner[] } | { refused: string };
+    server: SlotOwner[];
+  };
+};
+
+// red-first-expect: readContextSlotsOfRunFlow) is not a function
+describe("context owner parity", () => {
+  const fixture = path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/context_owner_parity.json");
+  const cases = JSON.parse(readFileSync(fixture, "utf8")) as OwnerCase[];
+
+  it.each(cases)("$name", ({ flow, runPackageName, expected }) => {
+    const ids = new Set<string>();
+    function collect(value: unknown) {
+      if (!value || typeof value !== "object") return;
+      if ("contextSlots" in value && Array.isArray(value.contextSlots)) {
+        for (const slot of value.contextSlots) ids.add(slot.slotId);
+      }
+      for (const child of Object.values(value)) collect(child);
+    }
+    collect(flow);
+
+    const slots = (slotPackageName: string, slotId: string) =>
+      readContextSlotsOfRunFlow(flow, { runPackageName, slotPackageName, slotId });
+    const served: SlotOwner[] = [];
+    for (const slotId of ids) {
+      const packageName = findBoundChildPackageForSlot(flow, slotId, { allowDeclarationBinding: true });
+      if (slots(runPackageName, slotId).some((slot) => slot.slotId === slotId)) {
+        expect(packageName).toBeNull();
+        served.push({ slotId, packageName: runPackageName });
+      }
+      const anchored = ["resolve_context", "finalize_interactive", "finalize_autonomous"].every(
+        (suffix) => resolveContextNodeProvenance(flow, `ctx-${slotId}-${suffix}`, {
+          allowDeclarationAnchor: true,
+        })?.slotId === slotId,
+      );
+      if (anchored && packageName && slots(packageName, slotId).some((slot) => slot.slotId === slotId)) {
+        served.push({ slotId, packageName });
+      }
+    }
+    expect(served).toEqual(expected.server);
+    for (const { packageName, slotId } of served) {
+      for (const slot of slots(packageName, slotId)) {
+        expect(expected.server).toContainEqual({ packageName, slotId: slot.slotId });
+      }
+    }
+  });
+
+  it("serves exactly the questions the loader mounts", () => {
+    for (const { name, expected: { loader, server } } of cases) {
+      if ("asks" in loader) expect(loader.asks, name).toEqual(server);
+    }
+  });
+});
 
 describe("normalizeProjectId", () => {
   it("maps empty / whitespace / non-string to undefined; preserves a real id", () => {

@@ -95,11 +95,11 @@ export async function POST(req: Request): Promise<Response> {
   let ctx: DerivedContext | undefined;
   try {
     ctx = await deriveContextRouteContext(req, parsed.data, "resolve");
-    // Load the slot from the VERIFIED owner (the run package, or the composed
-    // child that the run package's own OAS binds to this slotId), never the body.
+    // Read the verified owner's slots from the run's installed flow.
     const slot = await loadTrustedSlot(
-      ctx.trustedSlotPackageName,
+      ctx.trustedPackageName,
       parsed.data.slotId,
+      ctx.trustedSlotPackageName,
     );
     const candidates = await resolveCandidates({
       actor: ctx.actor,
@@ -126,6 +126,8 @@ export async function POST(req: Request): Promise<Response> {
       gate = await planAllocationForGate({
         actor: ctx.actor,
         runId: ctx.run.id,
+        slotId: parsed.data.slotId,
+        runPackageName: ctx.trustedPackageName,
         trustedSlotPackageName: ctx.trustedSlotPackageName,
         projectId: ctx.projectId,
         assignmentScope: {

@@ -5,6 +5,7 @@
 // attestation_node_unrecognized) when the run was resolved via the legacy
 // context-id header. The parent OAS is a REAL file under a temp runtime
 // mount root (readInstalledOas runs for real).
+import ownerCases from "../../../../docker/wayflow/tests/fixtures/context_owner_parity.json";
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,12 +55,13 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
 vi.mock("../context-mcp", () => ({ getInstalledExtensionDescriptors: () => [] }));
 vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 
-const { deriveContextRouteContext } = await import("../context-route-io");
+const { deriveContextRouteContext, loadTrustedSlot } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 const { computeContextAttestationV2 } = await import("../context-attestation");
 
 const PARENT_PKG = "@cinatra-ai/parent-agent";
 const CHILD_PKG = "@cinatra-ai/child-agent";
+const ACCEPTED = ["@cinatra-ai/brand-voice-artifact"];
 const SLOT = "ideaContext";
 const NODE = `ctx-${SLOT}-resolve_context`;
 const CTX_ID = "ctx-run-1";
@@ -86,9 +88,10 @@ function slimParentOasFile(): string {
             contextSlots: [
               {
                 slotId: SLOT,
-                acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+                acceptedArtifactExtensions: ACCEPTED,
                 selectionMode: "interactive",
                 resolutionMode: "accumulate",
+                maxItems: 3,
               },
             ],
           },
@@ -164,6 +167,62 @@ beforeEach(() => {
   resolveAgentRunMcpActor.mockResolvedValue({ platformRole: "member" });
   readAgentRunByContextId.mockResolvedValue(RUN);
   readAgentRunById.mockResolvedValue(RUN);
+});
+
+// red-first-expect: no contextSlot 'ideaContext' on parent package
+describe("trusted slots in a composed run", () => {
+  it("reads the embedded slot with only the parent installed", async () => {
+    expect(await loadTrustedSlot(PARENT_PKG, SLOT, CHILD_PKG)).toMatchObject({
+      slotId: SLOT, maxItems: 3,
+    });
+  });
+
+  it("does not serve a slot supplied by the parent", async () => {
+    const { flow, runPackageName } = ownerCases.find((row) =>
+      row.name === "parent supplies one of two child slots",
+    )!;
+    const dir = join(MOUNT_ROOT, "example-org", "root", "cinatra");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "oas.json"), JSON.stringify(flow));
+    await expect(loadTrustedSlot(runPackageName, "brief", "@example-org/child"))
+      .rejects.toMatchObject({ status: 404, code: "slot_missing" });
+  });
+
+  it("keeps the embedded bounds when a different child is installed", async () => {
+    const dir = join(MOUNT_ROOT, "cinatra-ai", "child-agent", "cinatra");
+    const child = JSON.parse(slimParentOasFile()).$referenced_components["child-agent-subflow"];
+    child.metadata.cinatra.contextSlots[0].maxItems = 9;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "oas.json"), JSON.stringify(child));
+    try {
+      expect((await loadTrustedSlot(CHILD_PKG, SLOT)).maxItems).toBe(9);
+      expect((await loadTrustedSlot(PARENT_PKG, SLOT, CHILD_PKG)).maxItems).toBe(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores declarations, flow and bounds in the request", async () => {
+    readAgentRunByTokenHash.mockResolvedValue(RUN);
+    const contextSlots = [{
+      slotId: SLOT, acceptedArtifactExtensions: ["@example-org/other-artifact"],
+      selectionMode: "autonomous", resolutionMode: "override", maxItems: 99,
+    }];
+    const body = {
+      ...composedBody(), contextSlots, minItems: 10, maxItems: 99,
+      flow: { metadata: { cinatra: { contextSlots } } },
+    };
+    const ctx = await deriveContextRouteContext(
+      req(attestedHeaders({ "x-cinatra-run-token": "raw-token" })), body, "resolve",
+    );
+    expect(ctx.trustedPackageName).toBe(PARENT_PKG);
+    expect(ctx.trustedSlotPackageName).toBe(CHILD_PKG);
+    expect(await loadTrustedSlot(ctx.trustedPackageName, body.slotId, ctx.trustedSlotPackageName))
+      .toEqual({
+        slotId: SLOT, acceptedArtifactExtensions: ACCEPTED,
+        selectionMode: "interactive", resolutionMode: "accumulate", maxItems: 3,
+      });
+  });
 });
 
 describe("declaration re-anchor is gated on the run-token path (route level)", () => {
