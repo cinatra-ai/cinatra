@@ -60,10 +60,11 @@
  *
  * STATED LIMITS (this stage).
  *   - (a) The pinned agent packs stand in for the installed agents, including
- *     packs without a flow. An unknown id that resolves among development
- *     packs missing from the checkout is deferred until their kinds can be
- *     read. The check allows a step to name another agent. It checks the key
- *     separately from delivery, which uses the same injected set for each step.
+ *     packs without a flow. If an unknown id matches one or more unread
+ *     development packs, the check lists them for the step and defers the
+ *     decision until their kinds are known. A step may name another agent.
+ *     The key is checked separately from delivery, which uses the same
+ *     injected set for each step.
  *   - The flow is read as pinned, not as the WayFlow loader rewrites it at
  *     mount time (the injected context subflows); the step's tool list is
  *     carried over unchanged by that rewrite. Whether a context gate runs for a
@@ -593,17 +594,25 @@ function agentIdFindings(
   unread: AgentIdentityCandidate[] = [],
 ) {
   const findings: string[] = [];
+  const notRead: string[] = [];
   const steps = modelSteps(flow);
   for (const { id, node } of steps) {
     const raw = (node.data as { agent_id?: unknown } | null)?.agent_id;
     const agentId = typeof raw === "string" ? raw.trim() : "";
     const result = resolveCanonicalAgentPackageFrom(agentId, installed);
     if (result.ok) continue;
-    if (result.reason === "unknown" && resolveCanonicalAgentPackageFrom(agentId, unread).ok) continue;
+    if (result.reason === "unknown") {
+      const deferred = resolveCanonicalAgentPackageFrom(agentId, unread);
+      const packs = deferred.ok ? [deferred.packageName] : deferred.matches;
+      if (packs?.length) {
+        notRead.push(`${name}: ${FLOW_REL} ${id}: agent_id ${agentId}, packs not read: ${packs.join(", ")}`);
+        continue;
+      }
+    }
     const problem = result.reason === "empty" ? "missing agent_id" : `${result.reason} agent_id ${agentId}`;
     findings.push(`${name}: ${FLOW_REL} ${id}: ${problem}, so no assigned skill reaches the step`);
   }
-  return { findings, steps: steps.length };
+  return { findings, notRead, steps: steps.length };
 }
 
 // --- (c) the skills a person chooses at run start --------------------------
@@ -1245,10 +1254,26 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       flowOf([partOf("child", { ...modelStep("write"), data: agent_id === undefined ? {} : { agent_id } })]);
     const finding = (problem: string) => [`${MADE_UP}: ${FLOW_REL} write: ${problem}, so no assigned skill reaches the step`];
     const unread = [agentIdentity("@example/unread-pack")];
-    expect(agentIdFindings(MADE_UP, flow("unread-pack"), installed, unread).findings).toEqual([]);
+    expect(agentIdFindings(MADE_UP, flow("unread-pack"), installed, unread)).toEqual({
+      findings: [],
+      notRead: [`${MADE_UP}: ${FLOW_REL} write: agent_id unread-pack, packs not read: @example/unread-pack`],
+      steps: 1,
+    });
+    const writers = [agentIdentity("@a/writer"), agentIdentity("@b/writer")];
+    expect(agentIdFindings(MADE_UP, flow("writer"), installed, writers)).toEqual({
+      findings: [],
+      notRead: [`${MADE_UP}: ${FLOW_REL} write: agent_id writer, packs not read: @a/writer, @b/writer`],
+      steps: 1,
+    });
+    // Both packs are checked out and neither is an agent.
+    expect(agentIdFindings(MADE_UP, flow("writer"), installed)).toEqual({
+      findings: finding("unknown agent_id writer"),
+      notRead: [],
+      steps: 1,
+    });
     expect(agentIdFindings(MADE_UP, flow("nobody"), installed, unread).findings).toEqual(finding("unknown agent_id nobody"));
     expect(agentIdFindings(MADE_UP, flow(), installed).findings).toEqual(finding("missing agent_id"));
-    expect(agentIdFindings(MADE_UP, flow("made-up-agent"), installed)).toEqual({ findings: [], steps: 1 });
+    expect(agentIdFindings(MADE_UP, flow("made-up-agent"), installed)).toEqual({ findings: [], notRead: [], steps: 1 });
     const both = [...installed, agentIdentity("@other/made-up-agent")];
     expect(agentIdFindings(MADE_UP, flow("made-up-agent"), both).findings).toEqual(finding("ambiguous agent_id made-up-agent"));
     expect(agentIdFindings(MADE_UP, flow(MADE_UP), both).findings).toEqual([]);
@@ -1788,6 +1813,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     for (const { name, flow } of fleet.agents) {
       const r = agentIdFindings(name, flow, installed, unread);
       findings.push(...r.findings);
+      for (const line of r.notRead) console.info(`[lifecycle-settings] ${line}`);
       steps += r.steps;
     }
     if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
