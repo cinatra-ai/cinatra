@@ -301,11 +301,11 @@ function isAssistantThreadByIdPath(pathname: string) {
 //   · the BARE uuid — `packages/agents/src/actions.ts`,
 //     `packages/agents/src/a2a-actions.ts`,
 //     `packages/agents/src/mcp/agent-tools-registry.ts`;
-//   · `run_<uuid>` — `src/lib/project-dispatch.ts` and the two mint sites in
+//   · `run_<uuid>` — the two mint sites in
 //     `src/lib/host-content-editor-dispatch.ts`.
 //
-// A matcher that admitted only the bare form would leave every project-dispatch
-// and content-editor run answering the widget with the 307 this entry exists to
+// A matcher that admitted only the bare form would leave every
+// content-editor run answering the widget with the 307 this entry exists to
 // remove — the defect would survive for exactly the runs a customer's site is
 // most likely to reference.
 //

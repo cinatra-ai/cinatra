@@ -181,7 +181,7 @@ const TOOL_META = {
   },
 } as const;
 
-// ── envelope helpers (mirrors src/lib/project-seam-mcp.ts) ───────────────────
+// ── envelope helpers ─────────────────────────────────────────────────────────
 
 function envelope(payload: Record<string, unknown>) {
   return {
@@ -209,7 +209,7 @@ function zodMessage(error: z.ZodError): string {
 
 /** Log a raw fault server-side and return ONLY a generic, display-safe message
  *  to the model — never the underlying exception text (provider internals,
- *  file paths, SQL). Mirrors the project-seam/approvals posture. */
+ *  file paths, SQL). Mirrors the approvals posture. */
 function sanitize(context: string, err: unknown, generic: string): string {
   console.warn(`[assistant-mcp] ${context}:`, err instanceof Error ? err.message : err);
   return generic;
