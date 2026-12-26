@@ -66,6 +66,8 @@ fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 
 wa_log "works-after nango: candidate ${NANGO_SERVER_IMAGE%%@*}$([ "${NANGO_SERVER_IMAGE}" != "${NANGO_SERVER_IMAGE%%@*}" ] && echo ' (digest-pinned)')"
 
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "postgres:${NANGO_DB_TAG}" "redis:${REDIS_TAG}" "$NANGO_SERVER_IMAGE" \
+  || fail "Could not prepare nango images."
 ENC_KEY="$(wa_throwaway_b64key)"
 docker network create "$NET" >/dev/null
 docker run -d --name "$PG" --network "$NET" \

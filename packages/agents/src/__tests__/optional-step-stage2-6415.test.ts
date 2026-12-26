@@ -43,6 +43,7 @@ type Node = Record<string, unknown>;
 vi.mock("@/lib/extension-self-mcp", () => ({
   readDeclaredStepOf: async (tool: string) =>
     ({ made_up_sender_addresses_list: "read", made_up_records_fetch: "publishing" } as Record<string, string>)[tool] ?? null,
+  readOutwardToolNames: async () => new Set<string>(),
 }));
 
 const ROOT = path.join(__dirname, "../../../..");

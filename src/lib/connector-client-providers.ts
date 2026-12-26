@@ -51,6 +51,7 @@ import type {
   HostWordPressMcpService,
   HostYouTubeConnectionService,
 } from "@cinatra-ai/sdk-extensions";
+import type { GitHubTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 
@@ -239,6 +240,45 @@ export type GitHubConnectionClient = HostGitHubConnectionService & {
   }): Promise<{ accessToken: string; connection: unknown }>;
   /** The host skills-configuration PAT fallback writer. */
   savePersonalAccessToken(pat: string | null): void;
+  /** A repository REST client the connector builds over its own connection
+   * and credential (github-connector#79), so core carries no GitHub client
+   * library. A NAMED connection uses only its own credential and fails hard;
+   * without one, the primary connection and then the stored token are used.
+   * An empty `connectionId` is refused: leave it out instead. `repository` is
+   * the stored repository selection, or null. Not part of the structural
+   * guard: a connector without it keeps every other GitHub surface, and only
+   * the skill store and the repository install refuse (`getGitHubOctokit`). */
+  openRepositoryClient(input?: {
+    connectionId?: string;
+  }): Promise<{
+    client: RepositoryClient;
+    connection: unknown;
+    repository: { owner: string; repo: string } | null;
+  }>;
+};
+
+/** The repository client `openRepositoryClient` returns: the reads the
+ * repository intake types structurally (`GitHubTreeClient`) plus the skill
+ * store's push. Each call answers `{ status, data }`; a failed request rejects
+ * with an error whose `status` is the HTTP status as a number. */
+type RepositoryClient = GitHubTreeClient & {
+  rest: {
+    git: {
+      createBlob: (input: { owner: string; repo: string; content: string; encoding?: "base64" | "utf-8" }) => Promise<{
+        data: { sha: string };
+      }>;
+      createTree: (input: {
+        owner: string;
+        repo: string;
+        tree: Array<{ path: string; mode: "100644" | "100755" | "040000" | "160000" | "120000"; type: "blob" | "tree" | "commit"; sha?: string | null }>;
+        base_tree?: string;
+      }) => Promise<{ data: { sha: string } }>;
+      createCommit: (input: { owner: string; repo: string; message: string; tree: string; parents: string[] }) => Promise<{
+        data: { sha: string };
+      }>;
+      updateRef: (input: { owner: string; repo: string; ref: string; sha: string; force?: boolean }) => Promise<unknown>;
+    };
+  };
 };
 
 /** The connector-registered `@cinatra-ai/host:youtube-connection` provider:
