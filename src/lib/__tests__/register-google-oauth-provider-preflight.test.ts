@@ -9,7 +9,7 @@ import {
 
 const provider = vi.hoisted(() => ({
   bind: vi.fn(), settings: vi.fn(), status: vi.fn(), save: vi.fn(),
-  callback: vi.fn(),
+  callback: vi.fn(), presence: vi.fn(),
 }));
 vi.mock("@cinatra-ai/sdk-extensions", async (importOriginal) => ({
   ...await importOriginal<typeof import("@cinatra-ai/sdk-extensions")>(),
@@ -19,6 +19,8 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
   getGoogleOAuthSettings: provider.settings,
   getGoogleOAuthStatus: provider.status,
   saveGoogleOAuthSettings: provider.save,
+  // Not registered by the application any more; a test below asserts that.
+  readGoogleOAuthConfigurationPresenceForPreflight: provider.presence,
 }));
 vi.mock("@/lib/nango-system", () => ({ getNangoOAuthCallbackUrl: provider.callback }));
 vi.mock("@cinatra-ai/objects", async () => {

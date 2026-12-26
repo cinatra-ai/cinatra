@@ -512,7 +512,7 @@ describe("configuration-only preflight resolves the activated owner", () => {
   });
 
   async function expectNotConfigured(preflight: Promise<boolean>) {
-    expect(await preflight).toBe(false);
+    await expect(preflight).resolves.toBe(false);
     expect(logDeniedAuditEventStrictWithCooldown).toHaveBeenCalledTimes(1);
     expect(logDeniedAuditEventStrictWithCooldown).toHaveBeenCalledWith(expect.objectContaining({
       resourceId: `connector:${packageId}`, metadata: expect.objectContaining({ reason: "no_candidate" }),
@@ -588,7 +588,7 @@ describe("configuration-only preflight resolves the activated owner", () => {
     googlePresence.mockResolvedValue({ state: "absent" });
     expect(await use()).toBe(false);
     configurationProviders.mockReturnValue([]);
-    expect(await use()).toBe(false);
+    await expect(use()).resolves.toBe(false);
     expect(configurationProviders).toHaveBeenCalledTimes(3);
     expect(googlePresence).toHaveBeenCalledTimes(2);
   });
