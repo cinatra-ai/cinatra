@@ -226,14 +226,8 @@ async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<stri
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
 export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
-  let raw: string;
-  try {
-    raw = await readFile(path.join(storeDir, "package.json"), "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    throw err;
-  }
-  const pkg = JSON.parse(raw);
+  // The store places no folder without package.json, so a failed read, a missing file included, refuses.
+  const pkg = JSON.parse(await readFile(path.join(storeDir, "package.json"), "utf8"));
   const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
   const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
   // The rules read the manifest as the product treats it: with the kind the store accepted.
