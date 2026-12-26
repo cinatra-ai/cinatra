@@ -495,6 +495,26 @@ export async function composeBearerActorContext(input: {
   return { resolvedUserId, resolvedOrgId };
 }
 
+/**
+ * Whether the resolved user id is the CALLER'S OWN. It is for a signed-in
+ * person, a delegated person and the subject of a verified person's token. It
+ * is not for a service account (the id names the account's creator) nor for the
+ * local development fallback (the id names the first administrator): neither
+ * holds the platform role of the user it is recorded under.
+ */
+export function resolvedUserIsCaller(input: {
+  resolvedUserId: string | null;
+  delegatedUserId: string | null | undefined;
+  sessionUserId: string | null | undefined;
+  authHeader: string | null | undefined;
+  bearerSignatureVerified: boolean;
+}): boolean {
+  const { resolvedUserId, delegatedUserId, sessionUserId, authHeader, bearerSignatureVerified } = input;
+  if (!resolvedUserId) return false;
+  if (resolvedUserId === delegatedUserId || resolvedUserId === sessionUserId) return true;
+  return bearerSignatureVerified && decodeBearerSub(authHeader) === resolvedUserId;
+}
+
 // ---------------------------------------------------------------------------
 // resolveOrgRoleFromMembership
 //

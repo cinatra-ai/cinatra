@@ -57,7 +57,7 @@ import { McpConsentScreen } from "./components/mcp-consent-screen";
 import { writeMcpServerLogFile } from "@/lib/mcp-logging";
 import { betterAuthPool } from "@/lib/better-auth-db";
 import { readServiceAccountByClientId } from "./service-accounts";
-import { resolveOrgRoleFromMembership, composeBearerActorContext } from "./actor-identity";
+import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvedUserIsCaller } from "./actor-identity";
 import {
   unavailableDelegatedChatAdmissionSnapshot,
   type DelegatedChatAdmissionSnapshot,
@@ -1096,6 +1096,13 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       // The publish decision of the call (cinatra#3745), only with the on-behalf-of proof it was signed beside.
       verifiedPublishDecisionId: runContext.publishDecisionId,
       platformRole: resolvedPlatformRole,
+      userIsCaller: resolvedUserIsCaller({
+        resolvedUserId,
+        delegatedUserId: delegatedActor?.userId,
+        sessionUserId: sessionUser?.id,
+        authHeader,
+        bearerSignatureVerified,
+      }),
       orgRole: resolvedOrgRole,
       // delegated-chat allowlist is keyed on the CHAT delegation type only.
       // agent-run delegated tokens are unrestricted at registration time

@@ -131,7 +131,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -429,7 +429,7 @@ async function resolveOrgIdFromSession(
    * `agent_run` doesn't hard-fail with "Active organization required."
    * The envelope is server-only and unforgeable.
    */
-  actor?: { orgId?: string | null } | null | undefined,
+  actor: { orgId?: string | null } | null | undefined,
 ): Promise<string | undefined> {
   try {
     const actorOrgId = actor?.orgId;
@@ -437,12 +437,16 @@ async function resolveOrgIdFromSession(
       return actorOrgId;
     }
     const session = await getAuthSession();
-    if (session) return session.session?.activeOrganizationId ?? undefined;
-    // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
+    // Only the caller's OWN session names its organization.
+    const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
+    if (callerId && session?.user?.id === callerId) {
+      return session.session?.activeOrganizationId ?? undefined;
+    }
+    // Dev-bypass: no session of the caller (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
     // — resolve to the first org in DB so handler-level org guards don't fire on
     // sessionless localhost requests. Admin status is intentionally NOT elevated here;
-    // only resolveIsPlatformAdminFromSession() can grant admin, and only via a real session.
+    // only resolveIsPlatformAdminFromSession() can grant admin.
     if (process.env.A2A_DEV_BYPASS === "true") {
       return (await resolveDefaultOrgId()) ?? undefined;
     }
@@ -453,8 +457,9 @@ async function resolveOrgIdFromSession(
 }
 
 // ---------------------------------------------------------------------------
-// resolve isPlatformAdmin from the session at request
-// time. Tolerant of session-resolution failure (returns false) so that
+// Is the caller a platform administrator? `resolveCallerPlatformRole` answers:
+// the role the envelope states, else the caller's own session, else the stored
+// role of the caller's own user id. A failed read answers false, so that
 // non-UI callers — e.g. workers, scheduler, the
 // handlers-auth-policy.test.ts harness which does not mock `headers()` —
 // don't crash the handler. Callers pair this with `resolveOrgIdFromSession`
@@ -462,25 +467,13 @@ async function resolveOrgIdFromSession(
 // ---------------------------------------------------------------------------
 async function resolveIsPlatformAdminFromSession(
   /**
-   * Optional actor envelope from the in-process primitive request. When the
-   * upstream caller (route handler, MCP transport bridge) has already
-   * verified the session and stamped `platformRole: "platform_admin"` on
-   * the actor, that hint is authoritative — every primitive caller is a
-   * trusted server-only path, so the envelope cannot be forged. We honour
-   * it here so handlers don't need to re-read cookies (which the
-   * streaming-response context can detach mid-flight).
+   * The actor envelope of the in-process primitive request. A role stamped on
+   * it by the upstream caller (route handler, MCP transport bridge) is
+   * authoritative: only server code builds the envelope.
    */
-  actor?: { platformRole?: string } | null | undefined,
+  actor: { platformRole?: string } | null | undefined,
 ): Promise<boolean> {
-  if (actor && actor.platformRole === "platform_admin") {
-    return true;
-  }
-  try {
-    const session = await getAuthSession();
-    return session ? isPlatformAdmin(session) : false;
-  } catch {
-    return false;
-  }
+  return (await resolveCallerPlatformRole(actor)) === "platform_admin";
 }
 
 // ---------------------------------------------------------------------------
@@ -4289,7 +4282,7 @@ async function handleAgentBuilderGitPublish(
   // claimant. Hoisting it is inert: resolveOrgIdFromSession is total (it catches
   // and returns undefined), and the auth gate above already resolved this value.
   const publisherActor = request.actor as { userId?: string; orgId?: string | null } | undefined;
-  const publisherOrgId = publisherActor?.orgId ?? (await resolveOrgIdFromSession()) ?? undefined;
+  const publisherOrgId = await resolveOrgIdFromSession(publisherActor);
 
   // cinatra#2675 — the READ-ONLY claimability preflight. A name held by another
   // organization refuses HERE with NOTHING written to the registry; before this
@@ -5988,7 +5981,7 @@ async function handleAgentBuilderRegistryPublish(
         scope: registryPublishConfig.packageScope,
         visibility: "private",
         registryUrl: registryPublishConfig.registryUrl,
-      }, claimOfAuthorizedTemplate(template, (request.actor as { orgId?: string | null } | undefined)?.orgId ?? (await resolveOrgIdFromSession()) ?? null));
+      }, claimOfAuthorizedTemplate(template, (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined)) ?? null));
     } catch (originErr) {
       console.warn("[agent_registry_publish] Origin persistence failed:", originErr);
     }
