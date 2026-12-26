@@ -511,14 +511,18 @@ function fetchAliases(sf) {
 
 /**
  * The URL argument of `node` when it is a call position, else null.
- * `callees` is the set of local names that take a URL first (fetch, its
- * aliases and, at call sites, the wrappers).
+ * Core passes a set of names. Scripts pass null to look up aliases at the call.
  */
 function urlArgument(node, callees) {
   if (ts.isCallExpression(node)) {
     const callee = unwrap(node.expression);
-    if (ts.isIdentifier(callee) && callees.has(callee.text)) return node.arguments[0] ?? null;
-    if (ts.isPropertyAccessExpression(callee) && isGlobalFetch(callee)) return node.arguments[0] ?? null;
+    if (isGlobalFetch(callee)) return node.arguments[0] ?? null;
+    if (ts.isIdentifier(callee)) {
+      if (callees) return callees.has(callee.text) ? node.arguments[0] ?? null : null;
+      const b = lookupBinding(callee.text, callee);
+      if (b?.kind === "const" && isGlobalFetch(fallbackSide(b.decl.initializer))) return node.arguments[0] ?? null;
+      if (b?.kind === "default" && isGlobalFetch(b.init)) return node.arguments[0] ?? null;
+    }
     if (
       ts.isPropertyAccessExpression(callee) &&
       ts.isIdentifier(callee.expression) &&
@@ -573,7 +577,7 @@ const isThisProperty = (e) =>
 function constructorParameterProperty(e) {
   let cls = e.parent;
   while (cls && !ts.isClassDeclaration(cls) && !ts.isClassExpression(cls)) cls = cls.parent;
-  const ctor = cls?.members.find((m) => ts.isConstructorDeclaration(m));
+  const ctor = cls?.members.find((m) => ts.isConstructorDeclaration(m) && m.body);
   if (!ctor) return null;
   return (
     ctor.parameters.find(
@@ -695,8 +699,9 @@ function scanCalls(repoRoot, endpointFiles, scan, scripts) {
       text.includes("fetch") || text.includes("http") || text.includes(TRANSPORT) || [...wrappers].some((w) => text.includes(w));
     if (!mayCall) continue;
     const sf = sf0;
-    const callees = new Set(["fetch", ...fetchAliases(sf), ...[...wrappers].filter((w) => text.includes(w))]);
+    let callees = null;
     if (!scripts) {
+      callees = new Set(["fetch", ...fetchAliases(sf), ...[...wrappers].filter((w) => text.includes(w))]);
       // A wrapper name counts only when this file declares it or imports it by that name.
       const local = new Set(["fetch", ...fetchAliases(sf)]);
       for (const w of wrapperNames(sf)) local.add(w);

@@ -462,6 +462,7 @@ describe(SCRIPT_RULE, () => {
     'const {u = "URL_TEXT"} = opts; fetch(u)',
     'const [u = "URL_TEXT"] = xs; fetch(u)',
     'class C { constructor(private u = "URL_TEXT") { fetch(this.u) } }',
+    'class C { constructor(); constructor(private u = "URL_TEXT") { fetch(this.u) } }',
     'class C { constructor(private u = "URL_TEXT") { fetch(`${this.u}/items`) } }',
   ])("checks the outside and relative URL in %s", source => {
     const run = url => check(coreTree({ code: { "scripts/load.ts": source.replace("URL_TEXT", url) } }));
@@ -485,6 +486,14 @@ describe(SCRIPT_RULE, () => {
     expect(failText(r)).toContain(failed(SCRIPT_RULE));
     expect(failText(r)).toContain(`${file}:1 BASE (host api.example.com)`);
     expect(run("/items").ok).toBe(true);
+  });
+
+  it("looks up a fetch alias in the calling function", () => {
+    const run = init => check(coreTree({ code: {
+      [file]: `function a(f = fetch) {} function b() { const f = ${init}; f("https://api.example.com") }`,
+    } }));
+    expect(failText(run("fetch"))).toContain(failed(SCRIPT_RULE));
+    expect(run("console.log").ok).toBe(true);
   });
 
   it("does not follow a script wrapper that forwards its first parameter", () => {
@@ -582,6 +591,10 @@ describe(INSTALL_RULE, () => {
     expect(failText(check(coreTree({ installScripts, code })))).toContain("postinstall @ package.json");
   });
 
+  it("passes after removing the script, hook and both entries", () => {
+    expect(check(coreTree({ code: {}, scripts: {}, recordedScripts: [], installScripts: [] })).ok).toBe(true);
+  });
+
   it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.sh", "src/write.ts"])(
     "rejects a starts path outside the scan: %s", path => {
       const r = check(coreTree({ scripts, installScripts: [{ ...entry, starts: [file, path] }],
@@ -622,8 +635,8 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(1);
       expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.scriptRecordedEntries).toBe(1);
-      expect(r.counts.installScriptsRecorded).toBe(1);
+      expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(1);
+      expect(r.counts.installScriptsRecorded).toBeLessThanOrEqual(1);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,

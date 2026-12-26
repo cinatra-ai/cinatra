@@ -150,8 +150,9 @@ means `const PATH = "/items"`. Each example stands alone.
 
 In a checkout the scan uses existing tracked and untracked non-ignored files.
 The fallback directory walk skips `node_modules`, `.next` and `dist`.
-Call names and same-file fetch aliases match by spelling. The reader takes
-the first argument of each call.
+The reader matches `fetch` and `globalThis.fetch` by spelling. It looks up
+other names for fetch in the scope of the call, just as it looks up a URL
+constant. It takes the first argument of each call.
 
 | What the reader checks | Refused | Accepted |
 |---|---|---|
@@ -191,7 +192,7 @@ examples the target exports both example constants.
 | It follows a parameter default. | `(u = OUT) => fetch(u)` | `(u = PATH) => fetch(u)` |
 | It follows a destructured parameter's own default. | `({u = OUT}) => fetch(u)` | `({u = PATH}) => fetch(u)` |
 | It follows a destructured `const` name's own default. | `const [u = OUT] = xs; fetch(u)` | `const [u = PATH] = xs; fetch(u)` |
-| It reads `this.u` through a matching modified parameter in the enclosing class's first constructor. | `class C {constructor(private u = OUT){fetch(this.u)}}` | `class C {constructor(private u = PATH){fetch(this.u)}}` |
+| It reads `this.u` through a matching modified parameter in the enclosing class's first constructor with a body. | `class C {constructor(private u = OUT){fetch(this.u)}}` | `class C {constructor(private u = PATH){fetch(this.u)}}` |
 | It also follows `this.u` as the first substitution with an empty head. | `` class C {constructor(private u = OUT){fetch(`${this.u}/items`)}} `` | `` class C {constructor(private u = PATH){fetch(`${this.u}/items`)}} `` |
 | A relative import can reach an eligible script file. | `import {OUT} from "./base.mjs"; fetch(OUT)` | `import {PATH} from "./base.mjs"; fetch(PATH)` |
 | A relative import can reach a core source file. | `import {OUT} from "../src/base"; fetch(OUT)` | `import {PATH} from "../src/base"; fetch(PATH)` |
@@ -200,9 +201,9 @@ examples the target exports both example constants.
 ### Not read, next stage
 
 - Calls through wrapper functions in scripts that pass their parameter on.
-- URL bindings directly in `case` or `default` clauses, in `for` initializers,
-  `for…in` or `for…of` heads, or in a `catch` parameter. Lookup can still find
-  an outer constant of the same name.
+- For both URL constants and names for fetch, lookup skips bindings declared
+  directly in a `case` or `default` clause, in a loop head or as a `catch`
+  parameter. It can still find an outer binding of the same name.
 - Names internal to named function or class expressions, ordinary class
   fields, enum members and namespace declarations as URL values.
 - URLs from `let` or `var`, destructuring without a default on the name,
