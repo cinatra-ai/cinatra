@@ -4,6 +4,8 @@
 // for catalog connectors, resolve through the generated entry-module map, and
 // an unprobed connector falls back to "not connected".
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -74,11 +76,42 @@ import {
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
+import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
 import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
 
 const CTX = { userId: "user-1" };
+
+const packageOf = (slug: string) => getConnectorRegistryEntryBySlug(slug)!.packageId;
+const failWordPress = (value: unknown) =>
+  vi.mocked(resolveWordPressInstanceAdmin).mockImplementationOnce(() => {
+    throw value;
+  });
+
+type StartCheck = typeof import("@/lib/agent-run-readiness")["assertAgentRunReadyByPackage"];
+/** The start check as a copy of its own, as the release job loads it. */
+const separateStartCheck = () => {
+  vi.resetModules();
+  return import("@/lib/agent-run-readiness");
+};
+const checkStart = (assertReady: StartCheck, packageNames: string[]) =>
+  assertReady("@test/some-agent", "@test/some-agent", CTX, {
+    readInstalled: async () => [
+      {
+        kind: "agent",
+        packageName: "@test/some-agent",
+        dependencies: packageNames.map((packageName) => ({
+          packageName,
+          kind: "connector" as const,
+          edgeType: "runtime" as const,
+          versionConstraint: { kind: "semver-range" as const, range: "*" },
+          requirement: "required" as const,
+        })),
+      },
+    ],
+    resolveAgentDisplayName: async () => null,
+  });
 
 describe("built-in connector readiness probes", () => {
   it("a module-backed probe reports the connector's own status", async () => {
@@ -103,7 +136,7 @@ describe("built-in connector readiness probes", () => {
   it("a per-user probe resolves from the actor's saved connections", async () => {
     const gmail = getConnectorRegistryEntryBySlug("gmail-connector");
     await expect(gmail!.readinessProbe(CTX)).resolves.toEqual({ connected: true });
-    await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false });
+    await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false, unknown: true });
   });
 
   it("a connector without a probe (and a disconnected one) reports not connected", async () => {
@@ -114,8 +147,76 @@ describe("built-in connector readiness probes", () => {
     const drupal = getConnectorRegistryEntryBySlug("drupal-mcp-connector");
     await expect(drupal!.readinessProbe(CTX)).resolves.toEqual({
       connected: false,
-      connectedLabel: undefined,
+      unknown: true,
     });
+  });
+
+  it("a source that is not there is unknown, one that reports no connection is not -6981", async () => {
+    const read = (slug: string, userId: string | null = "user-1") =>
+      getConnectorRegistryEntryBySlug(slug)!.readinessProbe({ userId });
+    for (const slug of [
+      "openai-connector",
+      "anthropic-connector",
+      "gemini-connector",
+      "apify-connector",
+      "google-appointment-schedules-connector",
+    ]) {
+      expect(await read(slug), slug).toEqual({ connected: false, unknown: true });
+    }
+    expect(await read("linkedin-connector", null)).toEqual({ connected: false, unknown: true });
+    expect(await read("linkedin-connector")).toEqual({ connected: false });
+    vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce(null);
+    expect(await read("wordpress-mcp-connector")).toEqual({ connected: false, unknown: true });
+    vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
+      getAPISettings: () => ({ instances: [] }),
+    } as unknown as ReturnType<typeof resolveWordPressInstanceAdmin>);
+    const empty = await read("wordpress-mcp-connector");
+    expect(empty.connected).toBe(false);
+    expect(empty.unknown).toBeUndefined();
+  });
+
+  it("the boot registers the probes, and a separately compiled start check reads them -6981", async () => {
+    expect(readFileSync(join(__dirname, "../../instrumentation.node.ts"), "utf8")).toMatch(
+      /^import "@\/lib\/connector-readiness\.server";/m,
+    );
+    const { assertAgentRunReadyByPackage } = await separateStartCheck();
+    const check = (connector: string) => checkStart(assertAgentRunReadyByPackage, [packageOf(connector)]);
+    expect(await check("apollo-connector")).toBeNull();
+    expect((await check("linkedin-connector"))?.unconfiguredConnectors).toHaveLength(1);
+  });
+
+  // red-first-pin: built-in connector readiness probes > start check: 'not connected' -6981
+  // red-first-pin: built-in connector readiness probes > start check: 'an empty list' -6981
+  // Every answer or failure of a check, and what the start makes of it.
+  it.each([
+    { answer: "connected", needs: ["apollo-connector"], refused: [] },
+    { answer: "not connected", needs: ["linkedin-connector"], refused: ["linkedin-connector"] },
+    { answer: "an empty list", needs: ["wordpress-mcp-connector"], instances: [], refused: ["wordpress-mcp-connector"] },
+    { answer: "unknown, its source is not there", needs: ["openai-connector"], refused: [] },
+    { answer: "no check for the connector", needs: ["github-connector"], refused: [] },
+    { answer: "an error", needs: ["wordpress-mcp-connector"], fails: new Error("store is down"), refused: [] },
+    { answer: "a thrown value without a text", needs: ["wordpress-mcp-connector"], fails: Object.create(null) as object, refused: [] },
+    { answer: "an error, the dependency names another scope", needs: ["@another-scope/wordpress-mcp-connector"], fails: new Error("store is down"), refused: [] },
+  ])("start check: $answer -6981", async ({ needs, refused, ...source }) => {
+    if ("fails" in source) failWordPress(source.fails);
+    if ("instances" in source) {
+      vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
+        getAPISettings: () => ({ instances: [] }),
+      } as unknown as ReturnType<typeof resolveWordPressInstanceAdmin>);
+    }
+    // The line of a failed check, as before.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { assertAgentRunReadyByPackage } = await separateStartCheck();
+      const refusal = await checkStart(
+        assertAgentRunReadyByPackage,
+        needs.map((need) => (need.startsWith("@") ? need : packageOf(need))),
+      );
+      expect((refusal?.unconfiguredConnectors ?? []).map((c) => c.packageName)).toEqual(refused.map(packageOf));
+      expect(warn).toHaveBeenCalledTimes("fails" in source ? 1 : 0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("the wordpress-assistant widget probe reflects generated credentials", async () => {
@@ -138,9 +239,9 @@ describe("built-in connector readiness probes", () => {
     mocked.mockResolvedValueOnce({ read: () => null, generate: vi.fn() });
     await expect(wp!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
 
-    // connector not installed / no unique trusted owner (resolver null) → not connected
+    // connector not installed / no unique trusted owner (resolver null) → not known
     mocked.mockResolvedValueOnce(null);
-    await expect(wp!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
+    await expect(wp!.readinessProbe(CTX)).resolves.toEqual({ connected: false, unknown: true });
   });
 
   // cinatra#2073: WORKSPACE-scoped connectors resolve the grid badge from the
