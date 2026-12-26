@@ -127,7 +127,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
 import { readReadableRuns } from "../readable-run-ids";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
@@ -239,13 +239,14 @@ import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPu
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
-import { describeStartedRun } from "../run-status";
+import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
 // (requireActorFrame in packages/llm/src/index.ts).
 // Legacy session-based callers (UI server actions, route handlers) are gated
 // by resolveOrgIdFromSession and resolveIsPlatformAdminFromSession.
 import { AuthzError, can } from "@/lib/authz";
+import { decideAgentStart } from "../agent-start-access";
 import type { ResourceRef } from "@/lib/authz";
 // Sealed-room read filter gate. Imported from the dedicated sealed-room module,
 // not from any resolver module. 404-hides when
@@ -356,8 +357,8 @@ export type RoleHintsActor = (FrameRoleHintsEnvelope & { userId?: string }) | nu
 /**
  * The standing of the ACTOR of a request (cinatra#6964): what the envelope carries resolved, else the
  * actor's own teams, projects and organization role from the store, never those of another person
- * signed in beside the call. How the platform role is found is unchanged: from the envelope, else from
- * the session. The parameter is required, so that no road can leave its actor out.
+ * signed in beside the call. The platform role is the actor's own too (cinatra#7034). The parameter is
+ * required, so that no road can leave its actor out.
  */
 export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promise<ActorRoleHints | undefined> {
   const fromFrame = roleHintsFromActorEnvelope(actor);
@@ -401,7 +402,7 @@ async function resolveOrgIdFromSession(
    * `agent_run` doesn't hard-fail with "Active organization required."
    * The envelope is server-only and unforgeable.
    */
-  actor?: { orgId?: string | null } | null | undefined,
+  actor: { orgId?: string | null } | null | undefined,
 ): Promise<string | undefined> {
   try {
     const actorOrgId = actor?.orgId;
@@ -409,12 +410,19 @@ async function resolveOrgIdFromSession(
       return actorOrgId;
     }
     const session = await getAuthSession();
-    if (session) return session.session?.activeOrganizationId ?? undefined;
+    if (session) {
+      // Only the caller's OWN session names its organization. Beside the session of
+      // another person the caller has none, also with the dev-bypass below.
+      const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
+      return callerId && session.user?.id === callerId
+        ? session.session?.activeOrganizationId ?? undefined
+        : undefined;
+    }
     // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
     // — resolve to the first org in DB so handler-level org guards don't fire on
     // sessionless localhost requests. Admin status is intentionally NOT elevated here;
-    // only resolveIsPlatformAdminFromSession() can grant admin, and only via a real session.
+    // only resolveIsPlatformAdminFromSession() can grant admin.
     if (process.env.A2A_DEV_BYPASS === "true") {
       return (await resolveDefaultOrgId()) ?? undefined;
     }
@@ -425,8 +433,9 @@ async function resolveOrgIdFromSession(
 }
 
 // ---------------------------------------------------------------------------
-// resolve isPlatformAdmin from the session at request
-// time. Tolerant of session-resolution failure (returns false) so that
+// Is the caller a platform administrator? `resolveCallerPlatformRole` answers:
+// the role the envelope states, else the caller's own session, else the stored
+// role of the caller's own user id. A failed read answers false, so that
 // non-UI callers — e.g. workers, scheduler, the
 // handlers-auth-policy.test.ts harness which does not mock `headers()` —
 // don't crash the handler. Callers pair this with `resolveOrgIdFromSession`
@@ -434,25 +443,13 @@ async function resolveOrgIdFromSession(
 // ---------------------------------------------------------------------------
 async function resolveIsPlatformAdminFromSession(
   /**
-   * Optional actor envelope from the in-process primitive request. When the
-   * upstream caller (route handler, MCP transport bridge) has already
-   * verified the session and stamped `platformRole: "platform_admin"` on
-   * the actor, that hint is authoritative — every primitive caller is a
-   * trusted server-only path, so the envelope cannot be forged. We honour
-   * it here so handlers don't need to re-read cookies (which the
-   * streaming-response context can detach mid-flight).
+   * The actor envelope of the in-process primitive request. A role stamped on
+   * it by the upstream caller (route handler, MCP transport bridge) is
+   * authoritative: only server code builds the envelope.
    */
-  actor?: { platformRole?: string } | null | undefined,
+  actor: { platformRole?: string } | null | undefined,
 ): Promise<boolean> {
-  if (actor && actor.platformRole === "platform_admin") {
-    return true;
-  }
-  try {
-    const session = await getAuthSession();
-    return session ? isPlatformAdmin(session) : false;
-  } catch {
-    return false;
-  }
+  return (await resolveCallerPlatformRole(actor)) === "platform_admin";
 }
 
 // ---------------------------------------------------------------------------
@@ -724,35 +721,6 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
-/**
- * The agent's own trusted parties for the start check: the user owner of a
- * user-level agent, its creator, its installer and its co-owners. Mirrors the
- * owner / installer / co-owner parties of the agent's published access. A
- * failed read of the install records admits nobody extra (fail closed): those
- * callers still pass when the agent's execute policy admits them.
- */
-async function readAgentTemplateTrustedUserIds(
-  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
-): Promise<string[]> {
-  const ids = new Set<string>();
-  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
-  if (template.creatorId) ids.add(template.creatorId);
-  try {
-    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
-      "@cinatra-ai/extensions/permissions-store"
-    );
-    const [installedBy, coOwners] = await Promise.all([
-      readExtensionInstalledBy("agent_template", template.id),
-      readExtensionCoOwners("agent_template", template.id),
-    ]);
-    if (installedBy) ids.add(installedBy);
-    for (const row of coOwners) if (row.userId) ids.add(row.userId);
-  } catch {
-    // Fail closed: no extra trusted parties.
-  }
-  return [...ids];
-}
-
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
@@ -869,70 +837,29 @@ async function handleAgentBuilderRun(
   if (startRefusal && idempotencyKey === undefined) return startRefusal;
   // The standing of the actor's OWN user, read from the store (never a cookie).
   const roles = await resolveStartProbeRoleHints(actor, organizationId);
-  // The probe stands for a run that does not exist yet, so the caller is not
-  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
-  // apply the agent's own execute policy and admit directly only the agent's
-  // trusted parties (owner, installer, creator, co-owners).
-  const probeRun = {
-    id: "probe",
-    runBy: actor.userId ?? null,
-    orgId: organizationId,
-    authPolicy: template.agentAuthPolicy ?? null,
-    effectivePolicy: template.agentAuthPolicy ?? null,
-    coOwnerUserIds: [] as string[],
-    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
-  };
-  try {
-    await enforceRunAccess(probeRun, actor, "execute", roles);
-  } catch (executeErr) {
-    if (executeErr instanceof AuthzError) {
-      // ADDITIVE project-scoped agent
-      // access. Ownership-based execute was denied; before failing, check
-      // whether the caller reaches this agent template via a project_access
-      // grant on a project the template is bound to (project_agent_template_
-      // bindings). This NEVER removes owner access — it only adds a grant
-      // source. Requires write+ on the bound project for execute.
-      let projectGranted = false;
-      try {
-        const grants = (actor as { projectGrants?: { projectId: string; effectiveRole: "read" | "write" | "admin" | "owner"; accessSource: string }[] }).projectGrants ?? [];
-        if (grants.length > 0 && actor.platformRole !== "platform_admin") {
-          const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
-          const decision = await resolveAgentProjectAccess(resolvedTemplateId, { projectGrants: grants }, { minRole: "write" });
-          if (decision.granted) {
-            projectGranted = true;
-            void logAuditEvent({
-              actorPrincipalId: actor.userId,
-              actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-              authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-              resourceType: "agent_run",
-              resourceId: undefined,
-              operation: "create",
-              decision: "allowed",
-              policyVersion: POLICY_VERSION,
-              metadata: { via: "project_access", projectId: decision.viaProjectId, role: decision.role },
-            });
-          }
-        }
-      } catch {
-        projectGranted = false;
-      }
-      if (!projectGranted) {
-        void logAuditEvent({
-          actorPrincipalId: actor.userId,
-          actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-          authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-          resourceType: "agent_run",
-          resourceId: undefined,
-          operation: "create",
-          decision: "denied",
-          policyVersion: POLICY_VERSION,
-        });
-        return authzErrorToResponse(executeErr, `Template not found: ${identifierForError}`);
-      }
-    } else {
-      throw executeErr;
-    }
+  // The one decision about who may start an agent (../agent-start-access): the
+  // agent's trusted people, its own execute policy, or a write role in a project
+  // the agent is bound to. The launch below asks it again for a stored setting.
+  // As before, a project counts for this tool only when the call carries the grant.
+  const carried = (actor as { projectGrants?: Parameters<typeof decideAgentStart>[0]["carried"] }).projectGrants ?? [];
+  const start = await decideAgentStart({ template, actor, roles, orgId: organizationId, carried });
+  const auditStart = (decision: "allowed" | "denied", metadata?: Record<string, unknown>) =>
+    void logAuditEvent({
+      actorPrincipalId: actor.userId,
+      actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+      authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
+      resourceType: "agent_run",
+      resourceId: undefined,
+      operation: "create",
+      decision,
+      policyVersion: POLICY_VERSION,
+      ...(metadata ? { metadata } : {}),
+    });
+  if (!start.allowed) {
+    auditStart("denied");
+    return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
   }
+  if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
   // Full project binding via the canonical `requireAccess` primitive: the
   // contract is an explicit grant for the template (above, by either road) AND
@@ -1241,13 +1168,14 @@ async function handleAgentBuilderGet(
 // ---------------------------------------------------------------------------
 
 async function handleAgentBuilderRunGet(
-  request: PrimitiveRequest<{ runId?: string }>,
+  request: PrimitiveRequest<{ runId?: string; waitMs?: number }> & { signal?: AbortSignal },
 ): Promise<unknown> {
   // see handleAgentBuilderList for rationale; LLM frame
   // requirement is enforced at orchestration entry.
-  const { runId } = request.input;
+  const { runId, waitMs } = request.input;
   if (!runId || typeof runId !== "string") return { error: "runId is required." };
-  try {
+  // One read with the whole access check; a wait (cinatra#6984) repeats all of it.
+  const readOnce = async () => {
     // scope reads to session.activeOrganizationId.
     // Non-admin actors without an active org are denied at the handler
     // boundary. The kernel cross-org guard inside enforceRunAccess
@@ -1275,6 +1203,9 @@ async function handleAgentBuilderRunGet(
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     return run;
+  };
+  try {
+    return waitMs === undefined ? await readOnce() : await readRunUntilItMovedOn(readOnce, waitMs, request.signal);
   } catch (err) {
     // branch on AuthzError so 404 hidden ("don't leak existence")
     // and 403 forbidden produce indistinguishable error messages externally.
@@ -5854,7 +5785,7 @@ async function handleAgentBuilderRegistryPublish(
         scope: registryPublishConfig.packageScope,
         visibility: "private",
         registryUrl: registryPublishConfig.registryUrl,
-      }, claimOfAuthorizedTemplate(template, (request.actor as { orgId?: string | null } | undefined)?.orgId ?? (await resolveOrgIdFromSession()) ?? null));
+      }, claimOfAuthorizedTemplate(template, (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined)) ?? null));
     } catch (originErr) {
       console.warn("[agent_registry_publish] Origin persistence failed:", originErr);
     }

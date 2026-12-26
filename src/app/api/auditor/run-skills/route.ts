@@ -123,6 +123,7 @@ const ACTOR: PrimitiveActorContext = { actorType: "human", source: "route" };
 async function callSkills<T>(
   primitiveName: string,
   input: Record<string, unknown>,
+  userId: string | null,
 ): Promise<T> {
   const transport = createInProcessPrimitiveTransport(
     createSkillsPrimitiveHandlers(),
@@ -130,7 +131,8 @@ async function callSkills<T>(
   return invokePrimitive<Record<string, unknown>, T>(transport, {
     primitiveName,
     input,
-    actor: ACTOR,
+    // A signed-in caller reads as itself; the bridge names no person.
+    actor: userId ? { ...ACTOR, userId } : ACTOR,
     mode: "deterministic",
   });
 }
@@ -314,6 +316,7 @@ export async function POST(request: Request): Promise<Response> {
       const resolved = await callSkills<{ skillIds?: string[] }>(
         "skills_installed_resolve_for_agent",
         { agentId: parsed.parentPackageName },
+        actorUserId,
       );
       skillIds = resolved.skillIds ?? [];
     }

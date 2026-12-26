@@ -262,8 +262,13 @@ describeDb("cinatra#2882 onLeaveHumanWait clears without freezing the loop", () 
     expect(await remainingIds()).toEqual(["n-unrelated"]);
   });
 
-  it("stays best-effort — a run with no initiator clears nothing and does not throw", async () => {
+  it("clears the rows of everyone who was told, for a run with no recorded starter too (cinatra#6437)", async () => {
     await seedAwaitingHumanRow();
+    await admin.query(
+      `INSERT INTO ${TABLE} (id, user_id, dedupe_key, kind, title, body)
+       SELECT 'n-co-owner', 'co-owner-6437', dedupe_key, 'info', 'wait', 'wait'
+         FROM ${TABLE} WHERE id = 'n-awaiting'`,
+    );
     readAgentRunById.mockResolvedValue({
       id: RUN_ID,
       runBy: null,
@@ -274,6 +279,6 @@ describeDb("cinatra#2882 onLeaveHumanWait clears without freezing the loop", () 
     await expect(
       runWaitNotifier.onLeaveHumanWait!({ runId: RUN_ID }),
     ).resolves.toBeUndefined();
-    expect(await remainingIds()).toEqual(["n-awaiting"]);
+    expect(await remainingIds()).toEqual([]);
   });
 });
