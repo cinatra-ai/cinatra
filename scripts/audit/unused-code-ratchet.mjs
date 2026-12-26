@@ -2,7 +2,7 @@
 // Compare Knip's report with the baseline and, when available, the base revision.
 // Failed reads, new unused findings and baseline growth fail the check. A Knip
 // version or knip.json change can allow additions for unchanged code.
-// Stale entries are printed and fail only when the change edits the baseline.
+// Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -96,12 +96,10 @@ function readLocal(file) {
 
 const runGit = (args) => execFileSync("git", args, options);
 
-export function changesRecord(ref, event, git = runGit) {
-  if (event === "merge_group" || event === "push") return false;
+export function changesRecord(event, git = runGit) {
+  if (event !== "pull_request") return false;
   // The merge commit's first parent can be newer than the event's base.
-  const against = event === "pull_request" ? "HEAD^1" : ref;
-  if (!against) return false;
-  return git(["diff", "--merge-base", "--name-only", against, "--", path]) !== "";
+  return git(["diff", "--name-only", "HEAD^1", "--", path]) !== "";
 }
 
 export function readBase(ref, git = runGit, read = readLocal) {
@@ -178,7 +176,7 @@ function main() {
   const doc = JSON.parse(readFileSync(path, "utf8"));
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
   const base = ref === undefined ? null : readBase(ref);
-  const recordChanged = !mode && changesRecord(ref, process.env.GITHUB_EVENT_NAME);
+  const recordChanged = !mode && changesRecord(process.env.GITHUB_EVENT_NAME);
   const { errors, findings, notice } = check(doc, scan(), base, mode, recordChanged);
   if (notice) console.log(`[unused-code-ratchet] ${notice}`);
   if (mode === "--write" || (mode === "--init" && !errors.length)) {

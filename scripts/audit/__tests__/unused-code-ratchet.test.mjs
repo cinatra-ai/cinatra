@@ -77,30 +77,26 @@ test("the base permits shrinkage and refuses even an equal-size replacement", ()
 
 const record = "scripts/audit/unused-code-ratchet.baseline.json";
 
-test("skips git for merge groups, pushes and local runs without a ref", () => {
-  // red-first-expect: changesRecord) is not a function
-  const git = () => { throw new Error("unexpected git call"); };
-  expect(changesRecord("base", "merge_group", git)).toBe(false);
-  expect(changesRecord("base", "push", git)).toBe(false);
-  expect(changesRecord(undefined, undefined, git)).toBe(false);
-});
-
 test.each([
-  ["pull_request", "HEAD^1", record + "\n", true],
-  [undefined, "base", "", false],
-])("checks the baseline diff for event %s", (event, ref, output, changed) => {
+  ["pull_request", record + "\n", true],
+  ["pull_request", "", false],
+  ["merge_group", record + "\n", false],
+  ["push", record + "\n", false],
+  ["workflow_dispatch", record + "\n", false],
+  [undefined, record + "\n", false],
+])("event %s with baseline diff %j enforces stale entries: %s", (event, output, enforced) => {
   // red-first-expect: changesRecord) is not a function
   const commands = [];
-  expect(changesRecord("base", event, (args) => {
+  expect(changesRecord(event, (args) => {
     commands.push(args);
     return output;
-  })).toBe(changed);
-  expect(commands).toEqual([["diff", "--merge-base", "--name-only", ref, "--", record]]);
+  })).toBe(enforced);
+  expect(commands).toEqual(event === "pull_request" ? [["diff", "--name-only", "HEAD^1", "--", record]] : []);
 });
 
 test("fails closed when the baseline diff fails", () => {
   const git = () => { throw new Error("diff failed"); };
-  expect(() => changesRecord("base", undefined, git)).toThrow("diff failed");
+  expect(() => changesRecord("pull_request", git)).toThrow("diff failed");
 });
 
 const inputs = {
