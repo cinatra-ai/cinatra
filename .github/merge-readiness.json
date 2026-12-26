@@ -10,6 +10,11 @@
   },
   "excluded": [
     {
+      "context": "/design-fixtures pixel-diff + axe, shard ${{ matrix.shard }} of 2",
+      "workflow": ".github/workflows/design-visual-verify.yml",
+      "reason": "dynamic-name: the job name is a ${{ }} expression (a matrix leg), so the check-run name is not knowable statically"
+    },
+    {
       "context": "${{ matrix.name }}",
       "workflow": ".github/workflows/execution-plane-e2e.yml",
       "reason": "dynamic-name: the job name is a ${{ }} expression (a matrix leg), so the check-run name is not knowable statically"
@@ -39,7 +44,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 90
+      "timeoutMinutes": 5
     },
     {
       "context": "A2A protocol unit tests",
@@ -655,7 +660,27 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 61
+      "timeoutMinutes": 5
+    },
+    {
+      "context": "Presence-degraded agents unit suite, shard 1 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
+    },
+    {
+      "context": "Presence-degraded agents unit suite, shard 2 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
     },
     {
       "context": "Presence-degraded build (required-only universe)",
