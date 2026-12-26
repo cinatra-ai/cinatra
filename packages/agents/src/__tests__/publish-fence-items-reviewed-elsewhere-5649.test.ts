@@ -272,6 +272,24 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     expect(storeMock.readAgentTemplateById).not.toHaveBeenCalled();
   });
 
+  // red-first-expect: expected [ [ 'failed', …(1) ] ] to deeply equal []
+  it("reads nothing of a gate delivered again once its decision is filed", async () => {
+    fake.gates.push(approved(A1));
+    const args = { run: runRecord, claim, authority: { orgId: ORG } as never };
+    await holdRunAtPublishGate({ ...args, fromStatus: "running", task: gateTask({ bodies: [A1] }) });
+    const filed = { ...decisions.insertParkedDecision.mock.calls[0]![0], id: "dec-1", status: "parked" };
+    vi.clearAllMocks();
+    decisions.readDecisionForRunNode.mockResolvedValueOnce(filed);
+    decisions.insertParkedDecision.mockResolvedValueOnce({ current: true, inserted: false, decision: filed });
+
+    // Delivered again with more than a decision may hold: the filed decision stands.
+    await holdRunAtPublishGate({ ...args, fromStatus: "pending_approval", task: gateTask({ bodies: [A1], extra: "x".repeat(70_000) }) });
+
+    expect(statusMoves()).toEqual([]);
+    expect(decisions.insertParkedDecision.mock.calls[0]![0].surfacedValues).toEqual({ bodies: [A1] });
+    expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith(RUN, NODE, undefined, TASK);
+  });
+
   it("reads the current declaration for another task at the same step", async () => {
     fake.gates.push(approved(A1));
     decisions.readDecisionForRunNode.mockResolvedValueOnce({ gateTaskId: "previous", declaredRows: ROWS, surfacedValues: { bodies: [A1] } });

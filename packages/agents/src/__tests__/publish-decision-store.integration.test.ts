@@ -262,6 +262,7 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     await admin.query(`UPDATE ${TABLE} SET created_at = now() - interval '1 hour' WHERE id = $1`, [older.id]);
     await admin.query(`UPDATE ${TABLE} SET created_at = now() WHERE id = $1`, [newer.id]);
     expect((await store.readDecisionForRunNode(input.runId, input.nodeId))?.id).toBe(newer.id);
+    expect((await store.readDecisionForRunNode(input.runId, input.nodeId, undefined, input.gateTaskId))?.id).toBe(older.id);
     expect((await store.readOpenDecisionForRun(input.runId))?.id).toBe(newer.id);
 
     await admin.query(`UPDATE ${TABLE} SET created_at = timestamptz '2026-11-01 00:00:00+00' WHERE run_id = $1`, [input.runId]);

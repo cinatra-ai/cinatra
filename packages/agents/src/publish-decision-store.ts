@@ -528,11 +528,13 @@ export async function readRunBoundGraph(runId: string): Promise<string | null> {
 }
 
 /** The newest decision of this step in the run's current attempt, whatever its status. */
-/** `executor`: a transaction to read in (withRunRowLock's), so the read sees the run's attempt as the lock holds it. */
+/** `executor`: a transaction to read in (withRunRowLock's), so the read sees the run's attempt as the lock holds it.
+ *  `gateTaskId`: only the decision filed for that gate task. */
 export async function readDecisionForRunNode(
   runId: string,
   nodeId: string,
   executor: Pick<typeof db, "select"> = db,
+  gateTaskId?: string,
 ): Promise<PublishDecisionRow | null> {
   const [row] = await executor
     .select()
@@ -541,6 +543,7 @@ export async function readDecisionForRunNode(
       and(
         eq(agentRunPublishDecisions.runId, requireText(runId, "runId")),
         eq(agentRunPublishDecisions.nodeId, requireText(nodeId, "nodeId")),
+        gateTaskId === undefined ? undefined : eq(agentRunPublishDecisions.gateTaskId, gateTaskId),
         CURRENT_ATTEMPT,
       ),
     )
