@@ -171,8 +171,7 @@ export async function deleteAgentTemplateGuarded(
   packageName: string | null | undefined,
   templateId: string,
   ctx: {
-    /** The owner the caller authorized the delete for. */
-    authorized: Pick<AgentTemplateRecord, "orgId" | "ownerLevel" | "ownerId">;
+    authorize: (template: AgentTemplateRecord) => void | Promise<void>;
     cleanupForAgent: (packageName: string) => Promise<void>;
     logAuditEvent: (event: AuditEventInput) => void;
     actor: { userId?: string; actorType?: string; source?: string } | undefined;
@@ -191,31 +190,34 @@ export async function deleteAgentTemplateGuarded(
   };
   const remove = async () => {
     const current = await readAgentTemplateById(templateId);
-    // Keep the package and ownership checked by the caller.
-    if (
-      !current || (current.packageName ?? null) !== (packageName ?? null) ||
-      current.orgId !== ctx.authorized.orgId ||
-      current.ownerLevel !== ctx.authorized.ownerLevel || current.ownerId !== ctx.authorized.ownerId
-    ) {
-      return { deleted: false };
-    }
-    if (packageName) {
+    if (!current) return { deleted: false };
+    await ctx.authorize(current);
+    if (current.packageName) {
       try {
-        await assertAgentTemplateRemovable(packageName);
+        await assertAgentTemplateRemovable(current.packageName);
       } catch (gateErr) {
         ctx.logAuditEvent({ ...auditBase, decision: "denied" });
         return { error: gateErr instanceof Error ? gateErr.message : String(gateErr) };
       }
     }
-    const deleted = await deleteAgentTemplate(templateId);
+    const deleted = await deleteAgentTemplate(current.id);
     if (!deleted) return { deleted: false };
     ctx.logAuditEvent({ ...auditBase, decision: "allowed" });
-    if (packageName) {
+    if (current.packageName) {
       try {
-        await ctx.cleanupForAgent(packageName);
+        await ctx.cleanupForAgent(current.packageName);
       } catch (err) {
-        console.warn(`[agents/mcp] cleanupForAgent failed for ${packageName}:`, err instanceof Error ? err.message : err);
+        console.warn(`[agents/mcp] cleanupForAgent failed for ${current.packageName}:`, err instanceof Error ? err.message : err);
       }
+    } else {
+      console.warn(
+        JSON.stringify({
+          event: "skill_match_inline_skipped_legacy_template",
+          templateId,
+          reason: "no_packageName",
+          context: "agent_delete",
+        }),
+      );
     }
     return { deleted: true };
   };

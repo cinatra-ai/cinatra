@@ -136,6 +136,55 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     );
   });
 
+  it("returns 'Access denied.' when the organization changes while waiting for the lock", async () => {
+    const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
+    const { actorContextFromMcpRequest } = await import("../auth-policy");
+    const { can } = await import("@/lib/authz");
+    const { can: realCan } = await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz");
+    const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+    const template = { id: "tpl-1", orgId: "org-1" };
+    vi.mocked(readAgentTemplateById).mockResolvedValue(template as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({
+      principalId: "u1",
+      organizationId: "org-1",
+      orgRole: "org_admin",
+    } as never);
+    const authorized = Promise.withResolvers<void>();
+    vi.mocked(can).mockImplementation((...args) => {
+      const allowed = realCan(...args);
+      if (allowed) authorized.resolve();
+      return allowed;
+    });
+
+    const release = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const holder = withGlobalExtensionLifecycleLock(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    await entered.promise;
+    const pending = handlers["agent_delete"]({
+      primitiveName: "agent_delete",
+      input: { templateId: template.id },
+      actor: { userId: "u1", source: "ui" } as unknown as PrimitiveActorContext,
+      mode: "deterministic",
+    });
+    try {
+      await Promise.race([authorized.promise, pending]);
+      expect(readAgentTemplateById).toHaveBeenCalledOnce();
+      vi.mocked(readAgentTemplateById).mockResolvedValue({ ...template, orgId: "org-2" } as never);
+    } finally {
+      release.resolve();
+    }
+    await holder;
+    await expect(pending).resolves.toEqual({ error: "Access denied." });
+    expect(actorContextFromMcpRequest).toHaveBeenLastCalledWith(expect.anything(), "org-2");
+    expect(can).toHaveBeenLastCalledWith(
+      expect.anything(), "registry.uninstall", expect.objectContaining({ organizationId: "org-2" }),
+    );
+    expect(deleteAgentTemplate).not.toHaveBeenCalled();
+  });
+
   it("proceeds to deleteAgentTemplate when actor is org admin (can returns true)", async () => {
     const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
     vi.mocked(readAgentTemplateById).mockResolvedValue({ orgId: "org-1", id: "tpl-1" } as never);

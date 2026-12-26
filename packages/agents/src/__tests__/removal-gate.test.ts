@@ -149,7 +149,12 @@ describe("listActiveAgentTemplateDependents — non-throwing preview", () => {
   });
 });
 
-it.each(["@fixture/one", null])("waits before checking and deleting %s", async (packageName) => {
+it.each([
+  { change: "organization", packageName: "@fixture/one", patch: { orgId: "other" } },
+  { change: "version", packageName: "@fixture/one", patch: { packageVersion: "2.0.0" } },
+  { change: "package", packageName: "@fixture/one", patch: { packageName: "@fixture/two" } },
+  { change: "legacy version", packageName: null, patch: { packageVersion: "2.0.0" } },
+])("authorizes the locked row after a $change change", async ({ change, packageName, patch }) => {
   const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
   const release = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
@@ -158,34 +163,48 @@ it.each(["@fixture/one", null])("waits before checking and deleting %s", async (
     return release.promise;
   });
   await entered.promise;
-  const template = { id: "template", packageName, orgId: "org", ownerLevel: null, ownerId: null };
+  const template = { id: "template", packageName, orgId: "org", packageVersion: "1.0.0" };
   readAgentTemplateById.mockResolvedValue(template);
   deleteAgentTemplate.mockResolvedValue(true);
   const cleanupForAgent = vi.fn();
-  const pending = deleteAgentTemplateGuarded(packageName, "template", {
-    authorized: template, cleanupForAgent, logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
+  const current = { ...template, ...patch };
+  const denial = new Error("Access denied");
+  const authorize = vi.fn(async (row: { orgId?: string | null }) => {
+    if (row.orgId !== template.orgId) throw denial;
   });
+  const ctx = {
+    authorize,
+    cleanupForAgent,
+    logAuditEvent: vi.fn(),
+    actor: undefined,
+    policyVersion: "test",
+  };
+  const pending = deleteAgentTemplateGuarded(packageName, "template", ctx);
   try {
     // Long enough for a delete that does not wait to reach its first call.
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
     expect(readAgentTemplateById).not.toHaveBeenCalled();
     expect(listInstalledExtensions).not.toHaveBeenCalled();
     expect(deleteAgentTemplate).not.toHaveBeenCalled();
+    readAgentTemplateById.mockResolvedValue(current);
   } finally {
     release.resolve();
   }
   await holder;
-  await expect(pending).resolves.toEqual({ deleted: true });
-  expect(listInstalledExtensions).toHaveBeenCalledTimes(packageName ? 1 : 0);
-  expect(deleteAgentTemplate).toHaveBeenCalledWith("template");
-  expect(cleanupForAgent).toHaveBeenCalledTimes(packageName ? 1 : 0);
-});
-
-it("refuses a template that changed owners after authorization", async () => {
-  const template = { id: "template", packageName: "@fixture/one", orgId: "org", ownerLevel: "team", ownerId: "a" };
-  readAgentTemplateById.mockResolvedValue({ ...template, ownerId: "b" });
-  await expect(deleteAgentTemplateGuarded(template.packageName, "template", {
-    authorized: template, cleanupForAgent: vi.fn(), logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
-  })).resolves.toEqual({ deleted: false });
-  expect(deleteAgentTemplate).not.toHaveBeenCalled();
+  if (change === "organization") {
+    await expect(pending).rejects.toBe(denial);
+    expect(listInstalledExtensions).not.toHaveBeenCalled();
+    expect(deleteAgentTemplate).not.toHaveBeenCalled();
+    expect(cleanupForAgent).not.toHaveBeenCalled();
+  } else {
+    await expect(pending).resolves.toEqual({ deleted: true });
+    expect(listInstalledExtensions).toHaveBeenCalledTimes(current.packageName ? 1 : 0);
+    expect(deleteAgentTemplate).toHaveBeenCalledWith("template");
+    expect(cleanupForAgent).toHaveBeenCalledTimes(current.packageName ? 1 : 0);
+    if (current.packageName) {
+      expect(readAgentTemplatesDependingOn).toHaveBeenCalledWith(current.packageName);
+      expect(cleanupForAgent).toHaveBeenCalledWith(current.packageName);
+    }
+  }
+  expect(authorize).toHaveBeenCalledWith(current);
 });

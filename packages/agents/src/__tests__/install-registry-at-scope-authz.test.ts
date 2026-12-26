@@ -790,25 +790,21 @@ vi.mock("../removal-gate", () => ({ assertAgentTemplateRemovable: vi.fn() }));
 describe("registry uninstall", () => {
   const input = { packageName: "@fixture/one", templateId: "12345678-1234-4123-8123-123456789abc" };
 
-  it.each(["same", "other id", "other org"])("rechecks the authorized template under lock (%s)", async (change) => {
+  it.each(["same", "other version", "other id", "other org"])("rechecks the authorized template under lock (%s)", async (change) => {
     vi.clearAllMocks();
-    setActor(actorPlatformAdmin());
+    setActor(actorOrgAdminNotTeamAdmin());
     const { uninstallRegistryPackage } = await importAction();
     const { canDo } = await import("@/lib/authz");
     const { assertAgentTemplateRemovable } = await import("../removal-gate");
     const { readAgentTemplateByPackageName, deleteAgentTemplate } = await import("../store");
     const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
-    const row = { id: input.templateId, orgId: ORG_A };
-    vi.mocked(readAgentTemplateByPackageName)
-      .mockResolvedValueOnce(row as never)
-      .mockResolvedValueOnce({
-        id: change === "other id" ? "replacement" : row.id,
-        orgId: change === "other org" ? ORG_B : row.orgId,
-      } as never);
+    const row = { id: input.templateId, orgId: ORG_A, packageVersion: "1.0.0" };
+    vi.mocked(readAgentTemplateByPackageName).mockResolvedValue(row as never);
+    vi.mocked(deleteAgentTemplate).mockResolvedValue(true);
     const authorized = Promise.withResolvers<void>();
-    vi.mocked(canDo).mockReturnValueOnce(true).mockImplementationOnce(() => {
-      authorized.resolve();
-      return true;
+    vi.mocked(canDo).mockImplementation((_session, _action, resource) => {
+      if (resource) authorized.resolve();
+      return !resource || resource.organizationId === ORG_A;
     });
     const release = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
@@ -823,16 +819,32 @@ describe("registry uninstall", () => {
       expect(readAgentTemplateByPackageName).toHaveBeenCalledOnce();
       expect(assertAgentTemplateRemovable).not.toHaveBeenCalled();
       expect(deleteAgentTemplate).not.toHaveBeenCalled();
+      vi.mocked(readAgentTemplateByPackageName).mockResolvedValue({
+        id: change === "other id" ? "replacement" : row.id,
+        orgId: change === "other org" ? ORG_B : row.orgId,
+        packageVersion: change === "other version" ? "2.0.0" : row.packageVersion,
+      } as never);
     } finally {
       release.resolve();
     }
     await holder;
-    if (change === "same") {
+    if (change === "same" || change === "other version") {
       await expect(pending).rejects.toThrow("__REDIRECT__");
+      expect(canDo).toHaveBeenCalledTimes(3);
       expect(assertAgentTemplateRemovable).toHaveBeenCalledWith(input.packageName);
       expect(deleteAgentTemplate).toHaveBeenCalledWith(input.templateId);
     } else {
       await expect(pending).rejects.toMatchObject({ statusCode: 404 });
+      if (change === "other org") {
+        expect(canDo).toHaveBeenLastCalledWith(
+          expect.anything(), "registry.uninstall", expect.objectContaining({ organizationId: ORG_B }), expect.anything(),
+        );
+      }
+      expect(auditMock.logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+        decision: "denied",
+        metadata: expect.objectContaining({ reason: change === "other org" ? "cross_org" : "templateId_mismatch" }),
+      }));
+      expect(assertAgentTemplateRemovable).not.toHaveBeenCalled();
       expect(deleteAgentTemplate).not.toHaveBeenCalled();
     }
   });

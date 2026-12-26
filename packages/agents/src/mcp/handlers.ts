@@ -1684,36 +1684,33 @@ async function handleAgentBuilderDelete(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    // Load template first, then gate on registry.uninstall.
-    // The kernel-based path
-    // (can() returns false when actor lacks an active org) centralizes the
-    // policy decision through requireResourceAccess/can.
     const template = await readAgentTemplateById(templateId);
     if (!template) return { error: `Template not found: ${templateId}` };
 
-    const orgId = template.orgId ?? null;
-    const actorCtx = await actorContextFromMcpRequest(
-      request.actor as PrimitiveActorContext,
-      orgId,
-);
-    const uninstallRef: ResourceRef = {
-      resourceType: "registry",
-      resourceId: templateId,
-      ownerType: "organization",
-      ownerId: template.orgId ?? undefined,
-      organizationId: template.orgId ?? undefined,
-    };
-    // OBO scope-ceiling (W2/#1051): confine delegated delete before the can() admin bypass; inert for non-OBO callers.
-    if (request.actor.oboCeiling && !agentTemplateWithinOboCeiling(request.actor.oboCeiling, template)) throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Delete not permitted." });
-    if (!can(actorCtx, "registry.uninstall", uninstallRef)) {
-      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Delete not permitted." });
+    async function authorize(current: AgentTemplateRecord) {
+      const actorCtx = await actorContextFromMcpRequest(
+        request.actor as PrimitiveActorContext,
+        current.orgId ?? null,
+      );
+      const uninstallRef: ResourceRef = {
+        resourceType: "registry",
+        resourceId: current.id,
+        ownerType: "organization",
+        ownerId: current.orgId ?? undefined,
+        organizationId: current.orgId ?? undefined,
+      };
+      const ceiling = request.actor.oboCeiling;
+      if (
+        (ceiling && !agentTemplateWithinOboCeiling(ceiling, current)) ||
+        !can(actorCtx, "registry.uninstall", uninstallRef)
+      ) {
+        throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Delete not permitted." });
+      }
     }
 
-    // cinatra#1061: re-apply the removal gate this dispatcher-bypassing delete
-    // would otherwise skip, then delete + audit — all in deleteAgentTemplateGuarded
-    // (a returned refusal names the blocking dependents; MCP renders it, unmasked).
+    await authorize(template);
     const outcome = await deleteAgentTemplateGuarded(template.packageName, templateId, {
-      authorized: template,
+      authorize,
       cleanupForAgent: (packageName) => cleanupForAgent(packageName),
       logAuditEvent,
       actor: request.actor,
@@ -1721,17 +1718,6 @@ async function handleAgentBuilderDelete(
     });
     if ("error" in outcome) return outcome;
     if (!outcome.deleted) return { error: `Template not found: ${templateId}` };
-    // Legacy templates have no package key for skill match cleanup.
-    if (!template.packageName) {
-      console.warn(
-        JSON.stringify({
-          event: "skill_match_inline_skipped_legacy_template",
-          templateId: template.id,
-          reason: "no_packageName",
-          context: "agent_delete",
-        }),
-);
-    }
     return { templateId, deleted: true };
   } catch (err) {
     if (err instanceof AuthzError) return { error: "Access denied." };
