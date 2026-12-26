@@ -702,7 +702,35 @@ export function frozenScheduleReason(input: {
   return SAVE_SCHEDULE_REFUSALS.overCannotRemove;
 }
 
-export type Recurrence = { selection: RecurringConfig; setOn: string };
+/** A choice reduced to the fields its own kind uses. */
+export type ScheduleChoice = Pick<RecurringConfig, "frequency" | "hour" | "minute"> & Partial<RecurringConfig>;
+
+export type Recurrence = { selection: ScheduleChoice; setOn: string };
+
+/** What a row holds: no choice, a choice, or one that cannot be read. */
+export type StoredRecurrence = Recurrence | "unreadable" | null;
+
+/** Both comparing and storing use this, so a hidden field never counts. */
+export function ownFields(c: ScheduleChoice): ScheduleChoice {
+  const day = c.monthlyMode === "weekday"
+    ? { monthlyMode: c.monthlyMode, nthWeek: c.nthWeek, monthlyWeekday: c.monthlyWeekday }
+    : { monthlyMode: c.monthlyMode, dayOfMonth: c.dayOfMonth };
+  const time = { hour: c.hour, minute: c.minute };
+  switch (c.frequency) {
+    case "daily": return { frequency: c.frequency, interval: c.interval, ...time };
+    case "weekly":
+      return { frequency: c.frequency, interval: c.interval, weekdays: [...(c.weekdays ?? [])].sort((a, b) => a - b), ...time };
+    case "monthly": return { frequency: c.frequency, interval: c.interval, ...day, ...time };
+    case "quarterly": return { frequency: c.frequency, quarterAnchor: c.quarterAnchor, ...day, ...time };
+    case "yearly": return { frequency: c.frequency, yearlyMonth: c.yearlyMonth, ...day, ...time };
+  }
+}
+
+/** The choice with every field its kind uses present and valid, else null. It fills in nothing. */
+function readCompleteChoice(input: unknown): RecurringConfig | null {
+  const full = normalizeRecurringConfig(input);
+  return full && sameSelection(input as ScheduleChoice, full) ? full : null;
+}
 
 export function cronForRecurrence(c: RecurringConfig): string | null {
   const time = `${c.minute} ${c.hour}`;
@@ -730,8 +758,12 @@ export function readRecurrence(value: unknown): Recurrence | null {
   if (typeof setOn !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(setOn)) return null;
   const date = new Date(setOn);
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== setOn) return null;
-  const normalized = normalizeRecurringConfig(selection);
-  return normalized ? { selection: normalized, setOn } : null;
+  const complete = readCompleteChoice(selection);
+  return complete ? { selection: ownFields(complete), setOn } : null;
+}
+
+export function readStoredRecurrence(value: unknown): StoredRecurrence {
+  return value === null || value === undefined ? null : readRecurrence(value) ?? "unreadable";
 }
 
 export function recurrencePattern(recurrence: Recurrence): string {
@@ -762,25 +794,24 @@ export function normalizeScheduleSelection(input: unknown): RecurringConfig | nu
   const choice = input as Partial<RecurringConfig> | null;
   if (choice?.frequency === "weekly" && (choice.weekdays === undefined ||
       (Array.isArray(choice.weekdays) && choice.weekdays.length === 0))) {
-    return normalizeRecurringConfig({ ...choice, weekdays: [1] });
+    return readCompleteChoice({ ...choice, weekdays: [1] });
   }
-  return normalizeRecurringConfig(input);
+  return readCompleteChoice(input);
 }
 
-export function sameSelection(left: RecurringConfig, right: RecurringConfig): boolean {
-  // Normalization fixes field order after a JSONB read and sorts the weekdays.
-  return JSON.stringify(normalizeRecurringConfig(left)) === JSON.stringify(normalizeRecurringConfig(right));
+export function sameSelection(left: ScheduleChoice, right: ScheduleChoice): boolean {
+  return JSON.stringify(ownFields(left)) === JSON.stringify(ownFields(right));
 }
 
 export function recurrenceForSave(
   selection: RecurringConfig, timezone: string,
-  previous?: { recurrence?: Recurrence | null; timezone: string } | null,
+  previous?: { recurrence?: StoredRecurrence; timezone: string } | null,
 ): Recurrence {
   const old = readRecurrence(previous?.recurrence);
   if (old && previous?.timezone === timezone && sameSelection(old.selection, selection)) {
     return old;
   }
-  return { selection, setOn: new Date(wallClock(timezone)(Date.now())).toISOString().slice(0, 10) };
+  return { selection: ownFields(selection), setOn: new Date(wallClock(timezone)(Date.now())).toISOString().slice(0, 10) };
 }
 
 function instantAt(wall: number, local: (ms: number) => number) {
@@ -795,7 +826,8 @@ function instantAt(wall: number, local: (ms: number) => number) {
 export function nextRecurrenceStart(recurrence: Recurrence, timezone: string, afterMs: number): number | null {
   const valid = readRecurrence(recurrence);
   if (!valid || !Number.isFinite(afterMs)) return null;
-  const { selection: c, setOn } = valid;
+  const { setOn } = valid;
+  const c: RecurringConfig = { ...DEFAULT_RECURRING_CONFIG, ...valid.selection };
   const anchor = Date.parse(setOn);
   let local: ReturnType<typeof wallClock>;
   try {

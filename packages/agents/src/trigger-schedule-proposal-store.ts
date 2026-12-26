@@ -1,5 +1,5 @@
 import "server-only";
-import { readRecurrence, type Recurrence } from "./trigger-recurrence";
+import { readStoredRecurrence, type Recurrence, type StoredRecurrence } from "./trigger-recurrence";
 
 // ---------------------------------------------------------------------------
 // The trigger schedule PROPOSAL store (cinatra#2569, epic #2564 S5).
@@ -230,7 +230,7 @@ export type InstallIntentRow = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
-  recurrence?: Recurrence | null;
+  recurrence?: StoredRecurrence;
   timezone: string;
   status: string;
   attempts: number;
@@ -247,7 +247,7 @@ function projectIntent(row: TriggerScheduleInstallOutboxRow): InstallIntentRow {
     triggerType: row.triggerType as InstallIntentRow["triggerType"],
     scheduledAt: row.scheduledAt,
     cronExpression: row.cronExpression,
-    recurrence: readRecurrence(row.recurrence),
+    recurrence: readStoredRecurrence(row.recurrence),
     timezone: row.timezone,
     status: row.status,
     attempts: row.attempts,

@@ -1,13 +1,13 @@
 import { expect, it, vi } from "vitest";
-import { DEFAULT_RECURRING_CONFIG, recurrencePattern } from "@cinatra-ai/agents/trigger-recurrence";
+import * as recurrence from "@cinatra-ai/agents/trigger-recurrence";
 import { ensureBackgroundJobRuntime } from "../background-jobs";
 
 const strategies = vi.hoisted(() => [] as (typeof import("bullmq").defaultRepeatStrategy)[]);
 vi.mock("bullmq", async (original) => {
   class Runtime {
     constructor(...args: unknown[]) {
-      const options = args.at(-1) as { settings: { repeatStrategy: typeof strategies[number] } };
-      strategies.push(options.settings.repeatStrategy);
+      const options = args.at(-1) as { settings?: { repeatStrategy: typeof strategies[number] } };
+      strategies.push(options.settings?.repeatStrategy as (typeof strategies)[number]);
     }
     on() {}
     async waitUntilReady() {}
@@ -31,9 +31,10 @@ it("queue and worker share the calendar strategy -7453", async () => {
   try {
     await ensureBackgroundJobRuntime();
     expect(strategies).toHaveLength(2);
+    expect(strategies[0]).toBeTypeOf("function");
     expect(strategies[0]).toBe(strategies[1]);
-    const pattern = recurrencePattern({
-      selection: { ...DEFAULT_RECURRING_CONFIG, interval: 2, weekdays: [1] },
+    const pattern = recurrence.recurrencePattern({
+      selection: { ...recurrence.DEFAULT_RECURRING_CONFIG, interval: 2, weekdays: [1] },
       setOn: "2026-01-07",
     });
     expect(await strategies[0](Date.parse("2026-01-07"), { pattern, tz: "Europe/Berlin" }))

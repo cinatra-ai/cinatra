@@ -1,5 +1,4 @@
 import "server-only";
-import { readRecurrence } from "./trigger-recurrence";
 import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
@@ -126,9 +125,9 @@ export async function runAgentRunTriggerReleaseJob(
     return;
   }
 
-  if (trigger.triggerType === "recurring" && !trigger.cronExpression && !readRecurrence(trigger.recurrence)) {
+  if (hasNoReadableSchedule(trigger)) {
     await withTriggerClaim(data.runId, async (live) => {
-      if (!live?.enabled || live.triggerType !== "recurring" || live.cronExpression || readRecurrence(live.recurrence)) return;
+      if (!live?.enabled || !hasNoReadableSchedule(live)) return;
       await createOrUpdateRunTrigger({ ...live, enabled: false });
       console.error("[trigger-release] disabled unreadable schedule", data.runId);
     });
@@ -766,6 +765,12 @@ async function agentRunConfigBlockForTrigger(run: {
  * unknowns compare equal, because an unknown revision on both sides is not
  * evidence that anything changed.
  */
+/** A cron beside an unreadable choice does not count: nothing says that it is the same schedule. */
+function hasNoReadableSchedule(row: TriggerRecord): boolean {
+  return row.triggerType === "recurring" &&
+    (row.recurrence === "unreadable" || (!row.recurrence && !row.cronExpression));
+}
+
 function triggerRevision(row: TriggerRecord | null): number | null {
   return row?.updatedAt instanceof Date ? row.updatedAt.getTime() : null;
 }

@@ -226,8 +226,8 @@ export function scheduleFormValues(
     // and what a fill has to match to read as "no change".
     out.scheduledAt = at.replace(" ", "T").slice(0, 16);
   }
-  if (trigger.recurrence) {
-    Object.assign(out, trigger.recurrence.selection);
+  if (trigger.recurrence && trigger.recurrence !== "unreadable") {
+    Object.assign(out, DEFAULT_RECURRING_CONFIG, trigger.recurrence.selection);
   } else if (trigger.cronExpression) {
     const parsed = parseCronToRecurring(trigger.cronExpression);
     // The recurrence rows the stored cron came from — the SAME translation the

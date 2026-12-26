@@ -4359,7 +4359,7 @@ export async function handleAgentRunTriggerGet(
     triggerType: trigger.triggerType,
     scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
     cronExpression: trigger.cronExpression,
-    ...(trigger.recurrence && { selection: trigger.recurrence.selection }),
+    ...(trigger.recurrence && trigger.recurrence !== "unreadable" && { selection: trigger.recurrence.selection }),
     timezone: trigger.timezone,
     enabled: trigger.enabled,
     releasedAt: trigger.releasedAt?.toISOString() ?? null,

@@ -1,7 +1,7 @@
 /** The start times of a repeated schedule, as the queue computes them, against a calendar. */
 import { defaultRepeatStrategy } from "bullmq";
 import { expect, it, vi } from "vitest";
-import { makeRepeatStrategy, recurrencePattern, DEFAULT_RECURRING_CONFIG, type RecurringConfig } from "../trigger-recurrence";
+import * as recurrence from "../trigger-recurrence";
 import { scheduleTrigger } from "../trigger-schedule";
 
 const upsert = vi.hoisted(() => vi.fn(async (): Promise<object | undefined> => ({ id: "queued" })));
@@ -11,13 +11,24 @@ vi.mock("@/lib/background-jobs", () => ({
 }));
 vi.mock("../trigger-gate", () => ({}));
 
-const strategy = makeRepeatStrategy(defaultRepeatStrategy);
+const { DEFAULT_RECURRING_CONFIG } = recurrence;
+type RecurringConfig = recurrence.RecurringConfig;
+// Without the calendar strategy the queue uses its own, and the days below do not come out.
+const strategy = recurrence.makeRepeatStrategy?.(defaultRepeatStrategy) ?? defaultRepeatStrategy;
+// What the old translation already got right, and has to stay right:
+// red-first-pin: every week on Monday and Thursday -7453
+// red-first-pin: daily interval 1 follows the calendar -7453
+// red-first-pin: daily interval 2 follows the calendar -7453
+// red-first-pin: weekly interval 1 follows the calendar -7453
+// red-first-pin: shifts gaps and takes only the first occurrence in a fold -7453
+// red-first-pin: passes a raw cron through the scheduler and the cron reader -7453
 const ZONE = "Europe/Berlin";
 const SET_AT = Date.parse("2026-01-07T09:00:00Z");
 
 async function installed(choice: Partial<RecurringConfig>, setOn: string, timezone = ZONE) {
   const selection = { ...DEFAULT_RECURRING_CONFIG, ...choice };
-  await scheduleTrigger({ runId: "run", triggerType: "recurring", recurrence: { selection, setOn }, timezone });
+  await scheduleTrigger({ runId: "run", triggerType: "recurring", recurrence: { selection, setOn },
+    cronExpression: recurrence.buildCron(selection) ?? undefined, timezone });
   return (upsert.mock.calls.at(-1) as unknown[])[1] as { pattern: string; tz: string };
 }
 
@@ -127,7 +138,8 @@ it("shifts gaps and takes only the first occurrence in a fold -7453", async () =
 });
 
 it("returns undefined for a broken pattern or cron -7453", async () => {
-  const pattern = recurrencePattern({ selection: { ...DEFAULT_RECURRING_CONFIG, weekdays: [1] }, setOn: "2026-02-31" });
+  expect(recurrence.recurrencePattern).toBeTypeOf("function");
+  const pattern = recurrence.recurrencePattern({ selection: { ...DEFAULT_RECURRING_CONFIG, weekdays: [1] }, setOn: "2026-02-31" });
   for (const bad of [pattern, pattern.slice(0, -1), "broken"]) {
     expect(await strategy(SET_AT, { pattern: bad, tz: ZONE })).toBeUndefined();
   }

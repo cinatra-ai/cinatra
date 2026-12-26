@@ -1,5 +1,5 @@
 import "server-only";
-import { nextRecurrenceStart, recurrencePattern, type Recurrence } from "./trigger-recurrence";
+import { nextRecurrenceStart, recurrencePattern, type StoredRecurrence } from "./trigger-recurrence";
 import {
   BACKGROUND_JOB_NAMES,
   enqueueBackgroundJob,
@@ -29,7 +29,7 @@ export type ScheduleTriggerArgs = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt?: Date;
   cronExpression?: string;
-  recurrence?: Recurrence | null;
+  recurrence?: StoredRecurrence;
   timezone: string;
   /** The id of the job; without one, the first id of the run. */
   jobSchedulerId?: string;
@@ -95,10 +95,13 @@ export async function scheduleTrigger(
   }
 
   if (args.triggerType === "recurring") {
+    if (args.recurrence === "unreadable") throw new Error("the stored schedule cannot be read");
     let pattern = args.cronExpression;
     if (args.recurrence) {
-      const next = nextRecurrenceStart(args.recurrence, args.timezone, Date.now());
-      pattern = next === null ? undefined : recurrencePattern(args.recurrence);
+      if (nextRecurrenceStart(args.recurrence, args.timezone, Date.now()) === null) {
+        throw new Error("the schedule has no next start");
+      }
+      pattern = recurrencePattern(args.recurrence);
     }
     if (!pattern) {
       throw new Error("cronExpression is required for recurring triggers");

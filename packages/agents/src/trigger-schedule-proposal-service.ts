@@ -47,7 +47,10 @@ import {
   normalizeScheduleSelection,
   recurrenceForSave,
   sameSelection,
+  nextRecurrenceStart,
+  readRecurrence,
   type Recurrence,
+  type StoredRecurrence,
   describeRecurrence,
   mayChangeRunSchedule,
   parseCronToRecurring,
@@ -239,6 +242,10 @@ export async function confirmTriggerScheduleProposal(
   if (install.scheduledAt && install.scheduledAt.getTime() - Date.now() < 1000) {
     return { ok: false, error: PROPOSAL_REFUSALS.past };
   }
+  // The same for a recurring choice without any next start, such as 31 February.
+  if (install.recurrence && nextRecurrenceStart(install.recurrence, install.timezone, Date.now()) === null) {
+    return { ok: false, error: PROPOSAL_REFUSALS.installFailed };
+  }
 
   let runId: string;
   try {
@@ -375,6 +382,7 @@ function installedOnAnotherSchedule(
   if (!shown) return false;
   if (!settled) return false;
   if (settled.triggerType !== shown.triggerType) return true;
+  if (settled.recurrence === "unreadable") return false;
   if (settled.recurrence && shown.recurrence) {
     return settled.timezone !== shown.timezone || !sameSelection(settled.recurrence.selection, shown.recurrence.selection);
   }
@@ -506,6 +514,10 @@ export async function installScheduleForIntent(
       await markInstallIntentArmed(intent.runId, leaseToken);
       await markInstallIntentDone(intent.runId, leaseToken);
       return "installed";
+    }
+
+    if (intent.recurrence === "unreadable") {
+      return await parkIntent(intent, leaseToken, "the stored schedule cannot be read");
     }
 
     // 1. The durable row. No scheduler id yet — nothing can fire from this.
@@ -1443,7 +1455,7 @@ export function selectionsFromInstalled(input: {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
-  recurrence?: Recurrence | null;
+  recurrence?: StoredRecurrence;
   timezone: string;
 }): ProposalSchedule {
   if (input.triggerType === "immediate") return { kind: "immediate" };
@@ -1454,7 +1466,7 @@ export function selectionsFromInstalled(input: {
       timezone: input.timezone,
     };
   }
-  const partial = input.recurrence?.selection ?? (input.cronExpression ? parseCronToRecurring(input.cronExpression) : null);
+  const partial = readRecurrence(input.recurrence)?.selection ?? (input.cronExpression ? parseCronToRecurring(input.cronExpression) : null);
   return {
     kind: "recurring",
     selection: { ...DEFAULT_RECURRING_CONFIG, ...(partial ?? {}) },
@@ -1533,7 +1545,7 @@ function describeInstalledSchedule(input: {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
-  recurrence?: Recurrence | null;
+  recurrence?: StoredRecurrence;
 }): string {
   if (input.triggerType === "immediate") return "Runs right after setup";
   if (input.triggerType === "scheduled") {
@@ -1541,7 +1553,8 @@ function describeInstalledSchedule(input: {
       ? `Once, at ${input.scheduledAt.toISOString().slice(0, 16).replace("T", " ")} UTC`
       : "Once, at the scheduled time";
   }
-  if (input.recurrence) return describeRecurrence(input.recurrence.selection);
+  const chosen = readRecurrence(input.recurrence);
+  if (chosen) return describeRecurrence({ ...DEFAULT_RECURRING_CONFIG, ...chosen.selection });
   if (!input.cronExpression) return "On its recurring schedule";
   // `parseCronToRecurring` answers a PARTIAL selection — it reads back only what
   // the expression actually pins — so it is completed against the vocabulary's

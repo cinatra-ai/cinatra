@@ -1,5 +1,5 @@
 import "server-only";
-import { readRecurrence, type Recurrence } from "./trigger-recurrence";
+import { readStoredRecurrence, type StoredRecurrence } from "./trigger-recurrence";
 import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunTriggers } from "./schema";
@@ -18,7 +18,7 @@ export type TriggerRecord = {
   triggerType: TriggerType;
   scheduledAt: Date | null;
   cronExpression: string | null;
-  recurrence?: Recurrence | null;
+  recurrence?: StoredRecurrence;
   timezone: string;
   enabled: boolean;
   releasedAt: Date | null;
@@ -41,7 +41,7 @@ export type CreateOrUpdateTriggerInput = {
   triggerType: TriggerType;
   scheduledAt?: Date | null;
   cronExpression?: string | null;
-  recurrence?: Recurrence | null;
+  recurrence?: StoredRecurrence;
   timezone?: string;
   enabled?: boolean;
   jobSchedulerId?: string | null;
@@ -58,7 +58,7 @@ function deserialize(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
     triggerType:    row.triggerType as TriggerType,
     scheduledAt:    row.scheduledAt,
     cronExpression: row.cronExpression,
-    recurrence: readRecurrence(row.recurrence),
+    recurrence: readStoredRecurrence(row.recurrence),
     timezone:       row.timezone,
     enabled:        row.enabled,
     releasedAt:     row.releasedAt,
@@ -102,12 +102,14 @@ export async function createOrUpdateRunTrigger(
     triggerType:    input.triggerType,
     scheduledAt:    input.scheduledAt ?? null,
     cronExpression: input.cronExpression ?? null,
-    recurrence: input.recurrence ?? null,
     timezone:       input.timezone ?? "UTC",
     enabled:        input.enabled ?? true,
     jobSchedulerId: input.jobSchedulerId ?? null,
     updatedAt:      now,
   };
+
+  // A choice that cannot be read stays as it is in the row.
+  if (input.recurrence !== "unreadable") setValues.recurrence = input.recurrence ?? null;
 
   // Only include releasedAt in the SET clause when explicitly provided.
   // `input.releasedAt === null` is treated as an explicit clear; `undefined`

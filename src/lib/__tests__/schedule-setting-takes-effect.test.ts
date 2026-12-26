@@ -307,7 +307,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 }));
 
 import { armRunScheduleForActor, setRunTriggerForActor, type SavedScheduleSelection } from "../../../packages/agents/src/trigger-service";
-import { buildCron, nextRecurrenceStart, readRecurrencePattern } from "../../../packages/agents/src/trigger-recurrence";
+import * as recurrenceModule from "../../../packages/agents/src/trigger-recurrence";
 import { runAgentRunTriggerReleaseJob } from "../../../packages/agents/src/trigger-release-job";
 import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../../../packages/agents/src/execution";
 import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
@@ -323,9 +323,9 @@ const { CronExpressionParser } = createRequire(path.join(REPO_ROOT, "packages/ag
 };
 
 function nextStart(s: Scheduler): number {
-  const choice = readRecurrencePattern(s.pattern);
+  const choice = recurrenceModule.readRecurrencePattern?.(s.pattern);
   return choice
-    ? nextRecurrenceStart(choice, s.tz, s.from)!
+    ? recurrenceModule.nextRecurrenceStart(choice, s.tz, s.from)!
     : CronExpressionParser.parse(s.pattern, { tz: s.tz, currentDate: new Date(s.from) }).next().getTime();
 }
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -522,7 +522,7 @@ function setOnTheRunPage(schedule: SavedScheduleSelection) {
   const { timezone } = schedule;
   return schedule.kind === "scheduled"
     ? setRunTriggerForActor(actor, { runId: RUN, triggerType: "scheduled", scheduledAt: schedule.runAt, timezone })
-    : setRunTriggerForActor(actor, { runId: RUN, triggerType: "recurring", cronExpression: buildCron(schedule.selection), timezone });
+    : setRunTriggerForActor(actor, { runId: RUN, triggerType: "recurring", cronExpression: recurrenceModule.buildCron(schedule.selection), timezone });
 }
 
 /** Each setting of the schedule that does not start the agent's runs as the person set it. */
