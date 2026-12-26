@@ -2423,6 +2423,7 @@ describe("host service members with a free name", () => {
     ["contract interface", contract, body(method), body(typed), "Quill.run"],
     ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, "Ink.run"],
     ["service name", other, service, body(method), "HostQuillService.run"],
+    ["shortest service name", other, `export interface HostService { ${method} }`, `export interface HostServices { ${method} }`, "HostService.run"],
     ["callable alias", contract, `export type Ink = ${fn}`, `export type Ink = ${safeFn}`, "Ink"],
     ["call signature", contract, body("(n: string, v: unknown): void"), body("(n: string, v: number): void"), "Quill"],
     ["method", contract, body(method), body("emit(event: unknown): void"), "Quill.run"],
@@ -2444,6 +2445,7 @@ describe("host service members with a free name", () => {
   it.each([
     ["test", "quill.test.ts", service],
     ["test folder", "__tests__/quill.ts", service],
+    ["test helper", "test-host-context.ts", service],
     ["declaration", "quill.d.ts", service],
     ["private type", other, `interface HostQuillService { ${method} }`],
     ["export list", other, `interface HostQuillService { ${method} } export { HostQuillService }`],
@@ -2455,6 +2457,7 @@ describe("host service members with a free name", () => {
     ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
+    ["computed name", contract, body('["run"](n: string, v: unknown): void')],
     ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
     ["union", other, `export type HostQuillService = { ${method} } | {}`],
     ["intersection", other, `export type HostQuillService = { ${method} } & {}`],

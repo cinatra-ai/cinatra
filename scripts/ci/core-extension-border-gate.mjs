@@ -1704,11 +1704,12 @@ export const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/;
 /** The fixture and test helper modules that stand in product folders (cinatra#4531): fixtures are
  *  outside the scan (docs/internals/contracts/core-extension-border.md), and these modules are named
  *  so in the tree: `fixtures.<ext>` (packages/chat/src/renderable-views/fixtures.ts),
- *  `conformance-fixtures.<ext>` (packages/agent-ui-protocol/src/conformance-fixtures.ts) and the
- *  test fakes `testing.<ext>` (packages/org-write-kernel/src/testing.ts, exported as "./testing").
+ *  `conformance-fixtures.<ext>` (packages/agent-ui-protocol/src/conformance-fixtures.ts), the
+ *  test fakes `testing.<ext>` (packages/org-write-kernel/src/testing.ts, exported as "./testing")
+ *  and the SDK's test context `test-host-context.<ext>`.
  *  `pack-slug-in-core` and `single-package-declaration-reader` do not read them (one predicate for
  *  both). `dev-fixtures.ts` is the SDK's fixture contract and is read. */
-export const FIXTURE_OR_TEST_HELPER_MODULE_RE = /(?:^|\/)(?:fixtures|conformance-fixtures|testing)\.[cm]?[jt]sx?$/;
+export const FIXTURE_OR_TEST_HELPER_MODULE_RE = /(?:^|\/)(?:fixtures|conformance-fixtures|testing|test-host-context)\.[cm]?[jt]sx?$/;
 /** `pack-slug-in-core-template-span` (cinatra#4531, stage 2): the literal text spans of a template
  *  with a substitution (`TemplateHead`, `TemplateMiddle`, `TemplateTail`, cooked), in an expression,
  *  a tagged template or a template literal type. Its own rule id, because the base guard never lets
@@ -4119,7 +4120,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
       if (!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
       if (decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) continue;
       const name = decl.name.text;
-      if (file !== contract && !/^Host.+Service$/.test(name)) continue;
+      if (file !== contract && !/^Host.*Service$/.test(name)) continue;
       const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
       if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
       if (file === contract) selected = true;

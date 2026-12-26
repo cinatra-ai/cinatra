@@ -160,7 +160,7 @@ takes the text of every string token: a `StringLiteral` in any quote (a JSX attr
 as `slug="openai-connector"` is one), a template literal without a substitution, and JSX text
 trimmed. A declaration file (`.d.ts`, `.d.mts`, `.d.cts`) is not read, and neither is a fixture
 or test helper module that stands in a product folder, by the names these modules have in the tree:
-`fixtures.<ext>`, `conformance-fixtures.<ext>` and `testing.<ext>` (`dev-fixtures.ts`, the SDK's
+`fixtures.<ext>`, `conformance-fixtures.<ext>`, `testing.<ext>` and `test-host-context.<ext>` (`dev-fixtures.ts`, the SDK's
 fixture contract, is read). Each text is split on the
 characters that separate the parts of a package reference as the product writes and parses it,
 and each part is trimmed: `/ ? # = &` of a path or URL; `@` before a version range
@@ -767,7 +767,7 @@ and its input. The rule reads the following syntax with the TypeScript parser.
 - In `host-connector-services-contract.ts`, the rule selects every top-level interface
   and object or function type alias with a named `export` on the declaration. The file
   must exist and contain a selected type. Elsewhere the declaration's own name must
-  also match `/^Host.+Service$/`.
+  also match `/^Host.*Service$/`.
 - In an interface or object type literal, the rule reads direct method signatures
   (including optional methods and each overload separately), properties written
   with function types, and call signatures. Member names can be identifiers or
@@ -787,6 +787,7 @@ A service with the same shape written in any of these forms passes today.
 - An unexported type, an export list such as `export { X }`, a re-export,
   an `export default interface`, a class, a type inside a namespace, or an ambient module.
 - An inherited member, a member of an object member, or a service returned by a method.
+- A member with a computed name, such as `["run"]`.
 - A rest parameter, a `this` parameter, or one object parameter holding both values.
 - A union or intersection alias, an optional function property written as a union
   with `undefined`, a generic service whose default type argument is a function
