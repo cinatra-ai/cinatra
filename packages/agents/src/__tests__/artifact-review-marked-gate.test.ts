@@ -13,6 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // drives the seam slot directly.
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
+import { GATE_OF_REVIEW_STEP } from "../gate-keys-not-from-run-inputs";
 
 const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
   const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
@@ -432,6 +433,28 @@ describe("execution.ts — marked artifact-review gate (pin + route via the boot
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
     const [, xRenderer] = onInterruptSpy.mock.calls[0]!;
     expect(xRenderer).toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
+  });
+
+  it("only the ordinary gate of a marked step says so in its schema, whatever the run or the gate brings (cinatra#6437)", async () => {
+    emitSpy.mockResolvedValue({ ok: false, code: "invalid-targets", message: "no usable target" });
+    const raise = async (step: Record<string, unknown>, asks?: Record<string, unknown>) => {
+      onInterruptSpy.mockClear();
+      bindTemplate(makeTemplate(step));
+      const run = makeRun({ stepNumber: 1, [GATE_OF_REVIEW_STEP]: true });
+      const task = {
+        ...inputRequiredTask(asks && JSON.stringify(asks)),
+        metadata: { pendingApproval: { [GATE_OF_REVIEW_STEP]: true } },
+      };
+      await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
+      expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+      const [schema, xRenderer] = onInterruptSpy.mock.calls[0]!;
+      expect(xRenderer).not.toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
+      return (schema as Record<string, unknown>)[GATE_OF_REVIEW_STEP];
+    };
+    expect(await raise(MARKED_STEP)).toBe(true);
+    expect(await raise(UNMARKED_STEP)).toBeUndefined();
+    const contextAsk = { slotMeta: { slotId: "s", resolutionMode: "ask" }, candidates: [], selectedRefs: [] };
+    expect(await raise(MARKED_STEP, contextAsk)).toBeUndefined();
   });
 
   it("invalid-targets (no gate pinned) fails OPEN to the legacy gate (never dead-ends)", async () => {

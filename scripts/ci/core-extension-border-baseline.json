@@ -26,6 +26,7 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "unbounded-host-service-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
@@ -1742,16 +1743,6 @@
     },
     {
       "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-draft-writer-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-pipeline-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
       "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/brand-voice-artifact",
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
@@ -1854,6 +1845,16 @@
       "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
+      "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
+      "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
     },
     {
       "rule": "unbounded-port-member",

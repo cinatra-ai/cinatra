@@ -32,6 +32,7 @@ import {
   readSkillActiveRevisionFromDatabase,
   readSkillRevisionContentForRollback,
 } from "@/lib/database";
+import { getActorContext } from "../actor-context";
 import { PinnedSkillRevisionUnreadableError } from "../errors";
 import type {
   SkillExposureEntry,
@@ -195,9 +196,28 @@ function routerPathOf(skill: { directoryPath?: string; sourcePath?: string }): s
 // Internal: resolve skills through the skills library
 // ---------------------------------------------------------------------------
 
-function getSkillsClient() {
+/**
+ * State the platform role of a human frame only when the same person is
+ * signed in on the request. Use their session role if the frame omits it.
+ */
+async function signedInFrameRole(): Promise<{ platformRole?: "platform_admin" | "member" }> {
+  try {
+    const frame = getActorContext();
+    if (frame?.principalType !== "HumanUser") return {};
+    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
+    const session = await getAuthSession();
+    if (!session || session.user?.id !== frame.principalId) return {};
+    return {
+      platformRole: frame.platformRole ?? (isPlatformAdmin(session) ? "platform_admin" : "member"),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function getSkillsClient() {
   return createDeterministicSkillsClient({
-    actor: { actorType: "model", source: "agent" },
+    actor: { actorType: "model", source: "agent", ...(await signedInFrameRole()) },
   });
 }
 
@@ -222,7 +242,7 @@ async function resolveSkills(
   skillIds: string[],
   options: { pinnedBodies?: boolean } = {},
 ): Promise<SkillSummary[]> {
-  const client = getSkillsClient();
+  const client = await getSkillsClient();
   const skills: SkillSummary[] = [];
 
   for (const skillId of skillIds) {
@@ -966,7 +986,7 @@ export function buildMcpTools(input: {
  * Internal helper — not exported from the package public API.
  */
 export async function readSkillContent(skillId: string): Promise<string | null> {
-  const client = getSkillsClient();
+  const client = await getSkillsClient();
   const skill = await client.installed.get(skillId);
   if (!skill) return null;
   return skill.body ?? skill.content ?? null;
@@ -984,7 +1004,7 @@ export async function readSkillContent(skillId: string): Promise<string | null> 
 export async function resolveSkillInlineSource(
   skillId: string,
 ): Promise<{ body: string | null; directoryPath: string | null }> {
-  const client = getSkillsClient();
+  const client = await getSkillsClient();
   const skill = await client.installed.get(skillId);
   if (!skill) return { body: null, directoryPath: null };
   const body = skill.body ?? skill.content ?? null;
