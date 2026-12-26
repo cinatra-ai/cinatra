@@ -20,7 +20,6 @@ import {
   listSettledWithWaitingRun,
   publishCardRowsOf,
   publishDecisionItemsShown,
-  publishRowItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
   readLatestDecisionForRun,
@@ -46,7 +45,9 @@ import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from 
 import { declaredPublishRowsFor, REVIEWED_ITEMS_INPUT, type PublishRowDeclaration } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
+  approvedPublishKeys,
   cardItemsAdmittedByEarlierReviews,
+  declaredPublishKeys,
   itemsReviewedElsewhere,
   reviewedPublishItems,
   reviewSeam,
@@ -326,46 +327,57 @@ export async function holdRunAtPublishGate(args: {
   // A missing review stops the run. A card we cannot build after approval fails it.
   // Both moves close any parked decisions of this attempt.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
+  const generation = attempt.attemptGeneration;
   const surfacedValues = surfacedValuesOf(task);
   delete surfacedValues[REVIEWED_ITEMS_INPUT];
   let declaredRows: readonly PublishRowDeclaration[] | null = null;
-  const readCard = async () => {
-    declaredRows = await readDispatchedPublishRows(run.id, nodeId);
-    const declared = declaredRows ?? declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId);
-    return { declared, surfacedValues };
-  };
   const unread = "publish_review_unread: the review before the publish could not be read";
   let failure: string | undefined;
+  const readCard = async () => {
+    declaredRows ??= await readDispatchedPublishRows(run.id, nodeId)
+      ?? declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId);
+    return { declared: declaredRows, surfacedValues };
+  };
   let reviewed = false;
   try {
     // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
     // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
     const basis = await reviewFenceBasis({
-      runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
+      runId: run.id, orgId: run.orgId, generation,
       items: { releaser: CARD_NOT_ANSWERED, card: readCard },
     });
     reviewed = basis !== null;
-    // Put the approved items that the agent rows do not cover first.
-    if (basis === "own_review") {
+    if (basis) {
       const { declared } = await readCard();
-      const generation = attempt.attemptGeneration;
-      const items = reviewedPublishItems(await reviewSeam().listReviews(run.id), generation, declared, surfacedValues);
-      declaredRows = declared;
-      if (typeof items === "string") {
-        failure = items === "unapproved" ? PUBLISH_REVIEW_MISSING_REASON : unread;
-      } else if (items.length) {
-        surfacedValues[REVIEWED_ITEMS_INPUT] = items;
-        const rows: PublishRowDeclaration[] = [{ kind: "artifacts", input: REVIEWED_ITEMS_INPUT }, ...declared];
-        declaredRows = rows;
-        const shown = await publishRowItemsShown({
-          run, decision: { orgId: run.orgId, surfacedValues }, declared: rows, input: REVIEWED_ITEMS_INPUT,
-          elsewhere: () => cardItemsAdmittedByEarlierReviews({
-            runId: run.id, orgId: run.orgId, generation, requiredReview: "own_review",
-            items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared: rows, surfacedValues }) },
-          }),
-        });
-        if (!shown.shown) failure = unread;
+      const keys = declaredPublishKeys(declared, surfacedValues);
+      if (keys === "unreadable") failure = unread;
+      else if (basis === "own_review") {
+        const reviews = await reviewSeam().listReviews(run.id);
+        if (keys) {
+          const approved = approvedPublishKeys(reviews, generation);
+          if (!approved) failure = unread;
+          else if ([...keys].some((key) => !approved.has(key))) failure = PUBLISH_REVIEW_MISSING_REASON;
+        } else {
+          const items = reviewedPublishItems(reviews, generation);
+          if (!items) failure = unread;
+          else {
+            surfacedValues[REVIEWED_ITEMS_INPUT] = items;
+            declaredRows = [{ kind: "artifacts", input: REVIEWED_ITEMS_INPUT }, ...declared];
+          }
+        }
       }
+    }
+    if (basis && !failure) {
+      if (!declaredRows) throw new Error(unread);
+      const declared = declaredRows;
+      const shown = await publishDecisionItemsShown({
+        run, decision: { orgId: run.orgId, surfacedValues }, declared,
+        elsewhere: () => cardItemsAdmittedByEarlierReviews({
+          runId: run.id, orgId: run.orgId, generation, requiredReview: basis,
+          items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues }) },
+        }),
+      });
+      if (!shown.shown) failure = unread;
     }
   } catch (err) {
     console.warn(`[publish-decision] the review before a publish could not be read: ${nameOf(err)}`);

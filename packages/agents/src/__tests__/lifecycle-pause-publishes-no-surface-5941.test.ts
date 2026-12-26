@@ -109,7 +109,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 }));
 const decisions = vi.hoisted(() => ({
   insertParkedDecision: vi.fn(),
-  publishRowItemsShown: async () => ({ shown: true }),
+  publishDecisionItemsShown: async () => ({ shown: true }),
   readDispatchedPublishRows: vi.fn(async () => [{ label: "Title", input: "title" }] as unknown),
   decide: vi.fn(),
   readLatestDecisionForRun: vi.fn(async () => null),

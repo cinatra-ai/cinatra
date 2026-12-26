@@ -185,56 +185,83 @@ function approvedSuccessor(g: ReviewOfRun, byId: Map<string, ReviewOfRun>): Revi
   return null;
 }
 
-/** Keep the last step in gate order. A repair takes the original gate's place.
- *  Only readable agent rows can cover items from that step. */
-export function reviewedPublishItems(rows: ReviewOfRun[], generation: number, declared: readonly PublishRowDeclaration[],
-  surfaced: Record<string, unknown>): ArtifactReviewTarget[] | "unapproved" | "unreadable" {
+/** The place of a leg in the order the step named its artifacts: 1, then `#2`, `#3`, ... */
+export function legNumber(reviewTaskId: string): number {
+  const base = baseReviewTaskId(reviewTaskId);
+  return base === reviewTaskId ? 1 : Number(reviewTaskId.slice(base.length + 1));
+}
+
+/** The items a person approved in the attempt, as keys. */
+export function approvedPublishKeys(rows: ReviewOfRun[], generation: number): Set<string> | null {
   const reviews = attemptReviews(rows, generation);
-  if (!approvedSet(reviews)) return "unreadable";
+  if (!approvedSet(reviews)) return null;
+  const keys = new Set<string>();
+  for (const review of reviews) {
+    if (!personApproved(review)) continue;
+    const read = normalizeReviewTargets(review.targets);
+    if (!read.ok) return null;
+    for (const target of read.targets) keys.add(reviewTargetKey(target));
+  }
+  return keys;
+}
+
+/** Keep the last step in gate order. A repair takes the original gate's place. */
+export function reviewedPublishItems(rows: ReviewOfRun[], generation: number): ArtifactReviewTarget[] | null {
+  const reviews = attemptReviews(rows, generation);
+  if (!approvedSet(reviews)) return null;
   const byId = new Map(reviews.map((g) => [g.id, g]));
   const successors = new Set(reviews.filter((g) => g.disposition === "changes_requested").map((g) => g.successorGateId));
   type Step = { time: string | null; items: Map<string, ArtifactReviewTarget> };
   const steps = new Map<string, Step>();
-  const approved = new Set<string>();
-  for (const gate of reviews) {
-    if (successors.has(gate.id)) continue;
+
+  const roots = reviews.filter((gate) => !successors.has(gate.id));
+  if (roots.some((gate) => typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId)) return null;
+  roots.sort((a, b) => legNumber(a.reviewTaskId) - legNumber(b.reviewTaskId));
+  for (const gate of roots) {
     const end = approvedSuccessor(gate, byId);
     if (!end) continue;
     const read = normalizeReviewTargets(end.targets);
-    if (!read.ok || typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId) return "unreadable";
+    if (!read.ok) return null;
     const base = baseReviewTaskId(gate.reviewTaskId);
-    if (!base) return "unreadable";
+    if (!base) return null;
     const time = timeKey(gate);
     const step = steps.get(base) ?? { time, items: new Map<string, ArtifactReviewTarget>() };
     if (time === null || step.time === null) step.time = null;
     else if (time > step.time) step.time = time;
-    for (const target of read.targets) {
-      const key = reviewTargetKey(target);
-      approved.add(key);
-      step.items.set(key, target);
-    }
+    for (const target of read.targets) step.items.set(reviewTargetKey(target), target);
     steps.set(base, step);
   }
 
   const times = new Set<string>();
   let last: Step | undefined;
   for (const step of steps.values()) {
-    if (steps.size > 1 && (!step.time || times.has(step.time))) return "unreadable";
+    if (steps.size > 1 && (!step.time || times.has(step.time))) return null;
     if (step.time) times.add(step.time);
     if (!last || (step.time && last.time && step.time > last.time)) last = step;
   }
-  if (!last || last.items.size > MAX_REVIEW_TARGETS) return "unreadable";
+  if (!last || last.items.size > MAX_REVIEW_TARGETS) return null;
+  return [...last.items.values()];
+}
+
+/** The items of the agent's own artifacts rows, as keys: null when it declares no such row, "unreadable" when a value
+ *  is missing or not a list of items, or an item stands twice. */
+export function declaredPublishKeys(
+  declared: readonly PublishRowDeclaration[], surfaced: Record<string, unknown>,
+): Set<string> | "unreadable" | null {
+  const keys = new Set<string>();
   for (const row of declared) {
-    if (!isArtifactsRow(row) || !Object.prototype.hasOwnProperty.call(surfaced, row.input)) continue;
-    const read = normalizeReviewTargets(surfaced[row.input]);
-    if (!read.ok) continue;
+    if (!isArtifactsRow(row)) continue;
+    if (!Object.prototype.hasOwnProperty.call(surfaced, row.input)) return "unreadable";
+    const raw = surfaced[row.input];
+    const read = normalizeReviewTargets(raw);
+    if (!Array.isArray(raw) || !read.ok || raw.length !== read.targets.length) return "unreadable";
     for (const target of read.targets) {
       const key = reviewTargetKey(target);
-      if (!approved.has(key)) return "unapproved";
-      last.items.delete(key);
+      if (keys.has(key)) return "unreadable";
+      keys.add(key);
     }
   }
-  return [...last.items.values()];
+  return keys.size ? keys : null;
 }
 
 /** The publish card a reading is asked about, and who answers it. */
