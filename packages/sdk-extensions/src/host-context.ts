@@ -74,6 +74,7 @@ export type HostSettingsPort = {
   set<T = unknown>(key: string, value: T): Promise<void>;
   /**
    * Atomically match stored JSON and write next. Null means absence or deletion.
+   * Throws if the content matches on all five tries but no write succeeds.
    * Check for this method or declare an `sdkAbiRange` starting at 2.18.0 or later.
    * `get` may return an environment override, so stop if the same read leads to a second refusal.
    */

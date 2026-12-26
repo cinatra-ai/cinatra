@@ -25,6 +25,7 @@ import "@/lib/register-connection-ownership-readers";
 
 import type {
   ExtensionHostContext,
+  JsonValue,
   HostLoggerPort,
   HostRuntimePort,
   HostChosenCapabilityProvider,
@@ -1027,6 +1028,10 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
   return process.env[envVar]?.trim() || undefined;
 }
 
+function settingsJson(value: JsonValue | undefined): JsonValue {
+  return value === undefined ? null : JSON.parse(JSON.stringify(value));
+}
+
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
@@ -1044,7 +1049,9 @@ function makeSettings(
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
       deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
-    compareAndSet: async (key, expected, next) => {
+    compareAndSet: async (key, rawExpected, rawNext) => {
+      const expected = settingsJson(rawExpected);
+      const next = settingsJson(rawNext);
       const orgId = await requireExtensionOrganizationId(packageName);
       const applied = await compareAndSetExtensionSetting(`ext:${packageName}:${orgId}:${key}`, expected, next);
       if (applied && (expected !== null || next !== null)) {

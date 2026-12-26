@@ -104,25 +104,27 @@ export function writeMetadataValueIfAbsentInternal(key: string, value: unknown) 
 }
 
 export async function compareAndSetMetadataValueInternal(key: string, expected: JsonValue, next: JsonValue) {
-  const raw = readRawMetadataStringInternal(key);
-  const stored = raw === null ? null : JSON.parse(raw);
-  if (!isDeepStrictEqual(stored, JSON.parse(JSON.stringify(expected ?? null)))) return false;
-  next ??= null;
-  if (stored === null && next === null) return true;
-
-  // A stored JSON null matches absence but still needs a guarded update.
   const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
-  const query = raw === null
-    ? buildInsertMetadataIfAbsentQuery(key, next)
-    : next === null
-      ? { text: `DELETE FROM ${table} WHERE key = $1 AND value = $2`, values: [key, raw] }
-      : buildCompareAndSwapMetadataQuery(postgresSchema, key, JSON.stringify(next), raw);
-  const { runPostgresQueriesAsync } = await import("@/lib/db/pooled");
-  const [result] = await runPostgresQueriesAsync({
-    connectionString: getPostgresConnectionString(),
-    queries: [query],
-  });
-  return result?.rowCount === 1;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = readRawMetadataStringInternal(key);
+    const stored = raw === null ? null : JSON.parse(raw);
+    if (!isDeepStrictEqual(stored, expected)) return false;
+    if (stored === null && next === null) return true;
+
+    // A stored JSON null matches absence but still needs a guarded update.
+    const query = raw === null
+      ? buildInsertMetadataIfAbsentQuery(key, next)
+      : next === null
+        ? { text: `DELETE FROM ${table} WHERE key = $1 AND value = $2`, values: [key, raw] }
+        : buildCompareAndSwapMetadataQuery(postgresSchema, key, JSON.stringify(next), raw);
+    const { runPostgresQueriesAsync } = await import("@/lib/db/pooled");
+    const [result] = await runPostgresQueriesAsync({
+      connectionString: getPostgresConnectionString(),
+      queries: [query],
+    });
+    if (result?.rowCount === 1) return true;
+  }
+  throw new Error("compareAndSet matched the expected content on all five tries but wrote nothing.");
 }
 
 // Atomically update a metadata row's value to `newValue` ONLY when the stored

@@ -1,5 +1,5 @@
 import type { HostSettingsPort } from "@cinatra-ai/sdk-extensions";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { connect, createTestSchema, dropSchema, type Pg } from "./_fixture";
 
@@ -100,11 +100,89 @@ describe.skipIf(!hasDb)("settings.compareAndSet", () => {
     expect(await settings.get("cached")).toBe(2);
   });
 
-  it.each([
-    { name: "create", expected: null, second: 3 },
-    { name: "replace", expected: 1, second: 3 },
-    { name: "delete", expected: 1, second: null },
-  ])("allows exactly one overlapping write for $name", async ({ name, expected, second }) => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const initial = { a: 1, b: 2 };
+  const reordered = '{"b":2,"a":1}';
+
+  async function rewriteBeforeWrite(name: string, ...rewrites: string[]) {
+    const pooled = await import("@/lib/db/pooled");
+    const run = pooled.runPostgresQueriesAsync;
+    return vi.spyOn(pooled, "runPostgresQueriesAsync").mockImplementation(async (input) => {
+      const raw = rewrites.shift();
+      if (raw !== undefined) {
+        await client.query(
+          `INSERT INTO "${schema}".metadata (key, value) VALUES ($1, $2)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [key(name), raw],
+        );
+      }
+      return run(input);
+    });
+  }
+
+  async function rows(name: string) {
+    const result = await client.query(`SELECT value FROM "${schema}".metadata WHERE key = $1`, [key(name)]);
+    return result.rows;
+  }
+
+  it("updates after an equal rewrite", async () => {
+    await settings.set("update", initial);
+    const attempts = await rewriteBeforeWrite("update", reordered);
+    expect(await settings.compareAndSet!("update", initial, 2)).toBe(true);
+    expect(attempts).toHaveBeenCalledTimes(2);
+    expect(await rows("update")).toEqual([{ value: "2" }]);
+  });
+
+  it("deletes after an equal rewrite", async () => {
+    await settings.set("remove", initial);
+    const attempts = await rewriteBeforeWrite("remove", reordered);
+    expect(await settings.compareAndSet!("remove", initial, null)).toBe(true);
+    expect(attempts).toHaveBeenCalledTimes(2);
+    expect(await rows("remove")).toEqual([]);
+  });
+
+  it("updates a JSON null row that appears before an insert", async () => {
+    const attempts = await rewriteBeforeWrite("insert", "null");
+    expect(await settings.compareAndSet!("insert", null, 2)).toBe(true);
+    expect(attempts).toHaveBeenCalledTimes(2);
+    expect(await rows("insert")).toEqual([{ value: "2" }]);
+  });
+
+  it("keeps a different value written before an update", async () => {
+    await settings.set("changed", initial);
+    await rewriteBeforeWrite("changed", "3");
+    expect(await settings.compareAndSet!("changed", initial, 2)).toBe(false);
+    expect(await rows("changed")).toEqual([{ value: "3" }]);
+  });
+
+  it("keeps a different value written before a delete", async () => {
+    await settings.set("kept", initial);
+    await rewriteBeforeWrite("kept", "3");
+    expect(await settings.compareAndSet!("kept", initial, null)).toBe(false);
+    expect(await rows("kept")).toEqual([{ value: "3" }]);
+  });
+
+  it("keeps a different value written before an insert", async () => {
+    await rewriteBeforeWrite("taken", "3");
+    expect(await settings.compareAndSet!("taken", null, 2)).toBe(false);
+    expect(await rows("taken")).toEqual([{ value: "3" }]);
+  });
+
+  it("throws after five equal rewrites and leaves the content unchanged", async () => {
+    await settings.set("busy", initial);
+    const original = JSON.stringify(initial);
+    const attempts = await rewriteBeforeWrite("busy", reordered, original, reordered, original, reordered);
+    await expect(settings.compareAndSet!("busy", initial, 2)).rejects.toThrow(
+      "compareAndSet matched the expected content on all five tries but wrote nothing.",
+    );
+    expect(attempts).toHaveBeenCalledTimes(5);
+    expect(await rows("busy")).toEqual([{ value: reordered }]);
+  });
+
+  async function overlap(name: string, expected: number | null, second: number | null) {
     if (expected !== null) await settings.set(name, expected);
     // Both synchronous snapshots precede the asynchronous statements.
     const results = await Promise.all([
@@ -113,5 +191,9 @@ describe.skipIf(!hasDb)("settings.compareAndSet", () => {
     ]);
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await settings.get(name)).toBe(results[0] ? 2 : second);
-  });
+  }
+
+  it("allows only one overlapping insert", () => overlap("create", null, 3));
+  it("allows only one overlapping update", () => overlap("replace", 1, 3));
+  it("allows only one of an overlapping update and delete", () => overlap("delete", 1, null));
 });
