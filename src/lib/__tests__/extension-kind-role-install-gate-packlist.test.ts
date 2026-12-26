@@ -21,12 +21,24 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...real, ...fakes, default: { ...real, ...fakes } };
 });
 
+// A made-up failure of `lstat` for each path that ends in a key of this map.
+const lstatFailures = vi.hoisted(() => new Map<string, string>());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const lstat = ((target: string) => {
+    const code = [...lstatFailures].find(([end]) => String(target).endsWith(end))?.[1];
+    return code ? Promise.reject(Object.assign(new Error(`made-up ${code}`), { code })) : real.lstat(target);
+  }) as typeof real.lstat;
+  return { ...real, lstat, default: { ...real, lstat } };
+});
+
 const ORIGINAL_PATH = process.env.PATH;
 const temps: string[] = [];
 
 afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
   processes.length = 0;
+  lstatFailures.clear();
 });
 afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
@@ -144,5 +156,22 @@ describe("install road: no process (cinatra#7010)", () => {
 
     expect(await rulesAtInstall(dir, true)).toEqual(["manifest.agent-oas-invalid-json"]);
     expect(processes).toEqual([]);
+  });
+});
+
+describe("the listing of the store folder", () => {
+  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}" };
+
+  it.each([
+    ["a failed read of a listed entry", "cinatra/config.json", "EIO"],
+    ["a listed entry that is gone", "cinatra/config.json", "ENOENT"],
+    ["a failed look for a setup page", "setup-page.tsx", "EACCES"],
+  ])("refuses the install on %s", async (_, path, code) => {
+    lstatFailures.set(path, code);
+    await expect(rulesAtInstall(storeDir(files))).rejects.toThrow(`made-up ${code}`);
+  });
+
+  it("finds nothing where a file stands in the way of a setup page", async () => {
+    await expect(rulesAtInstall(storeDir({ ...files, src: "a file" }))).resolves.toBeInstanceOf(Array);
   });
 });

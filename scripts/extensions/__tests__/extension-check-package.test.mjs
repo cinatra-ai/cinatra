@@ -570,6 +570,20 @@ describe("the limits of a file list", () => {
     expect([...reads.values()]).toEqual(Object.keys(connector).map(() => 1));
   });
 
+  it.each([
+    ["an ArrayBuffer", (data) => data.buffer, (data) => data],
+    ["a view over a shared buffer", (data) => { const view = new Uint8Array(new SharedArrayBuffer(data.length)); view.set(data); return view; }, (given) => given],
+  ])("judges its own copy of %s, so a later getter cannot change an earlier file", (_, give, memory) => {
+    const files = fileList(connector);
+    const first = files.find((file) => file.path === "package.json");
+    const own = Uint8Array.from(first.bytes);
+    const given = give(own);
+    const changing = { path: "notes.txt", get bytes() { memory(given instanceof ArrayBuffer ? own : given).fill(0x7b); return bytes("x"); } };
+    const rest = files.filter((file) => file !== first);
+    expect(checkExtensionFiles([{ path: "package.json", bytes: given }, ...rest, changing]))
+      .toEqual(checkExtensionFiles([first, ...rest, { path: "notes.txt", bytes: bytes("x") }]));
+  });
+
   it("takes the size from the bytes, not from a stated size", () => {
     const large = { path: "large.bin", size: 0, bytes: new Uint8Array(FILE_LIST_LIMITS.fileBytes + 1) };
     expect(rulesOf(checkExtensionFiles([...fileList(connector), large]))).toContain("files.file-too-large");
@@ -589,7 +603,9 @@ describe("the limits of a file list", () => {
 // The install road gives the rules a list whose bytes are read from the disk when
 // a rule reads them, so a rule must not take a failed read for a judged file.
 describe("a rule that reads a JSON file passes a failed read on", () => {
-  const readFailure = () => { throw Object.assign(new Error("made-up read failure"), { code: "EACCES" }); };
+  const failWith = (code) => () => { throw Object.assign(new Error("made-up read failure"), { code }); };
+  // ENOENT and EISDIR: a listed file that is gone, or became a folder, after the listing.
+  const codes = ["EACCES", "ENOENT", "EISDIR"];
   const agent = {
     ...connector,
     "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
@@ -602,18 +618,33 @@ describe("a rule that reads a JSON file passes a failed read on", () => {
     ["the agent definition", agent, "cinatra/oas.json"],
     ["the configuration of an agent", agent, "cinatra/config.json"],
     ["a configuration the package does not publish", unpublished, "cinatra/config.json"],
+    ["the agent definition a connector must not declare from", connector, "cinatra/oas.json"],
   ])("for %s", (_, files, path) => {
     const pkg = JSON.parse(files["package.json"]);
-    const tree = packageTree([
-      ...fileList(files).filter((file) => file.path !== path),
-      { path, get bytes() { return readFailure(); } },
-    ]);
-    // A list of files ships every file; this case also asks about a package that publishes less.
-    const published = pkg.files.includes("cinatra") ? tree : { ...tree, shipsEveryFile: false, packedFiles: () => ({ files: ["package.json", "logo.svg"] }) };
-    expect(() => checkManifestOfList(published, pkg, builtInRules())).toThrow("made-up read failure");
+    for (const code of codes) {
+      const tree = packageTree([
+        ...fileList(files).filter((file) => file.path !== path),
+        { path, get bytes() { return failWith(code)(); } },
+      ]);
+      // A list of files ships every file; one case asks about a package that publishes less.
+      const published = pkg.files.join() === "logo.svg" ? { ...tree, shipsEveryFile: false, packedFiles: () => ({ files: ["package.json", "logo.svg"] }) } : tree;
+      expect(() => checkManifestOfList(published, pkg, builtInRules()), code).toThrow("made-up read failure");
+    }
   });
 
   it("for a flow file", () => {
-    expect(() => checkMoreRoleRules({ cinatra: { kind: "agent" } }, ["cinatra/flow.json"], readFailure)).toThrow("made-up read failure");
+    for (const code of codes) {
+      expect(() => checkMoreRoleRules({ cinatra: { kind: "agent" } }, ["cinatra/flow.json"], failWith(code)), code).toThrow("made-up read failure");
+    }
+  });
+
+  it.each([
+    ["the access declaration", connector, "cinatra/config.json"],
+    ["the agent definition", agent, "cinatra/oas.json"],
+    ["the agent definition a connector must not declare from", connector, "cinatra/oas.json"],
+  ])("still answers a folder in place of %s", (_, files, path) => {
+    const list = fileList(files).filter((file) => file.path !== path);
+    const tree = packageTree([...list, { path: `${path}/a`, bytes: bytes("x") }]);
+    expect(() => checkManifestOfList(tree, JSON.parse(files["package.json"]), builtInRules())).not.toThrow();
   });
 });

@@ -1806,11 +1806,12 @@ export function readmeFindings(pkg, readText) {
 /** The host tool that runs a module of the calling package. */
 export const EXTENSION_TOOL = "extension_tool";
 /**
- * What a catch around the reading of a JSON file may answer itself: text that is
- * no JSON, or a folder in place of the file. Every other failure to read goes on
- * to the caller, so it never counts as a file that was judged.
+ * What a catch around the reading of the JSON file `rel` may answer itself: text
+ * that is no JSON, or a folder in place of the file. Every other failure to read
+ * goes on to the caller, a listed file that is gone included, so it never counts
+ * as a file that was judged.
  */
-const isNoJson = (err) => err instanceof SyntaxError || err?.code === "ENOENT" || err?.code === "EISDIR";
+const isNoJson = (err, tree, rel) => err instanceof SyntaxError || (tree.exists(rel) && !tree.isFile(rel));
 
 /** A flow file of a package: `cinatra/<name>.json` at the package root. */
 export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
@@ -1858,7 +1859,8 @@ export function extensionToolStepFindings(pkg, files, readText) {
     try {
       flow = JSON.parse(readText(rel));
     } catch (err) {
-      if (!isNoJson(err)) throw err;
+      // `files` holds regular files only, so every failure to read one goes on.
+      if (!(err instanceof SyntaxError)) throw err;
       // The agent definition the product reads must parse; another JSON file that does not parse
       // holds no flow the product runs, and the rules that read that file judge it.
       if (AGENT_DEFINITION_PATHS.includes(rel)) {
@@ -3967,7 +3969,7 @@ function checkConnectorAccessConfig(tree, rules) {
   try {
     raw = JSON.parse(tree.readText(configPath));
   } catch (err) {
-    if (!isNoJson(err)) throw err;
+    if (!isNoJson(err, tree, configPath)) throw err;
     findings.push({
       rule: "manifest.connector-access-config-invalid-json",
       file: "cinatra/config.json",
@@ -4425,7 +4427,7 @@ function checkAgentManifest(tree, pkg) {
       JSON.parse(tree.readText(oasRel));
       return config.findings;
     } catch (err) {
-      if (!isNoJson(err)) throw err;
+      if (!isNoJson(err, tree, oasRel)) throw err;
       return [
         {
           rule: "manifest.agent-oas-invalid-json",
@@ -4482,7 +4484,7 @@ function checkAgentConfig(tree, pkg, published) {
     try {
       unpublished = JSON.parse(tree.readText(configPath));
     } catch (err) {
-      if (!isNoJson(err)) throw err;
+      if (!isNoJson(err, tree, configPath)) throw err;
       return { assistant: false, findings: [] };
     }
     if (!hasAssistantBlock(unpublished)) return { assistant: false, findings: [] };
@@ -4503,7 +4505,7 @@ function checkAgentConfig(tree, pkg, published) {
   try {
     config = JSON.parse(tree.readText(configPath));
   } catch (err) {
-    if (!isNoJson(err)) throw err;
+    if (!isNoJson(err, tree, configPath)) throw err;
     return {
       assistant: false,
       findings: [
@@ -4554,7 +4556,7 @@ export function checkConnectorManifestBorder(tree, pkg, rules) {
     try {
       oas = JSON.parse(tree.readText(oasPath));
     } catch (err) {
-      if (!isNoJson(err)) throw err;
+      if (!isNoJson(err, tree, oasPath)) throw err;
       oas = null; // a file that does not parse adds no finding here
     }
     const meta = oas?.metadata?.cinatra;

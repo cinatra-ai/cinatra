@@ -52,7 +52,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  */
 export function checkExtensionFiles(files, { expectedKind, llmProviders, rules = builtInRules() } = {}) {
   // Only this copy reaches a rule, so no rule meets a value that fails when it is read.
-  const data = files.map((file) => ({ path: file.path, bytes: Buffer.from(file.bytes) }));
+  // The inner `Buffer.from` of an ArrayBuffer shares its memory; the outer one copies.
+  const data = files.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
   const listed = fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
   if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed };
   const used = llmProviders === undefined ? rules : { ...rules, llmProviders: new Set(llmProviders) };
