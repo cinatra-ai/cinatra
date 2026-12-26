@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util"
 import { vi } from "vitest"
 import type { ActorContext } from "@/lib/authz/actor-context"
 import {
@@ -8,10 +7,10 @@ import { setupForm, type Pressed } from "./form"
 import { enforceConnectorActionPolicy, type ConnectorPolicyMode } from "@/lib/connector-policy"
 import * as store from "@/lib/openai-connection-store"
 import {
-  type OpenAIConnectionMetadataPort, readUnsealedOpenAIConnectionRowVia,
+  isSealed, unsealOpenAIConnectionSecrets, type OpenAIConnectionMetadataPort, readUnsealedOpenAIConnectionRowVia,
   writeSealedOpenAIConnectionRowVia,
 } from "@/lib/connector-config-secret-fields"
-import { connectionIds, connectionService, providerConfigKeys } from "./service"
+import { connectionService } from "./service"
 import answers from "./answers.json"
 
 const catalog = vi.hoisted(() => ({} as Record<string, unknown>))
@@ -58,45 +57,50 @@ export function checkSafe(text: string) {
   if (text.includes("[vitest]")) throw new Error("A missing test double reached the recording: " + text)
 }
 
+export function mask<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (_, item) => {
+    if (isSealed(item)) {
+      const opened = unsealOpenAIConnectionSecrets({ apiKey: item })
+      const { apiKey } = opened.value as { apiKey: string }
+      const index = secrets.indexOf(apiKey)
+      if (!opened.decryptFailed && index < 0) throw new Error("Unexpected sealed test key")
+      const ciphertext = opened.decryptFailed ? "<sealed, cannot be opened>"
+        : ["<sealed first key>", "<sealed second key>", "<sealed third key>"][index]
+      return { ...item, ciphertext, iv: "<iv>" }
+    }
+    if (typeof item !== "string") return item
+    return item.replaceAll(secrets[0], "<first key>").replaceAll(secrets[1], "<second key>")
+      .replaceAll(secrets[2], "<third key>").replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?/g, "<time>")
+  }))
+}
+
 function storage() {
   const rows = new Map<string, string>()
-  const written: string[] = []
-  const removed: string[] = []
+  const settings: unknown[] = []
   function read<T>(key: string, fallback: T): T {
-    const raw = rows.get(key) ?? JSON.stringify(fallback)
-    return raw === undefined ? fallback : JSON.parse(raw)
+    return rows.has(key) ? JSON.parse(rows.get(key)!) : structuredClone(fallback)
   }
-  function fields(key: string) {
-    const value = read<unknown>(key, {})
-    return value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).sort() : null
+  function storeRaw(row: string, raw: string) {
+    rows.set(row, raw)
+    settings.push({ call: "write", row, value: JSON.parse(raw) })
   }
-  function change(key: string, raw?: string) {
-    const prior = fields(key) ?? []
-    if (raw === undefined) rows.delete(key)
-    else rows.set(key, raw)
-    const now = fields(key)
-    const description = raw === undefined ? "deleted" : !now ? "a plain value" : now.join(", ") || "emptied"
-    written.push(key + ": " + description)
-    const lost = prior.filter(f => !now?.includes(f))
-    if (lost.length) removed.push(key + ": " + lost.join(", "))
-  }
-  const write = (key: string, value: unknown) => change(key, JSON.stringify(value))
+  const write = (key: string, value: unknown) => storeRaw(key, JSON.stringify(value))
   port = {
     readValue: read,
     readRaw: key => rows.get(key) ?? null,
     insertIfAbsent(key, value) { if (!rows.has(key)) write(key, value) },
     compareAndSwap(key, raw, expected) {
       if (rows.get(key) !== expected) return false
-      change(key, raw)
+      storeRaw(key, raw)
       return true
     },
   }
   return {
-    rows,
-    config: { read, write, delete: (key: string) => change(key) },
-    report() {
-      return { "settings written": written.splice(0), "settings removed": removed.splice(0) }
-    },
+    settings,
+    config: { read, write, delete(row: string) {
+      rows.delete(row)
+      settings.push({ call: "delete", row })
+    } },
   }
 }
 
@@ -107,15 +111,14 @@ const admin: ActorContext = {
 const otherAdmin: ActorContext = { ...admin, principalId: "another administrator" }
 const member: ActorContext = { ...admin, principalId: "member", orgRole: "member" }
 const noop = () => undefined
-type Message = { title: string; body: string; kind?: string; href?: string }
 
 async function world({ name, schema, module, pressed }: Connector) {
   invalidateExtensionUiForPackage(name)
   const form = setupForm(name, schema, pressed)
-  const servers: string[] = []
+  const servers: unknown[] = []
   const service = connectionService()
   const db = storage()
-  const notifications: Record<string, unknown>[] = []
+  const notifications: unknown[] = []
   const providers = new Map<string, Provider[]>()
   let actor: ActorContext | null = admin
   let fault: Error | undefined
@@ -147,13 +150,11 @@ async function world({ name, schema, module, pressed }: Connector) {
       },
     },
     notifications: {
-      async create({ title, body, kind, href, ...extra }: Message & Record<string, unknown>) {
-        notifications.push({ title, body, kind: kind ?? "none", link: href ?? "none", ...structuredClone(extra) })
-      },
+      async create(message: unknown) { notifications.push(structuredClone(message)) },
     },
     "external-mcp-registry": {
-      upsertServer({ id }: { id: string }) { servers.push("added " + id) },
-      deleteServer(id: string) { servers.push("removed " + id) },
+      upsertServer(...args: unknown[]) { servers.push({ call: "upsertServer", arguments: structuredClone(args) }) },
+      deleteServer(...args: unknown[]) { servers.push({ call: "deleteServer", arguments: structuredClone(args) }) },
     },
     "mcp-self-client": { buildHeaders: () => ({}) },
     "anthropic-connection": { readRowFromDatabase: () => null },
@@ -193,63 +194,26 @@ async function world({ name, schema, module, pressed }: Connector) {
   }
   if (fault) throw fault
 
-  async function run(person: ActorContext | null, role: "connect" | "disconnect",
-                     request: { secret?: string } | { input: unknown }) {
+  async function direct(person: ActorContext | null, role: "connect" | "disconnect", input: unknown) {
     actor = person
-    const state = () => structuredClone({ rows: db.rows, servers, notifications, ...service.snapshot() })
-    const before = state()
-    let input: unknown
-    let report: Record<string, unknown> = {}
-    if ("input" in request) {
-      // Replay the form payload so route authorization cannot mask a missing guard.
-      const { actionId } = form.buttons[role]
-      const action = resolveExtensionUiAction(name, actionId) ?? missing(actionId)
-      try { await action.handler(structuredClone(request.input)) } catch { /* Measure effects below. */ }
-    } else {
-      if (!person) throw new Error(name + " needs a signed-in form user")
-      const submission = await form.press(person, role, request.secret)
-      input = submission.input
-      report = submission.report
+    const { actionId } = form.buttons[role]
+    const action = resolveExtensionUiAction(name, actionId) ?? missing(actionId)
+    try {
+      return { returned: await action.handler(structuredClone(input)) }
+    } catch (error) {
+      return { threw: error instanceof Error ? error.message : error }
     }
+  }
+  function effects() {
     if (fault) throw fault
-    const changed = !isDeepStrictEqual(before, state())
-    return {
-      changed, input, previous: before.saved.at(-1), ...service.snapshot(),
-      report: { ...report, notifications: notifications.splice(0), "tool servers changed": servers.splice(0), ...db.report() },
-    }
+    return { notifications: notifications.splice(0), "tool servers": servers.splice(0), settings: db.settings.splice(0) }
   }
-  return { run, service }
-}
-
-type Step = Awaited<ReturnType<Awaited<ReturnType<typeof world>>["run"]>>
-
-function describe({ saved, held, previous }: Step, repeat: Step) {
-  function identity(id: string, key: string, other?: string) {
-    if (id === connectionIds[key]) return "the fixed one"
-    return id === other ? "its own fixed one: " + id : "a new one"
-  }
-  function label(key: string, provider: string) {
-    return key + (provider === providerConfigKeys[key] ? "" : " (under the provider entry " + provider + ")") + ": "
-  }
-  const savedNames = saved.map((s, j) => label(s.connectorKey, s.providerConfigKey) +
-    identity(s.connectionId, s.connectorKey, repeat.saved[j]?.connectionId) +
-    (s.scope === "user" ? " for " + (s.userId ?? "an unknown person") : ""))
-  const heldNames = held.map((h, j) => {
-    const key = h.connectorKey ?? h.providerConfigKey.replace(/^provider for /, "")
-    const id = identity(h.connectionId, key, repeat.held[j]?.connectionId)
-    const which = secrets.indexOf((h.credentials as { apiKey: string })?.apiKey)
-    const used = ["first key", "second key", "third key"][which] ?? "unrecognized key"
-    return label(key, h.providerConfigKey) + id + ", " + used
-  })
-  // A second connection is appended beside the original. Describe the new row.
-  const row = saved.at(-1)
-  const id = row && identity(row.connectionId, row.connectorKey, repeat.saved.at(-1)?.connectionId)
   return {
-    "connection id": !row ? "none" : !previous ? id :
-      previous.connectionId === row.connectionId ? "the same" : "another one: " + id,
-    scope: !row ? "none" : row.scope === "app" ? "the whole installation" : "the person",
-    "saved connections": savedNames,
-    "the service holds": heldNames.sort(),
+    direct, effects, service,
+    press(person: ActorContext, role: "connect" | "disconnect", secret?: string) {
+      actor = person
+      return form.press(person, role, secret)
+    },
   }
 }
 
@@ -260,60 +224,51 @@ export async function observe(connector: Connector) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", encryptionKey)
   try {
-    // Seed each world with the first form submission, discarding its effects log.
-    // Repeat nonstandard ids to distinguish a stable choice from a generated id.
-    async function attempt(person: ActorContext | null, role: "connect" | "disconnect",
-                           owner?: ActorContext, refuse = false) {
-      const page = person === admin || person === otherAdmin
-      async function once(): Promise<Step> {
-        const { run, service } = await world(connector)
-        if (owner) await run(owner, "connect", { input: first.input })
-        if (refuse) service.refuseNext()
-        if (page) return run(person, role, {
-          secret: role === "disconnect" ? undefined : refuse ? secrets[2] : owner ? secrets[1] : secrets[0],
-        })
-        return run(person, role, { input: role === "disconnect" ? disconnect.input : owner ? second.input : first.input })
-      }
-      const step = await once()
-      const repeat = [...step.saved, ...step.held].some(row =>
-        row.connectionId !== connectionIds[row.connectorKey ?? row.providerConfigKey.replace(/^provider for /, "")])
-        ? await once() : step
-      const result = step.changed ? "allowed" : "denied"
-      const details = describe(step, repeat)
-      const full = { "anything changed": step.changed ? "yes" : "no", ...step.report, ...details }
-      const short = step.changed && owner && owner !== person && role === "connect"
-        ? { result, ...details } : result
-      return { input: step.input, changed: step.changed, full, short }
+    async function prepare(owner?: ActorContext) {
+      const { direct, effects, service, press } = await world(connector)
+      if (owner) await direct(owner, "connect", first.input)
+      effects() // Discard registration and setup writes.
+      const finish = () => ({ ...effects(), "the service afterwards": service.snapshot() })
+      return { direct, service, press, finish }
     }
-    const first = await attempt(admin, "connect")
-    const second = await attempt(admin, "connect", admin)
-    const disconnect = await attempt(admin, "disconnect", admin)
-    const otherDisconnect = await attempt(otherAdmin, "disconnect", admin)
-    async function permissions(person: ActorContext | null) {
-      const save = await attempt(person, "connect")
-      const own = async (role: "connect" | "disconnect") => person && save.changed
-        ? (await attempt(person, role, person)).short : "no connection of their own"
+    async function page(person: ActorContext, role: "connect" | "disconnect", owner?: ActorContext, refuse = false) {
+      const { service, press, finish } = await prepare(owner)
+      if (refuse) service.refuseNext()
+      const secret = refuse ? secrets[2] : owner ? secrets[1] : secrets[0]
+      const { input, form } = await press(person, role, role === "connect" ? secret : undefined)
+      return { input, step: { form, ...finish() } }
+    }
+    const first = await page(admin, "connect")
+    const second = await page(admin, "connect", admin)
+    const disconnect = await page(admin, "disconnect", admin)
+    async function directSteps(person: ActorContext | null) {
+      async function attempt(role: "connect" | "disconnect", owner?: ActorContext) {
+        const { direct, finish } = await prepare(owner)
+        const payload = role === "disconnect" ? disconnect : owner ? second : first
+        return { handler: await direct(person, role, payload.input), ...finish() }
+      }
       return {
-        "first save": save.short,
-        ...(person && { "second save over their own connection": await own("connect") }),
-        "save over an administrator's connection": (await attempt(person, "connect", admin)).short,
-        "disconnect of an administrator's connection": (await attempt(person, "disconnect", admin)).short,
-        ...(person && { "disconnect of their own connection": await own("disconnect") }),
+        "first save": await attempt("connect"),
+        ...(person && {
+          "second save over their own connection": await attempt("connect", person),
+          "disconnect of their own connection": await attempt("disconnect", person),
+        }),
+        "save over an administrator's connection": await attempt("connect", admin),
+        "disconnect of an administrator's connection": await attempt("disconnect", admin),
       }
     }
-    const result = {
+    const result = mask({
       administrator: {
-        "first save": first.full,
-        "second save": second.full,
-        "second save by another administrator": (await attempt(otherAdmin, "connect", admin)).full,
-        "save that the connection service refuses": (await attempt(admin, "connect", admin, true)).full,
-        disconnect: disconnect.full,
-        "disconnect by another administrator": isDeepStrictEqual(disconnect.full, otherDisconnect.full)
-          ? "the same as by the first administrator" : otherDisconnect.full,
+        "first save": first.step,
+        "second save": second.step,
+        "second save by another administrator": (await page(otherAdmin, "connect", admin)).step,
+        "save that the connection service refuses": (await page(admin, "connect", admin, true)).step,
+        disconnect: disconnect.step,
+        "disconnect by another administrator": (await page(otherAdmin, "disconnect", admin)).step,
       },
-      member: await permissions(member),
-      "nobody signed in": await permissions(null),
-    }
+      member: await directSteps(member),
+      "nobody signed in": await directSteps(null),
+    })
     checkSafe(JSON.stringify(result))
     return result
   } finally {

@@ -40,33 +40,17 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: async () => null,
 }))
 
-const notices = vi.hoisted(() => [] as { kind: string; text: string }[])
+const notices = vi.hoisted(() => [] as { kind: string; arguments: unknown[] }[])
 vi.mock("@/lib/cinatra-toast", () => {
-  const show = (kind: string) => (text: string) => { notices.push({ kind, text }) }
+  const show = (kind: string) => (...args: unknown[]) => { notices.push({ kind, arguments: args }) }
   const toast = Object.assign(show("plain"), {
-    message: show("plain"), success: show("success"), error: show("error"),
+    message: show("message"), success: show("success"), error: show("error"),
     warning: show("warning"), info: show("info"),
   })
   return { toast, cinatraToast: toast }
 })
 
 export type Pressed = { "key field": string; save: string; disconnect: string }
-
-function singleOrList<T>(values: T[]) {
-  return values.length === 1 ? values[0] : values
-}
-
-function lines(value: unknown, key = ""): string[] {
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value)
-    if (!entries.length) return [Array.isArray(value) ? "[]" : "{}"]
-    return entries.flatMap(([name, child]) => lines(child, name).map(line => name + ": " + line))
-  }
-  if ((key === "message" || key === "error") && typeof value === "string") {
-    return [value + (notices.some(n => n.text.includes(value)) ? ", shown" : ", not shown")]
-  }
-  return [String(value)]
-}
 
 export function setupForm(name: string, schema: unknown, pressed: Pressed) {
   packageName = name
@@ -97,20 +81,17 @@ export function setupForm(name: string, schema: unknown, pressed: Pressed) {
     const root = createRoot(container)
     const external = globalThis.fetch
     const pending: Promise<Response>[] = []
-    let input: unknown
-    const calls: { outcome: string; status: number; reply: unknown }[] = []
+    const requests: { sent: unknown; status: number; answered: unknown }[] = []
     async function route(url: string, init: RequestInit) {
       const actionId = decodeURIComponent(url.split("/").pop()!)
       const { method, headers, body } = init
       const request = new Request(new URL(url, "http://localhost"), { method, headers, body })
-      const responsePromise = POST(request, { params: Promise.resolve({ installId, actionId }) })
-      if (actionId !== field.actionId) return responsePromise
-      const index = calls.length++
-      if (!index) input = JSON.parse(String(body))
-      const response = await responsePromise
-      calls[index] = {
-        outcome: response.ok ? "done" : "refused", status: response.status, reply: await response.clone().json(),
-      }
+      const params = Promise.resolve({ installId, actionId })
+      if (actionId !== field.actionId) return POST(request, { params })
+      const index = requests.length++
+      const sent = await request.clone().json()
+      const response = await POST(request, { params })
+      requests[index] = { sent, status: response.status, answered: await response.clone().json() }
       return response
     }
     vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) => {
@@ -163,19 +144,14 @@ export function setupForm(name: string, schema: unknown, pressed: Pressed) {
       if (matches.length !== 1) throw new Error(`${name}: the form has no action ${action.actionId}.`)
       return matches[0]
     }
-    function visibleState() {
-      const connection = buttons.disconnect.role
-        ? buttonFor(container, buttons.disconnect).disabled ? "not connected" : "connected"
-        : "the form shows no connection state"
-      const value = keyInput(container).value
-      return [connection, !value ? "the key field is empty" :
-        value === secret ? "the key field still holds the key" : "the key field contains another value"]
+    function state() {
+      return {
+        "data-connected": container.querySelector('[data-testid="schema-config-form"]')!.getAttribute("data-connected"),
+        "disconnect disabled": buttonFor(container, buttons.disconnect).disabled,
+        "key field": keyInput(container).value,
+      }
     }
-    async function finish(details: Record<string, unknown>) {
-      const immediate = visibleState()
-      await open("reopened")
-      return { input, report: { ...details, "the form then shows": immediate, "opened again, the form shows": visibleState() } }
-    }
+    notices.length = 0
     try {
       await open("initial")
       if (secret) {
@@ -184,27 +160,22 @@ export function setupForm(name: string, schema: unknown, pressed: Pressed) {
         el.dispatchEvent(new Event("input", { bubbles: true }))
       }
       const button = buttonFor(await activate(field), field)
-      if (button.disabled) {
-        input = { [pressed["key field"]]: keyInput(container).value }
-        return await finish({ button: "off" })
-      }
-      notices.splice(0)
+      const disabled = button.disabled
+      const value = keyInput(container).value
       await act(async () => button.click())
-      if (field.role === "disconnect" || (!field.role && field.confirm)) {
-        const id = field.role ? "connector-disconnect-confirm" : "named-action-confirm"
-        const confirm = document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
-        if (!confirm) throw new Error(name + " has no confirmation for " + role)
-        await act(async () => confirm.click())
-      }
+      const confirm = document.querySelector<HTMLButtonElement>(
+        '[data-testid="connector-disconnect-confirm"], [data-testid="named-action-confirm"]')
+      if (confirm) await act(async () => confirm.click())
       await flush()
-      if (!calls.length) throw new Error(name + " received no answer for " + role)
-      if (!notices.length) throw new Error(name + " expected a toast for " + role)
-      return await finish({
-        "answered as": singleOrList(calls.map(call => call.outcome)),
-        answer: singleOrList(calls.map(({ status, reply }) => ["status " + status, ...lines(reply)])),
-        "message shown": singleOrList(notices.map(n => n.text)),
-        "kind of message": singleOrList(notices.map(n => n.kind)),
-      })
+      const immediate = state()
+      await open("reopened")
+      return {
+        input: disabled ? { [pressed["key field"]]: value } : requests[0]?.sent,
+        form: {
+          "button disabled": disabled, "confirmation opened": confirm !== null,
+          requests, toasts: notices.splice(0), "right after": immediate, "opened again": state(),
+        },
+      }
     } finally {
       act(() => root.unmount())
       container.remove()

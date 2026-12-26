@@ -31,903 +31,3163 @@
     "@cinatra-ai/anthropic-connector": {
       "administrator": {
         "first save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Anthropic connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<first key>",
+                  "defaultModel": "latest",
+                  "skillSyncEnabled": "false"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Anthropic connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<first key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "anthropic: lastSavedAt",
-            "anthropic: lastSavedAt"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            },
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the fixed one",
-          "scope": "the whole installation",
-          "saved connections": [
-            "claude: the fixed one"
-          ],
-          "the service holds": [
-            "claude: the fixed one, first key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
         },
         "second save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Anthropic connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>",
+                  "defaultModel": "latest",
+                  "skillSyncEnabled": "false"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Anthropic connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "anthropic: lastSavedAt",
-            "anthropic: lastSavedAt"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            },
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "claude: the fixed one"
-          ],
-          "the service holds": [
-            "claude: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
         },
         "second save by another administrator": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Anthropic connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>",
+                  "defaultModel": "latest",
+                  "skillSyncEnabled": "false"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Anthropic connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "anthropic: lastSavedAt",
-            "anthropic: lastSavedAt"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            },
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "claude: the fixed one"
-          ],
-          "the service holds": [
-            "claude: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
         },
         "save that the connection service refuses": {
-          "anything changed": "no",
-          "answered as": "refused",
-          "answer": [
-            "status 500",
-            "error: The connection service refused the key., not shown"
-          ],
-          "message shown": "Something went wrong.",
-          "kind of message": "error",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<third key>",
+                  "defaultModel": "latest",
+                  "skillSyncEnabled": "false"
+                },
+                "status": 500,
+                "answered": {
+                  "error": "The connection service refused the key."
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "error",
+                "arguments": [
+                  "Something went wrong."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<third key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "claude: the fixed one"
-          ],
-          "the service holds": [
-            "claude: the fixed one, first key"
-          ]
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
         },
         "disconnect": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: cleared"
-          ],
-          "message shown": "Anthropic connection cleared.",
-          "kind of message": "warning",
-          "the form then shows": [
-            "not connected",
-            "the key field is empty"
-          ],
-          "opened again, the form shows": [
-            "not connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "",
+                  "defaultModel": "latest",
+                  "skillSyncEnabled": "false"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Anthropic connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "anthropic: emptied"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {}
+            }
           ],
-          "settings removed": [
-            "anthropic: lastSavedAt"
-          ],
-          "connection id": "none",
-          "scope": "none",
-          "saved connections": [],
-          "the service holds": []
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
         },
-        "disconnect by another administrator": "the same as by the first administrator"
+        "disconnect by another administrator": {
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "",
+                  "defaultModel": "latest",
+                  "skillSyncEnabled": "false"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Anthropic connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            }
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "anthropic",
+              "value": {}
+            }
+          ],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
+        }
       },
       "member": {
-        "first save": "denied",
-        "second save over their own connection": "no connection of their own",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied",
-        "disconnect of their own connection": "no connection of their own"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "second save over their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "disconnect of their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
+        }
       },
       "nobody signed in": {
-        "first save": "denied",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for claude"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "claude",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for claude",
+                "providerConfigKey": "provider for claude",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for claude",
+                "connectionId": "connection for claude",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connectionConfig": {
+                  "version": "2023-06-01"
+                }
+              }
+            ]
+          }
+        }
       }
     },
     "@cinatra-ai/apify-connector": {
       "administrator": {
         "first save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Apify connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<first key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Apify connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": "<first key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [
-            "removed apify-connector"
+          "tool servers": [
+            {
+              "call": "deleteServer",
+              "arguments": [
+                "apify-connector"
+              ]
+            }
           ],
-          "settings written": [
-            "apify: lastValidatedAt, nangoConnectionId, username"
+          "settings": [
+            {
+              "call": "write",
+              "row": "apify",
+              "value": {
+                "lastValidatedAt": "<time>",
+                "username": "sample",
+                "nangoConnectionId": "connection for apify"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the fixed one",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apify: the fixed one"
-          ],
-          "the service holds": [
-            "apify: the fixed one, first key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
         },
         "second save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Apify connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Apify connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [
-            "removed apify-connector"
+          "tool servers": [
+            {
+              "call": "deleteServer",
+              "arguments": [
+                "apify-connector"
+              ]
+            }
           ],
-          "settings written": [
-            "apify: lastValidatedAt, nangoConnectionId, username"
+          "settings": [
+            {
+              "call": "write",
+              "row": "apify",
+              "value": {
+                "lastValidatedAt": "<time>",
+                "username": "sample",
+                "nangoConnectionId": "connection for apify"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apify: the fixed one"
-          ],
-          "the service holds": [
-            "apify: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            ]
+          }
         },
         "second save by another administrator": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Apify connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Apify connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [
-            "removed apify-connector"
+          "tool servers": [
+            {
+              "call": "deleteServer",
+              "arguments": [
+                "apify-connector"
+              ]
+            }
           ],
-          "settings written": [
-            "apify: lastValidatedAt, nangoConnectionId, username"
+          "settings": [
+            {
+              "call": "write",
+              "row": "apify",
+              "value": {
+                "lastValidatedAt": "<time>",
+                "username": "sample",
+                "nangoConnectionId": "connection for apify"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apify: the fixed one"
-          ],
-          "the service holds": [
-            "apify: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            ]
+          }
         },
         "save that the connection service refuses": {
-          "anything changed": "no",
-          "answered as": "refused",
-          "answer": [
-            "status 500",
-            "error: The connection service refused the key., not shown"
-          ],
-          "message shown": "Something went wrong.",
-          "kind of message": "error",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<third key>"
+                },
+                "status": 500,
+                "answered": {
+                  "error": "The connection service refused the key."
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "error",
+                "arguments": [
+                  "Something went wrong."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<third key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apify: the fixed one"
-          ],
-          "the service holds": [
-            "apify: the fixed one, first key"
-          ]
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
         },
         "disconnect": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: cleared"
-          ],
-          "message shown": "Apify connection cleared.",
-          "kind of message": "warning",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Apify connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [
-            "removed apify-connector"
+          "tool servers": [
+            {
+              "call": "deleteServer",
+              "arguments": [
+                "apify-connector"
+              ]
+            }
           ],
-          "settings written": [
-            "apify: emptied"
+          "settings": [
+            {
+              "call": "write",
+              "row": "apify",
+              "value": {}
+            }
           ],
-          "settings removed": [
-            "apify: lastValidatedAt, nangoConnectionId, username"
-          ],
-          "connection id": "none",
-          "scope": "none",
-          "saved connections": [],
-          "the service holds": []
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
         },
-        "disconnect by another administrator": "the same as by the first administrator"
+        "disconnect by another administrator": {
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Apify connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
+          "notifications": [],
+          "tool servers": [
+            {
+              "call": "deleteServer",
+              "arguments": [
+                "apify-connector"
+              ]
+            }
+          ],
+          "settings": [
+            {
+              "call": "write",
+              "row": "apify",
+              "value": {}
+            }
+          ],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
+        }
       },
       "member": {
-        "first save": "denied",
-        "second save over their own connection": "no connection of their own",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied",
-        "disconnect of their own connection": "no connection of their own"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "second save over their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "disconnect of their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        }
       },
       "nobody signed in": {
-        "first save": "denied",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apify"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apify",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apify",
+                "providerConfigKey": "provider for apify",
+                "displayName": "sample",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apify",
+                "connectionId": "connection for apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        }
       }
     },
     "@cinatra-ai/apollo-connector": {
       "administrator": {
         "first save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Apollo connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<first key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Apollo connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": "<first key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "apollo",
+              "value": {
+                "lastValidatedAt": "<time>",
+                "peopleSearchAvailable": true,
+                "peopleSearchCheckedAt": "<time>",
+                "peopleSearchDetail": "Apollo People API Search is available for this API key."
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the fixed one",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apollo: the fixed one"
-          ],
-          "the service holds": [
-            "apollo: the fixed one, first key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
         },
         "second save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Apollo connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Apollo connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "apollo",
+              "value": {
+                "lastValidatedAt": "<time>",
+                "peopleSearchAvailable": true,
+                "peopleSearchCheckedAt": "<time>",
+                "peopleSearchDetail": "Apollo People API Search is available for this API key."
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apollo: the fixed one"
-          ],
-          "the service holds": [
-            "apollo: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            ]
+          }
         },
         "second save by another administrator": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Apollo connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Apollo connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "apollo",
+              "value": {
+                "lastValidatedAt": "<time>",
+                "peopleSearchAvailable": true,
+                "peopleSearchCheckedAt": "<time>",
+                "peopleSearchDetail": "Apollo People API Search is available for this API key."
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apollo: the fixed one"
-          ],
-          "the service holds": [
-            "apollo: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            ]
+          }
         },
         "save that the connection service refuses": {
-          "anything changed": "no",
-          "answered as": "refused",
-          "answer": [
-            "status 500",
-            "error: The connection service refused the key., not shown"
-          ],
-          "message shown": "Something went wrong. The Apollo API key was validated live before saving — a rejected key leaves any prior connection unchanged.",
-          "kind of message": "error",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<third key>"
+                },
+                "status": 500,
+                "answered": {
+                  "error": "The connection service refused the key."
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "error",
+                "arguments": [
+                  "Something went wrong. The Apollo API key was validated live before saving — a rejected key leaves any prior connection unchanged."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<third key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "apollo: the fixed one"
-          ],
-          "the service holds": [
-            "apollo: the fixed one, first key"
-          ]
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
         },
         "disconnect": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: cleared"
-          ],
-          "message shown": "Apollo connection cleared.",
-          "kind of message": "warning",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Apollo connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "apollo: emptied"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "apollo",
+              "value": {}
+            }
           ],
-          "settings removed": [
-            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
-          ],
-          "connection id": "none",
-          "scope": "none",
-          "saved connections": [],
-          "the service holds": []
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
         },
-        "disconnect by another administrator": "the same as by the first administrator"
+        "disconnect by another administrator": {
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Apollo connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "apollo",
+              "value": {}
+            }
+          ],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
+        }
       },
       "member": {
-        "first save": "denied",
-        "second save over their own connection": "no connection of their own",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied",
-        "disconnect of their own connection": "no connection of their own"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "second save over their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "disconnect of their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        }
       },
       "nobody signed in": {
-        "first save": "denied",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for apollo"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "apollo",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for apollo",
+                "providerConfigKey": "provider for apollo",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for apollo",
+                "connectionId": "connection for apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        }
       }
     },
     "@cinatra-ai/gemini-connector": {
       "administrator": {
         "first save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Gemini connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<first key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Gemini connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": "<first key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "gemini: lastSavedAt"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "gemini",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the fixed one",
-          "scope": "the whole installation",
-          "saved connections": [
-            "gemini: the fixed one"
-          ],
-          "the service holds": [
-            "gemini: the fixed one, first key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
         },
         "second save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Gemini connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Gemini connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "gemini: lastSavedAt"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "gemini",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "gemini: the fixed one"
-          ],
-          "the service holds": [
-            "gemini: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            ]
+          }
         },
         "second save by another administrator": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "Gemini connection saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "Gemini connection saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "gemini: lastSavedAt"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "gemini",
+              "value": {
+                "lastSavedAt": "<time>"
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "gemini: the fixed one"
-          ],
-          "the service holds": [
-            "gemini: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            ]
+          }
         },
         "save that the connection service refuses": {
-          "anything changed": "no",
-          "answered as": "refused",
-          "answer": [
-            "status 500",
-            "error: The connection service refused the key., not shown"
-          ],
-          "message shown": "Something went wrong.",
-          "kind of message": "error",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<third key>"
+                },
+                "status": 500,
+                "answered": {
+                  "error": "The connection service refused the key."
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "error",
+                "arguments": [
+                  "Something went wrong."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<third key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "gemini: the fixed one"
-          ],
-          "the service holds": [
-            "gemini: the fixed one, first key"
-          ]
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
         },
         "disconnect": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: cleared"
-          ],
-          "message shown": "Gemini connection cleared.",
-          "kind of message": "warning",
-          "the form then shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
-          "opened again, the form shows": [
-            "the form shows no connection state",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Gemini connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "gemini: emptied"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "gemini",
+              "value": {}
+            }
           ],
-          "settings removed": [
-            "gemini: lastSavedAt"
-          ],
-          "connection id": "none",
-          "scope": "none",
-          "saved connections": [],
-          "the service holds": []
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
         },
-        "disconnect by another administrator": "the same as by the first administrator"
+        "disconnect by another administrator": {
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "Gemini connection cleared."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "gemini",
+              "value": {}
+            }
+          ],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
+        }
       },
       "member": {
-        "first save": "denied",
-        "second save over their own connection": "no connection of their own",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied",
-        "disconnect of their own connection": "no connection of their own"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "second save over their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "disconnect of their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        }
       },
       "nobody signed in": {
-        "first save": "denied",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for gemini"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "gemini",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for gemini",
+                "providerConfigKey": "provider for gemini",
+                "metadata": {}
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for gemini",
+                "connectionId": "connection for gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            ]
+          }
+        }
       }
     },
     "@cinatra-ai/openai-connector": {
       "administrator": {
         "first save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "OpenAI settings saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<first key>",
+                  "projectId": "",
+                  "organizationId": "",
+                  "serviceTier": "default",
+                  "defaultModel": ""
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "OpenAI settings saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<first key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [
             {
               "title": "OpenAI connected",
               "body": "OpenAI API was successfully connected.",
               "kind": "success",
-              "link": "/configuration/llm"
+              "href": "/configuration/llm"
             }
           ],
-          "tool servers changed": [],
-          "settings written": [
-            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "openai_connection",
+              "value": {
+                "defaultModel": "gpt-5.5",
+                "serviceTier": "default",
+                "promptCachingEnabled": false,
+                "lastValidatedAt": "<time>",
+                "availableModels": [
+                  "gpt-5.5"
+                ],
+                "apiKey": {
+                  "__enc": 1,
+                  "ciphertext": "<sealed first key>",
+                  "iv": "<iv>"
+                }
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the fixed one",
-          "scope": "the whole installation",
-          "saved connections": [
-            "openai: the fixed one"
-          ],
-          "the service holds": [
-            "openai: the fixed one, first key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
         },
         "second save": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "OpenAI settings saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>",
+                  "projectId": "",
+                  "organizationId": "",
+                  "serviceTier": "default",
+                  "defaultModel": "gpt-5.5"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "OpenAI settings saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [
             {
               "title": "OpenAI connected",
               "body": "OpenAI API was successfully connected.",
               "kind": "success",
-              "link": "/configuration/llm"
+              "href": "/configuration/llm"
             }
           ],
-          "tool servers changed": [],
-          "settings written": [
-            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "openai_connection",
+              "value": {
+                "defaultModel": "gpt-5.5",
+                "serviceTier": "default",
+                "promptCachingEnabled": false,
+                "lastValidatedAt": "<time>",
+                "availableModels": [
+                  "gpt-5.5"
+                ],
+                "apiKey": {
+                  "__enc": 1,
+                  "ciphertext": "<sealed second key>",
+                  "iv": "<iv>"
+                }
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "openai: the fixed one"
-          ],
-          "the service holds": [
-            "openai: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
         },
         "second save by another administrator": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: saved"
-          ],
-          "message shown": "OpenAI settings saved.",
-          "kind of message": "success",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<second key>",
+                  "projectId": "",
+                  "organizationId": "",
+                  "serviceTier": "default",
+                  "defaultModel": "gpt-5.5"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "saved"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "success",
+                "arguments": [
+                  "OpenAI settings saved."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<second key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [
             {
               "title": "OpenAI connected",
               "body": "OpenAI API was successfully connected.",
               "kind": "success",
-              "link": "/configuration/llm"
+              "href": "/configuration/llm"
             }
           ],
-          "tool servers changed": [],
-          "settings written": [
-            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "openai_connection",
+              "value": {
+                "defaultModel": "gpt-5.5",
+                "serviceTier": "default",
+                "promptCachingEnabled": false,
+                "lastValidatedAt": "<time>",
+                "availableModels": [
+                  "gpt-5.5"
+                ],
+                "apiKey": {
+                  "__enc": 1,
+                  "ciphertext": "<sealed second key>",
+                  "iv": "<iv>"
+                }
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "the same",
-          "scope": "the whole installation",
-          "saved connections": [
-            "openai: the fixed one"
-          ],
-          "the service holds": [
-            "openai: the fixed one, second key"
-          ]
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
         },
         "save that the connection service refuses": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: savedWithoutConnectionService"
-          ],
-          "message shown": "The OpenAI API key was validated and saved, but the connection-service copy did not complete and the remote state could not be confirmed. OpenAI works now; check the connection service and save the key again so the copy is re-made and verified.",
-          "kind of message": "warning",
-          "the form then shows": [
-            "connected",
-            "the key field still holds the key"
-          ],
-          "opened again, the form shows": [
-            "connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": false,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "<third key>",
+                  "projectId": "",
+                  "organizationId": "",
+                  "serviceTier": "default",
+                  "defaultModel": "gpt-5.5"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "savedWithoutConnectionService"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "The OpenAI API key was validated and saved, but the connection-service copy did not complete and the remote state could not be confirmed. OpenAI works now; check the connection service and save the key again so the copy is re-made and verified."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": "<third key>"
+            },
+            "opened again": {
+              "data-connected": "",
+              "disconnect disabled": false,
+              "key field": ""
+            }
+          },
           "notifications": [
             {
               "title": "OpenAI connected — connection-service copy not confirmed",
               "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: The connection service refused the key.. Check the connection service, then save the key again so the copy is re-made and verified.",
               "kind": "warning",
-              "link": "/configuration/llm"
+              "href": "/configuration/llm"
             }
           ],
-          "tool servers changed": [],
-          "settings written": [
-            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "openai_connection",
+              "value": {
+                "defaultModel": "gpt-5.5",
+                "serviceTier": "default",
+                "promptCachingEnabled": false,
+                "lastValidatedAt": "<time>",
+                "availableModels": [
+                  "gpt-5.5"
+                ],
+                "apiKey": {
+                  "__enc": 1,
+                  "ciphertext": "<sealed third key>",
+                  "iv": "<iv>"
+                }
+              }
+            }
           ],
-          "settings removed": [],
-          "connection id": "none",
-          "scope": "none",
-          "saved connections": [],
-          "the service holds": []
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
         },
         "disconnect": {
-          "anything changed": "yes",
-          "answered as": "done",
-          "answer": [
-            "status 200",
-            "result: banner: cleared"
-          ],
-          "message shown": "The saved OpenAI API key was removed.",
-          "kind of message": "warning",
-          "the form then shows": [
-            "not connected",
-            "the key field is empty"
-          ],
-          "opened again, the form shows": [
-            "not connected",
-            "the key field is empty"
-          ],
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "",
+                  "projectId": "",
+                  "organizationId": "",
+                  "serviceTier": "default",
+                  "defaultModel": "gpt-5.5"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "The saved OpenAI API key was removed."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            }
+          },
           "notifications": [],
-          "tool servers changed": [],
-          "settings written": [
-            "openai_connection: availableModels, defaultModel, promptCachingEnabled, serviceTier"
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "openai_connection",
+              "value": {
+                "defaultModel": "gpt-5.5",
+                "serviceTier": "default",
+                "promptCachingEnabled": false,
+                "availableModels": []
+              }
+            }
           ],
-          "settings removed": [
-            "openai_connection: apiKey, lastValidatedAt"
-          ],
-          "connection id": "none",
-          "scope": "none",
-          "saved connections": [],
-          "the service holds": []
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
         },
-        "disconnect by another administrator": "the same as by the first administrator"
+        "disconnect by another administrator": {
+          "form": {
+            "button disabled": false,
+            "confirmation opened": true,
+            "requests": [
+              {
+                "sent": {
+                  "apiKey": "",
+                  "projectId": "",
+                  "organizationId": "",
+                  "serviceTier": "default",
+                  "defaultModel": "gpt-5.5"
+                },
+                "status": 200,
+                "answered": {
+                  "result": {
+                    "banner": "cleared"
+                  }
+                }
+              }
+            ],
+            "toasts": [
+              {
+                "kind": "warning",
+                "arguments": [
+                  "The saved OpenAI API key was removed."
+                ]
+              }
+            ],
+            "right after": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            },
+            "opened again": {
+              "data-connected": null,
+              "disconnect disabled": true,
+              "key field": ""
+            }
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [
+            {
+              "call": "write",
+              "row": "openai_connection",
+              "value": {
+                "defaultModel": "gpt-5.5",
+                "serviceTier": "default",
+                "promptCachingEnabled": false,
+                "availableModels": []
+              }
+            }
+          ],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [],
+            "held connections": []
+          }
+        }
       },
       "member": {
-        "first save": "denied",
-        "second save over their own connection": "no connection of their own",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied",
-        "disconnect of their own connection": "no connection of their own"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "second save over their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "disconnect of their own connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
+        }
       },
       "nobody signed in": {
-        "first save": "denied",
-        "save over an administrator's connection": "denied",
-        "disconnect of an administrator's connection": "denied"
+        "first save": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [],
+            "saved connections": [],
+            "held connections": []
+          }
+        },
+        "save over an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
+        },
+        "disconnect of an administrator's connection": {
+          "handler": {
+            "threw": "Access denied."
+          },
+          "notifications": [],
+          "tool servers": [],
+          "settings": [],
+          "the service afterwards": {
+            "provider entries": [
+              "provider for openai"
+            ],
+            "saved connections": [
+              {
+                "connectorKey": "openai",
+                "connectedAt": "<time>",
+                "scope": "app",
+                "connectionId": "connection for openai",
+                "providerConfigKey": "provider for openai",
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ],
+            "held connections": [
+              {
+                "providerConfigKey": "provider for openai",
+                "connectionId": "connection for openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            ]
+          }
+        }
       }
     }
   }

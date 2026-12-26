@@ -1,62 +1,38 @@
 // @vitest-environment jsdom
 // red-first-expect: no such file or directory, open 'scripts/audit/connector-behaviour.recorded.json'
-// Each attempt starts in a fresh installation.
-// Administrator — first save, second save by the same or another administrator,
-// save over a connection with service refusal, disconnect by the same or another administrator.
-// Member — first save, second save and disconnect on their own connection if
-// allowed, save and disconnect on an administrator's connection.
-// Nobody signed in — first save, save and disconnect on an administrator's connection.
+// Each step starts fresh. A prior save means an attempt, even if it threw.
+// Administrator | first save | second save by same or other admin | refused second save | disconnect by same or other admin
+// Member        | first save | second save and disconnect after own first save | save and disconnect after admin save
+// Nobody        | first save | save and disconnect after admin save
 //
-// Administrator steps use the form and POST. Record whether anything changed,
-// HTTP outcome and reply (no answer for a disabled button), toast text and kind,
-// connection state and key field immediately and on reopening, settings
-// field names written or removed, notifications, tool servers added or removed
-// by id only, connection id, scope, saved connections and credentials by key label.
-// Members and signed-out callers replay form input directly against the action,
-// bypassing page and route. Record permission by observable effects, plus the
-// connection details for allowed saves over another person's connection.
+// Admin form records disabled before press, confirmation, each POST body/status/reply,
+// all toast kinds and arguments from opening, and data-connected, disconnect disabled
+// and key value right after and on reopening. Others record handler return or throw.
+// All record notifications, tool calls, settings writes/deletes and final provider,
+// saved and held rows in order. Mask sample keys, ISO times and sealed ciphertext/IV.
 //
 // Limits
-// For repeated action ids we press the first matching named action.
-// Without a registered readiness probe we use the first status probe.
-// We replay only the first payload. Request fields and headers are not recorded.
-// For disabled buttons we replay just the key field.
-// Form state covers the disconnect button and key presence, not other controls.
-// A reply text counts as shown if any toast from the press contains it.
-// Toast options beyond text and kind are ignored.
-// For members and nobody we record effects only, without the answer.
-// We compare service state after the attempt and skip individual calls.
-// Saved rows show id, scope, person for user scope and provider entry.
-// We omit the saved name, email, timestamp and metadata.
-// Of credential fields we identify only the sample key. Other keys read as unrecognized.
-// Held rows are sorted for display. The primary lookup takes the first matching saved row.
-// Generated ids are classified by repeating the attempt and comparing rows by position.
-// The service refuses one import. A retry in the same attempt is accepted.
-// "connection id" and "scope" describe the newest saved connection. "saved connections" lists all.
-// Across connector keys, saved rows are grouped by key and the last group supplies the summary.
-// Tool server changes show ids only. Settings show top-level field names only.
-// Notifications use "none" for missing kind or link.
-// Order is recorded within each kind of write, not between kinds.
-// Reads, logs, page refreshes and other form requests are omitted.
-// Connectors that the file does not name are not compared. The required-only
-// job may omit absent connectors outside the required lock and cannot write.
-// Only the named key and two actions are exercised. Other fields and actions
-// are left as the page shows them. Usage that a connector reports is not recorded.
-// No service refusal on first save or disconnect, empty keys, other administrator
-// roles or other organizations. These connections are organization-wide.
-// Provider entries at the service are not recorded. jsdom replaces the browser.
-// Sign-in, actor, install, permission and database reads, host registration,
-// storage, notifications, provider HTTP and the connection service use doubles.
-// We observe toast calls and skip the surrounding page, router refresh, real
-// transport and simultaneous saves.
+// Only pressed connectors, key and actions in jsdom with host doubles. First matching action wins.
+// Required-only may skip missing names outside its lock and cannot update.
+// Setup saves are direct and omitted. Members and nobody replay the first request,
+// just the key for disabled buttons, or undefined for an enabled button with no request.
+// Readiness falls back to the first status probe succeeding, then false, like the page.
+// Only the pressed action's POSTs are recorded. Headers and other requests are omitted.
+// Reads, logs, usage, refreshes and repeated provider requests are omitted.
+// Order is per list. Service calls leave only state. Provider setup is idempotent.
+// Saved rows group by connector, default to one app row, and primary takes the first match.
+// Refusal affects one import per refusal attempt. A retry can succeed.
+// JSON loses unsupported values. Unknown sealed plaintext fails the test.
+// A fresh value each run would change the file each time. None of the five has one.
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs"
-import { expect, it, onTestFinished } from "vitest"
-import { type Connector, checkSafe, observe } from "./support/connector-behaviour/harness"
+import { expect, it, onTestFinished, vi } from "vitest"
+import { type Connector, checkSafe, mask, observe } from "./support/connector-behaviour/harness"
 import { isDegradedExtensionLoad } from "../extension-load-guard"
 import { STATIC_EXTENSION_MANIFEST as manifest, GENERATED_EXTENSION_SERVER_ENTRIES as entries } from "../generated/extensions.server"
-import { type Rows, compare, explain } from "./support/connector-behaviour/comparison"
+import { type Rows, absent, compare, explain } from "./support/connector-behaviour/comparison"
+import { sealOpenAIConnectionSecrets } from "../connector-config-secret-fields"
 import type { connectionService } from "./support/connector-behaviour/service"
 
 const file = "scripts/audit/connector-behaviour.recorded.json"
@@ -104,30 +80,22 @@ it("matches the recorded behaviour of the named connectors", async () => {
 
 const name = "@sample/ink-connector"
 const host = "@cinatra-ai/host:"
-type Changes = {
-  tabs?: boolean
-  generic?: boolean
-  kind?: string
-  errorBanner?: boolean
+type Changes = Partial<Record<
+  "tabs" | "generic" | "noConfirm" | "offline" | "repeat" | "alternate" | "errorBanner" | "earlyWrite" |
+  "personal" | "servers" | "swap" | "color" | "retainField" | "skipGuard" | "leaveCredential" | "refactor" | "swallow",
+  boolean
+>> & {
+  detail?: unknown
   hiddenError?: string
   recipient?: string
-  earlyWrite?: boolean
   guard?: "first only" | "no disconnect" | "signed in only" | "notify only"
   other?: "replacement" | "refused" | "personal" | "cannot disconnect"
   secondId?: string
-  personal?: boolean
   text?: string
   tone?: "info"
-  servers?: boolean
-  swap?: boolean
   thrown?: string
-  extraField?: boolean
-  retainField?: boolean
-  skipGuard?: boolean
-  leaveCredential?: boolean
-  refactor?: boolean
+  memberError?: string
   unlisted?: string
-  swallow?: boolean
 }
 
 function sample(change: Changes = {}): Connector {
@@ -137,7 +105,7 @@ function sample(change: Changes = {}): Connector {
     { kind: "status-probe", label: "Status", actionId: probe },
     { kind: "secret", label: "Ink key", key: pressed["key field"] },
     { kind: "named-action", label: "Save", role: change.generic ? undefined : "connect", actionId: pressed.save },
-    { kind: "named-action", label: "Disconnect", ...(change.generic ? { confirm: "Disconnect?" } : { role: "disconnect" }), actionId: pressed.disconnect },
+    { kind: "named-action", label: "Disconnect", ...(change.noConfirm ? {} : change.generic ? { confirm: "Disconnect?" } : { role: "disconnect" }), actionId: pressed.disconnect },
     { kind: "banner", label: "Result", variants: [
       { name: "saved", tone: change.tone ?? "success", message: change.text ?? "Ink is ready." },
       { name: "cleared", tone: "success", message: "Ink was disconnected." },
@@ -168,20 +136,25 @@ function sample(change: Changes = {}): Connector {
         }
         const notifications = resolve(host + "notifications") as { create(message: object): Promise<void> }
         const notify = () => notifications.create({
-          title: "Ink", body: "Ready", kind: change.kind, ...(change.recipient && { recipient: change.recipient }),
+          title: "Ink", body: "Ready", ...(change.recipient && { recipient: change.recipient }),
         })
         const providerConfigKey = service.providerConfigKeys.ink
         const fixed = service.connectionIds.ink
-        const settings = { color: "blue", unused: undefined, ...(change.extraField && { size: "small" }) }
+        const settings = { color: change.color ?? "blue" }
         const write = () => db.write("ink", settings)
         ui.registerAction({ id: probe, async handler() {
-          if (!service.getPrimarySavedNangoConnection("ink")) throw new Error("No ink.")
+          if (change.offline || !service.getPrimarySavedNangoConnection("ink")) throw new Error("No ink.")
         } })
         ui.registerAction({ id: change.swap ? pressed.disconnect : pressed.save, async handler(input) {
           const user = await authSession.getActor()
+          if (change.memberError && user?.userId === "member") throw new Error(change.memberError)
+          if (change.repeat && user?.userId === "another administrator") {
+            if ((input as { repeat?: boolean }).repeat) return false
+            await fetch("/api/extensions/sample-install/actions/storeInk", { method: "POST", body: '{"repeat":true}' })
+          }
           const other = user?.userId === "another administrator" && change.other
           const existing = service.getPrimarySavedNangoConnection("ink")
-          if (change.guard === "notify only" && user?.userId === "member") return notify()
+          if (change.guard === "notify only" && user?.userId === "member") return notify().then(() => false)
           if (!change.skipGuard && !(change.guard === "first only" && existing) &&
               !(change.guard === "signed in only" && !user)) await guard.require(name, "manage")
           try {
@@ -207,11 +180,12 @@ function sample(change: Changes = {}): Connector {
             throw error
           }
           if (change.earlyWrite) db.write("ink", { draft: true })
-          if (change.refactor) write()
-          await service.saveNangoConnectionRecord("ink", { connectionId, providerConfigKey },
+          if (change.alternate) await service.ensureNangoIntegration({ providerConfigKey: "another" })
+          await service.saveNangoConnectionRecord("ink", { connectionId, providerConfigKey, ...(change.personal && { displayName: "Ink" }) },
             other === "personal" ? { scope: "user", userId: user?.userId, multiple: true } :
             change.personal ? { scope: "user", userId: "reader" } : undefined)
-          if (!change.refactor) db.write("ink", settings)
+          if (change.refactor) write()
+          else db.write("ink", settings)
           if (change.servers) {
             const registry = resolve(host + "external-mcp-registry") as {
               upsertServer(server: { id: string }): void
@@ -223,7 +197,7 @@ function sample(change: Changes = {}): Connector {
           }
           await notify()
           if (change.hiddenError) return { banner: "saved", message: "Ink is ready.", error: change.hiddenError }
-          return { banner: "saved" }
+          return { banner: "saved", detail: change.detail }
         } })
         ui.registerAction({ id: change.swap ? pressed.save : pressed.disconnect, async handler() {
           if (change.guard !== "no disconnect") await guard.require(name, "manage")
@@ -240,43 +214,105 @@ function sample(change: Changes = {}): Connector {
   }
 }
 
-const notice = { title: "Ink", body: "Ready", kind: "none", link: "none" }
-const cases: [Changes, string, unknown, unknown][] = [
-  [{ servers: true }, "administrator: first save: tool servers changed", [], ["added ink", "removed ink", "added ink"]],
-  [{ recipient: "reader" }, "administrator: first save: notifications", [notice], [{ ...notice, recipient: "reader" }]],
-  [{ kind: "warning" }, "administrator: first save: notifications", [notice], [{ ...notice, kind: "warning" }]],
-  [{ guard: "first only" }, "member: save over an administrator's connection", "denied", {
-    result: "allowed", "connection id": "the same", scope: "the whole installation",
-    "saved connections": ["ink: the fixed one"], "the service holds": ["ink: the fixed one, second key"],
-  }],
-  [{ guard: "no disconnect" }, "member: disconnect of an administrator's connection", "denied", "allowed"],
-  [{ guard: "signed in only" }, "nobody signed in: first save", "denied", "allowed"],
-  [{ guard: "no disconnect" }, "nobody signed in: disconnect of an administrator's connection", "denied", "allowed"],
-  [{ guard: "notify only" }, "member: first save", "denied", "allowed"],
-  [{ other: "replacement" }, "administrator: second save by another administrator: connection id",
-    "the same", "another one: its own fixed one: another ink"],
-  [{ other: "refused" }, "administrator: second save by another administrator: anything changed", "yes", "no"],
-  [{ other: "personal" }, "administrator: second save by another administrator: saved connections",
-    ["ink: the fixed one"], ["ink: the fixed one", "ink: its own fixed one: another ink for another administrator"]],
-  [{ secondId: "replacement" }, "administrator: second save: connection id", "the same", "another one: its own fixed one: replacement"],
-  [{ personal: true }, "administrator: first save: scope", "the whole installation", "the person"],
-  [{ tone: "info" }, "administrator: first save: kind of message", "success", "info"],
-  [{ text: "Ink was saved." }, "administrator: first save: message shown", "Ink is ready.", "Ink was saved."],
-  [{ thrown: "Try again." }, "administrator: save that the connection service refuses: answer",
-    ["status 500", "error: The connection service refused the key., not shown"], ["status 500", "error: Try again., not shown"]],
-  [{ earlyWrite: true }, "administrator: first save: settings written", ["ink: color"], ["ink: draft", "ink: color"]],
-  [{ earlyWrite: true }, "administrator: second save: settings removed", [], ["ink: color", "ink: draft"]],
-  [{ extraField: true }, "administrator: first save: settings written", ["ink: color"], ["ink: color, size"]],
-  [{ retainField: true }, "administrator: disconnect: settings removed", ["ink: color"], []],
-  [{ leaveCredential: true }, "administrator: disconnect: the service holds", [],
-    ["ink: the fixed one, first key"]],
+const first = "administrator: first save: "
+const form = first + "form: "
+const reply = form + "requests: 1: answered: result: "
+const service = first + "the service afterwards: "
+const saved = service + "saved connections: 1: "
+const held = "the service afterwards: held connections: 1"
+const disconnect = "administrator: disconnect: "
+const refused = "administrator: save that the connection service refuses: form: requests: 1: "
+const other = "administrator: second save by another administrator: "
+const ink = { connectionId: "connection for ink", providerConfigKey: "provider for ink" }
+const upsert = { call: "upsertServer", arguments: [{ id: "ink" }] }
+type Check = [line: string, before: unknown, after: unknown]
+const cases: [Changes, Check[], Changes?][] = [
+  [{ offline: true }, [
+    [disconnect + "form: button disabled", false, true],
+    [disconnect + "form: requests: 1", { sent: { token: "" }, status: 200, answered: { result: { banner: "cleared" } } }, absent],
+    [form + "opened again: disconnect disabled", false, true],
+  ]],
+  [{ noConfirm: true }, [[disconnect + "form: confirmation opened", true, false]]],
+  [{ repeat: true }, [[other + "form: requests: 2", absent, { sent: { repeat: true }, status: 200, answered: { result: false } }]]],
+  [{ detail: "false" }, [[reply + "detail", false, "false"]], { detail: false }],
+  [{ detail: {} }, [[reply + "detail", [], {}]], { detail: [] }],
+  [{ hiddenError: "second" }, [[reply + "error", "first", "second"]], { hiddenError: "first" }],
+  [{ errorBanner: true }, [[refused + "status", 500, 200]]],
+  [{ thrown: "Try again." }, [[refused + "answered: error", "The connection service refused the key.", "Try again."]]],
+  [{ tone: "info", text: "Saved." }, [
+    [form + "toasts: 1: kind", "success", "info"], [form + "toasts: 1: arguments: 1", "Ink is ready.", "Saved."],
+  ]],
+  [{ generic: true }, [[form + "right after: data-connected", "", null]]],
+  [{ generic: true, offline: true }, [[form + "opened again: data-connected", "", null]], { generic: true }],
+  [{ swap: true }, [
+    [reply + "banner", "saved", "cleared"],
+    [form + "opened again: disconnect disabled", false, true],
+  ]],
+  [{ servers: true, recipient: "reader" }, [
+    [first + "notifications: 1: recipient", absent, "reader"],
+    [first + "tool servers: 1", absent, upsert],
+    [first + "tool servers: 2", absent, { call: "deleteServer", arguments: ["ink"] }],
+    [first + "tool servers: 3", absent, upsert],
+  ]],
+  [{ color: false }, [[first + "settings: 1: value: color", "blue", false]]],
+  [{ earlyWrite: true }, [
+    [first + "settings: 1: value: draft", absent, true],
+    [first + "settings: 2", absent, { call: "write", row: "ink", value: { color: "blue" } }],
+  ]],
+  [{ retainField: true }, [[disconnect + "settings: 1", { call: "delete", row: "ink" }, absent]]],
+  [{ alternate: true, personal: true }, [
+    [service + "provider entries: 2", absent, "another"],
+    [saved + "scope", "app", "user"], [saved + "userId", absent, "reader"], [saved + "displayName", absent, "Ink"],
+  ]],
+  [{ leaveCredential: true }, [[disconnect + held, absent, { ...ink, credentials: { apiKey: "<first key>" } }]]],
+  [{ secondId: "replacement" }, [["administrator: second save: " + held + ": credentials: apiKey", "<second key>", "<first key>"]]],
+  [{ other: "replacement" }, [[other + "the service afterwards: saved connections: 1: connectionId", ink.connectionId, "another ink"]]],
+  [{ other: "personal" }, [[other + "the service afterwards: saved connections: 2", absent,
+    { ...ink, connectionId: "another ink", connectorKey: "ink", connectedAt: "<time>", scope: "user", userId: "another administrator" }]]],
+  [{ other: "refused" }, [[other + "form: requests: 1: status", 200, 500]]],
+  [{ other: "cannot disconnect" }, [
+    ["administrator: disconnect by another administrator: form: requests: 1: status", 200, 500],
+    ["administrator: disconnect by another administrator: form: right after: disconnect disabled", true, false],
+  ]],
+  [{ memberError: "Wait" }, [["member: first save: handler: threw", "Access denied.", "Wait"]]],
+  [{ guard: "notify only" }, [["member: first save: handler: returned", absent, false]]],
+  [{ guard: "first only" }, [["member: save over an administrator's connection: handler: returned", absent, { banner: "saved" }]]],
+  [{ guard: "signed in only" }, [["nobody signed in: first save: handler: returned", absent, { banner: "saved" }]]],
+  [{ guard: "no disconnect", skipGuard: true }, [
+    ...["member", "nobody signed in"].map((who): Check =>
+      [who + ": disconnect of an administrator's connection: handler: returned", absent, { banner: "cleared" }]),
+    ["member: second save over their own connection: handler: threw", "Access denied.", absent],
+    ["member: disconnect of their own connection: handler: threw", "Access denied.", absent],
+    ["member: second save over their own connection: " + held, absent, { ...ink, credentials: { apiKey: "<second key>" } }],
+  ]],
 ]
+
+it.each(cases)("records %j", async (change, checks, base?: Changes) => {
+  const row = async (options?: Changes) => ({ [name]: await observe(sample(options)) })
+  const differences = compare(await row(base), await row(change))
+  for (const [line, before, after] of checks) {
+    expect(differences).toContainEqual({ connector: name, line, before, after })
+  }
+})
+
+it("records the submitted and displayed key independently", async () => {
+  const { administrator } = await observe(sample())
+  const step = (key: "first save" | "second save") => ({ [name]: administrator[key] })
+  const differences = compare(step("first save"), step("second save"))
+  for (const line of ["form: requests: 1: sent: token", "form: right after: key field"]) {
+    expect(differences).toContainEqual({ connector: name, line, before: "<first key>", after: "<second key>" })
+  }
+  const state = administrator["second save"].form
+  expect(compare({ [name]: state["right after"] }, { [name]: state["opened again"] })).toContainEqual({
+    connector: name, line: "key field", before: "<second key>", after: "",
+  })
+})
 
 it("opens separate tabs for the key, save and disconnect", async () => {
   expect(await observe(sample({ generic: true, tabs: true }))).toEqual(await observe(sample({ generic: true })))
 })
 
-it("ignores added buttons with duplicate labels and a second secret field", async () => {
+it("presses the named actions despite duplicate labels and sends both secret fields", async () => {
   const connector = sample({ generic: true })
   const { fields } = connector.schema as { fields: unknown[] }
   fields.unshift(
@@ -285,7 +321,11 @@ it("ignores added buttons with duplicate labels and a second secret field", asyn
     { kind: "named-action", label: "Disconnect", actionId: "otherDisconnect" },
     { kind: "secret", label: "Other key", key: "other" },
   )
-  expect(await observe(connector)).toEqual(await observe(sample({ generic: true })))
+  const row = await observe(connector)
+  expect(row.administrator["first save"]).toMatchObject({ form: {
+    requests: [{ sent: { token: "<first key>", other: "" }, answered: { result: { banner: "saved" } } }],
+  } })
+  expect(row.administrator.disconnect).toMatchObject({ form: { requests: [{ answered: { result: { banner: "cleared" } } }] } })
 })
 
 it.each([["actionId", "storeInk", "action"], ["key", "token", "field"]])(
@@ -296,64 +336,28 @@ it.each([["actionId", "storeInk", "action"], ["key", "token", "field"]])(
     await expect(observe(connector)).rejects.toThrow(`${name}: the form has no ${label} ${id}.`)
   })
 
-it("reports a changed hidden error alongside the same visible message", async () => {
-  const row = async (hiddenError: string) => ({ [name]: await observe(sample({ hiddenError })) })
-  const answer = (error: string) => [
-    "status 200", "result: banner: saved", "result: message: Ink is ready., shown", "result: error: " + error + ", not shown",
-  ]
-  expect(compare(await row("first"), await row("second"))).toContainEqual({
-    connector: name, line: "administrator: first save: answer", before: answer("first"), after: answer("second"),
-  })
-})
-
-it("distinguishes refusal from a successful HTTP answer with the same error", async () => {
-  const refused = await observe(sample())
-  const answered = await observe(sample({ errorBanner: true }))
-  const step = "save that the connection service refuses"
-  const expected = {
-    "message shown": "Ink could not be saved.", "kind of message": "error",
-  }
-  expect(refused.administrator[step]).toMatchObject(expected)
-  expect(answered.administrator[step]).toMatchObject(expected)
-  const line = "administrator: " + step + ": "
-  const reason = "error: The connection service refused the key., not shown"
-  expect(compare({ [name]: refused }, { [name]: answered })).toEqual([
-    { connector: name, line: line + "answered as", before: "refused", after: "done" },
-    { connector: name, line: line + "answer", before: ["status 500", reason],
-      after: ["status 200", "result: banner: error", "result: " + reason] },
+it("keeps absent distinct from null and the string absent", () => {
+  const changes = compare({ [name]: { a: null } }, { [name]: { b: "absent" } })
+  expect(changes).toEqual([
+    { connector: name, line: "a", before: null, after: absent },
+    { connector: name, line: "b", before: absent, after: "absent" },
   ])
+  expect(explain(changes)).toContain('before: absent\n  after: "absent"')
 })
 
-it("reads the live form and a fresh form independently", async () => {
-  const row = await observe(sample({ swap: true }))
-  expect(row.administrator["first save"]).toMatchObject({
-    "the form then shows": ["connected", "the key field still holds the key"],
-    "opened again, the form shows": ["not connected", "the key field is empty"],
-  })
-})
-
-it("tries both actions independently on a member's own connection only after an allowed first save", async () => {
-  const denied = await observe(sample())
-  const allowed = await observe(sample({ skipGuard: true, guard: "no disconnect" }))
-  for (const line of ["second save over their own connection", "disconnect of their own connection"]) {
-    expect(denied.member).toHaveProperty([line], "no connection of their own")
-    expect(allowed.member).toHaveProperty([line], "allowed")
+it("masks only the sample keys, times and sealed fields", () => {
+  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "a3".repeat(32))
+  try {
+    for (const key of ["first", "second", "third"]) {
+      const apiKey = "sample-private-" + key
+      expect(mask([false, 0, null, apiKey + " at 2026-01-02T03:04:05.000Z!", sealOpenAIConnectionSecrets({ apiKey })]))
+        .toEqual([false, 0, null, `<${key} key> at <time>!`, { apiKey: { __enc: 1, ciphertext: `<sealed ${key} key>`, iv: "<iv>" } }])
+    }
+    expect(mask({ __enc: 1, ciphertext: "bad", iv: "bad" }))
+      .toEqual({ __enc: 1, ciphertext: "<sealed, cannot be opened>", iv: "<iv>" })
+  } finally {
+    vi.unstubAllEnvs()
   }
-})
-
-it("expands a different disconnect by the second administrator", async () => {
-  const ordinary = await observe(sample())
-  const changed = await observe(sample({ other: "cannot disconnect" }))
-  const line = "disconnect by another administrator"
-  expect(ordinary.administrator[line]).toBe("the same as by the first administrator")
-  expect(changed.administrator[line]).toMatchObject({
-    "answered as": "refused", "connection id": "the same", "the service holds": ["ink: the fixed one, first key"],
-  })
-})
-
-it.each(cases)("reports %j on %s", async (change, line, before, after) => {
-  const differences = compare({ [name]: await observe(sample()) }, { [name]: await observe(sample(change)) })
-  expect(differences).toContainEqual({ connector: name, line, before, after })
 })
 
 it("rejects a name present only in pressed or only in the rows", () => {
@@ -369,7 +373,7 @@ it("reports a missing connector unless absent from the required-only tree and lo
   expect(compare(recorded, {}, new Set())).toEqual([])
 })
 
-it("ignores repeated provider setup, an extra read, a helper and the order of independent writes", async () => {
+it("ignores repeated provider setup, an extra read, and a helper", async () => {
   expect(await observe(sample({ refactor: true }))).toEqual(await observe(sample()))
 })
 

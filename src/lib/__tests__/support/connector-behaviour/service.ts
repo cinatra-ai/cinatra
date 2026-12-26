@@ -16,7 +16,7 @@ type Import = Address & {
 
 const fixedMap = (prefix: string): Record<string, string> =>
   new Proxy({}, { get: (_, key) => prefix + String(key) })
-export const connectionIds = fixedMap("connection for "), providerConfigKeys = fixedMap("provider for ")
+const connectionIds = fixedMap("connection for "), providerConfigKeys = fixedMap("provider for ")
 
 function matches(row: Saved, filter?: Scope) {
   return !filter?.scope || (row.scope === filter.scope &&
@@ -46,8 +46,6 @@ export function connectionService() {
       old.connectionId !== row.connectionId &&
       !(row.scope === "user" && matches(old, row))) : []
     saved.set(key, [...others, row])
-    const imported = held.get(address(row.providerConfigKey, row.connectionId))
-    if (imported) imported.connectorKey ??= key
   }
 
   const impl = {
@@ -98,9 +96,9 @@ export function connectionService() {
     impl,
     refuseNext() { refuse = true },
     snapshot: () => ({
-      providers: [...providerEntries].sort(),
-      saved: [...saved.values()].flat(),
-      held: [...held.values()],
+      "provider entries": [...providerEntries],
+      "saved connections": [...saved.values()].flat(),
+      "held connections": [...held.values()],
     }),
   }
 }
