@@ -47,6 +47,8 @@ export default defineConfig({
     // Serial: the suites own ONE shared schema and one database role.
     fileParallelism: false,
     include: [
+      // Not W7: the record of a replaced connection, on the same schema.
+      "src/lib/__tests__/app-connection-identity.integration.test.ts",
       "src/lib/__tests__/extension-declared-tables.integration.test.ts",
       "src/lib/__tests__/extension-data-tool.integration.test.ts",
       "src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts",

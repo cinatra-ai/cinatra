@@ -25,10 +25,12 @@ import "server-only";
 
 import {
   insertNangoConnection,
+  reconcileAppConnectionIdentities,
   softDeleteNangoConnection,
   readNangoConnectionByNaturalKey,
   type NangoConnectionIdentity,
 } from "@cinatra-ai/extensions/connection-identity-store";
+import type { NangoSystemSurface } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permissions-store";
@@ -191,6 +193,99 @@ export async function registerSavedConnectionIdentity(input: {
   const policy = { ...basePolicy, seededDefault: true };
   await seedExtensionAccessPolicyIfAbsent("connection", row.id, policy, ownerUserId);
   return row;
+}
+
+type SaveActor = { ownerUserId: string | null; organizationId: string | null };
+
+async function connectorActor(): Promise<SaveActor> {
+  const { getAuthSession } = await import("@/lib/auth-session");
+  // Boot/background saves (such as auto-connect at activation) have no request
+  // context. A missing or throwing session permits a move but cannot mint an owner.
+  const session = await getAuthSession().catch(() => null);
+  return {
+    ownerUserId: session?.user?.id ?? null,
+    organizationId: session?.session?.activeOrganizationId ?? null,
+  };
+}
+
+type AppWrites = { tail: Promise<unknown>; active: number; ids: Set<string> };
+const appWrites = new Map<string, AppWrites>();
+
+/** A missing savedId callback means disconnect. A missing id means the save failed. */
+export async function withConnectionIdentityChange<T>(
+  gateway: NangoSystemSurface,
+  connectorKey: string,
+  scope: "app" | "user",
+  invoke: () => Promise<T>,
+  savedId?: (result: T) => unknown,
+  dialogActor?: SaveActor,
+): Promise<T> {
+  const single = scope === "app" && gateway.connectorDefinitions?.[connectorKey]?.multiple !== true
+    && typeof gateway.listSavedNangoConnections === "function";
+  const pointers = () => gateway.listSavedNangoConnections(connectorKey, { scope: "app" })
+    .filter((row) => (row.scope ?? "app") === "app")
+    .map((row) => row.connectionId);
+
+  async function finish(result: T, writes?: AppWrites, before?: string[]) {
+    const id = savedId?.(result);
+    if (savedId && (typeof id !== "string" || !id)) return result;
+    const connectionId = typeof id === "string" ? id : null;
+    const actor = connectionId ? dialogActor ?? await connectorActor() : null;
+    if (writes) {
+      const current = new Set(pointers());
+      if (connectionId && !current.has(connectionId)) return result;
+      // A no-op remove must not retire the predecessor of an in-flight save.
+      if (!connectionId && before?.every((id) => current.has(id))) return result;
+      const formerIds = [...writes.ids].filter((former) => !current.has(former));
+      writes.ids = current;
+      if (formerIds.length) {
+        const connectorPackageId = await connectorPackageForKey(connectorKey);
+        if (connectorPackageId && await reconcileAppConnectionIdentities({
+          connectorKey, connectorPackageId, formerIds,
+          replacement: connectionId && actor ? { connectionId, ...actor } : undefined,
+        })) return result;
+      }
+    }
+    if (connectionId && actor?.ownerUserId) {
+      await registerSavedConnectionIdentity({
+        connectorKey, connectionId, ownerUserId: actor.ownerUserId,
+        organizationId: actor.organizationId, seed: scope === "app" ? "workspace" : "owner",
+      });
+    }
+    return result;
+  }
+
+  if (!single) return finish(await invoke());
+  const writes: AppWrites = appWrites.get(connectorKey) ??
+    { tail: Promise.resolve(), active: 0, ids: new Set<string>() };
+  appWrites.set(connectorKey, writes);
+  writes.active++;
+  const snapshot = () => {
+    const before = pointers();
+    for (const id of before) writes.ids.add(id);
+    return before;
+  };
+  function enqueue(work: () => Promise<T>) {
+    const pending = writes.tail.then(work, work);
+    writes.tail = pending;
+    return pending;
+  }
+  try {
+    // The dialog awaits a remote lookup. Never block disconnect on it. Overlapping
+    // calls share former ids and recheck the actual pointer inside the local queue
+    // so a late response cannot resurrect a disconnected or superseded id.
+    if (dialogActor) {
+      snapshot();
+      const result = await invoke();
+      return await enqueue(() => finish(result, writes));
+    }
+    return await enqueue(async () => {
+      const before = snapshot();
+      return finish(await invoke(), writes, before);
+    });
+  } finally {
+    if (--writes.active === 0) appWrites.delete(connectorKey);
+  }
 }
 
 /**

@@ -31,6 +31,7 @@ import type {
   HostDevInstanceIsolation,
   HostPortName,
   HostUsageEvent,
+  NangoSystemSurface,
 } from "@cinatra-ai/sdk-extensions";
 // (no separate EnvOverrideMap import needed — the port factories consume the
 // plain per-port `Record<string,string>` shape `splitEnvOverridesByPort` returns)
@@ -496,10 +497,8 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 //
 // WHY THE EXTENSION PORT AND NOT THE REGISTRY: the host's own consumers reach
 // the surface through `@/lib/nango-system` (`resolveCapabilityProviders`
-// directly), which does NOT pass this port — so the save route's existing
-// explicit `registerSavedConnectionIdentity` call is neither duplicated nor
-// re-ordered, and its APP-scope `workspace` seed keeps winning on its own
-// road. The connector road is the only road decorated here.
+// directly), which does NOT pass this port. The save route calls the same
+// identity seam explicitly, with its validated session and hard 409 response.
 //
 // The registration is a NO-OP (never a save failure) where it cannot be
 // truthful:
@@ -508,8 +507,8 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 //     (`connectorPackageForKey`) — the seam would hard-fail a save that
 //     worked before this decoration existed;
 //   • no validated session (a boot/background save such as the dev
-//     auto-connect) — an identity row's owner must come from a VALIDATED
-//     session, never from caller input.
+//     auto-connect) — an existing row can follow the pointer, but a new
+//     row's owner must come from a VALIDATED session, never from caller input.
 // A registration that CANNOT be completed — a foreign-identity conflict, an
 // identity-store failure — is reported and left unwritten rather than thrown:
 // it runs inside the connector's own save, after the credential import and the
@@ -525,10 +524,10 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 // ceiling is a read-side treatment of that row
 // (`decideConnectionShareSurface`), not a wider grant.
 //
-// The registration lives in THIS host module rather than a module of its own:
+// The decoration lives in THIS host module rather than a module of its own:
 // `extension-host-context` is already on the instrumentation boot path and on
 // every tracked route graph, so a separate leaf would add a module to each of
-// them for nothing. Its imports of the seam and the session stay DYNAMIC —
+// them for nothing. Its import of the seam stays DYNAMIC —
 // the seam/session graphs (identity store, permissions store, better-auth)
 // must not be dragged onto the boot path at module eval.
 // ---------------------------------------------------------------------------
@@ -568,129 +567,43 @@ function effectiveSavedScope(record: unknown, options: unknown): "app" | "user" 
 
 type CapabilityProviderLike = { packageName: string; impl: unknown };
 
-/**
- * Register the identity row for a connection a connector's own save road just
- * persisted — the same `registerSavedConnectionIdentity` call the user-connect
- * save route makes, with the acting user/org taken from the VALIDATED session.
- */
-async function registerConnectorSavedConnectionIdentity(input: {
-  connectorKey: unknown;
-  connectionId: unknown;
-  /** The EFFECTIVE scope the gateway persisted the pointer under. */
-  scope: "app" | "user";
-}): Promise<void> {
-  const connectorKey = typeof input.connectorKey === "string" ? input.connectorKey : null;
-  const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
-  if (!connectorKey || !connectionId) return;
-
-  const { connectorPackageForKey, registerSavedConnectionIdentity } = await import(
-    "@/lib/connection-identity-seam"
-  );
-  if (!(await connectorPackageForKey(connectorKey))) {
-    // No connector package is known for this key, so no identity row can name
-    // its owner package. Never fail the connector's save over it — warn and
-    // leave the pointer as it was before this decoration existed.
-    console.warn(
-      `[connection-identity] a connector saved a "${connectorKey}" connection record, but no ` +
-        `connector package is known for that key — the connection has NO identity row and will ` +
-        `not be listed on the connector's Sharing tab.`,
-    );
-    return;
-  }
-
-  const { getAuthSession } = await import("@/lib/auth-session");
-  // A save can also come from a BOOT/background road with no request context
-  // at all (the dev A2A peer auto-connect imports its peers at activation),
-  // where reading the session throws rather than returning null. Both shapes
-  // mean the same thing here — no validated actor, so no identity row can be
-  // written truthfully — and neither may fail a save that worked before this
-  // decoration existed.
-  let session: Awaited<ReturnType<typeof getAuthSession>> | null = null;
-  try {
-    session = await getAuthSession();
-  } catch {
-    return;
-  }
-  const ownerUserId = session?.user?.id ?? null;
-  if (!ownerUserId) return;
-
-  await registerSavedConnectionIdentity({
-    connectorKey,
-    connectionId,
-    ownerUserId,
-    organizationId: session?.session?.activeOrganizationId ?? null,
-    // SCOPE-AWARE SEED (converge round 1, finding 1) — the same choice the
-    // user-connect save route makes for the same connection kind. An APP-scope
-    // connection is org-shared BY CONSTRUCTION (the connector's own Setup form
-    // is admin-gated by its declared ceiling exactly as the route admin-gates
-    // an app-scope save), and the seam's docs are explicit that such a row is
-    // minted for org-bound principals an owner-only grant would DENY. Seeding
-    // is insert-if-absent, so an owner-only seed written here could never be
-    // corrected by a later save through the route. A USER-scope save keeps the
-    // never-auto-share OWNER default. (A null-org row is force-narrowed to
-    // owner-only inside the seam regardless of what is asked for here.)
-    seed: input.scope === "user" ? "owner" : "workspace",
-  });
-}
-
-/**
- * Decorate the resolved `nango-system` providers so a connector's own
- * successful `saveNangoConnectionRecord` also registers the connection's
- * identity row. Every other member is passed through to the real surface with a
- * STABLE identity (bound once, cached), so `this`-using impls and the live
- * key-map Proxies behave identically and reference comparisons still hold.
- */
 function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>(
   providers: readonly P[],
 ): P[] {
   return providers.map((provider) => {
     const impl = provider.impl;
     if (typeof impl !== "object" || impl === null) return provider;
-    const target = impl as Record<string | symbol, unknown>;
-    const save = target[SAVE_CONNECTION_RECORD];
-    if (typeof save !== "function") return provider;
-
-    const wrappedSave = async (
-      connectorKey: unknown,
-      record: unknown,
-      options?: unknown,
-    ): Promise<unknown> => {
-      const result = await (save as (...a: unknown[]) => unknown).call(
-        target,
-        connectorKey,
-        record,
-        options,
-      );
-      // NEVER THROW OUT OF THE DECORATION (converge round 1, finding 2). The
-      // registration runs INSIDE the connector's own save, AFTER the credential
-      // import and the pointer write. A throw here does not undo either — it is
-      // caught by the connector's own sync-failure road, which clears the local
-      // pointer and BEST-EFFORT DELETES THE REMOTE CONNECTION. On a foreign
-      // identity conflict that road would destroy the very connection the
-      // conflict exists to protect, and a transient identity-store failure would
-      // destroy a healthy one. So a registration that cannot be completed leaves
-      // the connection exactly as it was born before this decoration existed:
-      // pointer saved, no identity row, not listed on the Sharing tab, and the
-      // save itself unharmed. It is reported loudly instead.
-      try {
-        await registerConnectorSavedConnectionIdentity({
-          connectorKey,
-          connectionId:
-            typeof record === "object" && record !== null
-              ? (record as { connectionId?: unknown }).connectionId
-              : undefined,
-          scope: effectiveSavedScope(record, options),
-        });
-      } catch (error) {
-        console.error(
-          `[connection-identity] a connector saved a connection record but its identity row ` +
-            `could not be registered — the connection is NOT listed on the connector's ` +
-            `Sharing tab. The save itself was left intact.`,
-          error,
-        );
-      }
-      return result;
-    };
+    function decorate(member: string, method: (...args: unknown[]) => unknown) {
+      return async (connectorKey: string, ...args: unknown[]) => {
+        let call: Promise<unknown> | undefined;
+        const invoke = () => {
+          call ??= Promise.resolve().then(() => method.call(impl, connectorKey, ...args));
+          return call;
+        };
+        try {
+          const { withConnectionIdentityChange } = await import("@/lib/connection-identity-seam");
+          const saving = member === SAVE_CONNECTION_RECORD;
+          const options = member === "clearNangoConnectionRecords" ? args[0] : args[1];
+          return await withConnectionIdentityChange(
+            impl as NangoSystemSurface, connectorKey,
+            effectiveSavedScope(saving ? args[0] : undefined, options), invoke,
+            saving ? () => (args[0] as { connectionId?: unknown })?.connectionId : undefined,
+          );
+        } catch (error) {
+          // Never throw out of the decoration. The connector treats a failure
+          // after import as a reason to clear the pointer and delete the remote
+          // connection. Preserve the original call's result or its own rejection.
+          if (call) await call;
+          const errorClass = error instanceof Error ? error.constructor?.name ?? "Error" : "Unknown";
+          console.error(
+            `[connection-identity] The "${connectorKey}" connection identity could not be updated ` +
+              `(${errorClass}). The connection may be missing from the connector's Sharing tab. ` +
+              `The connector's own operation was left intact.`,
+          );
+          return invoke();
+        }
+      };
+    }
 
     // STABLE MEMBER IDENTITY (converge round 1, finding 3): the bound
     // forwarder for a member is minted ONCE, so reading the same member twice
@@ -704,13 +617,17 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
     const boundMembers = new Map<string | symbol, unknown>();
     const decorated = new Proxy(impl as object, {
       get: (raw, prop) => {
-        if (prop === SAVE_CONNECTION_RECORD) return wrappedSave;
         if (boundMembers.has(prop)) return boundMembers.get(prop);
         // `raw` (never the proxy) is the receiver, so a getter reaches the REAL
         // surface and can never recurse back through this trap.
         const value = Reflect.get(raw, prop, raw);
         if (typeof value !== "function") return value;
-        const bound = value.bind(raw);
+        const bound =
+          prop === SAVE_CONNECTION_RECORD ||
+          prop === "clearNangoConnectionRecords" ||
+          prop === "removeNangoConnectionRecord"
+          ? decorate(prop, value as (...args: unknown[]) => unknown)
+          : value.bind(raw);
         boundMembers.set(prop, bound);
         return bound;
       },

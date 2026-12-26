@@ -5,7 +5,7 @@ import { NANGO_CONNECTION_SAVED_CAPABILITY } from "@cinatra-ai/sdk-extensions/in
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
 import {
-  registerSavedConnectionIdentity,
+  withConnectionIdentityChange,
   ConnectionIdentityConflictError,
 } from "@/lib/connection-identity-seam";
 import "@/lib/register-connection-ownership-readers";
@@ -90,48 +90,26 @@ export async function POST(request: Request) {
     }
   }
 
-  const result = await nango.handleNangoConnectionSaveRequest(request, {
-    userId: session.user.id,
-  });
-
-  // Identity-seam insert (cinatra#952 W2, step A2): a successfully saved
-  // connection gets its `nango_connection` identity row (owner = the
-  // VALIDATED session user; org = the session's active organization) plus the
-  // one-time OWNER-scoped grant seed — never auto-shared, never resetting a
-  // previously widened policy. A conflict with a FOREIGN identity row
-  // hard-fails the save (fail-closed) — the connection was saved to the vault
-  // but is NOT usable until the ownership conflict is resolved.
-  // The connection id comes from the response echo when present, else from
-  // the request body (codex diff-round finding 2: the RouteResult does not
-  // CONTRACT the echo — a successful save must never be born identity-less).
-  if (result.body.success === true && body?.connectorKey && session.user.id) {
-    const savedConnection = (result.body as { connection?: { connectionId?: unknown } })
-      .connection;
-    const savedConnectionId =
-      typeof savedConnection?.connectionId === "string"
-        ? savedConnection.connectionId
-        : typeof body.connectionId === "string" && body.connectionId
-          ? body.connectionId
-          : null;
-    if (savedConnectionId) {
-      try {
-        await registerSavedConnectionIdentity({
-          connectorKey: body.connectorKey,
-          connectionId: savedConnectionId,
-          ownerUserId: session.user.id,
-          organizationId: activeOrganizationId,
-          // APP-scope saves are org-admin-gated above and org-shared BY
-          // CONSTRUCTION (pre-#950 semantics) — behavior-preserving workspace
-          // seed. USER-scope saves get the never-auto-share OWNER default.
-          seed: scope === "app" ? "workspace" : "owner",
-        });
-      } catch (err) {
-        if (err instanceof ConnectionIdentityConflictError) {
-          return NextResponse.json({ error: err.message }, { status: 409 });
-        }
-        throw err;
-      }
+  const save = () => nango.handleNangoConnectionSaveRequest(request, { userId: session.user.id });
+  let result: Awaited<ReturnType<typeof save>>;
+  try {
+    result = body?.connectorKey && session.user.id
+      ? await withConnectionIdentityChange(
+          nango, body.connectorKey, scope === "app" ? "app" : "user", save,
+          ({ body: response }) => {
+            if (response.success !== true) return null;
+            // The gateway need not echo the saved id.
+            const saved = (response as { connection?: { connectionId?: unknown } }).connection;
+            return typeof saved?.connectionId === "string" ? saved.connectionId : body.connectionId;
+          },
+          { ownerUserId: session.user.id, organizationId: activeOrganizationId },
+        )
+      : await save();
+  } catch (err) {
+    if (err instanceof ConnectionIdentityConflictError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
     }
+    throw err;
   }
 
   // Registration-driven post-save hooks: a connector that needs to react to a

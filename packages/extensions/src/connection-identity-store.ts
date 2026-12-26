@@ -276,3 +276,47 @@ export async function softDeleteNangoConnection(
     [id],
   );
 }
+
+/** Keep at most one former app identity. Its grants reference the row id. */
+export async function reconcileAppConnectionIdentities(input: {
+  connectorKey: string;
+  connectorPackageId: string;
+  formerIds: string[];
+  replacement?: { connectionId: string; organizationId: string | null; ownerUserId: string | null };
+}): Promise<boolean> {
+  const { connectorKey, connectorPackageId, formerIds, replacement } = input;
+  const pool = await getPool();
+  const values = [connectorKey, connectorPackageId, formerIds, replacement?.connectionId ?? null];
+  const former = `connector_key = $1 AND connector_package_id = $2
+    AND connection_id = ANY($3::text[]) AND connection_id IS DISTINCT FROM $4::text
+    AND deleted_at IS NULL`;
+  if (replacement) {
+    try {
+      const result = await pool.query(
+        `WITH locked AS (
+           SELECT id, organization_id, owner_user_id, created_at FROM ${TABLE}
+           WHERE ${former} ORDER BY created_at, id FOR UPDATE
+         ), keeper AS (
+           SELECT id FROM locked
+           WHERE ($5::text IS NULL OR organization_id = $6
+                  OR (organization_id IS NULL AND $6::text IS NULL AND owner_user_id = $5))
+             AND NOT EXISTS (SELECT 1 FROM ${TABLE}
+               WHERE connector_key = $1 AND connection_id = $4 AND deleted_at IS NULL)
+           ORDER BY created_at, id LIMIT 1
+         )
+         UPDATE ${TABLE}
+         SET connection_id = CASE WHEN id = (SELECT id FROM keeper) THEN $4 ELSE connection_id END,
+             deleted_at = CASE WHEN id = (SELECT id FROM keeper) THEN NULL ELSE now() END
+         WHERE id IN (SELECT id FROM locked) AND deleted_at IS NULL
+         RETURNING deleted_at`,
+        [...values, replacement.ownerUserId, replacement.organizationId],
+      );
+      return result.rows.some((row) => row.deleted_at === null);
+    } catch (error) {
+      // A concurrent insert won the new id. Retire only the former rows.
+      if ((error as { code?: string })?.code !== "23505") throw error;
+    }
+  }
+  await pool.query(`UPDATE ${TABLE} SET deleted_at = now() WHERE ${former}`, values);
+  return false;
+}
