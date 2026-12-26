@@ -349,7 +349,6 @@ describe("email-outreach-agent - embedded recipients-generate subflow", () => {
 // A skill a person assigns to an agent is looked up by the `agent_id` each model
 // step sends (cinatra#6799). The lookup knows an installed agent by its package
 // name and the slug of that name only, so any other id gets no assigned skill.
-// red-first-expect: names an id that is not the package slug
 describe("email-recipient-selection-agent - its steps name the agent by its package slug", () => {
   it("every model step sends the package slug as agent_id, so an assigned skill reaches it", () => {
     const slug = pkg.name.slice(pkg.name.indexOf("/") + 1);
@@ -430,7 +429,6 @@ describe("the recipient selection agent writes its exclusions through objects_up
 
 describe("the recipients write has no second road (cinatra#4513)", () => {
   it("no recipients update tool is registered beside the generic objects_update write", () => {
-    // red-first-expect: a second recipients write is registered
     const second = Object.keys(AGENT_BUILDER_TOOL_META).filter((name) => name.endsWith("recipients_update"));
     expect(second, "a second recipients write is registered").toEqual([]);
     const handlers = Object.keys(createAgentBuilderPrimitiveHandlers());
