@@ -200,6 +200,7 @@ describe("OrchestratorStepperPanel — terminal completed stage card (cinatra#24
     stream.status = "completed";
     view.rerender(<OrchestratorStepperPanel {...props} />);
 
+    // red-first-expect: Unable to find an element with the text: The draft was not sent.
     const answer = await screen.findByText("The draft was not sent.");
     const card = view.container.querySelector("[data-run-completion]");
     expect(card?.textContent).toContain("This run finished. Its output is in the run transcript below.");
