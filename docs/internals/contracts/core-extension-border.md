@@ -843,7 +843,7 @@ purpose behind one of these forms is not blocked by this stage.
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
 `pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
-exist for one extension family but carry no such word (`list-picker`, `cta`). This rule finds them
+exist for one extension family but carry no such word (`list-picker`). This rule finds them
 from what the pinned extensions declare, not from the name.
 
 What the check reads: the entries of every step-screen kind table in core (the same tables as

@@ -35,7 +35,6 @@ import { ListPickerRenderer } from "./list-picker-renderer";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
 import { EmailDraftsReviewRenderer } from "./email-drafts-review-renderer";
-import { CtaRenderer } from "./cta-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -137,10 +136,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     bareAliases: ["context-selector"],
     credentialSafe: true,
   },
-  // cinatra#3532: CtaRenderer draws a Select or a Textarea and NO submit
-  // control, so this kind declares none (`drawsOwnSubmit` absent) and the setup
-  // surfaces draw the product's own Continue beside the field.
-  cta: { renderer: CtaRenderer, bareAliases: ["cta"] },
   "email-drafts-review": {
     renderer: EmailDraftsReviewRenderer,
     bareAliases: ["email-drafts-review"],
