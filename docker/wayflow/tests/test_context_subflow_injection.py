@@ -5,8 +5,8 @@ stubbed loader globals and an OPTIONAL real pyagentspec deserialization
 smoke (skipped when wayflowcore is not installed — it runs inside the
 Docker image, where the pin is present).
 
-The hand-authored fixture spells out the current graph for one slot.
-The pinned fixture keeps the older graph for the token fill tests.
+The hand-authored fixture spells out the current graph for one slot. The
+token fill tests make the older graph from it (`_legacy`).
 """
 
 from __future__ import annotations
@@ -1044,8 +1044,8 @@ def test_composed_slim_doc_deserializes_with_real_pyagentspec() -> None:
 # send none. The loader fills exactly that plumbing from the template at load
 # time; a definition that already carries the token is untouched.
 # That older shape is made here from the hand-authored fixture: another slot
-# name, no token plumbing, and `selectedRefs` where the autonomous finalize
-# now takes `plannedRefs`.
+# name, no token plumbing, no way back to the list after an answer, and
+# `selectedRefs` where the autonomous finalize now takes `plannedRefs`.
 # ---------------------------------------------------------------------------
 
 _TOKEN = "allocationToken"
@@ -1056,6 +1056,34 @@ _FINALIZE_INTERACTIVE = "ctx-notesContext-finalize_interactive"
 _FINALIZE_AUTONOMOUS = "ctx-notesContext-finalize_autonomous"
 
 
+def _strip_the_way_back_to_the_list(subflow: Dict[str, Any]) -> None:
+    """An answer ends the older graph: no `onGone`, no branch after it."""
+    route = "ctx-notesContext-route_answer"
+    rc = subflow["$referenced_components"]
+    del rc[route]
+    subflow["nodes"] = [n for n in subflow["nodes"] if _cref(n) != route]
+    finalize = rc[_FINALIZE_INTERACTIVE]
+    del finalize["data"]["onGone"]
+    back = ("outcome", "candidates", "selectedRefs")
+    finalize["outputs"] = [o for o in finalize["outputs"] if o["title"] not in back]
+    subflow["data_flow_connections"] = [
+        e
+        for e in subflow["data_flow_connections"]
+        if not (
+            _cref(e["source_node"]) == _FINALIZE_INTERACTIVE
+            and e["source_output"] in back
+        )
+    ]
+    edges = [
+        e for e in subflow["control_flow_connections"] if _cref(e["from_node"]) != route
+    ]
+    for edge in edges:
+        if _cref(edge["to_node"]) == route:
+            edge["name"] = f"{_FINALIZE_INTERACTIVE}_to_end"
+            edge["to_node"] = {"$component_ref": "ctx-notesContext-end"}
+    subflow["control_flow_connections"] = edges
+
+
 def _legacy() -> Dict[str, Any]:
     """The marker and subflow as an author copied them before the token."""
     legacy = json.loads(
@@ -1063,6 +1091,7 @@ def _legacy() -> Dict[str, Any]:
     )
     subflow = legacy["subflow"]
     _strip_token_plumbing(subflow)
+    _strip_the_way_back_to_the_list(subflow)
     rc = subflow["$referenced_components"]
     rc[_RESOLVE]["outputs"] = [
         o for o in rc[_RESOLVE]["outputs"] if o["title"] != "plannedRefs"
