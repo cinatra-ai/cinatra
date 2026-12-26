@@ -13,7 +13,9 @@
 //
 // Stated limit: a called workflow does not get the caller's `env:`. A workflow
 // of THIS repository is followed and checked; one of another repository has to
-// carry the values itself and is not read here. An `env:` that is written as one
+// carry the values itself and is not read here. A call of this repository in its
+// full form with a commit runs the text of that commit; the file of this checkout
+// is read for it. An `env:` that is written as one
 // expression, and a value that a step writes to GITHUB_ENV, are not read either.
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -24,7 +26,7 @@ import { parse } from "yaml";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 const DIR = path.join(REPO_ROOT, ".github", "workflows");
-const LOCAL = "./.github/workflows/";
+const OWN_CALL = /^(?:\.|cinatra-ai\/cinatra)\/\.github\/workflows\/([^@]+)/i;
 const WANTED = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" };
 
 const workflows = new Map(
@@ -41,6 +43,9 @@ function triggers(workflow) {
   return Array.isArray(on) ? on : Object.keys(on ?? {});
 }
 
+/** The file of this repository that a job calls, in the relative or the full form. */
+const calledFile = (uses) => OWN_CALL.exec(uses ?? "")?.[1];
+
 /** Every workflow file whose own steps run for a merge group. */
 function mergeGroupFiles() {
   const files = new Set(
@@ -49,7 +54,8 @@ function mergeGroupFiles() {
   // A Set also visits the entries added while it is walked.
   for (const file of files) {
     for (const job of jobsOf(workflows.get(file))) {
-      if (job.uses?.startsWith(LOCAL)) files.add(job.uses.slice(LOCAL.length));
+      const called = calledFile(job.uses);
+      if (workflows.has(called)) files.add(called);
     }
   }
   return [...files].filter((file) => jobsOf(workflows.get(file)).some((job) => job.steps)).sort();
@@ -60,6 +66,13 @@ describe("a dead git fetch ends before its job does", () => {
 
   it("reads at least one workflow", () => {
     expect(files).not.toEqual([]);
+  });
+
+  it("follows a call of this repository in both forms, and no other call", () => {
+    expect(calledFile("./.github/workflows/a.yml")).toBe("a.yml");
+    expect(calledFile("cinatra-ai/cinatra/.github/workflows/a.yml@0123abc")).toBe("a.yml");
+    expect(calledFile("cinatra-ai/ci/.github/workflows/a.yml@0123abc")).toBeUndefined();
+    expect(calledFile(undefined)).toBeUndefined();
   });
 
   it.each(files)("%s sets the git low-speed limit for all its jobs", (file) => {
