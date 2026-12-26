@@ -65,10 +65,22 @@ export type HostDbPort = {
   readonly schema: string;
 };
 
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] |
+  { readonly [key: string]: JsonValue };
+
 /** Non-secret per-extension / per-connector configuration persistence. */
 export type HostSettingsPort = {
   get<T = unknown>(key: string): Promise<T | null>;
   set<T = unknown>(key: string, value: T): Promise<void>;
+  /**
+   * Atomically match stored JSON and write next. Null means absence or deletion.
+   * The database compares JSON content. It cannot read a zero character or
+   * half of a surrogate pair. If the expected or stored value contains either,
+   * the call rejects and changes nothing.
+   * Check for this method or declare an `sdkAbiRange` starting at 2.18.0 or later.
+   * `get` may return an environment override, so stop if the same read leads to a second refusal.
+   */
+  compareAndSet?(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;
   delete(key: string): Promise<void>;
 };
 
