@@ -157,6 +157,7 @@ const BOOTSTRAP = [
       trigger_type text NOT NULL DEFAULT 'immediate',
       scheduled_at timestamptz,
       cron_expression text,
+      recurrence jsonb,
       timezone text NOT NULL DEFAULT 'UTC',
       enabled boolean NOT NULL DEFAULT true,
       released_at timestamptz,

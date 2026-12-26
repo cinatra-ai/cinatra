@@ -489,6 +489,7 @@ export type SetRunTriggerArgs = {
   triggerType: TriggerType;
   scheduledAt?: string;
   cronExpression?: string;
+  selection?: import("./trigger-recurrence").RecurringConfig;
   timezone?: string;
   enabled?: boolean;
 };

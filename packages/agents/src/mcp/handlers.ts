@@ -4354,12 +4354,12 @@ export async function handleAgentRunTriggerGet(
   if (!result.ok) return { error: result.error };
   const trigger = result.trigger;
   if (!trigger) return null;
-  // Serialize Date objects to ISO for the wire (MCP transport is JSON).
   return {
     runId: trigger.runId,
     triggerType: trigger.triggerType,
     scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
     cronExpression: trigger.cronExpression,
+    ...(trigger.recurrence && { selection: trigger.recurrence.selection }),
     timezone: trigger.timezone,
     enabled: trigger.enabled,
     releasedAt: trigger.releasedAt?.toISOString() ?? null,

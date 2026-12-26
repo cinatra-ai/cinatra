@@ -68,6 +68,7 @@ export function triggerScheduleProposalSchemaQueries(
       trigger_type text NOT NULL,
       scheduled_at timestamptz,
       cron_expression text,
+      recurrence jsonb,
       timezone text NOT NULL DEFAULT 'UTC',
       status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','installing','done','failed')),
       attempts integer NOT NULL DEFAULT 0,
@@ -79,6 +80,7 @@ export function triggerScheduleProposalSchemaQueries(
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     )` },
+    { text: `ALTER TABLE "${s}"."trigger_schedule_install_outbox" ADD COLUMN IF NOT EXISTS recurrence jsonb` },
     { text: `CREATE INDEX IF NOT EXISTS trigger_schedule_install_outbox_status_idx ON "${s}"."trigger_schedule_install_outbox" (status, created_at)` },
   ];
 }

@@ -1,4 +1,5 @@
 import "server-only";
+import { readRecurrence, type Recurrence } from "./trigger-recurrence";
 
 // ---------------------------------------------------------------------------
 // The trigger schedule PROPOSAL store (cinatra#2569, epic #2564 S5).
@@ -95,6 +96,7 @@ export type ScheduleInstallIntent = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: Recurrence | null;
   timezone: string;
 };
 
@@ -148,6 +150,7 @@ export async function spendProposalWithinTx(
     triggerType: input.install.triggerType,
     scheduledAt: input.install.scheduledAt,
     cronExpression: input.install.cronExpression,
+    recurrence: input.install.recurrence ?? null,
     timezone: input.install.timezone,
     status: "pending",
   });
@@ -227,6 +230,7 @@ export type InstallIntentRow = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt: Date | null;
   cronExpression: string | null;
+  recurrence?: Recurrence | null;
   timezone: string;
   status: string;
   attempts: number;
@@ -243,6 +247,7 @@ function projectIntent(row: TriggerScheduleInstallOutboxRow): InstallIntentRow {
     triggerType: row.triggerType as InstallIntentRow["triggerType"],
     scheduledAt: row.scheduledAt,
     cronExpression: row.cronExpression,
+    recurrence: readRecurrence(row.recurrence),
     timezone: row.timezone,
     status: row.status,
     attempts: row.attempts,

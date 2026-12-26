@@ -57,6 +57,7 @@ export function createTriggerHandlers() {
         triggerType: args.triggerType,
         scheduledAt: args.scheduledAt ?? undefined,
         cronExpression: args.cronExpression ?? undefined,
+        selection: args.selection,
         timezone: args.timezone,
         enabled: args.enabled,
       });
@@ -79,6 +80,7 @@ export function createTriggerHandlers() {
         triggerType: trigger.triggerType,
         scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
         cronExpression: trigger.cronExpression,
+        ...(trigger.recurrence && { selection: trigger.recurrence.selection }),
         timezone: trigger.timezone,
         enabled: trigger.enabled,
         releasedAt: trigger.releasedAt?.toISOString() ?? null,

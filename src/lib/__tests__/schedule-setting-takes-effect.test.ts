@@ -46,7 +46,8 @@
  *     job once, at its time, to the handler core's own job name stands for,
  *     fails on any other name, and drops a second job of an id it has seen. The
  *     times of a recurring schedule are worked out by the cron parser core
- *     uses, from the pattern and time zone core registered.
+ *     uses, or by core's own calendar for a stored choice, from the pattern and
+ *     time zone core registered.
  *   - Every required connection counts as configured, every declared sub-agent
  *     as installed, and no project management tool holds the schedule: a
  *     missing connection stops a start by its own rule, for every start alike.
@@ -221,7 +222,7 @@ vi.mock("@/lib/background-jobs", async () => ({
         id: string,
         repeat: { pattern: string; tz: string },
         template: { name: string; data: Record<string, unknown> },
-      ) => void state.schedulers.set(id, { id, ...repeat, name: template.name, data: template.data, from: Date.now() }),
+      ) => state.schedulers.set(id, { id, ...repeat, name: template.name, data: template.data, from: Date.now() }),
       removeJobScheduler: async (id: string) => void state.schedulers.delete(id),
       getJob: async () => null,
     },
@@ -306,7 +307,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 }));
 
 import { armRunScheduleForActor, setRunTriggerForActor, type SavedScheduleSelection } from "../../../packages/agents/src/trigger-service";
-import { buildCron } from "../../../packages/agents/src/trigger-recurrence";
+import { buildCron, nextRecurrenceStart, readRecurrencePattern } from "../../../packages/agents/src/trigger-recurrence";
 import { runAgentRunTriggerReleaseJob } from "../../../packages/agents/src/trigger-release-job";
 import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../../../packages/agents/src/execution";
 import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
@@ -320,6 +321,13 @@ const REPO_ROOT = path.resolve(__dirname, "../../..");
 const { CronExpressionParser } = createRequire(path.join(REPO_ROOT, "packages/agents/package.json"))("cron-parser") as {
   CronExpressionParser: { parse(pattern: string, options: { tz: string; currentDate: Date }): { next(): { getTime(): number } } };
 };
+
+function nextStart(s: Scheduler): number {
+  const choice = readRecurrencePattern(s.pattern);
+  return choice
+    ? nextRecurrenceStart(choice, s.tz, s.from)!
+    : CronExpressionParser.parse(s.pattern, { tz: s.tz, currentDate: new Date(s.from) }).next().getTime();
+}
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const FLOW_REL = "cinatra/oas.json";
 const PERSON = "user-1";
@@ -474,7 +482,7 @@ async function runClockTo(until: number): Promise<void> {
     const next = [
       ...jobs.map((j) => ({ at: j.dueAt, scheduler: undefined as Scheduler | undefined })),
       ...[...schedulers.values()].map((s) => ({
-        at: CronExpressionParser.parse(s.pattern, { tz: s.tz, currentDate: new Date(s.from) }).next().getTime(),
+        at: nextStart(s),
         scheduler: s,
       })),
     ].sort((a, b) => a.at - b.at)[0];

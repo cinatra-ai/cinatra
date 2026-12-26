@@ -124,7 +124,7 @@
 //
 // NO RAW CRON FIELD, ANYWHERE. §VI: "the builder's selections are what the
 // reader sees and confirms". The selections travel; the cron is derived
-// server-side at Confirm by the same `buildCron` the form would have called.
+// server-side at Confirm by the same `cronForRecurrence` the form would have called.
 // There is no input here that could carry an expression, and the wire schema has
 // no field to put one in.
 //

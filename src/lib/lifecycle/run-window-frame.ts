@@ -35,6 +35,7 @@ import "server-only";
 
 import { deriveRunHitlContext } from "@cinatra-ai/agents/hitl-context";
 import { readRunTriggerByRunId } from "@cinatra-ai/agents/trigger-store";
+import { describeRecurrence } from "@cinatra-ai/agents/trigger-recurrence";
 // The run's OWN artifact review gates, through the run-scoped reader the run
 // screens already use behind the same door (`instance-screens.tsx`: "Access is
 // already enforced above … a plain run-scoped read behind that door").
@@ -457,7 +458,9 @@ export async function buildRunWindowFrame(args: {
               : trigger.scheduledAt,
           ),
         },
-        { name: "cronExpression", value: renderValue(trigger.cronExpression) },
+        trigger.recurrence
+          ? { name: "selection", value: renderValue(describeRecurrence(trigger.recurrence.selection)) }
+          : { name: "cronExpression", value: renderValue(trigger.cronExpression) },
         { name: "timezone", value: renderValue(trigger.timezone) },
         { name: "state", value: scheduleState(trigger) },
       ],

@@ -51,7 +51,7 @@ import { declaredDurationEstimate } from "./duration-declared";
 import { scheduleScreenSelection } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import {
-  buildCron,
+  cronForRecurrence,
   DEFAULT_RECURRING_CONFIG,
   parseCronToRecurring,
   WEEKDAY_LABELS,
@@ -66,7 +66,7 @@ import {
  * §VI: "There is no raw cron field: the builder's selections are what the reader
  * sees and confirms." So a described repeat lands in these selections — the ones
  * the person can see and correct — and the cron is derived from them by the same
- * `buildCron` the form's own controls use. The list is exported so the bound
+ * `cronForRecurrence` the form's own controls use. The list is exported so the bound
  * screen's row descriptor and this form cannot drift apart under a test.
  */
 export const SCHEDULE_RECURRENCE_ROWS = [
@@ -99,10 +99,13 @@ const formSchema = z.discriminatedUnion("triggerType", [
   }),
   z.object({
     triggerType: z.literal("recurring"),
-    cronExpression: z.string().min(5, "Schedule is required"),
+    cronExpression: z.string(),
+    selection: z.custom<RecurringConfig>().optional(),
     timezone: z.string().min(1),
   }),
-]);
+]).refine(value => value.triggerType !== "recurring" || value.selection !== undefined || value.cronExpression.length >= 5, {
+  message: "Schedule is required", path: ["cronExpression"],
+});
 
 type FormValues = z.infer<typeof formSchema>;
 // Re-exported under a clearer external name so HITL renderers can type the
@@ -252,10 +255,10 @@ export function scheduleFormDefaults(
         : selection.kind === "recurring"
           ? {
               triggerType: "recurring",
-              cronExpression: buildCron({
+              cronExpression: cronForRecurrence({
                 ...DEFAULT_RECURRING_CONFIG,
                 ...selection.selection,
-              }),
+              }) ?? "",
               timezone: selection.timezone || browserTimezone,
             }
           : { triggerType: "immediate", timezone: browserTimezone };
@@ -526,11 +529,13 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
   // here too. Standalone use (props.embeddedAsRenderer not set) ignores this
   // path entirely; the local handlePromptSubmit is the only setValue source.
   const aiSuggestions = props.aiSuggestions;
-  // ONE APPLICATION, TWO SOURCES (cinatra#2934, lifecycle-b W5c). The parent's
-  // `aiSuggestions` prop and this screen's own window write the same fields the
-  // same way, so a described change lands identically whichever road it took.
-  // No fork: the two callers share this function rather than each writing the
-  // form themselves.
+  // Seed the repeat fields before applying any assistant fill.
+  useEffect(() => {
+    setValue("selection", recurring);
+    setValue("cronExpression", cronForRecurrence(recurring) ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const applyScheduleValues = useCallback(
     (values: Record<string, unknown>) => {
       const sv = setValue as (field: string, value: string) => void;
@@ -565,6 +570,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
       if (typeof values.cronExpression === "string") {
         const parsed = parseCronToRecurring(values.cronExpression);
         if (parsed && (parsed.dayOfMonth === undefined || isOfferedDayOfMonth(parsed.dayOfMonth))) {
+          setValue("selection", undefined);
           sv("cronExpression", values.cronExpression);
           setRecurring((prev) => ({ ...prev, ...parsed }));
         }
@@ -587,7 +593,8 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
       if (Object.keys(patch).length > 0) {
         setRecurring((prev) => {
           const next = { ...prev, ...(patch as Partial<RecurringConfig>) };
-          setValue("cronExpression" as never, buildCron(next) as never);
+          setValue("selection", next);
+          setValue("cronExpression", cronForRecurrence(next) ?? "");
           return next;
         });
         // A repeat described without naming the kind IS the recurring row; a
@@ -601,12 +608,6 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
     if (!props.embeddedAsRenderer || !aiSuggestions) return;
     applyScheduleValues(aiSuggestions);
   }, [aiSuggestions, props.embeddedAsRenderer, applyScheduleValues]);
-
-  // Initialize cronExpression on mount so it's valid before the user touches any recurring field.
-  useEffect(() => {
-    setValue("cronExpression" as never, buildCron(recurring) as never);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const handlePromptSubmit = useCallback(async (prompt: string) => {
     if (!props.templateId) return;
@@ -630,7 +631,8 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
     setValue("triggerType", "recurring");
     setRecurring((prev) => {
       const next = { ...prev, ...patch };
-      setValue("cronExpression" as never, buildCron(next) as never);
+      setValue("selection", next);
+      setValue("cronExpression", cronForRecurrence(next) ?? "");
       return next;
     });
   }
@@ -675,7 +677,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
         triggerType: values.triggerType,
         timezone: values.timezone,
         ...(values.triggerType === "scheduled" ? { scheduledAt: values.scheduledAt } : {}),
-        ...(values.triggerType === "recurring" ? { cronExpression: values.cronExpression } : {}),
+        ...(values.triggerType === "recurring" ? { selection: values.selection, cronExpression: values.cronExpression } : {}),
       };
       const result = await setRunTrigger(args);
       if (!result.ok) {

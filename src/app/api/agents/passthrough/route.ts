@@ -1,5 +1,6 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { verifyRunExecutedSource } from "@cinatra-ai/agents/store";
+import { cronForRecurrence, normalizeScheduleSelection } from "@cinatra-ai/agents/trigger-recurrence";
 import "server-only";
 import { NextResponse } from "next/server";
 
@@ -1041,14 +1042,16 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     ) {
       const triggerType = typeof input.triggerType === "string" ? input.triggerType : "";
       const scheduledAt = typeof input.scheduledAt === "string" ? input.scheduledAt : "";
-      const cronExpression =
-        typeof input.cronExpression === "string" ? input.cronExpression : "";
+      const selection = normalizeScheduleSelection(input.selection);
+      const cronExpression = selection ? cronForRecurrence(selection) ?? ""
+        : typeof input.cronExpression === "string" ? input.cronExpression : "";
       const timezone = typeof input.timezone === "string" ? input.timezone : "";
       const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
       return NextResponse.json({
         triggerType,
         scheduledAt,
         cronExpression,
+        ...(selection && { selection }),
         timezone,
         enabled,
       });

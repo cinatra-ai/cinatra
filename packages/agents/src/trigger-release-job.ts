@@ -1,4 +1,5 @@
 import "server-only";
+import { readRecurrence } from "./trigger-recurrence";
 import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
@@ -125,6 +126,14 @@ export async function runAgentRunTriggerReleaseJob(
     return;
   }
 
+  if (trigger.triggerType === "recurring" && !trigger.cronExpression && !readRecurrence(trigger.recurrence)) {
+    await withTriggerClaim(data.runId, async (live) => {
+      if (!live?.enabled || live.triggerType !== "recurring" || live.cronExpression || readRecurrence(live.recurrence)) return;
+      await createOrUpdateRunTrigger({ ...live, enabled: false });
+      console.error("[trigger-release] disabled unreadable schedule", data.runId);
+    });
+    return;
+  }
   // ---------- Pre-execution PM check (cinatra#319) ----------
   // BEFORE firing, consult PM-side state so a PM-side delete / reschedule / pause
   // is honored at fire time. FAIL-OPEN: the bridge NEVER throws and classifies
@@ -913,6 +922,7 @@ async function checkPmStateBeforeFire(
               runId,
               triggerType: "recurring",
               cronExpression: pm.cronExpression!,
+              recurrence: null,
               timezone: trigger.timezone,
               enabled: true,
               jobSchedulerId: result.jobSchedulerId,

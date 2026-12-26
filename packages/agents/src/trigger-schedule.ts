@@ -1,4 +1,5 @@
 import "server-only";
+import { nextRecurrenceStart, recurrencePattern, type Recurrence } from "./trigger-recurrence";
 import {
   BACKGROUND_JOB_NAMES,
   enqueueBackgroundJob,
@@ -13,7 +14,7 @@ import { firstScheduleId } from "./trigger-job-id";
 // Configures the BullMQ side of the trigger gate:
 //   - immediate  → mark released immediately; no queued job
 //   - scheduled  → one-shot delayed job (enqueueBackgroundJob with delay)
-//   - recurring  → JobScheduler with cron pattern + IANA tz
+//   - recurring  → JobScheduler with recurrence or cron + IANA tz
 //                   (NEVER the deprecated `Queue.add(..., { repeat })` option)
 //
 // BullMQ 5.x's `Queue.add(..., { repeat })` is deprecated and slated for
@@ -28,6 +29,7 @@ export type ScheduleTriggerArgs = {
   triggerType: "immediate" | "scheduled" | "recurring";
   scheduledAt?: Date;
   cronExpression?: string;
+  recurrence?: Recurrence | null;
   timezone: string;
   /** The id of the job; without one, the first id of the run. */
   jobSchedulerId?: string;
@@ -41,7 +43,7 @@ export type ScheduleResult = { jobSchedulerId: string | null };
  * - immediate  → mark released; return { jobSchedulerId: null }
  * - scheduled  → one-shot delayed job (delay = scheduledAt - now); throws if
  *                scheduledAt is in the past
- * - recurring  → upsertJobScheduler with the supplied cron + IANA tz;
+ * - recurring  → upsertJobScheduler with the supplied pattern + IANA tz;
  *                attempts:3, exponential backoff delay 5s on the job opts
  *                to survive transient Redis errors
  */
@@ -93,14 +95,19 @@ export async function scheduleTrigger(
   }
 
   if (args.triggerType === "recurring") {
-    if (!args.cronExpression) {
+    let pattern = args.cronExpression;
+    if (args.recurrence) {
+      const next = nextRecurrenceStart(args.recurrence, args.timezone, Date.now());
+      pattern = next === null ? undefined : recurrencePattern(args.recurrence);
+    }
+    if (!pattern) {
       throw new Error("cronExpression is required for recurring triggers");
     }
     const runtime = await ensureBackgroundJobRuntime();
     const id = args.jobSchedulerId ?? firstScheduleId(args.runId);
-    await runtime.queue.upsertJobScheduler(
+    const queued = await runtime.queue.upsertJobScheduler(
       id,
-      { pattern: args.cronExpression, tz: args.timezone },
+      { pattern, tz: args.timezone },
       {
         name: BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE,
         data: { runId: args.runId },
@@ -110,6 +117,8 @@ export async function scheduleTrigger(
         },
       },
     );
+    // The repeat strategy never throws, so a pattern without a next start queues nothing.
+    if (!queued) throw new Error("the schedule has no next start");
     return { jobSchedulerId: id };
   }
 
