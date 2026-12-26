@@ -820,9 +820,11 @@ function builtInDescriptor(
   const record = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === packageName);
   if (!record || record.kind !== "connector") return null;
   if (!record.hasSetupPage && record.uiSurface !== "schema-config") return null;
-  const live = connectorRows.filter((r) => r.status === "active" || r.status === "locked");
-  // More than one candidate left means that no install overrides the image's own row.
-  const inForce = rules.precedence(live);
+  const liveDefaults = connectorRows.filter(
+    (r) => r.isDefault !== false && (r.status === "active" || r.status === "locked"),
+  );
+  // Fall back to the anchor unless exactly one live default remains.
+  const inForce = rules.precedence(liveDefaults);
   const declared = (inForce.length === 1 ? inForce[0] : anchor).connectorConnectionDeclaration ?? {};
   const slug = packageName.slice(packageName.lastIndexOf("/") + 1);
   const prefixes = declared.mcpPrimitivePrefixes;

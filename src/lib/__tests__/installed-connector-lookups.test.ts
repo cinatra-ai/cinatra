@@ -4,6 +4,11 @@
 // the catalog knows it. Every package here is made up; the install records and the
 // generated records are doubles.
 //
+// red-first-pin: missing anchor with no workspace rows
+// red-first-pin: missing anchor with one workspace default
+// red-first-pin: missing anchor with one non-default workspace version
+// red-first-pin: missing anchor with a workspace default and a non-default version
+// red-first-pin: missing anchor with two non-default workspace versions
 // red-first-pin: do not answer for a connector without a setup surface
 // red-first-pin: refuses it where no boot ran (a command of its own process)
 // red-first-pin: refuses it when the install records could not be read at boot
@@ -109,13 +114,14 @@ function row(packageName: string, over: Row = {}): Row {
   };
 }
 
-function registryRow(packageName: string, ownerLevel: string, declaration: Row = {}): Row {
+function registryRow(packageName: string, ownerLevel: string, declaration: Row = {}, version = "2.0.0"): Row {
   return row(packageName, {
-    id: `${ownerLevel}-${packageName}`,
+    id: `${ownerLevel}-${packageName}-${version}`,
+    version,
     ownerLevel,
     ownerId: ownerLevel === "workspace" ? null : ownerLevel === "organization" ? "org-1" : `${ownerLevel}-1`,
     organizationId: ownerLevel === "organization" ? "org-1" : null,
-    source: { type: "verdaccio", packageName, version: "2.0.0" },
+    source: { type: "verdaccio", packageName, version },
     connectorConnectionDeclaration: declaration,
   });
 }
@@ -181,8 +187,47 @@ describe("the three catalog lookups", () => {
   const shared = { mcpPrimitivePrefixes: ["shared_"], connectionConfigurationOnly: true };
   const privateDeclaration = { mcpPrimitivePrefixes: ["private_"], consumesConnectionFrom: FORM };
   const anchor = row(LAMP, { connectorConnectionDeclaration: bundled });
+  const archived = { ...anchor, status: "archived" };
   const workspace = registryRow(LAMP, "workspace", shared);
+  const legacyWorkspace = { ...workspace };
+  delete legacyWorkspace.isDefault;
+  const third = {
+    ...registryRow(LAMP, "workspace", { mcpPrimitivePrefixes: ["third_"], consumesConnectionFrom: FORM }, "3.0.0"),
+    isDefault: false,
+  };
+  const fourth = {
+    ...registryRow(LAMP, "workspace", { mcpPrimitivePrefixes: ["fourth_"], connectionConfigurationOnly: true }, "4.0.0"),
+    isDefault: false,
+  };
   const organization = registryRow(LAMP, "organization", privateDeclaration);
+
+  for (const { name, rows, expected } of [
+    { name: "live anchor with no workspace rows", rows: [anchor], expected: bundled },
+    { name: "live anchor with one workspace default", rows: [anchor, workspace], expected: shared },
+    { name: "live anchor with one non-default workspace version", rows: [anchor, third], expected: bundled },
+    { name: "live anchor with a workspace default and a non-default version", rows: [anchor, workspace, third], expected: shared },
+    { name: "live anchor with two non-default workspace versions", rows: [anchor, third, fourth], expected: bundled },
+    { name: "archived anchor with no workspace rows", rows: [archived], expected: bundled },
+    { name: "archived anchor with one workspace default", rows: [archived, workspace], expected: shared },
+    { name: "archived anchor with one non-default workspace version", rows: [archived, third], expected: bundled },
+    { name: "archived anchor with a workspace default and a non-default version", rows: [archived, legacyWorkspace, third], expected: shared },
+    { name: "archived anchor with two non-default workspace versions", rows: [archived, third, fourth], expected: bundled },
+    { name: "missing anchor with no workspace rows", rows: [], expected: undefined },
+    { name: "missing anchor with one workspace default", rows: [workspace], expected: undefined },
+    { name: "missing anchor with one non-default workspace version", rows: [third], expected: undefined },
+    { name: "missing anchor with a workspace default and a non-default version", rows: [workspace, third], expected: undefined },
+    { name: "missing anchor with two non-default workspace versions", rows: [third, fourth], expected: undefined },
+  ]) {
+    it(name, async () => {
+      for (const order of [rows, [...rows].reverse()]) {
+        h.rows = order;
+        await load();
+        expect(getConnectorDescriptorByPackageId(LAMP)).toStrictEqual(
+          expected && { packageId: LAMP, slug: "lamp-connector", displayName: "Lamp", setupSubroute: "setup", ...expected },
+        );
+      }
+    });
+  }
 
   it("prefer the workspace declaration beside a locked organization install in either order", async () => {
     const locked = { ...organization, status: "locked" };
@@ -203,18 +248,13 @@ describe("the three catalog lookups", () => {
     expect(descriptor?.connectionConfigurationOnly).toBeUndefined();
   });
 
-  it("prefer a live workspace install over the image anchor", async () => {
-    h.rows = [anchor, workspace];
-    await load();
-    expect(getConnectorDescriptorByPackageId(LAMP)).toMatchObject(shared);
-  });
-
-  it("keep the anchor declaration beside a workspace version that is not the default, in either order", async () => {
-    const other = { ...workspace, isDefault: false };
-    for (const rows of [[other, anchor], [anchor, other]]) {
+  it("keep the archived anchor declaration beside a live organization install", async () => {
+    for (const rows of [[organization, archived], [archived, organization]]) {
       h.rows = rows;
       await load();
-      expect(getConnectorDescriptorByPackageId(LAMP)).toMatchObject(bundled);
+      const descriptor = getConnectorDescriptorByPackageId(LAMP);
+      expect(descriptor).toMatchObject(bundled);
+      expect(descriptor).not.toHaveProperty("connectionConfigurationOnly");
     }
   });
 
