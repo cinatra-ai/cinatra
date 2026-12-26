@@ -94,6 +94,8 @@ export type ExtensionActivateHook = (
  * install, where the org IS the identity) the host keeps its exact existing pick.
  */
 export type ExtensionActivateAnchor = {
+  /** The installed row an update or a replacement works on; no other is taken. */
+  installedRowId?: string;
   ownerLevel?: string;
   /**
    * The source of the uploaded package that replaces the row's installed version
@@ -133,7 +135,7 @@ export async function fireExtensionActivate(
     // hook invocations (and their tests asserting `toHaveBeenCalledWith(pkg,
     // orgId)` / `(pkg, orgId, version)`) stay byte-identical — cinatra#2698's
     // `anchor` appears in the call ONLY where the caller supplies it.
-    if (version === undefined) return await hook(packageName, orgId ?? null);
+    if (version === undefined && anchor === undefined) return await hook(packageName, orgId ?? null);
     return anchor === undefined
       ? await hook(packageName, orgId ?? null, version)
       : await hook(packageName, orgId ?? null, version, anchor);

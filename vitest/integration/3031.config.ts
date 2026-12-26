@@ -50,6 +50,7 @@ export default defineConfig({
       "src/lib/__tests__/extension-declared-tables.integration.test.ts",
       "src/lib/__tests__/extension-data-tool.integration.test.ts",
       "src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts",
+      "src/lib/__tests__/extension-update-in-place.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

@@ -306,8 +306,8 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // First fire: the NEW version's pipeline. Second fire: the compensation's
     // forward re-install of the CAPTURED PRIOR version (0.9.0).
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0");
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0");
+    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0", { installedRowId: "iext_prior" });
+    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0", { installedRowId: "iext_prior" });
     // The previously-working row is never deleted.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
     expect(rows.find((r) => r.id === "iext_prior")).toBeDefined();
@@ -376,7 +376,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // Happy update: pipeline finalizes the new digest.
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
     await extensionRegistry.update("connector", makeRef("@v/e-connector"), orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/e-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/e-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
 
     // Failed update: a non-finalizing new digest THROWS but does NOT delete the
     // previously-working install (ownsRollback:false for an update of a healthy row).
@@ -390,6 +390,15 @@ describe("dispatcher host-install ordering + rollback", () => {
 
   it("UPDATE GATE (#180 item 6): a breaking-range update is REFUSED pre-mutation, NAMING the dependents (no row ensure, no handler, no pipeline)", async () => {
     extensionRegistry.register(makeHandler("connector"));
+    rows = [
+      {
+        id: "iext_lib",
+        packageName: "@v/lib",
+        status: "active",
+        organizationId: "org-1",
+        source: { type: "verdaccio", integrity: "sha512-l" },
+      },
+    ];
     // A live dependent declares lib@^1.0.0; updating lib to 2.0.0 must refuse.
     listInstalledExtensions.mockResolvedValue([
       {
@@ -427,17 +436,8 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // The SAME update at a SATISFYING version proceeds (gate passes).
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
-    rows = [
-      {
-        id: "iext_lib",
-        packageName: "@v/lib",
-        status: "active",
-        organizationId: "org-1",
-        source: { type: "verdaccio", integrity: "sha512-l" },
-      },
-    ];
     await extensionRegistry.update("connector", { ...makeRef("@v/lib"), version: "1.9.0" }, orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0", { installedRowId: expect.any(String) });
   });
 
   it("Design B: a CLEAN durable rollback (rolledBack:true, rollbackComplete:true) → calm 'previous version retained' error; old row NOT deleted", async () => {
@@ -609,6 +609,25 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(rows.filter((r) => r.packageName === "acme/cool-skill")).toHaveLength(0);
     expect(fireExtensionActivate).not.toHaveBeenCalled();
+  });
+
+  it("allows a rowless GitHub skill update but refuses a rowless registry update", async () => {
+    const handler = makeHandler("skill");
+    extensionRegistry.register(handler);
+    const ref = { registryUrl: "", packageName: "owner/repo" };
+    await extensionRegistry.install("skill", ref, orgActor);
+    const result = await extensionRegistry.update("skill", ref, orgActor).catch((error) => error);
+    expect(result).toBeUndefined();
+    expect(handler.update).toHaveBeenCalledWith(ref, orgActor);
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+
+    const missing = await extensionRegistry.update("skill", makeRef("@v/missing"), orgActor).catch((error) => error);
+    expect(missing).toMatchObject({ code: "NO_ADDRESSABLE_ROW" });
+    expect(handler.update).toHaveBeenCalledTimes(1);
+    expect(handler.install).toHaveBeenCalledTimes(1);
   });
 
   it("Finding 3: a verdaccio skill ref (@scope/pkg with a version) DOES create the canonical row + fires the store pipeline (carve-out is github/local-only)", async () => {

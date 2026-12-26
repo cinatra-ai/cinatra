@@ -898,16 +898,9 @@ export async function executeAutoUpdateCandidates(
         },
       });
     } catch (err) {
-      // #1042 slice-1: the expected-version CAS refused at the mutation
-      // boundary — a concurrent update advanced the package after selection, so
-      // this cached target LOST cleanly. That is NOT a failure (nothing was
-      // mutated, the newer version is already serving); record it as a distinct
-      // benign SKIP, not in `failed`. Duck-typed on the stable error code so the
-      // loop needs no cross-package class import.
-      if (
-        (err as { code?: unknown } | null | undefined)?.code ===
-        "EXPECTED_VERSION_MISMATCH"
-      ) {
+      // Preflight throws directly. A batch member failure wraps the dispatcher's error.
+      const cause = (err as { cause?: unknown } | null)?.cause;
+      if ([err, cause].some((e) => (e as { code?: unknown } | null)?.code === "EXPECTED_VERSION_MISMATCH")) {
         console.warn(
           "[extension-auto-update] expected-version CAS lost for %s (%s -> %s): a concurrent update won; not double-applying",
           c.row.packageName,

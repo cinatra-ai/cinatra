@@ -740,6 +740,15 @@ describe("#1042 slice-1: expected-version CAS lost race", () => {
     warn.mockRestore();
   });
 
+  it("a batch wrapping a CAS mismatch also skips the candidate", async () => {
+    const deps = makeDeps({
+      executeUpdate: async () => { throw new Error("batch failed", { cause: casMismatch() }); },
+    });
+    const summary = await runExtensionAutoUpdateCycle(deps);
+    expect(summary.failed).toEqual([]);
+    expect(summary.skipped).toContainEqual({ packageName: "@acme/foo", reason: "cas-version-lost" });
+  });
+
   it("one candidate losing the CAS never aborts the rest", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const rows = [
