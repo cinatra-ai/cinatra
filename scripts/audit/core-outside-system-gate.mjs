@@ -1,8 +1,99 @@
 #!/usr/bin/env node
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
-// Four rules cover dependencies, fixed outside URLs in core and scripts, and
-// the exact text of pnpm install scripts (cinatra#7425).
-// See scripts/audit/core-outside-system-gate.md for scope, examples and limits.
+// Product rules: core depends on no vendor SDK (the dependency rule), and core writes no
+// fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
+// stage 3).
+//
+// THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
+// only on the packages its committed allow list holds; everything else fails. The check
+// holds that line without any list of vendors or words: it lists what core MAY depend on,
+// so it holds for any vendor and any extension. The vendor SDKs that are on main today
+// are recorded once, each with its manifest and the issue that removes it, and that
+// record only shrinks.
+//
+// THE HOST RULE. A network call in core takes no fixed outside URL. The check names no
+// host: an absolute http(s) URL whose host has a dot and is neither loopback nor a
+// literal private IPv4 address is outside. The product's own service endpoints (the
+// instance's marketplace and registry) are exempt BY FILE: a URL held by a const declared
+// in a file of the allow list's `first-party-endpoint-files` is not a finding.
+//
+// DATA (beside this script):
+//   core-outside-system-gate.allow.json     what core may depend on: `dependencies` (package ->
+//                                           category); every category is named in `categories`;
+//                                           `first-party-endpoint-files` (file -> reason)
+//   core-outside-system-gate.recorded.json  what is on main today and goes away: `dependencies`
+//                                           ({ name, manifest, issue }) and
+//                                           `fixed-outside-host-in-call` ({ file, name, issue })
+//
+// WHAT THE DEPENDENCY RULE READS (the stated scope):
+//   - Files: the root `package.json` and every `packages/<name>/package.json`.
+//   - Positions: the keys of `dependencies`. A workspace package is named by its package
+//     name there (its value is `workspace:*`), so it is judged like any other name and is on
+//     the allow list under the category `workspace`.
+//   - A dependency that is neither on the allow list nor recorded for that manifest fails.
+//     A recorded dependency that is no longer in its manifest fails (remove it). An allowed
+//     dependency that no manifest declares fails.
+//
+// WHAT THE HOST RULE READS (the stated scope, parsed with the TypeScript parser):
+//   - Files: `.ts/.tsx/.mts/.js/.mjs` under `src/**` and `packages/*/src/**`, minus test
+//     files, test/mock/fixture/stub folders, declarations, `src/lib/generated/**` and files
+//     whose first statement is the `"use client"` directive (browser code).
+//   - Call positions: the first argument of `fetch` or `globalThis.fetch` (or of a same-file
+//     alias: `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`,
+//     and, since stage 2, a parameter or destructured field whose default is the global
+//     fetch, as in `{ fetchImpl = globalThis.fetch } = {}`), of `http(s).request` /
+//     `http(s).get`, the argument of the
+//     `new URL(...)` passed straight to `new StreamableHTTPClientTransport(...)`, and of ONE
+//     wrapper hop: a core function that passes its first parameter straight into one of
+//     those calls, matched at a call site by its declared or imported name.
+//   - The URL forms: a string literal; a template whose head holds the scheme and host; a
+//     template that starts with a substitution of a name that resolves; a same-file const; a
+//     const imported (relative or `@/`) from another core file where it is an exported const
+//     with a string literal (one hop); a parameter or destructured-field default (also a
+//     constructor parameter property read as `this.x`).
+//   - A finding is recorded per file and name (the const that holds the URL, else the
+//     enclosing function). A finding not recorded fails; a recorded entry without a finding
+//     fails (remove it). The recorded list names the stage of the host rule
+//     (`fixed-outside-host-in-call-stage`); it must equal HOST_RULE_STAGE in this script.
+//
+// SCRIPT RULE (`fixed-outside-host-in-script`). Under scripts/, read direct fetch
+// calls only in files without a fetch binding. Check a literal, a template head,
+// or one uniquely declared plain const with such an initializer. The key is
+// file and name in project-tooling-calls or the recorded script list.
+//
+// INSTALL RULE (`install-script-text`). Compare selected manifest scripts with
+// install-scripts by exact text. See core-outside-system-gate.md for examples.
+//
+// ALL THREE RECORDED LISTS only shrink against the base branch: a new recorded entry fails
+//   (scripts/audit/lib/floor-base-guard.mjs, the same base guard the other floors use:
+//   CORE_OUTSIDE_SYSTEM_BASE, else a merge group's base commit or the pull request's base
+//   branch, fetched one commit deep when the checkout lacks it; no base on a push or a local
+//   run). A base
+//   that holds neither this script nor the recorded list is the change that introduces the
+//   check: nothing is compared. A base that holds the script but not the list fails closed.
+//   A base list without the `fixed-outside-host-in-call` key is the change that introduces
+//   the host rule: its entries are not compared on that run (the key is required on the
+//   head, so it cannot be dropped later). The same applies to the script rule.
+//   A base list that names a lower host rule stage
+//   (no stage key reads as stage 1) is the change that introduces the head's stage: its
+//   host entries are not compared on that run either. The allow list is not guarded against the base:
+//   adding a dependency of core's own, or an endpoint file, is a reviewed change in the pull
+//   request that needs it.
+//
+// WHAT THE PRODUCT RULES DO NOT READ (stated limits, not gaps; the host rule's are its next stage):
+//   - `devDependencies`, `peerDependencies`, `optionalDependencies` and every other field.
+//     No core manifest lists a vendor SDK there today; reading them is a next stage;
+//   - an alias (`"name": "npm:other@1"`, or a `git:`, `file:` or URL value): the check
+//     judges the key, which is the name the code imports; the package behind an alias is not
+//     read;
+//   - what a dependency pulls in transitively (the lockfile);
+//   - manifests outside `packages/<name>/package.json` and the root (the extension packages
+//     under `extensions/` are held by the extension gates), and a manifest nested deeper;
+//   - host rule: a URL returned by a function; a URL in a config object or an environment
+//     default read elsewhere; a host an SDK defaults to (the dependency rule's job);
+//     child-process arguments; browser code; calls through a wrapper more than one hop away
+//     or through other client libraries; a const re-exported or imported from a package name;
+//   - deliberate evasion.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -416,8 +507,8 @@ function lookupBinding(name, node) {
   return null;
 }
 
-/** The file a relative or `@/` import names, or null. */
-function resolveImport(repoRoot, fromRel, spec, include) {
+/** The core file a relative or `@/` import names, or null. */
+function resolveImport(repoRoot, fromRel, spec) {
   let base;
   if (spec.startsWith("./") || spec.startsWith("../")) base = join(dirname(fromRel), spec).split("\\").join("/");
   else if (spec.startsWith("@/")) base = `src/${spec.slice(2)}`;
@@ -425,7 +516,7 @@ function resolveImport(repoRoot, fromRel, spec, include) {
   const stem = base.replace(/\.(?:m?js)$/, "");
   const candidates = [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.js`, `${stem}.mjs`, `${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`];
   for (const c of candidates) {
-    if (include(c) && existsSync(join(repoRoot, c))) return c;
+    if (isHostScanFile(c) && existsSync(join(repoRoot, c))) return c;
   }
   return null;
 }
@@ -511,18 +602,14 @@ function fetchAliases(sf) {
 
 /**
  * The URL argument of `node` when it is a call position, else null.
- * Core passes a set of names. Scripts pass null to look up aliases at the call.
+ * `callees` is the set of local names that take a URL first (fetch, its
+ * aliases and, at call sites, the wrappers).
  */
 function urlArgument(node, callees) {
   if (ts.isCallExpression(node)) {
     const callee = unwrap(node.expression);
-    if (isGlobalFetch(callee)) return node.arguments[0] ?? null;
-    if (ts.isIdentifier(callee)) {
-      if (callees) return callees.has(callee.text) ? node.arguments[0] ?? null : null;
-      const b = lookupBinding(callee.text, callee);
-      if (b?.kind === "const" && isGlobalFetch(fallbackSide(b.decl.initializer))) return node.arguments[0] ?? null;
-      if (b?.kind === "default" && isGlobalFetch(b.init)) return node.arguments[0] ?? null;
-    }
+    if (ts.isIdentifier(callee) && callees.has(callee.text)) return node.arguments[0] ?? null;
+    if (ts.isPropertyAccessExpression(callee) && isGlobalFetch(callee)) return node.arguments[0] ?? null;
     if (
       ts.isPropertyAccessExpression(callee) &&
       ts.isIdentifier(callee.expression) &&
@@ -577,7 +664,7 @@ const isThisProperty = (e) =>
 function constructorParameterProperty(e) {
   let cls = e.parent;
   while (cls && !ts.isClassDeclaration(cls) && !ts.isClassExpression(cls)) cls = cls.parent;
-  const ctor = cls?.members.find((m) => ts.isConstructorDeclaration(m) && m.body);
+  const ctor = cls?.members.find((m) => ts.isConstructorDeclaration(m));
   if (!ctor) return null;
   return (
     ctor.parameters.find(
@@ -614,7 +701,7 @@ function resolveUrl(expr, ctx, rel, depth = 0) {
   }
   if (b.kind === "default") return resolveUrl(b.init, ctx, rel, depth + 1);
   // An import: one hop to an exported const with a string-literal initializer.
-  const target = resolveImport(ctx.repoRoot, rel, b.module, ctx.include);
+  const target = resolveImport(ctx.repoRoot, rel, b.module);
   const tsf = target ? ctx.read(target) : null;
   if (!tsf) return null;
   for (const st of tsf.statements) {
@@ -662,13 +749,9 @@ export function outsideHostOf(text, hostComplete = true) {
  * the calls whose URL is a const of a first-party endpoint file.
  */
 export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
-  return scanCalls(repoRoot, endpointFiles, files ?? listHostScanFiles(repoRoot), false);
-}
-
-function scanCalls(repoRoot, endpointFiles, scan, scripts) {
   const read = makeReader(repoRoot);
-  const include = scripts ? rel => isScriptFile(rel) || isHostScanFile(rel) : isHostScanFile;
-  const ctx = { repoRoot, read, include };
+  const scan = files ?? listHostScanFiles(repoRoot);
+  const ctx = { repoRoot, read };
   const texts = new Map();
   for (const rel of scan) {
     try {
@@ -679,13 +762,11 @@ function scanCalls(repoRoot, endpointFiles, scan, scripts) {
   }
   // Pass 1: the wrappers (one hop), by name.
   const wrappers = new Set();
-  if (!scripts) {
-    for (const [rel, text] of texts) {
-      if (!text.includes("fetch") && !text.includes("http") && !text.includes(TRANSPORT)) continue;
-      const sf = read(rel);
-      if (!sf || isUseClient(sf)) continue;
-      for (const w of wrapperNames(sf)) wrappers.add(w);
-    }
+  for (const [rel, text] of texts) {
+    if (!text.includes("fetch") && !text.includes("http") && !text.includes(TRANSPORT)) continue;
+    const sf = read(rel);
+    if (!sf || isUseClient(sf)) continue;
+    for (const w of wrapperNames(sf)) wrappers.add(w);
   }
   // Pass 2: the call positions and their URLs.
   const findings = [];
@@ -693,25 +774,22 @@ function scanCalls(repoRoot, endpointFiles, scan, scripts) {
   let exempted = 0;
   for (const [rel, text] of texts) {
     const sf0 = read(rel);
-    if (!sf0 || (!scripts && isUseClient(sf0))) continue;
+    if (!sf0 || isUseClient(sf0)) continue;
     filesRead += 1;
     const mayCall =
       text.includes("fetch") || text.includes("http") || text.includes(TRANSPORT) || [...wrappers].some((w) => text.includes(w));
     if (!mayCall) continue;
     const sf = sf0;
-    let callees = null;
-    if (!scripts) {
-      callees = new Set(["fetch", ...fetchAliases(sf), ...[...wrappers].filter((w) => text.includes(w))]);
-      // A wrapper name counts only when this file declares it or imports it by that name.
-      const local = new Set(["fetch", ...fetchAliases(sf)]);
-      for (const w of wrapperNames(sf)) local.add(w);
-      for (const st of sf.statements) {
-        const nb = ts.isImportDeclaration(st) ? st.importClause?.namedBindings : null;
-        if (!nb || !ts.isNamedImports(nb)) continue;
-        for (const s of nb.elements) if (wrappers.has((s.propertyName ?? s.name).text)) local.add(s.name.text);
-      }
-      for (const c of [...callees]) if (!local.has(c)) callees.delete(c);
+    const callees = new Set(["fetch", ...fetchAliases(sf), ...[...wrappers].filter((w) => text.includes(w))]);
+    // A wrapper name counts only when this file declares it or imports it by that name.
+    const local = new Set(["fetch", ...fetchAliases(sf)]);
+    for (const w of wrapperNames(sf)) local.add(w);
+    for (const st of sf.statements) {
+      const nb = ts.isImportDeclaration(st) ? st.importClause?.namedBindings : null;
+      if (!nb || !ts.isNamedImports(nb)) continue;
+      for (const s of nb.elements) if (wrappers.has((s.propertyName ?? s.name).text)) local.add(s.name.text);
     }
+    for (const c of [...callees]) if (!local.has(c)) callees.delete(c);
     const visit = (n) => {
       const arg = urlArgument(n, callees);
       if (arg) {
@@ -738,8 +816,55 @@ function scanCalls(repoRoot, endpointFiles, scan, scripts) {
 
 export const hostKey = (name, file) => `${name} @ ${file}`;
 
-function scanScripts(repoRoot, endpointFiles, files = listScanFiles(repoRoot, ["scripts"], isScriptFile)) {
-  return scanCalls(repoRoot, endpointFiles, files, true);
+function scanScripts(repoRoot, files = listScanFiles(repoRoot, ["scripts"], isScriptFile)) {
+  const read = makeReader(repoRoot);
+  // AwaitUsing combines the Const and Using bits.
+  const declarationKind = ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using;
+  const findings = [];
+  let filesRead = 0;
+  for (const file of files) {
+    const sf = read(file);
+    if (!sf) continue;
+    filesRead++;
+    // Every binding reserves its name across the file. Only a unique plain const keeps its initializer.
+    const bindings = new Map();
+    const calls = [];
+    function visit(n) {
+      if (ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isParameter(n) ||
+          ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassDeclaration(n) ||
+          ts.isClassExpression(n) || ts.isImportClause(n) || ts.isImportSpecifier(n) ||
+          ts.isNamespaceImport(n) || ts.isImportEqualsDeclaration(n) || ts.isEnumDeclaration(n) ||
+          ts.isModuleDeclaration(n)) {
+        if (n.name && ts.isIdentifier(n.name)) {
+          const name = n.name.text;
+          const uniqueConst = !bindings.has(name) && ts.isVariableDeclaration(n) &&
+            ts.isVariableDeclarationList(n.parent) && (n.parent.flags & declarationKind) === ts.NodeFlags.Const;
+          bindings.set(name, uniqueConst ? n.initializer : undefined);
+        }
+      }
+      if (ts.isCallExpression(n)) {
+        const callee = unwrap(n.expression);
+        if (ts.isIdentifier(callee) && callee.text === "fetch") calls.push(n);
+      }
+      ts.forEachChild(n, visit);
+    }
+    visit(sf);
+    if (bindings.has("fetch")) continue;
+    for (const call of calls) {
+      const arg = unwrap(call.arguments[0]);
+      if (!arg) continue;
+      const value = ts.isIdentifier(arg) ? unwrap(bindings.get(arg.text)) : arg;
+      if (!value) continue;
+      let host;
+      if (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) host = outsideHostOf(value.text);
+      else if (ts.isTemplateExpression(value) && value.head.text) host = outsideHostOf(value.head.text, false);
+      if (host) findings.push({
+        file, name: ts.isIdentifier(arg) ? arg.text : enclosingName(call), host,
+        line: sf.getLineAndCharacterOfPosition(call.getStart(sf)).line + 1,
+      });
+    }
+  }
+  return { findings, filesRead };
 }
 
 function readInstallScripts(repoRoot) {
@@ -871,7 +996,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   fail(`an endpoint file on the allow list does not exist (remove it from ${ALLOW_REL} "${ENDPOINT_FILES_KEY}")`, missingEndpointFiles, "-");
 
   const files = listScanFiles(repoRoot, ["scripts"], isScriptFile);
-  const scripts = scanScripts(repoRoot, endpointFiles, files);
+  const scripts = scanScripts(repoRoot, files);
   const tooling = new Set(allow[TOOLING].map(scriptKey));
   const scriptVerdict = judgeScripts(scripts.findings, recorded[SCRIPT_RULE], tooling);
   fail(`${SCRIPT_RULE}: a script takes a fixed outside URL (take the address from the caller)`, scriptVerdict.added, "+");
@@ -920,7 +1045,7 @@ function main() {
       console.log(`${HOST_RULE} ${hostKey(f.name, f.file)} line ${f.line} host ${f.host}`);
     }
     const tooling = new Set(allow[TOOLING].map(scriptKey));
-    for (const f of scanScripts(REPO_ROOT, allow[ENDPOINT_FILES_KEY] ?? {}).findings) {
+    for (const f of scanScripts(REPO_ROOT).findings) {
       console.log(`${SCRIPT_RULE} ${scriptLine(f)}${tooling.has(scriptKey(f)) ? " (allowed)" : ""}`);
     }
     for (const f of readInstallScripts(REPO_ROOT)) console.log(`${INSTALL_RULE} ${JSON.stringify(f)}`);

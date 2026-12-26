@@ -6,7 +6,7 @@ The check applies four rules.
 
 - Core depends on no vendor SDK.
 - Core network calls take no fixed outside URL (`fixed-outside-host-in-call`, stage 3).
-- The script rule checks direct calls for fixed outside URLs (`fixed-outside-host-in-script`).
+- The script rule checks direct `fetch` calls for fixed outside URLs (`fixed-outside-host-in-script`).
 - Core install scripts match reviewed text (`install-script-text`).
 
 ## The dependency rule
@@ -139,92 +139,43 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 - a const re-exported, or imported by a package name;
 - deliberate evasion.
 
-## Repository scripts (`fixed-outside-host-in-script`, stage 1)
+## Repository scripts (`fixed-outside-host-in-script`)
 
-The script rule uses the host rule's outside-host test and endpoint file exemption.
-A host ending in a dot also passes. The examples assume no exemptions, allowances
-or records. `OUT` means `const OUT = "https://api.example.com"` and `PATH`
-means `const PATH = "/items"`. Each example stands alone.
+In a checkout the reader uses existing paths from Git (tracked and non-ignored
+untracked files). The fallback directory walk skips `node_modules`, `.next` and `dist`.
 
-### Files and direct calls
+Each example stands alone without an allowance or record. Where used, `OUT`
+means a single declaration `const OUT = "https://api.example.com"`.
+The reader unwraps parentheses, type assertions, `satisfies` and non-null
+assertions on the callee, first argument and constant initializer.
 
-In a checkout the scan uses existing tracked and untracked non-ignored files.
-The fallback directory walk skips `node_modules`, `.next` and `dist`.
-The reader matches `fetch` and `globalThis.fetch` by spelling. It looks up
-other names for fetch in the scope of the call, just as it looks up a URL
-constant. It takes the first argument of each call.
-
-| What the reader checks | Refused | Accepted |
+| Scope | Refused | Accepted |
 |---|---|---|
-| It scans `.mjs`, `.cjs`, `.js`, `.ts` and `.mts` under `scripts/`, including `"use client"` files. | `"use client"; globalThis.fetch(OUT)` in `scripts/load.js` | `"use client"; globalThis.fetch(PATH)` there |
-| It skips `.d.ts`, `.d.mts` and files with `.test` or `.spec` before the extension. | `fetch(OUT)` in `scripts/a.ts` | `fetch(OUT)` in `scripts/a.d.ts` |
-| It skips `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__` and singular or plural `test`, `mock`, `fixture` and `stub` folders. | `fetch(OUT)` in `scripts/stubs-tool/a.js` | `fetch(OUT)` in `scripts/stubs/a.js` |
-| It reads `fetch`. | `fetch(OUT)` | `fetch(PATH)` |
-| It reads `globalThis.fetch`. | `globalThis.fetch(OUT)` | `globalThis.fetch(PATH)` |
-| A simple `const` can alias either fetch spelling. | `const f = fetch; f(OUT)` | `const f = fetch; f(PATH)` |
-| Either spelling can be the right operand of `??` in that initializer. | `const f = x ?? globalThis.fetch; f(OUT)` | `const f = x ?? globalThis.fetch; f(PATH)` |
-| The same applies to `\|\|`. | `const f = x \|\| fetch; f(OUT)` | `const f = x \|\| fetch; f(PATH)` |
-| A parameter can default to either spelling. | `(f = fetch) => f(OUT)` | `(f = fetch) => f(PATH)` |
-| A destructured name can default to either spelling. | `({f = globalThis.fetch}) => f(OUT)` | `({f = globalThis.fetch}) => f(PATH)` |
-| It reads `http.request`. | `http.request(OUT)` | `http.request(PATH)` |
-| It reads `https.request`. | `https.request(OUT)` | `https.request(PATH)` |
-| It reads `http.get`. | `http.get(OUT)` | `http.get(PATH)` |
-| It reads `https.get`. | `https.get(OUT)` | `https.get(PATH)` |
-| It reads `new URL` directly inside the MCP HTTP transport constructor. | `new StreamableHTTPClientTransport(new URL(OUT))` | `new StreamableHTTPClientTransport(new URL(PATH))` |
+| Under `scripts/`, read `.js`, `.mjs`, `.cjs`, `.ts` and `.mts`. | `fetch(OUT)` in `scripts/a.cjs` | Same call in `scripts/a.cts` |
+| Skip `.d.ts`, `.d.mts`, and `.test` or `.spec` before the extension. | `fetch(OUT)` in `scripts/a.ts` | Same call in `scripts/a.test.ts` |
+| Skip folders named `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, or singular or plural `test`, `mock`, `fixture`, `stub`. | `fetch(OUT)` in `scripts/stubs-tool/a.js` | Same call in `scripts/stubs/a.js` |
+| Read argument one of identifier `fetch` only if no binding anywhere in the file declares `fetch`. | `(fetch)(OUT)` | `const fetch = console.log; fetch(OUT)` |
+| String literal | `fetch("https://api.example.com")` | `fetch("/items")` |
+| Template without substitutions | `` fetch(`https://api.example.com`) `` | `` fetch(`/items`) `` |
+| Non-empty template head, passed to `outsideHostOf` with `hostComplete = false` | `` fetch(`https://api.example.com/${id}`) `` | `` fetch(`https://api.example.com${suffix}`) `` |
+| Identifier declared just once in the file by a plain-name `const` initialized with one of those three forms | `fetch(OUT)` | `const u = OUT; fetch(u)` |
 
-### URL forms and sources
+Bindings include variables, destructuring bindings, parameters (including catch
+parameters), named functions and classes (including expressions), local import
+names, enums and namespaces. The reader counts bindings across scopes.
 
-The reader follows up to six recursive steps through templates, defaults
-and local constants. It searches enclosing parameter lists and the statement
-lists below. A named import gets one hop to a top-level `export const`
-initialized with a string or a template without substitutions. In import
-examples the target exports both example constants.
+The script rule uses `outsideHostOf` without the product endpoint exemption.
+A finding uses the file and the constant's name, or `enclosingName(call)`
+for a direct literal or template. An unlisted finding fails. Each entry in
+`project-tooling-calls` needs a reason. Both allowed and recorded entries
+must match a finding. Duplicate and overlapping keys fail.
 
-| What the reader checks | Refused | Accepted |
-|---|---|---|
-| It reads a quoted string. | `fetch("https://api.example.com")` | `fetch("/items")` |
-| It reads a template without substitutions. | `` fetch(`https://api.example.com`) `` | `` fetch(`/items`) `` |
-| A literal template head can supply the host before a path, query, fragment or port separator. | `` fetch(`https://api.example.com/${id}`) `` | `` fetch(`/items/${id}`) `` |
-| With an empty head it follows a leading identifier. | `` fetch(`${OUT}/items`) `` | `` fetch(`${PATH}/items`) `` |
-| It reads a file-level `const`. | `const u = OUT; fetch(u)` | `const u = PATH; fetch(u)` |
-| It reads a `const` in a block. | `{const u = OUT; fetch(u)}` | `{const u = PATH; fetch(u)}` |
-| It reads a `const` in a TypeScript module block. | `namespace A {const u = OUT; fetch(u)}` | `namespace A {const u = PATH; fetch(u)}` |
-| It follows a parameter default. | `(u = OUT) => fetch(u)` | `(u = PATH) => fetch(u)` |
-| It follows a destructured parameter's own default. | `({u = OUT}) => fetch(u)` | `({u = PATH}) => fetch(u)` |
-| It follows a destructured `const` name's own default. | `const [u = OUT] = xs; fetch(u)` | `const [u = PATH] = xs; fetch(u)` |
-| It reads `this.u` through a matching modified parameter in the enclosing class's first constructor with a body. | `class C {constructor(private u = OUT){fetch(this.u)}}` | `class C {constructor(private u = PATH){fetch(this.u)}}` |
-| It also follows `this.u` as the first substitution with an empty head. | `` class C {constructor(private u = OUT){fetch(`${this.u}/items`)}} `` | `` class C {constructor(private u = PATH){fetch(`${this.u}/items`)}} `` |
-| A relative import can reach an eligible script file. | `import {OUT} from "./base.mjs"; fetch(OUT)` | `import {PATH} from "./base.mjs"; fetch(PATH)` |
-| A relative import can reach a core source file. | `import {OUT} from "../src/base"; fetch(OUT)` | `import {PATH} from "../src/base"; fetch(PATH)` |
-| An `@/` import starts under `src/`. | `import {OUT as u} from "@/base"; fetch(u)` | `import {PATH as u} from "@/base"; fetch(u)` |
-
-### Not read, next stage
-
-- Calls through wrapper functions in scripts that pass their parameter on.
-- For both URL constants and names for fetch, lookup skips bindings declared
-  directly in a `case` or `default` clause, in a loop head or as a `catch`
-  parameter. It can still find an outer binding of the same name.
-- Names internal to named function or class expressions, ordinary class
-  fields, enum members and namespace declarations as URL values.
-- URLs from `let` or `var`, destructuring without a default on the name,
-  default or namespace imports, `require`, import assignments, export lists,
-  re-exports or package-name imports.
-- Shell scripts under `scripts/` and an address used as an environment
-  fallback such as `process.env.URL ?? "https://api.example.com"`.
-
-### Findings
-
-A fixed outside URL fails unless allowed or recorded. The key combines the
-call file with the resolved constant's name or, failing that, the enclosing
-name or `(module)`. Each `project-tooling-calls` allowance needs a reason
-and a matching finding. Duplicate and overlapping entries fail.
-
-The recorded script call is `url` in `scripts/vendor-anthropic-skills.mjs`
-(cinatra#5320). Remove the entry when the call goes away.
+The recorded call is `fetch(url, …)` in `scripts/vendor-anthropic-skills.mjs`
+(cinatra#5320). Its template head starts with `https://codeload.github.com/`.
 
 ## Install scripts (`install-script-text`)
 
-The check reads the [scripts pnpm runs on install](https://pnpm.io/scripts#lifecycle-scripts)
+The check reads selected [pnpm lifecycle scripts](https://pnpm.io/scripts#lifecycle-scripts)
 from the `scripts` field.
 
 - In the root `package.json` and every `packages/<name>/package.json` it reads
@@ -240,9 +191,24 @@ A reviewer judges what the command does, gives a one-line reason and lists each
 file under `scripts/` that it starts in `starts`. Use repository-relative paths
 or an empty array if there are none. The check compares strings and takes
 `starts` from the entry. It does not interpret commands. Each listed file must
-exist and fall within the script scan. The script rule checks direct calls in
+exist and fall within the script scan. The script rule checks direct `fetch` calls in
 those files independently. The install rule skips scripts of extension
 packages and dependencies, and skips `.pnpmfile.cjs`.
+
+## Not read, next stage
+
+The script rule skips these cases.
+
+- Every other call, including `globalThis.fetch`, another name for `fetch`,
+  `http.request`, `https.request`, `http.get`, `https.get`, the transport's
+  `new URL` and calls through a function that forwards its parameter.
+- Every file that binds `fetch`, even as a parameter in another function.
+- Every other address form, including a template beginning with a substitution,
+  `this.u`, defaults, imports, joined strings, a name declared more than once,
+  a constant initialized from another constant, `using` and `await using`.
+- Shell scripts under `scripts/` outside the listed extensions, including `.sh` files.
+- An address used as an environment fallback, as in
+  `fetch(process.env.URL ?? "https://api.example.com")`.
 
 ## Base guard
 

@@ -205,10 +205,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      substitution, or a name assembled by `concat()`, `join()` or `+=`.
 2. **Only connectors talk to outside systems: core names no outside host and
    depends on no vendor SDK.**
-   - `scripts/audit/core-outside-system-gate.mjs` checks core dependencies,
-     fixed outside URLs in core and scripts, and core install commands.
-     See [the gate page](core-outside-system-gate.md) for scope, examples,
-     limits and the base comparison.
+   - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
+     core's package manifests against an allow list, and the fixed outside
+     URLs in network calls in core's code. It also checks direct `fetch` calls
+     under `scripts/` (`fixed-outside-host-in-script`) and selected install
+     commands by exact text (`install-script-text`). It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
+     the issue that removes it, and the list is compared with the base.
+   - See [the gate page](core-outside-system-gate.md) for the files, calls,
+     address forms and install commands covered by each rule.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
