@@ -3,6 +3,7 @@
   "signalReaders": {
     "scripts/audit/__tests__/agent-confirmation-switch-gate.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/connector-artifact-road-gate.test.mjs": "cinatra#5323",
+    "scripts/audit/__tests__/core-declared-value-gate.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323",
     "scripts/config/__tests__/generate-build-config.test.mjs": "cinatra#5323"
   },
