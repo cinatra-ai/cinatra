@@ -24,7 +24,7 @@ import "server-only";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getActorContextOrThrow } from "@cinatra-ai/llm/actor-context";
-import { readConnectorOwnershipById } from "@/lib/connectors-store";
+import { connectorOwnershipFromServer, readConnectorOwnershipById } from "@/lib/connectors-store";
 import { enforceRunAccess } from "@cinatra-ai/agents/auth-policy";
 
 export const CONNECTOR_ACCESS_DENIED = "CONNECTOR_ACCESS_DENIED";
@@ -32,11 +32,12 @@ export const CONNECTOR_ACCESS_DENIED = "CONNECTOR_ACCESS_DENIED";
 export async function guardConnectorAccess(
   connectorId: string,
   actor: ActorContext | undefined,
+  server?: Parameters<typeof connectorOwnershipFromServer>[0],
 ): Promise<void> {
   // Fail-closed: if the caller did not pass an actor, demand an ALS frame.
   const resolved = actor ?? getActorContextOrThrow();
 
-  const ownership = await readConnectorOwnershipById(connectorId);
+  const ownership = server ? connectorOwnershipFromServer(server) : await readConnectorOwnershipById(connectorId);
   if (!ownership) {
     const err = new Error(`Connector not found: ${connectorId}`);
     (err as Error & { code: string }).code = CONNECTOR_ACCESS_DENIED;

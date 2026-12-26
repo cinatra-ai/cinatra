@@ -34,12 +34,19 @@ import { pathToFileURL } from "node:url";
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { z } from "zod";
 
-const listEnabledGlobalExternalMcpServers = vi.fn<() => Array<Record<string, unknown>>>();
-const resolveExternalMcpServerBearer = vi.fn<() => Promise<string | undefined>>();
+const listEnabledGlobalExternalMcpServers = vi.fn<() => Array<{ id: string; [field: string]: unknown }>>();
+let registrations: ReturnType<typeof listEnabledGlobalExternalMcpServers>;
+const readKey = vi.fn<() => Promise<string | null>>();
 
 vi.mock("@/lib/external-mcp-registry", () => ({
-  listEnabledGlobalExternalMcpServers: () => listEnabledGlobalExternalMcpServers(),
-  resolveExternalMcpServerBearer: () => resolveExternalMcpServerBearer(),
+  listEnabledGlobalExternalMcpServers: () => {
+    registrations = listEnabledGlobalExternalMcpServers();
+    return registrations.map(({ id }) => ({ id }));
+  },
+  decideExternalMcpServerUse: async (id: string) => ({
+    server: registrations.find((item) => item.id === id),
+    readKey,
+  }),
 }));
 
 // ---------------------------------------------------------------------------
@@ -294,7 +301,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   frames.length = 0;
-  resolveExternalMcpServerBearer.mockReset().mockResolvedValue("wire-proof-token");
+  readKey.mockReset().mockResolvedValue("wire-proof-token");
   listEnabledGlobalExternalMcpServers.mockReset().mockReturnValue([
     {
       id: "wire",
@@ -375,12 +382,13 @@ describe("external MCP caller — negotiated revision, observed on the wire", ()
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
     await fetchExternalMcpToolNames();
 
-    expect(frames.length).toBeGreaterThan(0);
+    // red-first-expect: Expected frames after the registration decision
+    expect(frames.length, "Expected frames after the registration decision").toBeGreaterThan(0);
     for (const frame of frames) {
       expect(frame.requestHeaders.authorization).toBe("Bearer wire-proof-token");
     }
     // ONE use-gated mint for the whole connection, not one per HTTP request.
-    expect(resolveExternalMcpServerBearer).toHaveBeenCalledTimes(1);
+    expect(readKey).toHaveBeenCalledTimes(1);
   }, 30_000);
 });
 

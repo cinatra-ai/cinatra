@@ -201,6 +201,21 @@ export async function readNangoConnectionByNaturalKey(
   return row ? toIdentity(row) : null;
 }
 
+/** Whether a soft-deleted identity row exists for this connection: it had an owner once. */
+export async function hasRetiredConnection(
+  connectorKey: string,
+  connectionId: string,
+): Promise<boolean> {
+  const pool = await getPool();
+  const result = await pool.query(
+    `SELECT 1 FROM ${TABLE}
+      WHERE connector_key = $1 AND connection_id = $2 AND deleted_at IS NOT NULL
+      LIMIT 1`,
+    [connectorKey, connectionId],
+  );
+  return result.rows.length > 0;
+}
+
 /**
  * Insert an identity row for a freshly-saved connection. Idempotent on the
  * live identity (connector_key, connection_id): a conflicting live row wins

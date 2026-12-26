@@ -10,29 +10,9 @@ import { fetch as undiciFetch } from "undici";
 
 import {
   listEnabledGlobalExternalMcpServers,
-  resolveExternalMcpServerBearer,
+  decideExternalMcpServerUse,
   type ExternalMcpServerRecord,
 } from "@/lib/external-mcp-registry";
-
-// ---------------------------------------------------------------------------
-// Internal helper — resolve the bearer for a server row. Routed through the
-// registry's `resolveExternalMcpServerBearer` (cinatra#952 W2), which gates
-// EVERY external-MCP credential mint through the per-connection use-gate
-// (identity row, audited InternalWorker bound to the row's organization) —
-// this module no longer touches the raw credential fetch primitives.
-// ---------------------------------------------------------------------------
-
-async function resolveAuthHeader(
-  row: ExternalMcpServerRecord,
-): Promise<{ Authorization: string } | undefined> {
-  try {
-    const bearer = await resolveExternalMcpServerBearer(row);
-    if (bearer) return { Authorization: `Bearer ${bearer}` };
-  } catch {
-    // Nango/identity store unavailable — proceed without auth header
-  }
-  return undefined;
-}
 
 // ---------------------------------------------------------------------------
 // Protocol-revision negotiation — EXPLICIT auto (cinatra#2218 L2c).
@@ -82,7 +62,7 @@ const EXTERNAL_MCP_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "aut
 // What DID change is what the budget covers. It used to bound a single
 // `tools/list` POST and nothing else — in particular NOT the credential step
 // that ran before it. It now bounds the whole per-server operation: the
-// use-gated credential resolution, the `server/discover` probe, the legacy
+// registration decision, credential read, the `server/discover` probe, the legacy
 // `initialize` fallback where taken, and the `tools/list` itself. Measured
 // above: 2 frames against a modern peer, 4 against a 2025-era one.
 //
@@ -143,13 +123,11 @@ function budgetedFetch(deadline: AbortSignal): FetchLike {
 /**
  * Settle `work`, or give up when `deadline` fires — whichever happens first.
  *
- * Needed because the credential step is NOT an HTTP call this module makes: it
- * goes through the registry's use-gate into the identity store, which takes no
- * abort signal. Without this race the per-server budget would start only after
- * that step returned, so a stalled identity store would hold `agent_compile`
- * open indefinitely — the budget would bound the MCP exchange and nothing else.
+ * The registration decision and key read take no abort signal. Race both
+ * against the same deadline so either can stall without blocking compilation.
  * The abandoned work keeps running to completion in the background; that is
- * safe here because `resolveAuthHeader` catches internally and never rejects.
+ * safe here because `work` keeps its own handlers below, so a late refusal is
+ * never an unhandled rejection.
  */
 function withinDeadline<T>(work: Promise<T>, deadline: AbortSignal, what: string): Promise<T> {
   const expired = () =>
@@ -167,20 +145,15 @@ function withinDeadline<T>(work: Promise<T>, deadline: AbortSignal, what: string
  * connection. Throws on any failure — the caller below treats a per-server
  * failure as "skip this server", never as a failure of the whole walk.
  */
-async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<string[]> {
-  // The deadline is armed FIRST so the budget covers the whole per-server
-  // operation — credential resolution included — rather than only the part of
-  // it that happens to be HTTP requests this module issues.
-  const deadline = AbortSignal.timeout(EXTERNAL_MCP_TIMEOUT_MS);
-  const authHeader = await withinDeadline(
-    resolveAuthHeader(row),
-    deadline,
-    "external MCP credential resolution",
-  );
-
+async function listToolNamesFromServer(
+  row: ExternalMcpServerRecord,
+  bearer: string | null,
+  deadline: AbortSignal,
+): Promise<string[]> {
+  const authHeader = bearer ? { Authorization: `Bearer ${bearer}` } : undefined;
   const transport = new StreamableHTTPClientTransport(new URL(row.serverUrl), {
     fetch: budgetedFetch(deadline),
-    // Headers only. The bearer is resolved ONCE per server, above, and carried
+    // Headers only. The caller reads one key per server and passes it
     // as a static header — deliberately NOT through the SDK's `authProvider`,
     // whose `token()` is invoked before EVERY HTTP request and would multiply
     // the audited, use-gated credential mints per row (2 mints on a modern
@@ -250,7 +223,7 @@ async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<st
 //      names it used to.
 //
 // Neither class is silently swallowed: each fails per-row, is logged with the
-// row label below, and leaves the compile running with the remaining rows —
+// decided label or candidate id below, and leaves the compile running with the remaining rows —
 // the same degradation as an unreachable server. Recovering them would mean
 // keeping a hand-rolled parse beside the SDK client, which is the exact
 // unstatable-revision-posture problem this lane exists to remove.
@@ -281,12 +254,23 @@ export async function fetchExternalMcpToolNames(): Promise<string[]> {
 
   const allNames: string[] = [];
 
-  for (const row of servers) {
+  for (const { id } of servers) {
+    let label = id;
     try {
-      allNames.push(...(await listToolNamesFromServer(row)));
+      // One budget covers the registration, identity, key and MCP exchange.
+      const deadline = AbortSignal.timeout(EXTERNAL_MCP_TIMEOUT_MS);
+      const { server, readKey } = await withinDeadline(
+        decideExternalMcpServerUse(id),
+        deadline,
+        "external MCP registration decision",
+      );
+      if (server.scope !== "global") continue;
+      label = server.label;
+      const bearer = await withinDeadline(readKey(), deadline, "external MCP credential resolution");
+      allNames.push(...(await listToolNamesFromServer(server, bearer, deadline)));
     } catch (err) {
       console.log(
-        `[external-mcp-caller] skipping ${row.label}: ${err instanceof Error ? err.message : String(err)}`,
+        `[external-mcp-caller] skipping ${label}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }

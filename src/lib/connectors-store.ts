@@ -8,7 +8,7 @@ import "server-only";
  * full registry module.
  */
 
-import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
+import { getExternalMcpServerById, type ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
 
 export type ConnectorOwnership = {
   connectorId: string;
@@ -31,11 +31,15 @@ export async function readConnectorOwnershipById(
   connectorId: string,
 ): Promise<ConnectorOwnership | null> {
   const row = getExternalMcpServerById(connectorId);
-  if (!row) return null;
+  return row ? connectorOwnershipFromServer(row) : null;
+}
 
-  const orgId = (row as unknown as { orgId?: string | null }).orgId ?? null;
-  const userId = (row as unknown as { userId?: string | null }).userId ?? null;
-  const scope = (row as unknown as { scope?: string | null }).scope ?? "global";
+export function connectorOwnershipFromServer(
+  row: Pick<ExternalMcpServerRecord, "id" | "orgId" | "userId" | "scope">,
+): ConnectorOwnership | null {
+  const orgId = row.orgId ?? null;
+  const userId = row.userId ?? null;
+  const scope = row.scope ?? "global";
 
   // Default mapping: the registry today has no per-row visibility column;
   // synthesize from scope. Explicit ownership columns may later replace this.

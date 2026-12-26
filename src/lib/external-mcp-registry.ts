@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { createHash } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import {
@@ -540,6 +541,57 @@ export async function resolveExternalMcpServerBearer(
   } catch {
     return null;
   }
+}
+
+/** Decide on one database row and bind the deferred key read to it. */
+export async function decideExternalMcpServerUse(
+  serverId: string,
+  call?: ConnectionCall,
+): Promise<{ server: ExternalMcpServerRecord; readKey: () => Promise<string | null> }> {
+  const server = getExternalMcpServerByIdFresh(serverId);
+  const keyId = server?.nangoConnectionId;
+  const connectionId = keyId ?? externalMcpKeylessConnectionId(server?.id ?? serverId);
+  const source = "external-mcp-registry";
+  const { enforceConnectionUseForCall, refuseConnectionForCall, requireConnectionCall } =
+    await import("@/lib/connection-use-gate");
+
+  async function refuse(message: string): Promise<never> {
+    const asked = { connectorKey: "externalMcp", connectionId, source };
+    return refuseConnectionForCall({
+      ...asked,
+      call: call?.userId && call.organizationId ? call : await requireConnectionCall(asked),
+      message,
+    });
+  }
+
+  if (!server?.enabled) {
+    return refuse("This server is not registered or is switched off. An administrator can register it or switch it on.");
+  }
+  const { readNangoConnectionByNaturalKey, hasRetiredConnection } =
+    await import("@cinatra-ai/extensions/connection-identity-store");
+  const identity = await readNangoConnectionByNaturalKey("externalMcp", connectionId);
+  if (identity) {
+    await enforceConnectionUseForCall({ identity, call, source });
+  } else if (keyId != null || await hasRetiredConnection("externalMcp", connectionId)) {
+    return refuse("This server's saved connection has no recorded owner. An administrator must save it again.");
+  }
+
+  async function readKey(): Promise<string | null> {
+    if (keyId == null) return null;
+    try {
+      if (!isNangoConfigured()) return null;
+      const credentials = await getNangoCredentials(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, keyId);
+      if (typeof credentials === "string") return credentials;
+      if (credentials && typeof credentials === "object" && "apiKey" in credentials) {
+        return typeof credentials.apiKey === "string" ? credentials.apiKey : null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  return { server, readKey };
 }
 
 /**
@@ -1101,16 +1153,8 @@ export function deleteExternalMcpServerGuarded(
 // ---------------------------------------------------------------------------
 
 /**
- * Returns LlmMcpServerTool entries for every enabled global external MCP
- * server in the registry. API keys are retrieved from Nango when available.
- * Private URLs are skipped (LLM providers cannot reach them). Never throws —
- * returns [] on error so LLM calls continue even when the registry is unreachable.
- *
- * Scope note:
- * Only `scope='global'` rows are injected here. Org-, team-, and
- * user-scoped rows exist in the database and appear in the administration UI,
- * but require per-request actor context (not available at adapter-wrap
- * time) to inject.
+ * The list supplies candidate ids. Decide each registration independently
+ * and inject only reachable global servers. A failed list read yields no tools.
  */
 export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpServerTool[]> {
   try {
@@ -1118,7 +1162,19 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
     const { publicBaseUrl } = getMcpPublicBaseUrl();
     const tools: LlmMcpServerTool[] = [];
 
-    for (const row of rows) {
+    for (const { id } of rows) {
+      let decision;
+      try {
+        decision = await decideExternalMcpServerUse(id);
+      } catch (err) {
+        console.warn(
+          `[external-mcp-registry] skipping ${id}`,
+          err instanceof Error ? err.message : String(err),
+        );
+        continue;
+      }
+      const { server: row, readKey } = decision;
+      if (row.scope !== "global") continue;
       if (isPrivateUrl(row.serverUrl)) {
         console.log(
           `[external-mcp-registry] skipping ${row.label} (${row.serverUrl}) — private URL not reachable by LLM provider`,
@@ -1144,7 +1200,7 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
       // Only attach the bearer to the LLM-facing tool when the LLM hits the
       // upstream URL directly (no Layer B catalog allowlist).
       if (!isProxyMode) {
-        const bearer = await resolveExternalMcpServerBearer(row);
+        const bearer = await readKey();
         if (bearer) headers = { Authorization: `Bearer ${bearer}` };
       }
 
@@ -1186,15 +1242,11 @@ export async function buildSingleExternalMcpTool(
 ): Promise<LlmMcpServerTool | null> {
   try {
     const allRows = listExternalMcpServers();
-    const row =
-      allRows.find((r) => r.id === idOrLabel) ??
-      allRows.find((r) => r.label === idOrLabel) ??
-      null;
-    if (!row) return null;
-    // Disabled rows must not be injected even via the explicit-toolbox path.
-    // Mirrors the .filter(r => r.enabled) in
-    // buildRegisteredExternalMcpServerTools.
-    if (!row.enabled) return null;
+    const id = allRows.find((r) => r.id === idOrLabel)?.id ??
+      allRows.find((r) => r.label === idOrLabel)?.id;
+    if (!id) return null;
+    const { server: row, readKey } = await decideExternalMcpServerUse(id);
+    if (row.id !== idOrLabel && row.label !== idOrLabel) return null;
 
     // Connector access scope guard. The kernel rejects when the actor cannot
     // read this connector per visibility rules; a missing
@@ -1206,7 +1258,7 @@ export async function buildSingleExternalMcpTool(
       // Calls without one surface as ACTOR_CONTEXT_MISSING (caught below and
       // treated as "drop this tool from the toolbox").
       const actor = getActorContextOrThrow();
-      await guardConnectorAccess(row.id, actor);
+      await guardConnectorAccess(row.id, actor, row);
     } catch (guardErr) {
       const code = (guardErr as Error & { code?: string }).code;
       if (code === "CONNECTOR_ACCESS_DENIED" || code === "ACTOR_CONTEXT_MISSING") {
@@ -1238,7 +1290,7 @@ export async function buildSingleExternalMcpTool(
     const isProxyMode = injectedUrl !== row.serverUrl;
     let headers: Record<string, string> | undefined;
     if (!isProxyMode) {
-      const bearer = await resolveExternalMcpServerBearer(row);
+      const bearer = await readKey();
       if (bearer) headers = { Authorization: `Bearer ${bearer}` };
     }
 

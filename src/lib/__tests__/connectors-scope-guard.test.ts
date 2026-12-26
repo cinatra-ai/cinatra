@@ -25,7 +25,9 @@ function actor(overrides: Partial<ActorContext> = {}): ActorContext {
 }
 
 // Mock the connector lookup module so the guard is testable without a DB.
-vi.mock("@/lib/connectors-store", () => ({
+vi.mock("@/lib/external-mcp-registry", () => ({ getExternalMcpServerById: vi.fn() }));
+vi.mock("@/lib/connectors-store", async (original) => ({
+  ...(await original<object>()),
   readConnectorOwnershipById: vi.fn(),
 }));
 
@@ -54,6 +56,18 @@ describe("guardConnectorAccess", () => {
   beforeEach(() => {
     vi.mocked(readConnectorOwnershipById).mockReset();
     vi.mocked(enforceRunAccess).mockReset();
+  });
+
+  it("uses the decided ownership without a lookup", async () => {
+    // red-first-expect: Connector not found: c1
+    const { principalId, organizationId } = actor();
+    await expect(guardConnectorAccess("c1", actor(), {
+      id: "c1", scope: "user", userId: principalId, orgId: organizationId ?? null,
+    }), "Expected the decided ownership").resolves.toBeUndefined();
+    expect(readConnectorOwnershipById).not.toHaveBeenCalled();
+    expect(vi.mocked(enforceRunAccess).mock.calls[0][0]).toEqual({
+      id: "c1", runBy: principalId, orgId: organizationId,
+    });
   });
 
   it("allows when enforceRunAccess resolves (org visibility, same org)", async () => {
