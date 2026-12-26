@@ -83,6 +83,7 @@ type GateModule = {
   walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
   GENERATED_PATHS: Set<string>;
   keyOf: (finding: Finding) => string;
+  unboundedHostServiceMemberFindings: (input: { repoRoot: string }) => Finding[];
   violationsOf: (findings: Finding[], keys: Set<string>) => Finding[];
   scanRepository: (input: {
     repoRoot: string;
@@ -2390,6 +2391,99 @@ describe("core/extension border — unbounded-port-member", () => {
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
     }, 60_000);
   });
+});
+
+describe("host service members with a free name", () => {
+  const RULE = "unbounded-host-service-member";
+  const SDK = "packages/sdk-extensions/src";
+  const CONTRACT = `${SDK}/host-connector-services-contract.ts`;
+  const RUN = "run(name: string, input: unknown): void";
+  const TSCONFIG = JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } });
+  const found = (files: Record<string, string>) =>
+    withDeclaredTree(["@example-org/fixture"], { "tsconfig.json": TSCONFIG, ...files }, (repoRoot) =>
+      gate.unboundedHostServiceMemberFindings({ repoRoot }).map(gate.keyOf));
+
+  it("reads every contract type, including callable types and nested members, and accepts a literal union", () => {
+    expect(found({ [CONTRACT]: `
+      export interface Dispatch {
+        ${RUN};
+        send(name: "a" | "b", input: unknown): void;
+        jobs: { ${RUN}; deeper: { ${RUN} } };
+      }
+      export type Send = (name: string, payload: unknown) => void;
+    ` })).toEqual(["Dispatch.run", "Dispatch.jobs.run", "Send"].map((key) => `${RULE}::${CONTRACT}::${key}`));
+  });
+
+  it("selects other SDK exports by name and counts a renamed re-export once at its declaration", () => {
+    const file = `${SDK}/nested/jobs.ts`;
+    expect(found({
+      [CONTRACT]: 'export type { HostJobsService as Jobs } from "./nested/jobs";',
+      [file]: `export interface HostJobsService { ${RUN} }
+        export declare class HostQueueService { put<T>(name: string, value: T): void }
+        export interface Other { ${RUN} }`,
+      [`${SDK}/__tests__/jobs.ts`]: `export interface HostTestService { ${RUN} }`,
+      [`${SDK}/jobs.test.ts`]: `export interface HostTestService { ${RUN} }`,
+      [`${SDK}/jobs.d.ts`]: `export interface HostDeclaredService { ${RUN} }`,
+    }).sort()).toEqual([
+      `${RULE}::${SDK}/jobs.d.ts::HostDeclaredService.run`, `${RULE}::${file}::HostJobsService.run`, `${RULE}::${file}::HostQueueService.put`,
+    ]);
+  });
+
+  it.each([
+    ["a default export", `export default interface HostJobsService { ${RUN} }`, ["HostJobsService.run"]],
+    ["a renamed export", `interface HostJobsService { ${RUN} } export type { HostJobsService as Jobs };`, ["HostJobsService.run"]],
+    ["a constructor parameter property", "export declare class HostJobsService { constructor(run: (name: string, input: unknown) => void); }", []],
+    ["a public constructor parameter property", "export class HostJobsService { constructor(public run: (name: string, input: unknown) => void) {} }", ["HostJobsService.run"]],
+    ["a default export under another name", `export default interface Jobs { ${RUN} }`, []],
+    ["a type inside a body", `export class HostJobsService { send(): void { interface Local { ${RUN} } } }`, []],
+  ])("reads %s in another SDK module by its declared name and members", (_form, text, members) => {
+    const file = `${SDK}/jobs.ts`;
+    expect(found({ [CONTRACT]: "export type Local = string;", [file]: text })).toEqual(members.map((key) => `${RULE}::${file}::${key}`));
+  });
+
+  it("reads a default export of the contract without a name", () => {
+    expect(found({ [CONTRACT]: `export default class { ${RUN.replace(": void", " {}")} }` })).toEqual([`${RULE}::${CONTRACT}::default.run`]);
+  });
+
+  it("fails closed on a missing contract, no exported type or an unresolved type", () => {
+    expect(() => found({})).toThrow(/host service contract file .* is missing/);
+    expect(() => found({ [CONTRACT]: "export const id = 1;" })).toThrow(/exports no type/);
+    expect(() => found({ [CONTRACT]: "export type Jobs = Missing;" })).toThrow(/could not resolve/);
+    expect(() => found({ [CONTRACT]: "export interface Jobs { run(name: string, input: Missing): void }" })).toThrow(/could not resolve .*Cannot find name 'Missing'/);
+    expect(() => found({ [CONTRACT]: "export interface Jobs extends Missing {}" })).toThrow(/could not resolve .*Cannot find name 'Missing'/);
+    expect(() => found({ [CONTRACT]: 'import type { Base } from "./base"; export interface Jobs extends Base {}', [`${SDK}/base.ts`]: "export interface Base extends Missing {}" }))
+      .toThrow(/could not resolve .*base\.ts:1 Cannot find name 'Missing'/);
+    expect(() => found({ [CONTRACT]: 'export type { Jobs } from "./gone";' })).toThrow(/could not resolve/);
+  });
+
+  it("refuses a new place, accepts a recorded one and refuses a stale entry", () => {
+    const key = `${CONTRACT}::Jobs.run`;
+    const files = {
+      "tsconfig.json": TSCONFIG,
+      [`${SDK}/register.ts`]: "export interface ExtensionServerEntry { register(ctx: {}): void }",
+      [CONTRACT]: `export interface Jobs { ${RUN} }`,
+    };
+    withDeclaredTree(["@example-org/fixture"], files, (repoRoot) => {
+      const baselinePath = path.join(repoRoot, "ledger.json");
+      const scan = (keys: string[]) => {
+        const entries = keys.map((key) => ({ rule: RULE, key, reason: "A standing member in the fixture." }));
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+        return gate.scanRepository({ repoRoot, baselinePath, declaredTypeIds: new Map(), singleFamilyKinds: new Map(), coreToolRegistrations: [] });
+      };
+      expect(scan([]).violations.map(gate.keyOf)).toEqual([`${RULE}::${key}`]);
+      expect(scan([key]).violations).toEqual([]);
+      writeFileSync(path.join(repoRoot, CONTRACT), "export interface Jobs {}");
+      const { stale } = scan([key]);
+      expect(stale).toEqual([`${RULE}::${key}`]);
+      expect(gate.staleVerdict(stale).ok).toBe(false);
+    });
+  });
+
+  it("records exactly the findings on the real tree", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const recorded = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === RULE);
+    expect(recorded.map((e) => e.key).sort()).toEqual(findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort());
+  }, 60_000);
 });
 
 // cinatra#4932: `port-shape`. The registration context and each host port is a CLOSED SHAPE: after
@@ -5048,6 +5142,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/host-connector-services-contract.ts": "export type Jobs = {};",
         "packages/sdk-extensions/src/register.ts":
           "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
       },
@@ -7970,6 +8065,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/host-connector-services-contract.ts": "export type Jobs = {};",
         "packages/sdk-extensions/src/register.ts":
           "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
       },
@@ -8463,6 +8559,27 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
   });
 });
 
+const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
+  const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
+  const put = (f: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    writeFileSync(path.join(root, f), text);
+  };
+  try {
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    put("src/app/page.tsx", "export default function P() { return null; }\n");
+    put("packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    return read(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
 describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const RULE = "vendor-connection-key-name-in-core";
   const PROVIDER = "vendor-provider-name-in-core";
@@ -8474,27 +8591,6 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
   };
   const names = (...keys: string[]): Names => new Map(keys.map((key) => [key, { packages: [PACKAGES[0]], host: "fixture" }]));
-
-  const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
-    const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
-    const put = (f: string, text: string) => {
-      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-      writeFileSync(path.join(root, f), text);
-    };
-    try {
-      spawnSync("git", ["init", "-q"], { cwd: root });
-      const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
-      put("src/app/page.tsx", "export default function P() { return null; }\n");
-      put("packages/agents/src/synthetic-kind-table.ts",
-        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
-      for (const [f, text] of Object.entries(files)) put(f, text);
-      return read(root);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  };
 
   const manifest = (connectionKeys: string[]) => JSON.stringify({ cinatra: { kind: "connector", connectionKeys } });
   const connector = "extensions/example-org/nib-connector/package.json";

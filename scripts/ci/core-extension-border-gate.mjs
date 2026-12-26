@@ -4113,32 +4113,45 @@ function productCompilerOptions(repoRoot) {
   return { ...parsed.options, noEmit: true, incremental: false, composite: false, tsBuildInfoFile: undefined };
 }
 
-/** The registration contract read once with the type checker: the program over the product's
- *  tsconfig.json, the anchor (`ExtensionServerEntry.register`) and the first parameter of each of its
- *  call signatures (the context). The port rules (`unbounded-port-member`, `port-shape`) share one
- *  reading, so the real run builds one program. Every failure to read the anchor fails closed. */
-export function readPortContract({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file } = {}) {
+const SERVICE_CONTRACT = "packages/sdk-extensions/src/host-connector-services-contract.ts";
+
+/** Both port rules and the host service rule share one program in the repository scan. */
+function readSdkTypes(repoRoot, contractFile) {
   const realRoot = realpathSync(repoRoot);
   const contractPath = join(realRoot, contractFile);
   if (!existsSync(contractPath)) {
+    if (contractFile === SERVICE_CONTRACT) throw new Error(`[core-extension-border] the host service contract file ${contractFile} is missing`);
     throw new Error(`[core-extension-border] the registration contract file ${contractFile} is missing — the port rule fails closed rather than reading no port`);
   }
-  const program = ts.createProgram({ rootNames: [contractPath], options: productCompilerOptions(realRoot) });
+  // Declaration modules of the SDK are read too, so the host service rule wants their diagnostics.
+  const options = { ...productCompilerOptions(realRoot), skipLibCheck: false };
+  const extensions = [".ts", ".tsx", ".mts", ".cts"];
+  if (options.allowJs) extensions.push(".js", ".jsx", ".mjs", ".cjs");
+  const sdkFiles = ts.sys.readDirectory(dirname(join(realRoot, SERVICE_CONTRACT)), extensions, ["**/__tests__/**"])
+    .filter((file) => !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
+  const program = ts.createProgram({ rootNames: [...new Set([contractPath, ...sdkFiles])], options });
   const checker = program.getTypeChecker();
   const F = ts.TypeFlags;
   const rel = (f) => relative(realRoot, f).split(sep).join("/");
   const flat = (t) => (t.isUnion() ? t.types.flatMap(flat) : [t]);
-  const fail = (what) => new Error(`[core-extension-border] the registration contract ${PORT_CONTRACT.type}.${PORT_CONTRACT.member}(…) ${what} in ${contractFile} — the rule fails closed rather than reading no port`);
-  const typeOf = (sym) => checked(checker.getTypeOfSymbol(sym), sym);
   const isRest = (p) => !!p.valueDeclaration?.dotDotDotToken;
 
-  const checked = (t, sym) => {
+  const checked = (t, sym, file) => {
     if (t.flags & F.Any && (t.intrinsicName === "error" || t.intrinsicName === "unresolved")) {
-      throw new Error(`[core-extension-border] the border check could not resolve a type of ${checker.symbolToString(sym)} in ${contractFile}`);
+      file ??= rel(sym.declarations?.[0]?.getSourceFile().fileName ?? join(realRoot, SERVICE_CONTRACT));
+      throw new Error(`[core-extension-border] the border check could not resolve a type of ${checker.symbolToString(sym)} in ${file}`);
     }
     return t;
   };
+  const typeOf = (sym) => checked(checker.getTypeOfSymbol(sym), sym, contractFile);
+  return { realRoot, contractFile, contractPath, program, checker, sdkFiles, rel, flat, checked, typeOf, isRest };
+}
 
+export function readPortContract({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file } = {}) {
+  const reading = readSdkTypes(repoRoot, contractFile);
+  const { contractPath, program, checker, flat, typeOf, isRest } = reading;
+  const F = ts.TypeFlags;
+  const fail = (what) => new Error(`[core-extension-border] the registration contract ${PORT_CONTRACT.type}.${PORT_CONTRACT.member}(…) ${what} in ${contractFile} — the rule fails closed rather than reading no port`);
   // The anchor: the entry type through the module's exports, then its `register`, then the context.
   const sourceFile = program.getSourceFile(contractPath);
   const moduleSymbol = sourceFile && checker.getSymbolAtLocation(sourceFile);
@@ -4162,7 +4175,7 @@ export function readPortContract({ repoRoot = DEFAULT_REPO_ROOT, contractFile = 
     const t = checker.getNonNullableType(typeOf(sig.getParameters()[0]));
     return t.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(t) ?? checker.getBaseConstraintOfType(t) : t;
   });
-  return { realRoot, contractFile, contractPath, program, checker, rel, flat, typeOf, isRest, entry, register, contexts, contextTypes };
+  return { ...reading, entry, register, contexts, contextTypes };
 }
 
 /** `unbounded-port-member` (cinatra#4872): a host port member that takes a FREE NAME (a parameter of
@@ -4177,7 +4190,13 @@ export function readPortContract({ repoRoot = DEFAULT_REPO_ROOT, contractFile = 
  *  nothing is deduplicated except two findings with the same file and key. A type the checker cannot
  *  resolve, a variadic context, a missing contract file or a missing anchor fails closed. */
 export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file, reading = null } = {}) {
-  const { program, checker, rel, flat, typeOf, isRest, entry, register, contexts } = reading ?? readPortContract({ repoRoot, contractFile });
+  const sdk = reading ?? readPortContract({ repoRoot, contractFile });
+  const { walk, out } = unboundedMembers(sdk, "port", 4872);
+  for (const ctx of sdk.contexts) walk("", ctx, 0, sdk.register.declarations?.[0] ?? sdk.entry.declarations[0]);
+  return [...out.values()];
+}
+
+function unboundedMembers({ program, checker, rel, flat, typeOf, isRest }, kind, issue) {
   const F = ts.TypeFlags;
   // The two questions asked of one RESOLVED position.
   const freeString = (t, seen = new Set()) => {
@@ -4219,33 +4238,73 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     }
     return checker.getPropertiesOfType(checker.getApparentType(t)).filter((p) => isOwn(p) && !isHidden(p));
   };
-  const portsOf = (prop) => flat(checker.getNonNullableType(typeOf(prop)));
+  const parts = (type) => flat(checker.getNonNullableType(type));
 
-  // THE IDENTITY of a finding: the grant name `<context property>.<member>`, with the member's file.
-  // No type name is part of it and nothing is remembered between findings.
   const out = new Map();
-  const judge = (name, prop) => {
-    if (!flat(checker.getNonNullableType(typeOf(prop))).flatMap((c) => c.getCallSignatures()).some(hasShape)) return;
-    const d = prop.valueDeclaration ?? prop.declarations?.[0] ?? register.declarations?.[0] ?? entry.declarations[0];
+  const judge = (name, type, d) => {
+    if (!parts(type).flatMap((c) => c.getCallSignatures()).some(hasShape)) return;
     const f = finding(
-      "unbounded-port-member",
+      kind === "port" ? "unbounded-port-member" : "unbounded-host-service-member",
       rel(d.getSourceFile().fileName),
       d.getSourceFile().getLineAndCharacterOfPosition(d.getStart()).line + 1,
       name,
-      "a host port member takes a free name (a plain string) together with an untyped payload (any or unknown): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#4872)",
+      `a host ${kind} member takes a free name (a plain string) together with an untyped payload (any or unknown): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#${issue})`,
     );
     out.set(keyOf(f), f);
   };
-  // The context's properties are the ports, their members are read, and so are the members of a member
-  // that is itself an object (a sub-namespace), down to PORT_DEPTH levels (a self-referencing type ends there).
-  const walk = (prefix, type, depth) => {
+  // The context starts at depth zero. A port or service starts at depth one.
+  const walk = (prefix, type, depth, fallback) => {
     for (const member of membersOf(type)) {
       const name = prefix ? `${prefix}.${checker.symbolToString(member)}` : checker.symbolToString(member);
-      judge(name, member);
-      if (depth < PORT_DEPTH) for (const part of portsOf(member)) walk(name, part, depth + 1);
+      const memberType = typeOf(member);
+      judge(name, memberType, member.valueDeclaration ?? member.declarations?.[0] ?? fallback);
+      if (depth < PORT_DEPTH) for (const part of parts(memberType)) walk(name, part, depth + 1, fallback);
     }
   };
-  for (const ctx of contexts) walk("", ctx, 0);
+  return { judge, walk, out };
+}
+
+/** cinatra#7329: host services available through ctx.capabilities. Select by the export name
+ *  or the declared name, then use the declaration for identity, including through a renamed re-export. */
+export function unboundedHostServiceMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, reading = null } = {}) {
+  const sdk = reading ?? readSdkTypes(repoRoot, SERVICE_CONTRACT);
+  const { program, checker, sdkFiles, rel, checked } = sdk;
+  const contract = join(sdk.realRoot, SERVICE_CONTRACT);
+  if (!sdkFiles.includes(contract)) throw new Error(`[core-extension-border] the host service contract file ${SERVICE_CONTRACT} is missing`);
+  // The compiler decides whether the SDK modules can be read: an error in one of them (an unresolved
+  // name, module or base type) could hide a member, so the rule does not run on it.
+  for (const file of sdkFiles) {
+    const source = program.getSourceFile(file);
+    const [error] = [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)];
+    if (!error) continue;
+    const line = source.getLineAndCharacterOfPosition(error.start ?? 0).line + 1;
+    throw new Error(`[core-extension-border] the border check could not resolve the SDK types: ${rel(file)}:${line} ${compact(ts.flattenDiagnosticMessageText(error.messageText, " "))}`);
+  }
+  const typeOf = (sym) => checked(checker.getTypeOfSymbol(sym), sym);
+  const { judge, walk, out } = unboundedMembers({ ...sdk, typeOf }, "service", 7329);
+  const seen = new Set();
+  for (const file of sdkFiles) {
+    const source = program.getSourceFile(file);
+    const mod = source && checker.getSymbolAtLocation(source);
+    let hasType = false;
+    for (const exp of mod ? checker.getExportsOfModule(mod) : []) {
+      const sym = exp.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exp) : exp;
+      // The export name or the declared one: a default or a renamed export keeps its declared name.
+      const named = [exp.name, sym.name, sym.declarations?.[0]?.name?.text];
+      if (file !== contract && !named.some((name) => /^Host.+Service$/.test(name ?? ""))) continue;
+      if (!sym.declarations?.length) throw new Error(`[core-extension-border] the border check could not resolve export ${exp.name} in ${rel(file)}`);
+      if (!(sym.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Class))) continue;
+      hasType = true;
+      if (seen.has(sym)) continue;
+      seen.add(sym);
+      const decl = sym.declarations[0];
+      const name = decl.name?.text ?? sym.name;
+      const type = checked(checker.getDeclaredTypeOfSymbol(sym), sym, rel(file));
+      judge(name, type, decl);
+      walk(name, type, 1, decl);
+    }
+    if (file === contract && !hasType) throw new Error(`[core-extension-border] the host service contract ${SERVICE_CONTRACT} exports no type`);
+  }
   return [...out.values()];
 }
 
@@ -5435,6 +5494,7 @@ export const KNOWN_RULES = new Set([
   "pack-step-kind-in-core",
   "single-family-step-kind-in-core",
   "unbounded-port-member",
+  "unbounded-host-service-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
@@ -5954,7 +6014,7 @@ export function scanRepository({
   // `ports: false` is only for a fixture tree of another rule that has no SDK package; the real run never sets it.
   if (ports) {
     const reading = readPortContract({ repoRoot });
-    findings.push(...unboundedPortMemberFindings({ reading }), ...portShapeFindings({ reading }));
+    findings.push(...unboundedPortMemberFindings({ reading }), ...unboundedHostServiceMemberFindings({ reading }), ...portShapeFindings({ reading }));
   }
   findings.push(...trackedExtensionFileFindings(repoRoot));
   // cinatra#5357, stage 1: file, folder and route names that carry a vendor extension's short name.
