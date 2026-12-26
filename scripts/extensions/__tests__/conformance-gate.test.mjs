@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
+import { parse } from "yaml";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -2095,6 +2096,21 @@ const REUSABLE_WORKFLOW_TEXT = readFileSync(
   join(REPO_ROOT, ".github", "workflows", "extension-conformance-gate-reusable.yml"),
   "utf8",
 );
+
+it("only checks out and runs the pinned runtime for packages with a flow", () => {
+  const { steps } = parse(REUSABLE_WORKFLOW_TEXT).jobs["extension-conformance-gate"];
+  const gate = steps.findIndex((step) => step.name === "Run the conformance gate");
+  expect(gate).toBeGreaterThanOrEqual(0);
+  expect(JSON.stringify(steps.slice(0, gate + 1))).not.toContain("docker/wayflow");
+  const runtime = steps.slice(gate + 1);
+  expect(runtime).toHaveLength(2);
+  for (const step of runtime) {
+    expect(step.if).toBe("${{ !cancelled() && hashFiles('package-under-test/cinatra/oas.json') != '' }}");
+  }
+  expect(runtime[0].uses).toMatch(/^actions\/checkout@/);
+  expect(runtime[0].with.ref).toBe("${{ inputs.ref }}");
+  expect(runtime[0].with["sparse-checkout"]).toContain("docker/wayflow");
+});
 
 function sparseCheckoutList(workflowText) {
   const lines = workflowText.split("\n");

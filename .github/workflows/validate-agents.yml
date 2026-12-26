@@ -406,11 +406,13 @@ jobs:
           # made-up flows run on past a tolerated failure with the declared
           # defaults (and stop when it is not tolerated or not recorded), and
           # the pinned runtime library's catch node behaviours this builds on.
+          # tests/test_assert_flow_starts.py checks the shared gate with made-up flows.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
             tests/test_input_message_gate_reconcile.py \
             tests/test_repo_agents_load.py \
+            tests/test_assert_flow_starts.py \
             tests/test_gate_mount_both_paths.py \
             tests/test_context_subflow_injection.py \
             tests/test_bridge_declared_failure_no_retry.py \
