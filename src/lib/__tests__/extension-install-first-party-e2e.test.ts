@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,7 +9,8 @@ import { materializePackageToStore } from "@/lib/extension-package-store";
 import { installExtensionFromRegistry,
   makeTestInstallPipelineDeps, type InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { resolveInstallAnchor } from "@/lib/extension-install-anchor";
-import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { importFileFromPackageDirRealpathBound, loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 import { resolveCapabilityProviders, __resetCapabilityRegistry } from "@/lib/extension-capabilities-registry";
 // The canonical serverEntry builder — THE SAME artifact the release pipeline
 // executes (design §4.1: the e2e must consume the real
@@ -22,7 +23,8 @@ import { buildServerEntryPack } from "../../../scripts/extensions/build-server-e
 // pack the EXACT post-build dir, then drive the FULL real install pipeline —
 // `installExtensionFromRegistry` → real materializer (bundled-deps gate +
 // host-peer gate + built-artifacts-only gate all run over the REAL bundle) →
-// real install anchor → `loadRuntimePackageExtensions` → status `registered`.
+// real install anchor → `loadRuntimePackageExtensions`, which refuses a store copy
+// of an extension the image pins → the built entry registers as image code.
 // This replaces synthetic-fixture-only coverage with a REAL connector through
 // the REAL marketplace install path (same locally-packed-bytes seam as
 // extension-install-e2e.test.ts — no live registry) and pins the builder's
@@ -175,8 +177,8 @@ function makeAnchorResolver(state: InstallState, orgId: string | null) {
     });
 }
 
-describe("first-party install E2E — canonical builder → pack → real pipeline → activate (cinatra#161)", () => {
-  it("installs the BUILT nango-connector through the real pipeline and activates it `registered`", async () => {
+describe("first-party install E2E — canonical builder → pack → real pipeline → register (cinatra#161)", () => {
+  it("installs the BUILT nango-connector through the real pipeline; its store copy stays unloaded and its entry registers", async () => {
     const storeRoot = path.join(workDir, "data", "extensions", "packages");
     const state: InstallState = {};
     const orgId: string | null = null;
@@ -210,17 +212,28 @@ describe("first-party install E2E — canonical builder → pack → real pipeli
     //    review surface records it.
     state.grant = { status: "approved", approvedPorts: ["capabilities"], orgId };
 
-    // 4. ACTIVATE through the real loader, real anchor, real grant-aware ctx.
+    // 4. The real loader and the real anchor.
     const anchor = await makeAnchorResolver(state, orgId)(PKG);
     expect(anchor?.trustDecision).toBe(true);
     expect(anchor?.approvedPorts).toEqual(["capabilities"]);
 
+    // The connector is pinned in the image, so the loader refuses its store copy
+    // (cinatra#6790): it updates only with a new image.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const activations = await loadRuntimePackageExtensions(storeRoot, {
       resolveInstallAnchor: makeAnchorResolver(state, orgId),
     });
-    const nango = activations.find((a) => a.packageName === PKG);
-    expect(nango?.status).toBe("registered");
-    expect(activations.filter((a) => a.status === "failed")).toEqual([]);
+    expect(activations).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/runs only the copy built into this image/));
+    warn.mockRestore();
+    expect(resolveCapabilityProviders("nango-system")).toEqual([]);
+
+    // The built entry itself registers, given the context of image code.
+    const built = (await importFileFromPackageDirRealpathBound(
+      path.join(result.storeDir, "register.mjs"),
+      result.storeDir,
+    )) as { register: (ctx: unknown) => unknown };
+    await built.register(createExtensionHostContext(PKG, ["capabilities"], {}, { imageCode: true }));
 
     // 5. REAL-SURFACE PROOF: the bundle's register() actually populated the
     //    host capability registry with the full nango-system surface.
