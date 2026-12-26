@@ -431,7 +431,7 @@ export type HostMcpPort = {
    * by an argument. It answers the whole file, or rejects with one readable
    * sentence and a stable `code` ({@link HostStoredFileRefusalCode}).
    *
-   * ADDITIVE, OPTIONAL port method (ABI 2.18.0): a host without it is an older
+   * ADDITIVE, OPTIONAL port method (ABI 2.26.0): a host without it is an older
    * host; a caller feature-detects it.
    */
   readStoredFile?(request: HostStoredFileRequest): Promise<HostStoredFile>;
