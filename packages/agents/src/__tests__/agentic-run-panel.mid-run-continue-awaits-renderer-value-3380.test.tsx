@@ -709,8 +709,7 @@ describe("AgenticRunPanel — a binding whose kind core does not know (cinatra#5
   const continues = () =>
     Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((b) => /Continue/.test(b.textContent ?? ""));
 
-  // A mid-run gate also draws the gate's own Continue after the form's, as for
-  // every kind drawn by the plain form today; the last Continue resumes.
+  // The plain form owns the only Continue even when the binding requests buffering.
   // Also for a kind named like an inherited property (review 1).
   it.each([
     ["made-up-kind", true],
@@ -723,12 +722,30 @@ describe("AgenticRunPanel — a binding whose kind core does not know (cinatra#5
     // red-first-expect: to have a length of
     registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl }]);
     await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
-    await waitFor(() => expect(continues()).toHaveLength(midRunHitl ? 2 : 1));
-    expect(document.getElementById("field-note")).not.toBeNull();
+    await waitFor(() => expect(continues()).toHaveLength(1));
+    fireEvent.change(document.getElementById("field-note")!, { target: { value: "east" } });
     expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
-    fireEvent.click(continues().at(-1)!);
+    fireEvent.click(continues()[0]!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[1]).toMatchObject({ userResponse: "east" });
     expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[0]).toBe(REVIEW_TASK_ID);
+  });
+
+  it.each([
+    ["string", "textbox", "east", "east"],
+    ["number", "spinbutton", "2.50", "2.5"],
+    ["boolean", "checkbox", true, "true"],
+    ["array", "textbox", "east\nwest", '["east","west"]'],
+  ] as const)("sends the %s answer once on Continue", async (type, role, input, expected) => {
+    registerFieldRendererBindings([{ id: MADE_UP_ID, kind: "made-up-kind", priority: 90, midRunHitl: true }]);
+    const view = await mountGate({ type }, undefined, {}, MADE_UP_ID);
+    const field = await view.findByRole(role);
+    if (input === true) fireEvent.click(field);
+    else fireEvent.change(field, { target: { value: input } });
+    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("button", { name: /Continue/ }));
+    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[1]).toMatchObject({ userResponse: expected });
   });
 
   // Core no longer keeps these two kinds (cinatra#5849). An older publish pack
@@ -741,10 +758,10 @@ describe("AgenticRunPanel — a binding whose kind core does not know (cinatra#5
       // red-first-pin: the removed kind wordpress-draft-confirm keeps the plain form
       registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl: true }]);
       await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
-      await waitFor(() => expect(continues()).toHaveLength(2));
-      expect(document.getElementById("field-note")).not.toBeNull();
+      await waitFor(() => expect(continues()).toHaveLength(1));
+      fireEvent.change(document.getElementById("field-note")!, { target: { value: "east" } });
       expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
-      fireEvent.click(continues().at(-1)!);
+      fireEvent.click(continues()[0]!);
       await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     },
   );

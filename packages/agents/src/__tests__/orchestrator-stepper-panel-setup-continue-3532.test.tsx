@@ -147,7 +147,7 @@ vi.mock("../hitl-conversation-panel", async (importOriginal) => {
 // What the runtime collector answers for an installed agent. Only the case that
 // calls the real hook asks (cinatra#5700); the panel's own call is stubbed below.
 const installed = vi.hoisted(() => ({
-  bindings: [] as Array<{ id: string; kind: string; priority: number }>,
+  bindings: [] as Array<{ id: string; kind: string; priority: number; midRunHitl?: boolean }>,
 }));
 vi.mock("../server-actions", () => ({
   getRuntimeFieldRendererBindingsAction: vi.fn(async () => installed.bindings),
@@ -1563,12 +1563,15 @@ function registerAs(id: string, renderer: (props: FieldRendererProps) => React.R
 // ---------------------------------------------------------------------------
 describe("OrchestratorStepperPanel — an installed agent that still declares the removed setup form kind", () => {
   it.each([
-    ["a step of a run", "intake", undefined],
-    ["a step whose gate carries a field name", "intake", "region"],
-    ["a step whose id ends like a review step", "scrape-schema-review", undefined],
-  ] as const)("%s is answered with the person's own words and no note", async (_name, ending, fieldName) => {
+    ["string", "intake", undefined, "textbox", "eu", "eu"],
+    ["string", "intake", "region", "textbox", "eu", "eu"],
+    ["string", "scrape-schema-review", undefined, "textbox", "eu", "eu"],
+    ["number", "intake", undefined, "spinbutton", "2.50", "2.5"],
+    ["boolean", "intake", undefined, "checkbox", true, "true"],
+    ["array", "list-picker", undefined, "textbox", "east\nwest", '["east","west"]'],
+  ] as const)("%s on %s (field %s) sends the answer once with no note", async (type, ending, fieldName, role, input, expected) => {
     const id = `@example-org/noted-agent:${ending}`;
-    installed.bindings = [{ id, kind: "wayflow-setup-form", priority: 90 }];
+    installed.bindings = [{ id, kind: "wayflow-setup-form", priority: 90, midRunHitl: true }];
     // The road the run pages take for an installed agent's bindings, unstubbed.
     const real = await vi.importActual<typeof import("../use-runtime-field-renderer-bindings")>(
       "../use-runtime-field-renderer-bindings",
@@ -1582,9 +1585,13 @@ describe("OrchestratorStepperPanel — an installed agent that still declares th
       xRenderer: id,
       fieldName,
       reviewTaskId: "wayflow-task-5700",
-      schema: { type: "string", title: "Region" },
+      schema: { type },
     });
-    fireEvent.change(await view.findByRole("textbox"), { target: { value: "eu" } });
+    const field = await view.findByRole(role);
+    if (input === true) fireEvent.click(field);
+    else fireEvent.change(field, { target: { value: input } });
+    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
+    // getByRole requires exactly one match, including any outer Continue.
     fireEvent.click(view.getByRole("button", { name: /Continue/ }));
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
@@ -1594,7 +1601,7 @@ describe("OrchestratorStepperPanel — an installed agent that still declares th
     expect(taskId).toBe("wayflow-task-5700");
     expect(payload).not.toHaveProperty("approvalNote");
     // The text the run resumes with.
-    expect(payload.userResponse).toBe("eu");
+    expect(payload.userResponse).toBe(expected);
   });
 });
 

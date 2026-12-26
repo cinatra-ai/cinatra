@@ -543,7 +543,7 @@ describe("registerFieldRendererBindings (runtime path)", () => {
   // core that names one still fails generation (the generator calls the shared
   // check without keepUnknownKind). An older pack installed at runtime keeps
   // its binding as an unknown kind (the collector passes keepUnknownKind), so
-  // its step is drawn by the plain schema form and stays a mid-run step.
+  // the plain schema form submits its answer directly.
   it.each([
     // The declarations the packs shipped before this pin (versions 0.5.4, 0.5.0).
     [LINKEDIN_DRAFT_REVIEW_ID, "linkedin-draft-review", "./src/renderers/draft-review.tsx"],
@@ -563,8 +563,8 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     const drawn = resolveWith(id);
     expect(drawn?.renderer).toBe(SchemaOnlyFloorRenderer);
     expect(drawn).toMatchObject({ drawsOwnSubmit: true, credentialSafe: true });
-    expect(hasMidRunHitlBinding(id)).toBe(true);
-    expect(classifyMidRunHitl(id)).toBe(true);
+    expect(hasMidRunHitlBinding(id)).toBe(false);
+    expect(classifyMidRunHitl(id)).toBe(false);
   });
 
   // cinatra#5849, review 1: a kind named like an inherited property is an
@@ -587,11 +587,11 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     ]);
     expect(resolveWith("@cinatra-ai/future-agent:thing")?.renderer).toBe(CtaRenderer);
     // cinatra#5849: the binding is kept on the plain schema form, which draws its
-    // own Continue and needs no session; its declared mid-run flag is kept.
+    // own Continue and needs no session or mid-run buffer.
     const unknown = resolveWith("@cinatra-ai/future-agent:unknown");
     expect(unknown?.renderer).toBe(SchemaOnlyFloorRenderer);
     expect(unknown).toMatchObject({ priority: 70, drawsOwnSubmit: true, credentialSafe: true });
-    expect(classifyMidRunHitl("@cinatra-ai/future-agent:unknown")).toBe(true);
+    expect(classifyMidRunHitl("@cinatra-ai/future-agent:unknown")).toBe(false);
     // An id with no binding at all still resolves to nothing.
     expect(resolveWith("@cinatra-ai/future-agent:unbound")).toBeNull();
     // replace-by-id idempotency

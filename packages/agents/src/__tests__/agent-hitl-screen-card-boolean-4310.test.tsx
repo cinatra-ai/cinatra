@@ -58,7 +58,7 @@ vi.mock("../hitl-actions", () => ({
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { fieldRendererRegistry } from "../field-renderer-registry";
-import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
@@ -232,6 +232,40 @@ describe("AgentHitlScreenCard — a boolean asked on a mid-run gate (cinatra#431
       expect(container.querySelector('[data-testid="mid-run-probe"]')!.getAttribute("data-hide-submit")).toBe(told);
     });
   }
+});
+
+describe("AgentHitlScreenCard — an unknown kind in a conversation", () => {
+  beforeEach(() => {
+    registerFieldRendererBindings([
+      { id: MID_RUN_RENDERER_ID, kind: "unrecognized", priority: 90, midRunHitl: true, a2uiTranslator: "output" },
+    ]);
+  });
+
+  it.each([
+    ["string", "textbox", "east", "east"],
+    ["number", "spinbutton", "2.50", "2.5"],
+    ["array", "textbox", "east\nwest", '["east","west"]'],
+  ] as const)("sends the %s answer once on Continue", async (type, role, input, expected) => {
+    asking = { ...MID_RUN_ASKING, gate: { ...MID_RUN_ASKING.gate, inputSchema: { type } } };
+    const view = mountOn("chat_thread");
+    fireEvent.change(await view.findByRole(role), { target: { value: input } });
+    expect(approveMock).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("button", { name: /Continue/ }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock.mock.calls[0]![1]).toMatchObject({ userResponse: expected });
+  });
+
+  it.each([false, true])("sends the displayed checkbox value %s once", async (checked) => {
+    const { container } = mountOn("chat_thread");
+    await settle();
+    await waitFor(() => expect(box(container)?.getAttribute("aria-checked")).toBe("false"));
+    if (checked) fireEvent.click(box(container)!);
+    expect(approveMock).not.toHaveBeenCalled();
+    expect(continues(container)).toHaveLength(1);
+    fireEvent.click(continues(container)[0]!);
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock.mock.calls[0]![1]).toMatchObject({ userResponse: String(checked) });
+  });
 });
 
 describe("AgentHitlScreenCard — a per-field boolean setup question on a primary host (cinatra#4310)", () => {

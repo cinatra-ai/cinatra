@@ -381,10 +381,14 @@ export function registerFieldRendererBindings(
       // The KIND's answer once more (cinatra#3035): a kind whose component commits a pick holds its gate's Continue until one is made.
       // The schema floor commits no pick, so a kind drawn by the floor never holds.
       holdsContinueUntilPicked: kindEntry.holdsContinueUntilPicked === true && kindEntry.renderer !== SchemaOnlyFloorRenderer,
-      midRunHitl: b.midRunHitl === true,
-      // The binding's declared A2UI output translator (cinatra#5444).
-      ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
-      ...(knownEntry ? {} : { unknownKind: true }),
+      // The plain form submits its own answer. Either declaration would
+      // redirect it into the outer Continue's object-only buffer.
+      ...(knownEntry
+        ? {
+            midRunHitl: b.midRunHitl === true,
+            ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
+          }
+        : { unknownKind: true }),
       source,
     });
   }

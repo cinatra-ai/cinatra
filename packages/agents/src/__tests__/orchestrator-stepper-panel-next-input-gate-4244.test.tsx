@@ -548,8 +548,7 @@ describe("OrchestratorStepperPanel - a binding whose kind core does not know (ci
   const MADE_UP_SCHEMA = { type: "object", properties: { note: { type: "string", title: "Note" } } };
   const gateOn = (xRenderer: string) => ({ schema: MADE_UP_SCHEMA, xRenderer, values: {}, reviewTaskId: "wayflow-task-made-up" });
 
-  // A mid-run gate also draws the gate's own Continue after the form's, as for
-  // every kind drawn by the plain form today; the last Continue resumes.
+  // The plain form owns the only Continue even when the binding requests buffering.
   // Also for a kind named like an inherited property (review 1).
   it.each([
     ["made-up-kind", true],
@@ -562,11 +561,12 @@ describe("OrchestratorStepperPanel - a binding whose kind core does not know (ci
     // red-first-expect: to have a length of
     registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl }]);
     await mount(gateOn(MADE_UP_ID));
-    await waitFor(() => expect(continues()).toHaveLength(midRunHitl ? 2 : 1));
-    expect(fieldById("note")).not.toBeNull();
+    await waitFor(() => expect(continues()).toHaveLength(1));
+    fireEvent.change(fieldById("note")!, { target: { value: "east" } });
     expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
-    fireEvent.click(continues().at(-1)!);
+    fireEvent.click(continues()[0]!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[1]).toMatchObject({ userResponse: "east" });
     expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[0]).toBe("wayflow-task-made-up");
   });
 
@@ -580,10 +580,10 @@ describe("OrchestratorStepperPanel - a binding whose kind core does not know (ci
       // red-first-pin: the removed kind wordpress-draft-confirm keeps the plain form
       registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl: true }]);
       await mount(gateOn(MADE_UP_ID));
-      await waitFor(() => expect(continues()).toHaveLength(2));
-      expect(fieldById("note")).not.toBeNull();
+      await waitFor(() => expect(continues()).toHaveLength(1));
+      fireEvent.change(fieldById("note")!, { target: { value: "east" } });
       expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
-      fireEvent.click(continues().at(-1)!);
+      fireEvent.click(continues()[0]!);
       await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     },
   );

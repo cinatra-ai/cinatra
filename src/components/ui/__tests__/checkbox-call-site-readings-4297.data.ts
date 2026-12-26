@@ -425,6 +425,47 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/agents/src/agent-hitl-screen-card.tsx",
+    tokens: 3,
+    sites: [
+      {
+        anchor: "plainCheckbox ? { value: false } : null",
+        tag: "plainCheckbox",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the card supplies the schema renderer's initial value for an unknown kind's plain boolean question on a conversation host. Without a draft for this gate the box starts clear. Toggling it only stages the answer for the card's Continue",
+        tagIncludes: [],
+        fileIncludes: [
+          "hideRendererSubmit === true && entry?.unknownKind === true",
+          'renderSchema.type === "boolean"',
+          "!(Array.isArray(renderSchema.enum) && renderSchema.enum.length > 0)",
+          "setupDraft?.key === flushKey",
+          "setSetupDraft({ key: flushKey, value: next });",
+          "onSubmitField={cardOwnsSetupSend ? stageSetupAnswer : submit}",
+        ],
+      },
+      {
+        anchor: "plainCheckbox ? registerFlush : undefined",
+        tag: "plainCheckbox",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the flag selects the flush registration for that question. The card's Continue flushes the displayed boolean under the gate's field name, even false when untouched, then sends the staged answer if the gate is still current",
+        tagIncludes: [],
+        fileIncludes: [
+          "const checked = draft?.value === true;",
+          "registerBooleanFlush(flushKey, async () => {",
+          "setupFieldNameOf(gate.reviewTaskId, gate.fieldName), checked,",
+          "onContinue={onContinueSetup}",
+          "if (flush !== null && flush.key === pressedFor) await flush.fn();",
+          "if (liveGateKeyRef.current !== pressedFor) return;",
+          "await submit(staged.payload, staged.fieldName);",
+        ],
+      },
+    ],
+  },
+  {
     file: "packages/agents/src/schema-field-renderer.tsx",
     tokens: 4,
     sites: [
@@ -434,11 +475,15 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         drawn: "checkbox",
         effect: "confirmed",
         reading:
-          "the box of a boolean question in a schema-drawn form: inside a grouped setup form or a structured object's sub-field (hideSubmit) the form's own submit sends it, and on the per-field setup surfaces the box only stages the answer and the Continue drawn beneath it sends it (cinatra#4310). On a mid-run step (hideSubmit) the box draws no Continue and hands its change to the step's handler, which keeps only an object answer and so drops the box's answer: the step's outer Continue sends the approval without it, as on main (cinatra#4506). No road applies the change at once",
+          "the box of a boolean question in a schema-drawn form. A grouped setup form or structured object sends it on form submit. When the field owns Continue, the box stages the answer until that button sends it (cinatra#4310). On a conversation host where the card owns setup Continue, an unknown kind's plain boolean is staged for that button, which also sends false if untouched. On a mid-run step the object-only handler still drops the box's answer and Continue sends the approval without it (cinatra#4506). Unknown bindings no longer inherit the mid-run flag. No change takes effect at once",
         tagIncludes: ["onCheckedChange={(next) => (ownsContinue ? setStagedChecked(next === true) : onChange(Boolean(next)))}"],
         fileIncludes: ['if (type === "boolean") {', "await handleSubmit(stagedChecked);", "onClick={() => void submitBoolean()}"],
         evidence: [
           { file: "packages/agents/src/register-default-renderers.ts", text: "drawsOwnSubmit: true," },
+          { file: "packages/agents/src/register-default-renderers.ts", text: ": { unknownKind: true })" },
+          { file: "packages/agents/src/agent-hitl-screen-card.tsx", text: "hideRendererSubmit={cardOwnsSetupSend}" },
+          { file: "packages/agents/src/agent-hitl-screen-card.tsx", text: "const registerBooleanFlush = plainCheckbox ? registerFlush : undefined;" },
+          { file: "packages/agents/src/agent-hitl-screen-card.tsx", text: "onContinue={onContinueSetup}" },
           { file: "packages/agents/src/grouped-setup-form-renderer.tsx", text: "hideSubmit={true}" },
           { file: "packages/agents/src/agentic-run-panel.tsx", text: "midRunBooleanFieldHidesSubmit({" },
           { file: "packages/agents/src/orchestrator-stepper-panel.tsx", text: "midRunBooleanFieldHidesSubmit({" },

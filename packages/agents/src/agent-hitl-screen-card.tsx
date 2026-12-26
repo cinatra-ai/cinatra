@@ -848,6 +848,27 @@ export function AgentHitlScreenFields({
   const [setupDraft, setSetupDraft] = useState<{ key: string; value: unknown } | null>(
     null,
   );
+  // On conversation hosts the card owns Continue. A checkbox only reports
+  // changes, so also supply its displayed value when pressed untouched.
+  // The run's values envelope is truthy even when the box should start clear.
+  const plainCheckbox =
+    hideRendererSubmit === true && entry?.unknownKind === true &&
+    renderSchema.type === "boolean" &&
+    !(Array.isArray(renderSchema.enum) && renderSchema.enum.length > 0);
+  const draft = hideRendererSubmit === true && setupDraft?.key === flushKey
+    ? setupDraft
+    : plainCheckbox ? { value: false } : null;
+  const checked = draft?.value === true;
+  const registerBooleanFlush = plainCheckbox ? registerFlush : undefined;
+  useEffect(() => {
+    if (!registerBooleanFlush) return;
+    registerBooleanFlush(flushKey, async () => {
+      const { payload, payloadFieldName } = wrapPrimitiveSetupPayload(
+        setupFieldNameOf(gate.reviewTaskId, gate.fieldName), checked,
+      );
+      await onSubmitField(payload, payloadFieldName);
+    });
+  }, [registerBooleanFlush, flushKey, gate.reviewTaskId, gate.fieldName, checked, onSubmitField]);
   const registerRendererFlush = registerFlush
     ? (fn: () => Promise<void>) => registerFlush(flushKey, fn)
     : undefined;
@@ -894,10 +915,8 @@ export function AgentHitlScreenFields({
           fieldName={hitlRendererFieldName(gate.fieldName ?? undefined)}
           schema={fallbackFieldsSchema ?? renderSchema}
           value={
-            hideRendererSubmit === true &&
-            setupDraft !== null &&
-            setupDraft.key === flushKey
-              ? setupDraft.value
+            draft
+              ? draft.value
               : setupFieldRendererValue(
                   { ...gate.currentValues, ...buffered },
                   gate.fieldName ?? undefined,
