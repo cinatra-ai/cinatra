@@ -239,7 +239,7 @@ export async function approvedReviewPrecedes(runId: string, generation: number, 
  * withRunRowLock, under which no output of the run is in flight (see there).
  * cinatra#5649: a run with NO review of its own in the attempt (reviewsOfAttempt) passes instead on the items of the
  * card (`items`, itemsReviewedElsewhere): every artifact revision on its artifacts rows has a person's approved review,
- * in any run of the run's organization, and none open or settled otherwise; the person who answers the card may read
+ * in another run of the run's organization, and none open or settled otherwise; the person who answers the card may read
  * every one of them. A run that has a review of its own keeps the rule above unchanged, and items reviewed elsewhere
  * never count for it. With no `items`, a run with no review of its own does not pass, as before.
  */
@@ -735,10 +735,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           decision: target,
           declared: publishCardRowsOf(target, template.publishRows),
           executor: tx,
-          // cinatra#5649: items the run did not make are shown only for a run with no review of its own, when every item
-          // on the card was approved by a person in an earlier run and this decider may read each (read again here).
+          // Recheck the items as the decider under the same review basis as the fence.
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
-            runId: run.id, orgId: run.orgId, generation, executor: tx,
+            runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
             items: {
               releaser: deciderId,
               card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
