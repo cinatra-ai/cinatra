@@ -118,6 +118,12 @@ export default defineConfig({
         __dirname,
         "../../src/lib/marketplace-credentials.ts",
       ),
+      // @/lib/marketplace-submit-notices — the bounded notices of a submission
+      // answer, value-imported by marketplace-submit.ts (cinatra#7122).
+      "@/lib/marketplace-submit-notices": path.join(
+        __dirname,
+        "../../src/lib/marketplace-submit-notices.ts",
+      ),
       // Light zod-only leaf of the auth-policy barrel (the server barrel drags
       // @/lib/authz + enforceResourceAccess + DB init, out of this sandbox's
       // reach). Every extensions consumer imports auth-policy TYPE-ONLY except

@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 // already has for its marketplace approval sources, never through a new import
 // of the vendored client package (scripts/audit/marketplace-mcp-client-banned.mjs).
 import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplace-shared";
+import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 import { isExactVersion } from "@cinatra-ai/registries/src/version-compare";
 
 /**
@@ -51,6 +52,8 @@ export type MarketplaceSubmitResult =
       status: string;
       targetFinalIdentity: string;
       idempotentReplay: boolean;
+      /** What the marketplace says about the accepted submission; absent when it says nothing. */
+      notices?: SubmitNotice[];
     }
   | { ok: false; code: MarketplaceSubmitErrorCode };
 
@@ -187,12 +190,14 @@ export async function submitExtensionForMarketplaceReview(
       tarball_base64: bytes.toString("base64"),
       ...(description ? { description } : {}),
     });
+    const notices = projectSubmitNotices(out.notices);
     return {
       ok: true,
       submissionId: out.submission_id,
       status: out.status,
       targetFinalIdentity: out.target_final_identity,
       idempotentReplay: out.idempotent_replay,
+      ...(notices ? { notices } : {}),
     };
   } catch (err) {
     console.error(
