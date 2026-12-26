@@ -623,3 +623,101 @@ describe("ContextSelectorRenderer — humanized title (cinatra#2411)", () => {
     expect(screen.getByText("Reference Content")).toBeTruthy();
   });
 });
+
+describe("an item the run cannot use (cinatra#7126)", () => {
+  const BROCHURE: ContextSelectorCandidate = {
+    ...CANDIDATE_ORG,
+    artifactId: "art-pdf",
+    displayName: "Brochure",
+    description: "Cannot be used here: this is a PDF, not text.",
+  };
+  const slotMeta = {
+    slotId: "voice",
+    resolutionMode: "accumulate" as const,
+    selectionMode: "interactive" as const,
+    acceptedArtifactExtensions: [CANDIDATE_ORG.extension],
+    unusableItems: [BROCHURE],
+  };
+  const draw = (value: ContextSelectorValue) => {
+    const onChange = vi.fn();
+    render(
+      <ContextSelectorRenderer
+        fieldName="voice"
+        schema={{} as never}
+        value={value}
+        onChange={onChange}
+        context={{ connectedApps: [] }}
+      />,
+    );
+    return onChange;
+  };
+
+  // red-first-expect: Brochure
+  it("is a row with its name and the reason that cannot be picked, beside the ones that can", () => {
+    const onChange = draw({ candidates: [CANDIDATE_ORG], selectedRefs: [], slotMeta });
+    expect(screen.getByText("Brochure")).toBeTruthy();
+    expect(screen.getByText("Cannot be used here: this is a PDF, not text.")).toBeTruthy();
+    const box = screen.getByRole("checkbox", { name: "Select Brochure" });
+    expect(box.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(box);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Default ICP" }));
+    expect(onChange.mock.calls[0]![0].selectedRefs).toEqual([CANDIDATE_ORG]);
+  });
+
+  // red-first-expect: Brochure
+  it("is named even where nothing else can be picked", () => {
+    draw({ candidates: [], selectedRefs: [], slotMeta });
+    expect(screen.getByText("Brochure")).toBeTruthy();
+  });
+});
+
+describe("an item that is offered and not picked to begin with (cinatra#7126)", () => {
+  const SECOND: ContextSelectorCandidate = { ...CANDIDATE_ORG, artifactId: "art-second", displayName: "Second voice" };
+  const slotMeta = {
+    slotId: "voice",
+    resolutionMode: "accumulate" as const,
+    selectionMode: "interactive" as const,
+    acceptedArtifactExtensions: [CANDIDATE_ORG.extension],
+    moreItems: [SECOND],
+  };
+  const draw = (value: ContextSelectorValue) => {
+    const onChange = vi.fn();
+    render(
+      <ContextSelectorRenderer
+        fieldName="voice"
+        schema={{} as never}
+        value={value}
+        onChange={onChange}
+        context={{ connectedApps: [] }}
+      />,
+    );
+    return onChange;
+  };
+
+  // red-first-expect: the note follows the minimum
+  it("shows the selection note only below the minimum", () => {
+    const meta = { ...slotMeta, minItems: 1, selectionNote: "Choose shorter items." };
+    draw({ candidates: [CANDIDATE_ORG], selectedRefs: [], slotMeta: meta });
+    expect(screen.getByText(/need at least 1/i).textContent, "the note follows the minimum")
+      .toContain("need at least 1. Choose shorter items.");
+    cleanup();
+    draw({ candidates: [CANDIDATE_ORG], selectedRefs: [CANDIDATE_ORG], slotMeta: meta });
+    expect(screen.queryByText(/Choose shorter items/i)).toBeNull();
+  });
+
+  // red-first-expect: Second voice
+  it("is a row like any other, not checked, that can be picked", () => {
+    const onChange = draw({ candidates: [CANDIDATE_ORG], selectedRefs: [CANDIDATE_ORG], slotMeta });
+    const box = screen.getByRole("checkbox", { name: "Select Second voice" });
+    expect([box.getAttribute("aria-checked"), box.hasAttribute("disabled")]).toEqual(["false", false]);
+    fireEvent.click(box);
+    expect(onChange.mock.calls[0]![0].selectedRefs).toEqual([CANDIDATE_ORG, SECOND]);
+  });
+
+  // red-first-pin: is one row where the flow hands it over as a candidate too
+  it("is one row where the flow hands it over as a candidate too", () => {
+    draw({ candidates: [CANDIDATE_ORG, SECOND], selectedRefs: [], slotMeta });
+    expect(screen.getAllByRole("checkbox", { name: "Select Second voice" })).toHaveLength(1);
+  });
+});

@@ -159,33 +159,25 @@
  *       or the bare `contextSlotBindings` when that definition declares one slot.
  *       An input of that form that the definition's own data edge feeds (the
  *       author's wiring, which the loader leaves alone) is read too; one with
- *       neither behind it is fed by nothing and is not read. That answer carries refs
- *       only (`contextSlotBindings: [{ slotId, refs }]`, the finalize route), and
- *       no part of the model bridge reads them into the call; the step reads the
- *       content through core's MCP tool `artifact_representation_get`
- *       (src/lib/artifacts/mcp.ts). So the context reaches the step when the
- *       provider call is offered the run's MCP server with that tool, after the
- *       tool policy the model bridge applies to the step is applied by the real
- *       model orchestration (`runSkillAwareDeterministicLlmTask`, its last offer
- *       filter `restrictStepToolOffers`), on each provider way. That policy is
- *       read by the bridge's own reader `readTrustedOptionalStepToolLimit`
- *       (packages/agents/src/agent-run-serde.ts, cinatra#6459): a model step
- *       inside an optional step (`metadata.cinatra.optional`) keeps its own
- *       tool list (a missing or empty list: no tool); every other model step
- *       gets the default offer, whatever it lists.
+ *       neither behind it is fed by nothing and is not read. That answer carries
+ *       each item's text beside its ids (cinatra#7126), so the context reaches
+ *       the step when the step's own prompt renders the answer: for each input,
+ *       the answer the real routes give for a person's pick of an item of its
+ *       own is put in the place of that input in the step's `data.user`, the
+ *       prompt is handed to the real model orchestration
+ *       (`runSkillAwareDeterministicLlmTask`) under the step's own tool policy,
+ *       and the provider call has to hold the text of every input's item, on
+ *       each provider way. A tool the step may or may not call is no proof: a
+ *       step that lists no tool gets the text too.
  *
  * STAGE 3 LIMITS.
  *   - Only model steps are read; a consumer that is not a model step (a
  *     sub-agent handing the answer down) is not read here.
- *   - A model step whose executed source the bridge cannot verify is offered no
- *     tool at all (src/app/api/llm-bridge/route.ts, `{ kind: "declared", tools:
- *     [] }`); that road is not read here.
- *   - The run's MCP server is the double of (a): it serves every name the step
- *     lists that the run serves, the read tool when the run serves it, and one
- *     action the list does not name.
+ *   - The place of the answer in the prompt is filled by this suite, not by the
+ *     flow runtime, which renders the same template.
  *
  * STAGE 4 reads (a) and (c) under the policy the model bridge applies today,
- * the one (f) reads; before it they read the step's list for every model step.
+ * the one (f) hands on; before it they read the step's list for every model step.
  *
  * STAGE 4 LIMITS.
  *   - The bridge's reader is read, not the route that calls it
@@ -348,6 +340,18 @@ vi.mock("@/lib/artifacts/context-selection-finalize", () => ({
   finalizeContextSelectionPinsAtomic: (rows: unknown[]) => rows.map(() => ({ selectionWritten: true })),
 }));
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({ ensureArtifactTypesRegistered: () => undefined }));
+// (f) What the items in reach hold, and their titles.
+const itemTextOf = (artifactId: string) => `The text of ${artifactId}.`;
+vi.mock("@/lib/artifacts/artifact-representation-text", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readArtifactRepresentationText: async (input: { artifactId: string; representationRevisionId: string }) => {
+    const text = itemTextOf(input.artifactId);
+    return { ...input, mime: "text/markdown", text, truncated: false, bytesRead: text.length, totalBytes: text.length };
+  },
+}));
+vi.mock("@/lib/artifacts/artifact-read", () => ({
+  readArtifactRowForActor: (input: { artifactId: string }) => ({ id: input.artifactId, data: { title: `Title of ${input.artifactId}` } }),
+}));
 // An ordinary run is no repair, so the repair reads are never reached.
 vi.mock("@/lib/artifacts/run-context-selections-store", () => ({
   readLatestRunContextAnswer: () => {
@@ -809,7 +813,6 @@ async function selectionFindings(
       __clearContextAllocationGateCache();
       const resolved = await contextResolvePost(post({ parentRunId: RUN_ID, parentPackageName: name, slotId: slot.slotId, projectId: PROJECT }));
       const shown = (await resolved.json()) as {
-        candidates?: Ref[];
         plannedRefs?: Ref[];
         allocationToken?: string;
         error?: string;
@@ -820,8 +823,10 @@ async function selectionFindings(
         continue;
       }
       const planned = shown.plannedRefs;
-      if (planned.length === 0 && (shown.candidates?.length ?? 0) > 0) {
-        findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${shown.candidates!.length} artifact(s) of its kind are in reach`);
+      // Counted in the world, not in the answer: the answer holds only what the slot was allocated.
+      const reachable = contextState.world.filter((a) => inReach(slot).includes(a.extension)).length;
+      if (planned.length === 0 && reachable > 0) {
+        findings.push(`${name}: slot ${slot.slotId} (${kind}): the screen offers the person nothing to choose though ${reachable} artifact(s) of its kind are in reach`);
         continue;
       }
       const min = typeof slot.minItems === "number" ? slot.minItems : 0;
@@ -987,10 +992,10 @@ function declaredReviewFindings(name: string, pkg: unknown, flow: unknown): { fi
 }
 
 // --- (f) the bound context reaches the model step that consumes it -----------
-/** Core's MCP tool through which a model step reads the content of a bound context ref. */
-const CONTEXT_READ_TOOL = "artifact_representation_get";
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+/** The prompt a consuming step declares, and its inputs that take a slot's answer. A step id may stand in several definitions. */
+type ConsumerPrompt = { user: string; inputs: Array<{ title: string; slot: string }> };
 /** The loader's `_is_flow_definition`: an id, and a component map, a start node or a node list. */
 const isFlowDefinition = (n: Json): boolean =>
   typeof n.id === "string" && (isObject(n.$referenced_components) || typeof n.start_node === "string" || isObject(n.start_node) || Array.isArray(n.nodes));
@@ -1012,8 +1017,9 @@ function declaredSlotIds(definition: Json): string[] {
  * subflow) and is read too; the loader leaves it alone. An input of that form with neither behind it is fed by
  * nothing and is not read.
  */
-function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[] }> {
+function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[]; prompts: ConsumerPrompt[] }> {
   const steps = new Map<string, Set<string>>();
+  const prompts = new Map<string, ConsumerPrompt[]>();
   const visit = (definition: Json) => {
     const slots = declaredSlotIds(definition);
     const refs = definition.$referenced_components;
@@ -1029,17 +1035,23 @@ function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[
     for (const [compId, comp] of Object.entries(refs)) {
       if (!nodeIds.has(compId) || !isObject(comp) || (isFlowDefinition(comp) && comp.component_type === "Flow")) continue;
       if (typeof comp.id !== "string" || !isModelBridgeApiNode(comp as never)) continue;
-      const add = (slot: string) => steps.set(comp.id as string, (steps.get(comp.id as string) ?? new Set()).add(slot));
+      const read: ConsumerPrompt["inputs"] = [];
+      const add = (slot: string, title: string) => {
+        steps.set(comp.id as string, (steps.get(comp.id as string) ?? new Set()).add(slot));
+        read.push({ title, slot });
+      };
       for (const input of Array.isArray(comp.inputs) ? comp.inputs : []) {
         const title = isObject(input) ? input.title : undefined;
         if (typeof title !== "string") continue;
         const qualified = title.endsWith("ContextSlotBindings") && title.length > "ContextSlotBindings".length ? title.slice(0, -"ContextSlotBindings".length) : null;
         // The loader's wiring: a slot this definition declares.
-        if (qualified !== null && slots.includes(qualified)) add(qualified);
-        else if (title === "contextSlotBindings" && slots.length === 1) add(slots[0]!);
+        if (qualified !== null && slots.includes(qualified)) add(qualified, title);
+        else if (title === "contextSlotBindings" && slots.length === 1) add(slots[0]!, title);
         // The author's wiring: an answer the definition's own edge feeds into the input.
-        else if ((qualified !== null || title === "contextSlotBindings") && authored.has(`${compId}\u0000${title}`)) add(qualified ?? title);
+        else if ((qualified !== null || title === "contextSlotBindings") && authored.has(`${compId}\u0000${title}`)) add(qualified ?? title, title);
       }
+      const user = isObject(comp.data) && typeof comp.data.user === "string" ? comp.data.user : "";
+      if (read.length > 0) prompts.set(comp.id, [...(prompts.get(comp.id) ?? []), { user, inputs: read }]);
     }
   };
   const walk = (n: unknown, root: boolean) => {
@@ -1049,50 +1061,76 @@ function contextConsumerSteps(flow: unknown): Array<{ id: string; slots: string[
     for (const v of Object.values(n)) walk(v, false);
   };
   walk(flow, true);
-  return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort() })).sort((a, b) => a.id.localeCompare(b.id));
+  return [...steps].map(([id, slots]) => ({ id, slots: [...slots].sort(), prompts: prompts.get(id) ?? [] })).sort((a, b) => a.id.localeCompare(b.id));
 }
-/** Whether a recorded provider call is offered the run's MCP server with the context read tool. */
-const contextReadOffered = (call: GenerateInput): boolean =>
-  ((call.tools ?? []) as LlmTool[]).some(
-    (t) => t.type === "mcp" && Array.isArray((t as { allowedTools?: unknown }).allowedTools) && (t as { allowedTools: string[] }).allowedTools.includes(CONTEXT_READ_TOOL),
+/** What finalize answers the run for a person's pick of the one item in reach, through both real routes. */
+async function answerOfAPick(itemId: string): Promise<unknown> {
+  const agent = "@example/made-up-picker-agent";
+  const slot = { ...slotOf("picked", "@example/made-up-picked-artifact", "override", 1), selectionMode: "interactive" };
+  contextState.manifests.set(agent, flowOf([], [slot]));
+  contextState.stored = [];
+  contextState.world = [{ id: itemId, extension: "@example/made-up-picked-artifact", sourceScope: "project", projectId: PROJECT }];
+  __clearContextAllocationGateCache();
+  const body = { parentRunId: RUN_ID, parentPackageName: agent, slotId: "picked", projectId: PROJECT };
+  const shown = (await (await contextResolvePost(post(body))).json()) as { plannedRefs: Ref[]; allocationToken: string };
+  const finalized = await contextFinalizePost(
+    post({
+      ...body,
+      selectionMode: "interactive",
+      userResponse: JSON.stringify({ slotId: "picked", resolutionMode: "override", selectedRefs: shown.plannedRefs }),
+      allocationToken: shown.allocationToken,
+    }),
   );
+  contextState.manifests.delete(agent);
+  expect(finalized.status).toBe(200);
+  return ((await finalized.json()) as { contextSlotBindings: unknown }).contextSlotBindings;
+}
+/** The step's prompt with each input's own answer in its place. */
+const promptWith = (user: string, answers: Array<{ title: string; answer: unknown }>): string =>
+  answers.reduce((text, { title, answer }) => text.replace(new RegExp(`\\{\\{\\s*${title}\\s*\\}\\}`, "g"), () => JSON.stringify(answer)), user);
 
-/** Findings of (f) for one agent: each consuming model step and provider way on which the bound context cannot be read. */
+/**
+ * Findings of (f) for one agent: each consuming model step, input and provider way whose provider call does not
+ * hold the text of that input's picked item. Each input of a prompt gets an item of its own, so the text of one
+ * input never stands in for another's.
+ */
 async function contextStepFindings(name: string, flow: unknown, served: Served): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = contextConsumerSteps(flow);
   const source = JSON.stringify(flow);
-  for (const { id: stepId, slots } of steps) {
-    const what = `the context bound to ${slots.join(", ")}`;
-    if (!served(CONTEXT_READ_TOOL)) {
-      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run's server does not serve ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
-      continue;
-    }
+  for (const { id: stepId, slots, prompts } of steps) {
     let policy: ReturnType<typeof readTrustedOptionalStepToolLimit>;
     try {
       policy = readTrustedOptionalStepToolLimit(source, stepId);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run cannot read the step's tool limit (${reason}), so ${what} does not reach it`);
+      findings.push(`${name}: ${FLOW_REL} ${stepId}: the run cannot read the step's tool limit (${reason}), so the context bound to ${slots.join(", ")} does not reach it`);
       continue;
     }
     const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
-    for (const { provider, way } of WAYS) {
-      captured = undefined;
-      const injectedSkills = await injectedSetPromise();
-      await withActorContext(actor, () =>
-        runSkillAwareDeterministicLlmTask({
-          provider,
-          system: "BASE",
-          user: "u",
-          injectedSkills,
-          extraTools: [mcpServer([...new Set([...listed, CONTEXT_READ_TOOL, UNLISTED_ACTION])])],
-          stepToolPolicy: policy as never,
-        } as never),
-      );
-      const call = captured as GenerateInput | undefined;
-      if (!call || !contextReadOffered(call)) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the step's tool limit leaves out ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
+    for (const prompt of prompts) {
+      const picks: Array<{ title: string; slot: string; answer: unknown; text: string }> = [];
+      for (const [i, input] of prompt.inputs.entries()) {
+        const itemId = `in-project-picked-${i}`;
+        picks.push({ ...input, answer: await answerOfAPick(itemId), text: itemTextOf(itemId) });
+      }
+      for (const { provider, way } of WAYS) {
+        captured = undefined;
+        const injectedSkills = await injectedSetPromise();
+        await withActorContext(actor, () =>
+          runSkillAwareDeterministicLlmTask({
+            provider,
+            system: "BASE",
+            user: promptWith(prompt.user, picks),
+            injectedSkills,
+            extraTools: listed.length > 0 ? [mcpServer(listed)] : [],
+            stepToolPolicy: policy as never,
+          } as never),
+        );
+        const call = JSON.stringify((captured as GenerateInput | undefined) ?? null);
+        for (const { slot, text } of picks) {
+          if (!call.includes(text)) findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the provider call does not hold the text of the context bound to ${slot}`);
+        }
       }
     }
   }
@@ -1536,9 +1574,12 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   const consumerStep = (id: string, tools?: unknown) => ({
     ...modelStep(id, tools),
     inputs: [{ title: "notesContextSlotBindings", type: "string" }],
+    data: { user: "Write a post.\n- notes: {{ notesContextSlotBindings }}", toolbox_ids: [] },
   });
-  /** What the run serves the made-up agent: core's read tool, a data tool and a publishing tool of a declared connector. */
-  const CONTEXT_SERVED = new Set([CONTEXT_READ_TOOL, "made_up_records_list", "made_up_post_publish"]);
+  /** What the run serves the made-up agent: a data tool and a publishing tool of a declared connector. */
+  const CONTEXT_SERVED = new Set(["made_up_records_list", "made_up_post_publish"]);
+  /** The steps that read a slot's answer, without their prompts. */
+  const consumersOf = (flow: unknown) => contextConsumerSteps(flow).map(({ id, slots }) => ({ id, slots }));
   /** The slot `notes` the made-up agent declares, asked of a person. */
   const NOTES_SLOT = { ...slotOf("notes", "@example/made-up-notes-artifact", "accumulate", 3), selectionMode: "interactive" };
 
@@ -1549,27 +1590,27 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(noSlot).toEqual({ findings: [], steps: 0 });
     // Another slot declared: the input names a slot the definition does not declare, so it is not a consumer.
     const otherSlot = flowOf([consumerStep("empty-list", [])], [{ ...NOTES_SLOT, slotId: "voice" }]);
-    expect(contextConsumerSteps(otherSlot)).toEqual([]);
+    expect(consumersOf(otherSlot)).toEqual([]);
     // The bare input is a consumer when the definition declares exactly one slot, and not when it declares two.
     const bare = (id: string, tools?: unknown) => ({ ...modelStep(id, tools), inputs: [{ title: "contextSlotBindings", type: "string" }] });
-    expect(contextConsumerSteps(flowOf([bare("bare", [])], [NOTES_SLOT]))).toEqual([{ id: "bare", slots: ["notes"] }]);
-    expect(contextConsumerSteps(flowOf([bare("bare", [])], [NOTES_SLOT, { ...NOTES_SLOT, slotId: "voice" }]))).toEqual([]);
+    expect(consumersOf(flowOf([bare("bare", [])], [NOTES_SLOT]))).toEqual([{ id: "bare", slots: ["notes"] }]);
+    expect(consumersOf(flowOf([bare("bare", [])], [NOTES_SLOT, { ...NOTES_SLOT, slotId: "voice" }]))).toEqual([]);
     // No slot declared, but the definition's own edge feeds the input (an embedded agent its parent feeds): a consumer.
     const fed = flowOf([consumerStep("fed", [])]);
     fed.data_flow_connections = [
       { component_type: "DataFlowEdge", name: "d0", source_node: { $component_ref: "start" }, source_output: "notesContextSlotBindings", destination_node: { $component_ref: "fed" }, destination_input: "notesContextSlotBindings" },
     ] as never;
-    expect(contextConsumerSteps(fed)).toEqual([{ id: "fed", slots: ["notes"] }]);
+    expect(consumersOf(fed)).toEqual([{ id: "fed", slots: ["notes"] }]);
     // A component the definition's node list does not reference is not a consumer.
     const unreferenced = flowOf([], [NOTES_SLOT]);
     (unreferenced.$referenced_components as Record<string, unknown>)["loose"] = consumerStep("loose", []);
-    expect(contextConsumerSteps(unreferenced)).toEqual([]);
+    expect(consumersOf(unreferenced)).toEqual([]);
   });
 
   /** A consuming model step inside an optional step: the step itself declares `metadata.cinatra.optional`. */
   const optionalConsumerStep = (id: string, tools?: unknown) => asOptionalStep(consumerStep(id, tools));
 
-  // red-first-pin: (f) outside an optional step the bound context reaches a consuming step whatever it lists
+  // red-first-expect: the provider call does not hold the text of the context bound to notes
   it("(f) outside an optional step the bound context reaches a consuming step whatever it lists", async () => {
     const flow = flowOf(
       [
@@ -1578,45 +1619,49 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         consumerStep("empty-list", []),
         consumerStep("data-tools", ["made_up_records_list"]),
         consumerStep("publishing", ["made_up_post_publish"]),
-        consumerStep("lists-the-read-tool", [CONTEXT_READ_TOOL, "made_up_records_list"]),
       ],
       [NOTES_SLOT],
     );
-    expect(contextConsumerSteps(flow).map((s) => s.id)).toEqual(["data-tools", "empty-list", "lists-the-read-tool", "no-list", "publishing"]);
+    expect(contextConsumerSteps(flow).map((s) => s.id)).toEqual(["data-tools", "empty-list", "no-list", "publishing"]);
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
-    expect(r.steps).toBe(5);
-    expect(r.findings).toEqual([]);
+    expect(r.steps).toBe(4);
+    expect(r.findings, r.findings.join("\n")).toEqual([]);
   }, 60_000);
 
-  // red-first-pin: (f) inside an optional step a list without the read tool cancels the bound context and is a finding
-  it("(f) inside an optional step a list without the read tool cancels the bound context and is a finding", async () => {
+  // red-first-expect: the provider call does not hold the text of the context bound to notes
+  it("(f) inside an optional step the bound context reaches a consuming step whatever it lists", async () => {
     const flow = flowOf(
       [
         optionalConsumerStep("optional-no-list"),
         optionalConsumerStep("optional-empty-list", []),
         optionalConsumerStep("optional-data-tools", ["made_up_records_list"]),
-        optionalConsumerStep("optional-lists-the-read-tool", [CONTEXT_READ_TOOL]),
       ],
       [NOTES_SLOT],
     );
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
-    expect(r.steps).toBe(4);
-    expect(r.findings).toEqual(
-      ["optional-data-tools", "optional-empty-list", "optional-no-list"].flatMap((step) =>
-        WAYS.map(
-          ({ way }) =>
-            `${MADE_UP}: ${FLOW_REL} ${step}: on the ${way} way the step's tool limit leaves out ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
-        ),
-      ),
+    expect(r.steps).toBe(3);
+    expect(r.findings, r.findings.join("\n")).toEqual([]);
+  }, 60_000);
+
+  // red-first-expect: the input the prompt leaves out is a finding
+  it("(f) each input of a step gets its own item: the one the prompt leaves out is a finding", async () => {
+    const step = {
+      ...consumerStep("renders-one-of-two"),
+      inputs: [{ title: "notesContextSlotBindings", type: "string" }, { title: "voiceContextSlotBindings", type: "string" }],
+    };
+    const r = await contextStepFindings(MADE_UP, flowOf([step], [NOTES_SLOT, { ...NOTES_SLOT, slotId: "voice" }]), (t) => CONTEXT_SERVED.has(t));
+    expect(r.findings, "the input the prompt leaves out is a finding").toEqual(
+      WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} renders-one-of-two: on the ${way} way the provider call does not hold the text of the context bound to voice`),
     );
   }, 60_000);
 
-  // red-first-pin: (f) a run that does not serve the read tool cancels the bound context
-  it("(f) a run that does not serve the read tool cancels the bound context", async () => {
-    const unserved = await contextStepFindings(MADE_UP, flowOf([consumerStep("no-list")], [NOTES_SLOT]), () => false);
-    expect(unserved.findings).toEqual([
-      `${MADE_UP}: ${FLOW_REL} no-list: the run's server does not serve ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
-    ]);
+  // red-first-pin: (f) a consuming step whose prompt leaves the answer out does not get the context and is a finding
+  it("(f) a consuming step whose prompt leaves the answer out does not get the context and is a finding", async () => {
+    const step = { ...consumerStep("leaves-it-out"), data: { user: "Write a post." } };
+    const r = await contextStepFindings(MADE_UP, flowOf([step], [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
+    expect(r.findings).toEqual(
+      WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} leaves-it-out: on the ${way} way the provider call does not hold the text of the context bound to notes`),
+    );
   }, 60_000);
 });
 
@@ -1820,7 +1865,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     expect(findings).toEqual([]);
   });
 
-  // red-first-pin: (f) the context bound to a slot reaches every model step of every pinned agent that consumes it
+  // red-first-expect: the provider call does not hold the text of the context bound to
   it("(f) the context bound to a slot reaches every model step of every pinned agent that consumes it", async () => {
     const findings: string[] = [];
     let steps = 0;
@@ -1831,6 +1876,6 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     }
     console.info(`[lifecycle-settings] (f) ${steps} model steps that consume a slot, ${WAYS.length} provider ways each`);
     if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
-    expect(findings).toEqual([]);
+    expect(findings, findings.join("\n")).toEqual([]);
   }, 600_000);
 });

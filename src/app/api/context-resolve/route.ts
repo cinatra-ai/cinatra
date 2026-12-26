@@ -6,6 +6,7 @@ import {
   buildSlotMeta,
   computeRouteSelectedRefs,
   ContextRouteError,
+  type ContextCandidate,
 } from "@/lib/artifacts/context-route-support";
 import {
   deriveContextRouteContext,
@@ -18,6 +19,8 @@ import {
   type GateAllocation,
 } from "@/lib/artifacts/context-allocation-gate";
 import { allocationForSlot } from "@/lib/artifacts/context-allocation-planner";
+import { CONTEXT_SELECTION_TOO_LONG } from "@/lib/artifacts/context-item-text";
+import { withContextItemNames } from "@/lib/artifacts/context-item-names";
 import {
   effectiveSelectionMode,
   resolveInheritedContextSelection,
@@ -142,8 +145,8 @@ export async function POST(req: Request): Promise<Response> {
         }`,
       );
     }
-    const allocatedRefs =
-      allocationForSlot(gate.allocation, parsed.data.slotId)?.refs ?? [];
+    const allocated = allocationForSlot(gate.allocation, parsed.data.slotId);
+    const allocatedRefs = allocated?.refs ?? [];
     const declaredSlotMeta = buildSlotMeta(slot);
     // cinatra#3080 — a slot the producing run ALREADY ANSWERED is not a
     // question for the repair that follows it, where that answer can be read
@@ -180,15 +183,37 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited);
-    const slotMeta = { ...declaredSlotMeta, selectionMode };
+    // The gate offers a prefix of the named allocation. The renderer gets
+    // that prefix as both candidates and selected refs, and the rest via slotMeta.
+    const asks = selectionMode === "interactive";
+    const named = (refs: ContextCandidate[]) => (asks ? withContextItemNames(ctx!.actor, refs) : refs);
+    const left = asks ? (gate.unusable.get(parsed.data.slotId) ?? []) : [];
+    const offered = asks ? named(allocatedRefs) : candidates;
+    const offer = asks ? gate.offers.get(slot.slotId) : undefined;
+    const initial = asks ? offered.slice(0, offer?.refs.length ?? 0) : allocatedRefs;
+    const more = asks ? offered.slice(initial.length) : [];
+    const slotMeta = {
+      ...declaredSlotMeta,
+      selectionMode,
+      ...(offer?.tooLong ? { selectionNote: CONTEXT_SELECTION_TOO_LONG } : {}),
+      ...(more.length > 0 ? { moreItems: more } : {}),
+      ...(left.length > 0
+        ? {
+            unusableItems: named(left.map((item) => item.ref)).map((ref, i) => ({
+              ...ref,
+              description: left[i]!.reason,
+            })),
+          }
+        : {}),
+    };
     const selectedRefs = inherited
       ? inherited.refs
-      : computeRouteSelectedRefs(candidates, slot);
-    // The no-person branch submits `plannedRefs`, so an inherited answer is
-    // handed to it AS the planned set: finalize then checks the submission is
-    // exactly that answer. The token is unchanged — the allocation is the
-    // world's, never the repair's.
-    const plannedRefs = inherited ? inherited.refs : allocatedRefs;
+      : computeRouteSelectedRefs(offered, slot);
+    // The shipped workflow draws `plannedRefs` as picked, and its no-person
+    // branch submits them. So an inherited answer is handed over AS the planned
+    // set: finalize then checks the submission is exactly that answer. The token
+    // is unchanged — the allocation is the world's, never the repair's.
+    const plannedRefs = inherited ? inherited.refs : initial;
     // #1197: debug-level lifecycle trace + per-kind ok counter.
     recordContextRouteSuccess({
       kind: "resolve",
@@ -205,18 +230,18 @@ export async function POST(req: Request): Promise<Response> {
     // producing run's answer — from that stored answer, never from request
     // input. `/api/context-finalize` re-derives the same mode the same way.
     return NextResponse.json({
-      candidates,
+      candidates: offered,
       slotMeta,
       selectedRefs,
       selectionMode: slotMeta.selectionMode,
       resolutionMode: slotMeta.resolutionMode,
       // cinatra#2815 S3 part 3. `allocationToken` is what finalize compares,
-      // and `plannedRefs` is what this slot was allocated by the one
-      // manifest-wide plan. The shipped workflow carries BOTH: the token on
-      // each finalize, and the planned set to the renderer and the autonomous
-      // submission, because the pool above is wider than the allocation and a
-      // choice taken from it is a choice finalize refuses. Both are ALWAYS
-      // present: a manifest that could not be planned is refused above
+      // and `plannedRefs` is what this slot takes of the one manifest-wide
+      // plan. The shipped workflow carries BOTH: the token on each finalize,
+      // and the planned set to the renderer and the autonomous submission,
+      // because the resolver's pool is not the allocation and a choice taken
+      // from outside the allocation is a choice finalize refuses. Both are
+      // ALWAYS present: a manifest that could not be planned is refused above
       // (cinatra#4146), never answered with a missing or a guessed value.
       allocationToken: gate.token,
       plannedRefs,

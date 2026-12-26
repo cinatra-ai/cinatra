@@ -16,6 +16,12 @@ import { isJsonDocumentMime } from "./artifact-content-channel";
 
 /** "the text of a representation up to a cap" — the cap. */
 export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
+/**
+ * The most text bytes one batch answers in all: four single reads at their own
+ * cap. A batch answers its texts as one step result the run carries; a hundred
+ * reads at the single cap would be 25 MiB.
+ */
+export const EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES = 4 * EXTENSION_ARTIFACT_CONTENT_MAX_BYTES;
 
 /** The forms a content read is admitted for: text, and nothing else. */
 export const EXTENSION_ARTIFACT_TEXT_MIME_RE =
@@ -33,10 +39,13 @@ export function isExtensionArtifactTextMime(mime: string): boolean {
 
 export class ArtifactContentRefusal extends Error {
   readonly reason: string;
-  constructor(reason: string, message: string) {
+  /** The representation's form, where the refusal is about the form. */
+  readonly mime?: string;
+  constructor(reason: string, message: string, mime?: string) {
     super(message);
     this.name = "ArtifactContentRefusal";
     this.reason = reason;
+    if (mime !== undefined) this.mime = mime;
   }
 }
 
@@ -111,6 +120,7 @@ export async function readArtifactRepresentationText(input: {
       "not-text",
       `artifact_content_read: ${resolved.mime} is not a text representation — the tool admits ` +
         `"the text of a representation", not a download road`,
+      resolved.mime,
     );
   }
 
@@ -129,6 +139,16 @@ export async function readArtifactRepresentationText(input: {
   const chunks: Buffer[] = [];
   for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
   const buf = Buffer.concat(chunks);
+  // The revision records how long its file is. A file of another length is
+  // damaged: what it holds is not the revision's text, cut or whole
+  // (cinatra#7126).
+  if (handle.totalSize !== resolved.sizeBytes || buf.length !== Math.min(resolved.sizeBytes, cap)) {
+    throw new ArtifactContentRefusal(
+      "damaged",
+      `artifact_content_read: the stored file of representation ${revisionId} of ${request.artifactId} ` +
+        `does not have the size its revision records`,
+    );
+  }
   return {
     artifactId: request.artifactId,
     representationRevisionId: revisionId,

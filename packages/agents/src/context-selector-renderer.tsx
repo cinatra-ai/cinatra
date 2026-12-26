@@ -66,8 +66,9 @@ export type ContextSelectorCandidate = {
   extension: string;
   sourceScope: ContextSelectorSourceScope;
   ownerId: string;
-  /** Optional display fields the parent agent may supply (the resolver
-   *  does NOT compute these; an UI-side enrichment step does). */
+  /** Display fields: `/api/context-resolve` fills the name with the
+   *  artifact's title, and the description of an item the run cannot use with
+   *  the reason (cinatra#7126). */
   displayName?: string;
   description?: string;
 };
@@ -87,6 +88,14 @@ export type ContextSelectorValue = {
     maxItems?: number;
     readableOnly?: boolean;
     acceptedArtifactExtensions: string[];
+    /** Items the run cannot use, each with the reason in `description`: shown
+     *  in the list as rows that cannot be picked (cinatra#7126). */
+    unusableItems?: ContextSelectorCandidate[];
+    /** Items that are offered and not picked to begin with: shown in the list
+     *  as any other row (cinatra#7126). */
+    moreItems?: ContextSelectorCandidate[];
+    /** Why nothing is picked to begin with, where the limit on the texts together is the reason (cinatra#7126). */
+    selectionNote?: string;
   };
 };
 
@@ -172,10 +181,22 @@ export function ContextSelectorRenderer({
   fieldName,
 }: FieldRendererProps) {
   const v = toContextSelectorValue(value);
-  const grouped = useMemo(
-    () => groupCandidatesByScope(v.candidates),
-    [v.candidates],
-  );
+  // Use the replay-safe composite identity (artifactId +
+  // representationRevisionId + semanticAssertionId) for selection equality.
+  // Keying on artifactId alone would collapse multiple eligible assertions
+  // on the same artifact (different extensions) into one row.
+  const refKey = (r: ContextSelectorCandidate): string =>
+    `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
+
+  const unusableItems = v.slotMeta?.unusableItems;
+  const moreItems = v.slotMeta?.moreItems;
+  // One row an item: a flow may hand over an item as a candidate and again
+  // among `moreItems`.
+  const listed = useMemo(() => {
+    const rows = [...v.candidates, ...(moreItems ?? []), ...(unusableItems ?? [])];
+    return [...new Map(rows.map((r) => [refKey(r), r])).values()];
+  }, [v.candidates, moreItems, unusableItems]);
+  const grouped = useMemo(() => groupCandidatesByScope(listed), [listed]);
 
   // Human-facing card title: humanize the slotId/fieldName the same way
   // #815 humanizes setup/HITL field labels (schema-field-renderer.tsx,
@@ -198,13 +219,8 @@ export function ContextSelectorRenderer({
   // `selectedKeys` is derived from the same composite-key helper used by
   // toggles, avoiding two sources of truth for selection identity.
 
-  // Use the replay-safe composite identity (artifactId +
-  // representationRevisionId + semanticAssertionId) for selection equality.
-  // Keying on artifactId alone would collapse multiple eligible assertions
-  // on the same artifact (different extensions) into one row.
-  const refKey = (r: ContextSelectorCandidate): string =>
-    `${r.artifactId}|${r.representationRevisionId}|${r.semanticAssertionId}`;
   const selectedKeys = new Set(v.selectedRefs.map(refKey));
+  const unusableKeys = new Set((unusableItems ?? []).map(refKey));
   const isAtCap =
     typeof maxItems === "number" && v.selectedRefs.length >= maxItems;
 
@@ -228,8 +244,8 @@ export function ContextSelectorRenderer({
   };
 
   const handleToggle = (ref: ContextSelectorCandidate) => {
-    if (disabled) return;
     const key = refKey(ref);
+    if (disabled || unusableKeys.has(key)) return;
     let nextSelected: ContextSelectorCandidate[];
     if (isOverride) {
       // Single-pick: replace selection with the clicked ref.
@@ -249,7 +265,7 @@ export function ContextSelectorRenderer({
     emit(nextSelected);
   };
 
-  if (v.candidates.length === 0) {
+  if (listed.length === 0) {
     // When minItems > 0 the slot is REQUIRED; the parent agent must block
     // advancing in that case (the renderer cannot enforce, but the UI copy
     // reflects the reality). minItems === 0 (optional) is the case where the
@@ -336,7 +352,7 @@ export function ContextSelectorRenderer({
                   >
                     <Checkbox
                       checked={isSelected}
-                      disabled={disabled === true || capBlocked}
+                      disabled={disabled === true || capBlocked || unusableKeys.has(key)}
                       onCheckedChange={() => handleToggle(ref)}
                       aria-label={`Select ${ref.displayName ?? ref.artifactId}`}
                     />
@@ -370,7 +386,7 @@ export function ContextSelectorRenderer({
             )}
             {minItems > 0 && v.selectedRefs.length < minItems && (
               <span className="ml-2 text-destructive">
-                — need at least {minItems}
+                — need at least {minItems}{v.slotMeta?.selectionNote && `. ${v.slotMeta.selectionNote}`}
               </span>
             )}
           </span>
