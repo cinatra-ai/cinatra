@@ -11,6 +11,7 @@ import {
   type OrgWriteTx,
 } from "@cinatra-ai/org-write-kernel";
 
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { resolveOrganizationLifecycleEligibility } from "@/lib/organization-lifecycle";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -292,14 +293,14 @@ async function assertActorStillOwner(
   organizationId: string,
   actorUserId: string,
 ): Promise<void> {
-  const ownerRow = await tx.execute(sql`
-    SELECT 1 AS is_owner FROM public."member"
+  const membership = await tx.execute(sql`
+    SELECT role AS actor_role FROM public."member"
     WHERE "organizationId" = ${organizationId}
       AND "userId" = ${actorUserId}
-      AND role = 'owner'
     LIMIT 1
   `);
-  if (ownerRow.rows.length === 0) throw new ArchiveDeniedError();
+  const { actor_role: stored } = (membership.rows[0] ?? {}) as { actor_role?: string | null };
+  if (!storedMembershipRoles(stored).includes("owner")) throw new ArchiveDeniedError();
 }
 
 function mapTransitionError(err: unknown): OrganizationArchiveResult {

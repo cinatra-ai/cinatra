@@ -1713,11 +1713,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/lib/register-blog-providers.ts::blog-connector (@cinatra-ai/blog-connector)",
-      "reason": "The blog provider registration names its capability after the blog connector package's unscoped name. It stood in core when this rule landed. cinatra#5319 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed. cinatra#5319 removes it."
     },
