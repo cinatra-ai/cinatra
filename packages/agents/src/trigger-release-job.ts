@@ -597,10 +597,10 @@ async function recurringLaunchScopeAnchor(sourceRun: AgentRunRecord): Promise<un
   if (!anchor || anchor.kind === "workspace") return raw;
 
   const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
-  const { resolveAssignmentReadAuthority } = await import("@/lib/authz/assignment-authority");
+  const { assignmentMembershipRefusal } = await import("@/lib/assignment-scope");
   const actor = await buildActorContextFromRun(sourceRun);
   const scope = { scopeKind: anchor.kind, scopeId: anchor.id };
-  if (resolveAssignmentReadAuthority(actor, scope).allowed) return raw;
+  if (assignmentMembershipRefusal(actor, scope) === null) return raw;
 
   console.log(
     `[trigger-release] recurring tick for run ${sourceRun.id} — owner outside ${anchor.kind} scope, dropping anchor`,

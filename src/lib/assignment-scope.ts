@@ -109,6 +109,44 @@ export function evaluateAssignmentScope(input: {
   return { ok: true, scope: { scopeKind, scopeId } };
 }
 
+export type AssignmentMembershipRefusal =
+  | "invalid-scope"
+  | "scope-outside-actor-organization"
+  | "not-a-team-admin"
+  | "not-a-project-admin"
+  | "not-self";
+
+/** Assignment reads and recurring launches require membership at the exact
+ * scope. Any team role or project grant counts, including read access. */
+export function assignmentMembershipRefusal(
+  actor: {
+    principalId: string;
+    organizationId?: string;
+    teamIds?: readonly string[];
+    projectGrants?: readonly { projectId: string }[];
+  },
+  scope: { scopeKind: string; scopeId: string },
+): AssignmentMembershipRefusal | null {
+  const verdict = evaluateAssignmentScope(scope);
+  if (!verdict.ok) return "invalid-scope";
+
+  const { scopeKind, scopeId } = verdict.scope;
+  switch (scopeKind) {
+    case "workspace":
+      return null;
+    case "organization":
+      return actor.organizationId === scopeId ? null : "scope-outside-actor-organization";
+    case "team":
+      return actor.teamIds?.includes(scopeId) ? null : "not-a-team-admin";
+    case "project":
+      return actor.projectGrants?.some((g) => g.projectId === scopeId)
+        ? null
+        : "not-a-project-admin";
+    case "user":
+      return actor.principalId === scopeId ? null : "not-self";
+  }
+}
+
 /** The rule, as a precondition. Store writers call this so an invalid tuple
  *  can never reach a statement. */
 export function assertAssignmentScope(input: {
