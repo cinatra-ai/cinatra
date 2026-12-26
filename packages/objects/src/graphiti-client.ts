@@ -146,9 +146,8 @@ const GRAPHITI_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "legacy"
 // `src/app/configuration/instance/actions.ts`. That is a different lane's
 // migration and a different constraint; nothing on this path shares it.)
 //
-// Errors raised by this module itself — the unexpected-response-format error,
-// the `JSON.parse` SyntaxError, and the zod parse errors in the exported
-// functions — are unchanged.
+// Refusals name only the tool because answers can echo episode content.
+// Unreadable answers keep their original format, JSON, or schema errors.
 // ---------------------------------------------------------------------------
 async function callMcp(toolName: string, args: Record<string, unknown>): Promise<unknown> {
   const baseUrl = getGraphitiUrl();
@@ -167,19 +166,27 @@ async function callMcp(toolName: string, args: Record<string, unknown>): Promise
     { name: "cinatra-objects", version: "1.0.0" },
     { versionNegotiation: GRAPHITI_VERSION_NEGOTIATION },
   );
+  let acceptedEpisode = false;
   try {
     await client.connect(transport);
     const result = await client.callTool({ name: toolName, arguments: args });
-    // `content` has a schema default, so it is always present on a well-formed
-    // result; the `?? []` keeps the "unexpected response format" error below as
-    // the failure mode for a malformed one, rather than a TypeError on .find().
-    const content = result.content ?? [];
-    const textItem = content.find((c) => c.type === "text");
+    const refusal = `Graphiti ${toolName}: request refused`;
+    if (result.isError === true) throw new Error(refusal);
+
+    // Count unreadable answers unless the indexer explicitly refused the episode.
+    acceptedEpisode = toolName === "add_memory";
+    const textItem = (result.content ?? []).find((c) => c.type === "text");
     if (!textItem || !("text" in textItem) || typeof textItem.text !== "string") {
       throw new Error(`Graphiti ${toolName}: unexpected response format (no text content)`);
     }
-    return JSON.parse(textItem.text);
+    const answer = JSON.parse(textItem.text);
+    if (acceptedEpisode && typeof answer?.error === "string") {
+      acceptedEpisode = false;
+      throw new Error(refusal);
+    }
+    return answer;
   } finally {
+    if (acceptedEpisode) recordEpisodeUsage();
     await client.close().catch(() => {});
   }
 }
@@ -208,22 +215,11 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResult> {
   // Tool is named "add_memory" in knowledge-graph-mcp 1.0.x (not "add_episode")
   const raw = await callMcp("add_memory", input as Record<string, unknown>);
-  // Count every successful hand-over even if the acknowledgement fails to parse.
-  recordEpisodeUsage();
   return addEpisodeResultSchema.parse(raw);
 }
 
-/**
- * Put ONE `usage_events` row on the bus per episode actually handed over
- * (cinatra#2582 / the Graphiti line item of cinatra#2578).
- *
- * Emitted after the call returns, so a failed hand-over never books spend.
- * The row is counted and UNPRICED — see `GraphitiUsageEvent` for why inventing
- * a token count would be worse than admitting we do not have one.
- *
- * Never throws: metering must not break the projection path (the bus emitter
- * swallows too, this is the second belt).
- */
+// Emit one unpriced row per accepted episode. Metering failures must never
+// interrupt projection or mask an unreadable answer.
 function recordEpisodeUsage(): void {
   try {
     emitUsageEvent({

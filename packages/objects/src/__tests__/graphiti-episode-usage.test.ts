@@ -21,9 +21,11 @@ vi.mock("@modelcontextprotocol/client", () => ({
   }),
 }));
 
-function mcpText(obj: unknown) {
-  return { content: [{ type: "text", text: JSON.stringify(obj) }] };
+function mcpText(text: string) {
+  return { content: [{ type: "text", text }] };
 }
+
+type ToolAnswer = ReturnType<typeof mcpText> & { isError?: boolean };
 
 const EPISODE = {
   name: "Acme Corp",
@@ -32,13 +34,13 @@ const EPISODE = {
   group_id: "cinatra-org-org-1",
 };
 
-const { addEpisode } = await import("../graphiti-client");
+const { addEpisode, deleteEpisode } = await import("../graphiti-client");
 
 beforeEach(() => {
   emitUsageEvent.mockReset();
   mockConnect.mockReset().mockResolvedValue(undefined);
   mockClose.mockReset().mockResolvedValue(undefined);
-  mockCallTool.mockReset().mockResolvedValue(mcpText({ message: "Episode added" }));
+  mockCallTool.mockReset().mockResolvedValue(mcpText('{"message":"Episode added"}'));
 });
 
 describe("one episode = one usage row", () => {
@@ -81,12 +83,40 @@ describe("one episode = one usage row", () => {
     expect(emitUsageEvent).not.toHaveBeenCalled();
   });
 
-  it("still books an episode whose ACKNOWLEDGEMENT shape we fail to parse", async () => {
-    mockCallTool.mockResolvedValue(mcpText({ message: ["wrong"] }));
+  it.each<[string, ToolAnswer | Error, number, boolean]>([
+    ["JSON message", mcpText('{"message":"Episode added"}'), 1, false],
+    ["plain text", mcpText("Episode added"), 1, true],
+    ["broken JSON", mcpText('{"message":'), 1, true],
+    ["empty text", mcpText(""), 1, true],
+    ["no content items", { content: [] }, 1, true],
+    ["wrong shape", mcpText('{"message":["wrong"]}'), 1, true],
+    ["MCP error with JSON", { ...mcpText('{"message":"private episode"}'), isError: true }, 0, true],
+    ["MCP error with text", { ...mcpText("private episode"), isError: true }, 0, true],
+    ["indexer error", mcpText('{"error":"Services not initialized"}'), 0, true],
+    ["transport error", new Error("connection refused"), 0, true],
+    ["time-out", new DOMException("Timed out", "TimeoutError"), 0, true],
+  ])("handles %s", async (_label, answer, count, rejects) => {
+    if (answer instanceof Error) mockCallTool.mockRejectedValueOnce(answer);
+    else mockCallTool.mockResolvedValueOnce(answer);
 
-    await expect(addEpisode(EPISODE)).rejects.toThrow();
-    expect(emitUsageEvent).toHaveBeenCalledTimes(1);
-    expect(emitUsageEvent.mock.calls[0]?.[0]).toMatchObject({ provider: "unknown" });
+    const call = addEpisode(EPISODE);
+    if (!rejects) {
+      await expect(call).resolves.toBeDefined();
+    } else if (count === 0 && !(answer instanceof Error)) {
+      await expect(call).rejects.toMatchObject({ message: "Graphiti add_memory: request refused" });
+      await expect(call).rejects.not.toThrow(answer.content[0]!.text);
+    } else {
+      await expect(call).rejects.toThrow();
+    }
+    expect(emitUsageEvent).toHaveBeenCalledTimes(count);
+  });
+
+  it("rejects MCP errors for delete_episode", async () => {
+    mockCallTool.mockResolvedValueOnce({ ...mcpText("{}"), isError: true });
+
+    await expect(deleteEpisode({ uuid: "ep-1" })).rejects.toThrow(
+      "Graphiti delete_episode: request refused",
+    );
   });
 
   it("never lets a metering failure break the projection path", async () => {
