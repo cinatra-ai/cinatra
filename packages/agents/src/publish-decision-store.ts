@@ -84,7 +84,7 @@ export interface PublishDecisionRow {
   releasedPauseGeneration: number | null;
   /** cinatra#5649: the rule of the review fence the release passed on (written in the releasing UPDATE, never changed
    *  afterwards): `own_review` or `earlier_reviews`; null = not released, or released by code older than the column,
-   *  which behaves as a release on the run's own review. Absent on a row read without the column. */
+   *  so it cannot establish an own-review release. Absent on a row read without the column. */
   releaseBasis?: PublishReleaseBasis | null;
   decidedBy: string | null;
   decidedAt: Date | null;
@@ -912,7 +912,7 @@ export type PublishRowItemsInput = {
   declared: readonly PublishRowDeclaration[];
   executor?: RevisionReader;
   /**
-   * cinatra#5649: the items of the card a run with no review of its own may show although it did not make them
+   * Items admitted by review when the run did not make every item of the row
    * (declared-review-pause.ts cardItemsAdmittedByEarlierReviews, read afresh by the caller at its own point), or
    * null for none. Asked only when the run did not make every item of the row; the row is shown then only when every
    * one of its targets is in the answer, artifact and revision alike. Absent: no item the run did not make is shown.
@@ -924,8 +924,7 @@ export type PublishRowItemsInput = {
  * Does the publish card draw the items of the artifacts row over `input`? Shown only when the card declares an
  * artifacts row over that input, the decision is of the run's organization (or names none), the decision's frozen value
  * for that input (own key) is a valid target list (1 to 50, deduped, every entry well formed), and every target's
- * revision was made by this run in its organization for that artifact (readRevisionsMadeByRun). Never throws: a read
- * that fails is not shown.
+ * revision was made by this run in its organization or the whole row is admitted by review. A failed read hides the row.
  */
 export async function publishRowItemsShown(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
   const { run, decision, declared, input, executor, elsewhere } = args;

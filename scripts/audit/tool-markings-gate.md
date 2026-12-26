@@ -100,6 +100,8 @@ boots it:
   name no extension road registered is core's, owned by the root package
   (`cinatra`). Read position: the second argument's `annotations`.
 
+The recorder takes each registration's markings as they stand when it is made.
+
 A tool registered more than once (under several actor conditions, or on both
 extension roads) is one item: it misses a marking when one of its registrations
 misses it, and it fails when two of its registrations declare different
