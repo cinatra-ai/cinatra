@@ -94,12 +94,12 @@ import {
 } from "@/lib/lifecycle/trigger-schedule-proposal-card";
 import { X3052_SCHEMA } from "./widget-schedule-grant.setup";
 import { ensureBackgroundJobRuntime } from "@/lib/background-jobs";
+import { hasOwnRedisUrl, requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redis-url";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
-const HAS_REDIS = Boolean(process.env.REDIS_URL?.trim());
-const describeDb = HAS_DB && HAS_REDIS ? describe : describe.skip;
+const describeDb = HAS_DB && hasOwnRedisUrl() ? describe : describe.skip;
 
 const IN_DEDICATED_LANE = process.env.CINATRA_WIDGET_SCHEDULE_GRANT_REALDB === "1";
 const ALLOW_SKIP = process.env.X3052_ALLOW_SKIP === "1";
@@ -112,8 +112,8 @@ if (IN_DEDICATED_LANE && !ALLOW_SKIP && !HAS_DB) {
   );
 }
 
-if (IN_DEDICATED_LANE && !ALLOW_SKIP && !HAS_REDIS) {
-  throw new Error("Set REDIS_URL to a dedicated Redis instance for widget-schedule-grant.");
+if (IN_DEDICATED_LANE && !ALLOW_SKIP) {
+  requireOwnRedisUrl("widget-schedule-grant");
 }
 
 const confirmedRunIds = new Set<string>();
@@ -486,23 +486,31 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
   }, 300_000);
 
   afterAll(async () => {
+    const { attempt, finish } = scheduleCleanup();
     for (const runId of confirmedRunIds) {
-      try {
+      const id = `trigger-release-${runId}`;
+      await attempt(id, async () => {
         const { queue } = await ensureBackgroundJobRuntime();
-        const job = await queue.getJob(`trigger-release-${runId}`);
+        const job = await queue.getJob(id);
         await job?.remove();
-      } catch (error) {
-        console.warn(`Could not remove trigger-release-${runId}`, error);
-      }
+      });
     }
-    if (!admin) return;
-    await admin.query(`DELETE FROM public."session" WHERE id = $1`, [SESSION_ID]);
-    await admin.query(`DELETE FROM public."member" WHERE id = $1`, ["mem-x3052"]);
-    await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON_ID]);
-    await admin.query(`DELETE FROM public."organization" WHERE id = ANY($1)`, [
-      [ORG_ID, FOREIGN_ORG_ID],
-    ]);
-    await admin.end();
+    if (admin) {
+      const rows = [
+        ["session", SESSION_ID],
+        ["member", "mem-x3052"],
+        ["user", PERSON_ID],
+        ["organization", ORG_ID],
+        ["organization", FOREIGN_ORG_ID],
+      ] as const;
+      for (const [table, id] of rows) {
+        await attempt(`${table} ${id}`, () =>
+          admin.query(`DELETE FROM public."${table}" WHERE id = $1`, [id]),
+        );
+      }
+      await attempt("admin connection", () => admin.end());
+    }
+    await finish();
   }, 120_000);
 
   // ---------------------------------------------------------------------------

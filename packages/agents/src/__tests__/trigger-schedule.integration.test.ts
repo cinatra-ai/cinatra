@@ -23,7 +23,7 @@
  *        templateId+inputParams+runBy, arms it as immediate, transitions
  *        pending_input→queued, enqueues execution for the NEW runId.
  *     9. enabled === false → unschedule (recurring) + skip release.
- *    10. Two scheduled fires reuse one job id, so BullMQ keeps one job.
+ *    10. Two successive scheduled fires reuse one job id.
  *    11. Deleting a released trigger removes its row.
  *
  * These tests use Postgres and a real BullMQ queue backed by Redis.
@@ -54,6 +54,7 @@ import {
   ensureBackgroundJobRuntime,
   getRedisConnection,
 } from "@/lib/background-jobs";
+import { requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redis-url";
 
 const REDIS_KEY = (runId: string) => `trigger:released:${runId}`;
 
@@ -94,13 +95,16 @@ describe("trigger-schedule + trigger-release-job", () => {
   let runtime: Awaited<ReturnType<typeof ensureBackgroundJobRuntime>>;
   let redis: Awaited<ReturnType<typeof getRedisConnection>>;
   const createdRunIds: string[] = [];
+  let setupStarted = false;
 
   beforeAll(async () => {
+    requireOwnRedisUrl("trigger-schedule.integration.test.ts");
     if (!process.env.SUPABASE_DB_URL) {
       throw new Error(
         "trigger-schedule.integration.test.ts requires SUPABASE_DB_URL — run `cinatra setup branch` first.",
       );
     }
+    setupStarted = true;
     // Keep the shared organization and the run owner's live membership.
     await db.execute(sql`
       INSERT INTO public."organization" (id, name, slug, "createdAt")
@@ -126,35 +130,43 @@ describe("trigger-schedule + trigger-release-job", () => {
   });
 
   afterAll(async () => {
+    if (!setupStarted) return;
+    const { attempt, finish } = scheduleCleanup();
     // A recurring release can create a clone before its enqueue fails.
     const runIds = new Set(createdRunIds);
     if (createdTemplateIds.length) {
-      const runs = await db
-        .select({ id: agentRuns.id })
-        .from(agentRuns)
-        .where(inArray(agentRuns.templateId, createdTemplateIds))
-        .catch(() => []);
-      for (const run of runs) runIds.add(run.id);
+      await attempt(`run lookup for ${createdTemplateIds.join(", ")}`, async () => {
+        const runs = await db
+          .select({ id: agentRuns.id })
+          .from(agentRuns)
+          .where(inArray(agentRuns.templateId, createdTemplateIds));
+        for (const run of runs) runIds.add(run.id);
+      });
     }
     for (const id of runIds) {
       const releaseId = `trigger-release-${id}`;
-      await Promise.allSettled([
+      await attempt(`scheduler ${releaseId}`, () =>
         runtime.queue.removeJobScheduler(releaseId),
-        runtime.queue.remove(releaseId),
-        runtime.queue.remove(`agent-builder-${id}`),
-        redis.del(REDIS_KEY(id)),
-        // Run deletion also removes the trigger.
+      );
+      for (const jobId of [releaseId, `agent-builder-${id}`]) {
+        await attempt(jobId, async () => {
+          const job = await runtime.queue.getJob(jobId);
+          await job?.remove();
+        });
+      }
+      await attempt(REDIS_KEY(id), () => redis.del(REDIS_KEY(id)));
+      // Run deletion also removes the trigger.
+      await attempt(`agent_runs ${id}`, () =>
         db.delete(agentRuns).where(eq(agentRuns.id, id)),
-      ]);
+      );
     }
-    await Promise.allSettled(
-      createdTemplateIds.map((id) =>
+    for (const id of createdTemplateIds) {
+      await attempt(`agent_templates ${id}`, () =>
         db.delete(agentTemplates).where(eq(agentTemplates.id, id)),
-      ),
-    );
-    await agentBuilderPool.end().catch(() => {
-      // ignore
-    });
+      );
+    }
+    await attempt("agent builder pool", () => agentBuilderPool.end());
+    await finish();
   });
 
   // --------------------------------------------------------------------------
@@ -439,9 +451,9 @@ describe("trigger-schedule + trigger-release-job", () => {
   });
 
   // --------------------------------------------------------------------------
-  // Behavior 10: BullMQ deduplicates two releases by job id
+  // Behavior 10: BullMQ deduplicates two sequential fires by job id
   // --------------------------------------------------------------------------
-  it("runAgentRunTriggerReleaseJob (scheduled) enqueues twice with the same id and leaves one execution job", async () => {
+  it("two scheduled fires one after the other enqueue twice with the same id and leave one execution job", async () => {
     const runId = await ensureParentRun();
     createdRunIds.push(runId);
     await createOrUpdateRunTrigger({
@@ -456,7 +468,7 @@ describe("trigger-schedule + trigger-release-job", () => {
 
     const addSpy = vi.spyOn(runtime.queue, "add");
 
-    // Fire twice
+    // Wait for the first fire to finish before starting the second.
     await runAgentRunTriggerReleaseJob({ runId }, "stub-job-id-1");
     await runAgentRunTriggerReleaseJob({ runId }, "stub-job-id-2");
 

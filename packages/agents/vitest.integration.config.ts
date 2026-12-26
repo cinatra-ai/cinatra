@@ -2,7 +2,7 @@
 // The default `vitest.config.ts` excludes `**/*.integration.test.ts` so the
 // fast unit-test run stays Postgres-free. This config inverts that: only the
 // `*.integration.test.ts` files run, against the schema pointed at by
-// `CINATRA_TEST_DB_URL` (set by `pnpm test:integration`).
+// `CINATRA_TEST_DB_URL`. Set REDIS_URL to a dedicated Redis instance too.
 //
 // We import the base config and overwrite `test.include` / `test.exclude`
 // directly (vitest's `mergeConfig` concatenates arrays, which would re-add
@@ -30,6 +30,7 @@
 // BOTH (the process.env assignment still serves config-time consumers such as
 // vitest.config.ts's own .env.local loader).
 import baseConfig from "./vitest.config";
+import { requireOwnRedisUrl } from "../../src/lib/test-support/own-redis-url";
 import { defineConfig } from "vitest/config";
 
 if (!process.env.CINATRA_TEST_DB_URL) {
@@ -37,6 +38,7 @@ if (!process.env.CINATRA_TEST_DB_URL) {
     "CINATRA_TEST_DB_URL is required for test:integration (set it in your shell or .env)",
   );
 }
+requireOwnRedisUrl("agents test:integration");
 process.env.SUPABASE_DB_URL = process.env.CINATRA_TEST_DB_URL;
 
 // Preserve vitest's default excludes (node_modules, dist, .git, etc.) by

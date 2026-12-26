@@ -67,12 +67,12 @@ import {
 import { createLifecycleCardSettleBus } from "@cinatra-ai/agents/lifecycle-card-runtime";
 import { X2853_SCHEMA } from "./typed-schedule-adjust-redraw.setup";
 import { ensureBackgroundJobRuntime } from "@/lib/background-jobs";
+import { hasOwnRedisUrl, requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redis-url";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
-const HAS_REDIS = Boolean(process.env.REDIS_URL?.trim());
-const describeDb = HAS_DB && HAS_REDIS ? describe : describe.skip;
+const describeDb = HAS_DB && hasOwnRedisUrl() ? describe : describe.skip;
 
 const IN_DEDICATED_LANE = process.env.CINATRA_TYPED_SCHEDULE_ADJUST_REALDB === "1";
 
@@ -83,8 +83,8 @@ if (IN_DEDICATED_LANE && !HAS_DB) {
   );
 }
 
-if (IN_DEDICATED_LANE && !HAS_REDIS) {
-  throw new Error("Set REDIS_URL to a dedicated Redis instance for typed-schedule-adjust.");
+if (IN_DEDICATED_LANE) {
+  requireOwnRedisUrl("typed-schedule-adjust-redraw");
 }
 
 const confirmedRunIds = new Set<string>();
@@ -256,19 +256,28 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
   }, 120_000);
 
   afterAll(async () => {
+    const { attempt, finish } = scheduleCleanup();
     for (const runId of confirmedRunIds) {
-      try {
+      const id = `trigger-release-${runId}`;
+      await attempt(`scheduler ${id}`, async () => {
         const { queue } = await ensureBackgroundJobRuntime();
-        await queue.removeJobScheduler(`trigger-release-${runId}`);
-      } catch (error) {
-        console.warn(`Could not remove trigger-release-${runId}`, error);
-      }
+        await queue.removeJobScheduler(id);
+      });
     }
-    if (!admin) return;
-    await admin.query(`DELETE FROM public."member" WHERE id = $1`, ["mem-x2853"]);
-    await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON_ID]);
-    await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG_ID]);
-    await admin.end();
+    if (admin) {
+      const rows = [
+        ["member", "mem-x2853"],
+        ["user", PERSON_ID],
+        ["organization", ORG_ID],
+      ] as const;
+      for (const [table, id] of rows) {
+        await attempt(`${table} ${id}`, () =>
+          admin.query(`DELETE FROM public."${table}" WHERE id = $1`, [id]),
+        );
+      }
+      await attempt("admin connection", () => admin.end());
+    }
+    await finish();
   }, 120_000);
 
   it("carries the REPLACEMENT ref back to the page — one grant, one spend, no second card", async () => {

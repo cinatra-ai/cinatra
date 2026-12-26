@@ -30,7 +30,7 @@
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided
  * (CINATRA_DB_INTEGRATION_TESTS=1). Run with:
- *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<live> \
+ *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<live> REDIS_URL=<own Redis url> \
  *     pnpm exec vitest run --config vitest.config.ts \
  *       src/lib/artifacts/__tests__/unbound-output-derivation.integration.test.ts
  */
@@ -43,6 +43,7 @@ import { Client } from "pg";
 import { z } from "zod";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { requireOwnRedisUrl } from "@/lib/test-support/own-redis-url";
 
 // The produces SOURCE (a registry manifest read) is controlled per-template so
 // the seam sees a validated `produces` without a live registry. The typing seam
@@ -192,6 +193,7 @@ async function seedActiveClaim(input: { typeId: string; extension: string }) {
 
 beforeAll(async () => {
   if (!HAS_DB) return;
+  requireOwnRedisUrl("unbound-output-derivation");
   process.env.SUPABASE_SCHEMA = TEST_SCHEMA; // BEFORE any dynamic import that reads it
   process.env.CINATRA_ARTIFACT_DATA_ROOT = mkdtempSync(path.join(tmpdir(), "cin-1893-"));
 
