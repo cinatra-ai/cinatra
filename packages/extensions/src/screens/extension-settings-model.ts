@@ -232,9 +232,9 @@ export function isRegisteredMarketplaceVendor(state: string | null | undefined):
 }
 
 /**
- * Whether the one-way "Publish on marketplace" action is live. Gated on the
- * instance being a registered vendor AND the extension being private with a
- * known version. Publishing is agent-kind today.
+ * Whether the one-way "Publish on marketplace" action is live. Registered
+ * vendors can submit a known private version of an agent, artifact or skill for
+ * review. Submission accepts only the instance's own scope.
  *
  * A row its store already records as public (`isPublic`) never gets a live
  * action. That never draws a state of its own (cinatra#3447): a row that fails
@@ -243,13 +243,15 @@ export function isRegisteredMarketplaceVendor(state: string | null | undefined):
 export function canPublishToMarketplace(input: {
   isPublic: boolean;
   isRegisteredVendor: boolean;
+  isOwnScope: boolean;
   kind: ExtensionKind;
   versionKnown: boolean;
 }): boolean {
   return (
     !input.isPublic &&
     input.isRegisteredVendor &&
-    input.kind === "agent" &&
+    input.isOwnScope &&
+    (input.kind === "agent" || input.kind === "artifact" || input.kind === "skill") &&
     input.versionKnown
   );
 }

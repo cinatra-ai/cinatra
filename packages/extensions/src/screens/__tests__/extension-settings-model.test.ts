@@ -131,24 +131,43 @@ describe("isRegisteredMarketplaceVendor (§V — Marketplace gating)", () => {
   });
 });
 
-describe("canPublishToMarketplace (§V — one-way Publish)", () => {
+describe("canPublishToMarketplace", () => {
   const base = {
     isPublic: false,
     isRegisteredVendor: true,
+    isOwnScope: true,
     kind: "agent" as const,
     versionKnown: true,
   };
-  it("is live for a private agent, registered vendor, known version", () => {
+
+  it("allows a private own agent with a known version", () => {
     expect(canPublishToMarketplace(base)).toBe(true);
   });
-  it("is not live once already public (cannot demote)", () => {
+
+  // red-first-expect: expected false to be true
+  it.each(["artifact", "skill"] as const)("allows a private own %s", (kind) => {
+    expect(canPublishToMarketplace({ ...base, kind })).toBe(true);
+  });
+
+  // red-first-expect: expected true to be false
+  it("refuses an agent outside the instance scope", () => {
+    expect(canPublishToMarketplace({ ...base, isOwnScope: false })).toBe(false);
+  });
+
+  it.each(["connector", "workflow"] as const)("keeps %s muted", (kind) => {
+    expect(canPublishToMarketplace({ ...base, kind })).toBe(false);
+  });
+
+  it("refuses public versions", () => {
     expect(canPublishToMarketplace({ ...base, isPublic: true })).toBe(false);
   });
-  it("is not live when the instance is not a registered vendor", () => {
+
+  it("refuses unregistered vendors", () => {
     expect(canPublishToMarketplace({ ...base, isRegisteredVendor: false })).toBe(false);
   });
-  it("is not live for non-agent kinds (the promote path is agent-only today)", () => {
-    expect(canPublishToMarketplace({ ...base, kind: "connector" })).toBe(false);
+
+  it("refuses unknown versions", () => {
+    expect(canPublishToMarketplace({ ...base, versionKnown: false })).toBe(false);
   });
 });
 

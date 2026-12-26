@@ -75,7 +75,7 @@ export async function ExtensionSettingsScreen({
   if (!VALID_SETTINGS_KINDS.includes(kind as ExtensionKind)) notFound();
   const extKind = kind as ExtensionKind;
 
-  const { active, archived } = await loadInstalledCardRows(session);
+  const { active, archived, ownScope } = await loadInstalledCardRows(session);
   const row = [...active, ...archived].find(
     (r) => r.kind === extKind && r.packageName === packageName,
   );
@@ -303,10 +303,8 @@ export async function ExtensionSettingsScreen({
       rowSelector: lifecycleRowSelector,
     });
   }
-  // cinatra#6601: Publish on marketplace sends this version to the
-  // marketplace for review. The marketplace records a pending submission; the
-  // extension stays private here until a reviewer approves it there. Nothing
-  // on this instance publishes to the public registry or changes visibility.
+  // Submit the installed agent, artifact or skill version for review.
+  // The marketplace records a pending submission. Visibility stays unchanged.
   async function publishAction() {
     "use server";
     const result = await submitExtensionForReviewAction({ packageName, packageVersion });
@@ -354,12 +352,12 @@ export async function ExtensionSettingsScreen({
   // its three drawn states for EVERY installed extension, chosen by the vendor
   // status and whether this extension can be published. §V draws no "already
   // published" state, so the row's stored visibility never draws a state of
-  // its own. It enters only `canPublishToMarketplace`, which refuses a row
-  // its store already records as public.
+  // its own. Only private packages under the instance's scope qualify.
   const vendorStatus = await readMarketplaceVendorStatus().catch(() => null);
   const isRegisteredVendor = isRegisteredMarketplaceVendor(vendorStatus?.state);
   const canPublish = canPublishToMarketplace({
     isPublic: row.visibility === "public",
+    isOwnScope: ownScope !== null && packageName.startsWith(`${ownScope}/`),
     isRegisteredVendor,
     kind: extKind,
     versionKnown,

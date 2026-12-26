@@ -184,6 +184,7 @@ type ArtifactDescriptorLike = {
 function collapseKindRows(input: {
   kind: ExtensionKind;
   descriptors: unknown[];
+  localCatalogScope: string | null;
   status: "active" | "archived";
   availableByName: Map<string, AgentPackageSummary>;
   canonicalByKey: Map<string, { row: InstalledExtension; requiredInProd: boolean }>;
@@ -294,10 +295,9 @@ function collapseKindRows(input: {
       visibility: resolveInstalledRowVisibility({
         nativeVisibility,
         origin,
-        // A catalog summary with no origin block is a LEGACY published package,
-        // grandfathered public by the registries contract; no summary at all
-        // means nothing ever published this extension.
-        hasCatalogSummary: summary != null,
+        // An own-scope entry in the local registry alone proves no marketplace publication.
+        hasCatalogSummary: summary != null &&
+          !(input.localCatalogScope && packageName.startsWith(`${input.localCatalogScope}/`)),
       }),
     });
   }
@@ -418,6 +418,7 @@ function sortRows(rows: InstalledCardRow[]): InstalledCardRow[] {
 }
 
 export type LoadedInstalledCardRows = {
+  ownScope: string | null;
   active: InstalledCardRow[];
   archived: InstalledCardRow[];
   /** Registry catalog entries by packageName (newest published version, author). */
@@ -451,6 +452,8 @@ export async function loadInstalledCardRows(
   // (or legacy publish-token presence), not from the freely-editable
   // instanceNamespace, so an unapproved consumer can't impersonate a vendor.
   const identity = readInstanceIdentity();
+  const ownScope = identity ? `@${identity.instanceNamespace}` : null;
+  const localCatalogScope = identity?.consumerAttachment === undefined ? ownScope : null;
   const vendorScope = getEffectiveViewerScope(identity);
 
   // §VI source indicator (cinatra#1572): resolve the two configured registry
@@ -755,6 +758,7 @@ export async function loadInstalledCardRows(
               ? activeSkillDescriptors
               : (discoveredActive.byKind[kind] ?? []),
         status: "active",
+        localCatalogScope,
         availableByName,
         canonicalByKey,
       }),
@@ -783,6 +787,7 @@ export async function loadInstalledCardRows(
             ? archivedSkillDescriptors
             : (discoveredArchived.byKind[kind] ?? []),
         status: "archived",
+        localCatalogScope,
         availableByName,
         canonicalByKey,
       }),
@@ -797,5 +802,5 @@ export async function loadInstalledCardRows(
     }),
   ]);
 
-  return { active, archived, availableByName, scope, registryIdentities };
+  return { active, archived, availableByName, scope, registryIdentities, ownScope };
 }

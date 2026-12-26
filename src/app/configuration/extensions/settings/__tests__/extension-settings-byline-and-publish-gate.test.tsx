@@ -251,7 +251,7 @@ async function renderSettingsPage(
   row: InstalledCardRow,
   vendorStatus: (() => Promise<unknown>) | { state: string } | null,
 ) {
-  mocks.loadInstalledCardRows.mockResolvedValue({ active: [row], archived: [] });
+  mocks.loadInstalledCardRows.mockResolvedValue({ active: [row], archived: [], ownScope: "@acme" });
   mocks.readMarketplaceVendorStatus.mockImplementation(
     typeof vendorStatus === "function" ? vendorStatus : async () => vendorStatus,
   );

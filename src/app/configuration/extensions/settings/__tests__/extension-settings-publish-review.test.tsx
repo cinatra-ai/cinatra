@@ -9,7 +9,7 @@
  * before a reviewer approves the submission.
  *
  * The real settings loader (`ExtensionSettingsScreen`) is rendered over a
- * private agent row on a registered vendor instance (the live publish state).
+ * private extension row on a registered vendor instance.
  * Only the data seams and the two server actions are stubbed.
  */
 import type { ReactElement, ReactNode } from "react";
@@ -135,10 +135,9 @@ const DISPLAY_NAME = "Research Assistant";
 const VERSION = "1.2.3";
 const SUBMISSIONS_PATH = "/configuration/marketplace/submissions";
 
-/** A private agent of this instance at a known version: the live publish state. */
-function privateAgentRow(): InstalledCardRow {
+function privateRow(kind: InstalledCardRow["kind"]): InstalledCardRow {
   return {
-    kind: "agent",
+    kind,
     packageName: PACKAGE,
     displayName: DISPLAY_NAME,
     description: null,
@@ -148,15 +147,18 @@ function privateAgentRow(): InstalledCardRow {
     canonical: null,
     status: "active",
     requiredInProd: false,
-    settingsHref: `/configuration/extensions/settings/agent/${PACKAGE}`,
+    settingsHref: `/configuration/extensions/settings/${kind}/${PACKAGE}`,
     visibility: "private",
   } as InstalledCardRow;
 }
 
-async function loadPage(): Promise<ReactElement> {
-  mocks.loadInstalledCardRows.mockResolvedValue({ active: [privateAgentRow()], archived: [] });
+async function loadPage(
+  kind: InstalledCardRow["kind"] = "agent",
+  ownScope: string | null = "@acme",
+): Promise<ReactElement> {
+  mocks.loadInstalledCardRows.mockResolvedValue({ active: [privateRow(kind)], archived: [], ownScope });
   mocks.readMarketplaceVendorStatus.mockResolvedValue({ state: "approved" });
-  return ExtensionSettingsScreen({ kind: "agent", packageName: PACKAGE });
+  return ExtensionSettingsScreen({ kind, packageName: PACKAGE });
 }
 
 /** The bound publish server action the loader hands to the view. */
@@ -197,6 +199,34 @@ afterEach(() => {
 });
 
 describe("Publish on marketplace goes through review (cinatra#6601)", () => {
+  // red-first-expect: expected true to be false
+  it.each(["artifact", "skill"] as const)("submits a private own %s and opens submissions", async (kind) => {
+    mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: true, status: "pending" });
+    const page = await loadPage(kind);
+    render(page);
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ });
+    expect(button.disabled).toBe(false);
+
+    await expect(publishActionOf(page)()).rejects.toThrow(`NEXT_REDIRECT ${SUBMISSIONS_PATH}`);
+    expect(mocks.submitExtensionForReviewAction).toHaveBeenCalledTimes(1);
+    expect(mocks.submitExtensionForReviewAction).toHaveBeenCalledWith({
+      packageName: PACKAGE,
+      packageVersion: VERSION,
+    });
+    expect(mocks.redirect).toHaveBeenCalledWith(SUBMISSIONS_PATH);
+  });
+
+  // red-first-expect: expected false to be true
+  it("mutes a private agent whose scope only shares the instance prefix", async () => {
+    render(await loadPage("agent", "@ac"));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(true);
+  });
+
+  it.each(["artifact", "skill"] as const)("mutes another vendor's %s", async (kind) => {
+    render(await loadPage(kind, "@other"));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Publish on marketplace/ }).disabled).toBe(true);
+  });
+
   it("pending: creates a pending submission of the installed version and opens My extension submissions", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({
       ok: true,
@@ -219,7 +249,6 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     expect(mocks.redirect).toHaveBeenCalledWith(SUBMISSIONS_PATH);
   });
 
-  // red-first-expect: promise rejected "Error: The marketplace submission of
   it("a refused submission returns an error without redirecting or publishing directly", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: false, code: "credentials-missing" });
     const publish = publishActionOf(await loadPage());

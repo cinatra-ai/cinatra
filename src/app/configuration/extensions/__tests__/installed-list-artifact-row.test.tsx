@@ -48,6 +48,10 @@ const CONNECTOR_PACKAGE = "@cinatra-ai/knowledge-base-connector";
 
 /** Mutable fixture state the hoisted module factories read. */
 const fixture = vi.hoisted(() => ({
+  readIdentity: vi.fn<() => unknown>(() => ({
+    instanceNamespace: "acme",
+    registries: { remote: { url: "http://registry.test" }, local: null },
+  })),
   canonicalRows: [] as Array<Record<string, unknown>>,
   activeByKind: {} as Record<string, unknown[]>,
   archivedByKind: {} as Record<string, unknown[]>,
@@ -64,10 +68,7 @@ vi.mock("@/lib/verdaccio-config", () => ({
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({ STATIC_EXTENSION_MANIFEST: fixture.staticManifest }));
 vi.mock("@/lib/instance-identity-store", () => ({
-  readInstanceIdentity: vi.fn(() => ({
-    instanceNamespace: "acme",
-    registries: { remote: { url: "http://registry.test" }, local: null },
-  })),
+  readInstanceIdentity: fixture.readIdentity,
 }));
 vi.mock("@/lib/marketplace-credentials", () => ({
   getEffectiveViewerScope: vi.fn(() => null),
@@ -473,7 +474,6 @@ describe("installed list — a marketplace-installed artifact pack (cinatra#3533
 describe("an uploaded extension has the version that was installed (cinatra#5567)", () => {
   // Without a version its own page offers neither Archive nor Force-delete.
   for (const kind of ["artifact", "connector"] as const) {
-    // red-first-expect: to match object
     it(`reads the version of an uploaded ${kind} from its installation`, async () => {
       const packageName = `@quorvane/fennimore-${kind}`;
       setFixture({
@@ -492,6 +492,52 @@ describe("an uploaded extension has the version that was installed (cinatra#5567
       });
       const { active } = await load();
       expect(rowsFor(active, packageName)[0]).toMatchObject({ rawVersion: "1.1.0" });
+    });
+  }
+});
+
+describe("installed marketplace visibility (cinatra#6601)", () => {
+  function install(kind: "artifact" | "skill", scope = "@acme", origin: { visibility: string } | null = null) {
+    const packageName = `${scope}/example-${kind}`;
+    setFixture({
+      rows: [installRow({ packageName, kind })],
+      activeByKind: { [kind]: [{ packageName }] },
+      registry: [{ ...registryEntry(packageName, "Example", kind), origin }],
+    });
+  }
+
+  // red-first-expect: expected undefined to be '@acme'
+  it("returns the instance scope even without a viewer scope", async () => {
+    expect((await load()).ownScope).toBe("@acme");
+  });
+
+  // red-first-expect: expected undefined to be null
+  it("returns no own scope without an identity", async () => {
+    fixture.readIdentity.mockReturnValueOnce(null);
+    expect((await load()).ownScope).toBeNull();
+  });
+
+  for (const kind of ["artifact", "skill"] as const) {
+    // red-first-expect: expected 'public' to be 'private'
+    it(`keeps an own ${kind} private with only a local summary`, async () => {
+      install(kind);
+      expect((await load()).active[0]?.visibility).toBe("private");
+    });
+
+    it(`treats an own ${kind} as public with a consumer attachment`, async () => {
+      install(kind);
+      fixture.readIdentity.mockReturnValueOnce({ instanceNamespace: "acme", consumerAttachment: {} });
+      expect((await load()).active[0]?.visibility).toBe("public");
+    });
+
+    it(`treats another vendor's ${kind} as public with a local summary`, async () => {
+      install(kind, "@acme-tools");
+      expect((await load()).active[0]?.visibility).toBe("public");
+    });
+
+    it(`honors an explicit public origin on a local ${kind}`, async () => {
+      install(kind, "@acme", { visibility: "public" });
+      expect((await load()).active[0]?.visibility).toBe("public");
     });
   }
 });
