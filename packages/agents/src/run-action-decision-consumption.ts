@@ -74,6 +74,7 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
@@ -754,6 +755,56 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
     if (err instanceof RunStepToolPolicyRefusal) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+// ---------------------------------------------------------------------------
+// What a model step answered for the step that files it (cinatra#6472).
+//
+// The model bridge records, for the step it proved, a digest of each output that the bound flow hands to a step filing a
+// drafted agent's proposal. Which outputs those are is read from the flow the run is bound to, never from the request.
+// ---------------------------------------------------------------------------
+
+/** The tool whose call files a model step's answer under the run's owner. */
+const FILED_ANSWER_TOOL = "agent_creation_request_propose";
+
+/** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
+function answerDigest(value: unknown): string {
+  let read: unknown = value;
+  if (typeof value === "string") {
+    try { read = JSON.parse(value); } catch { read = value; }
+    if (read === null || typeof read !== "object") read = value;
+  }
+  const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
+    : isRecord(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, sorted(v[key])])) : v;
+  return createHash("sha256").update(`${typeof read}\n${JSON.stringify(sorted(read))}`, "utf8").digest("hex");
+}
+
+/** The outputs of the top-level step `stepId` that the flow hands to a step filing a model step's answer. */
+export function filedAnswerOutputs(source: string, stepId: string): string[] {
+  let flow: unknown;
+  try { flow = JSON.parse(source); } catch { return []; }
+  if (!isRecord(flow) || !Array.isArray(flow.data_flow_connections)) return [];
+  const refs = isRecord(flow.$referenced_components) ? flow.$referenced_components : {};
+  const names = flow.data_flow_connections.flatMap((e): string[] => {
+    if (!isRecord(e) || refOf(e.source_node) !== stepId || typeof e.source_output !== "string") return [];
+    const to = refOf(e.destination_node);
+    const node = to === null ? undefined : ownValue(refs, to);
+    return isRecord(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url) &&
+      isRecord(node.data) && node.data.tool === FILED_ANSWER_TOOL ? [e.source_output] : [];
+  });
+  return [...new Set(names)];
+}
+
+/** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is the bridge's
+ * answer object, whose keys are the step's outputs. */
+export async function rememberFiledAnswer(input: { source: string; contextId: string; executionAttemptId: string; stepId: string;
+  invocation: string; answer: unknown }): Promise<void> {
+  const outputs = filedAnswerOutputs(input.source, input.stepId);
+  const { rememberModelStepAnswer } = await import("@cinatra-ai/a2a");
+  await rememberModelStepAnswer(input.contextId, input.executionAttemptId, input.stepId, input.invocation, Object.fromEntries(outputs.flatMap((name) => {
+    const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
+    return value === undefined ? [] : [[name, answerDigest(value)]];
+  })));
 }
 
 /**

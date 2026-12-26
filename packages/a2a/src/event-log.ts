@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { Redis } from "ioredis";
 
@@ -685,6 +685,73 @@ export async function consumeAnsweredGateSubmission(
     answeredGatePayloadDigest(resumePayload),
   );
   return res === "consumed" ? "consumed" : res === "mismatch" ? "mismatch" : "absent";
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6472 — what a model step of a run ANSWERED, as digests by output name.
+//
+// Once it verifies the call's signature, the bridge opens the record for
+// the signed context, execution attempt and step. The store removes the
+// previous answer. Only the call that opened last can fill the record.
+// The bound flow decides which outputs a later step files under the run's
+// owner. Only their digests are kept. A step nobody files stays open.
+// Every record expires by itself, seven days after its last write.
+// Open, absent, expired or malformed reads as null, and a reader refuses on null.
+// ---------------------------------------------------------------------------
+
+const ANSWER_DIGEST = /^[0-9a-f]{64}$/;
+
+function modelStepAnswerKey(contextId: string, executionAttemptId: string, stepId: string): string {
+  return `cinatra:wayflow:model-step-answer:${JSON.stringify([contextId, executionAttemptId, stepId])}`;
+}
+
+const openRecordOf = (invocation: string): string => JSON.stringify({ open: invocation });
+
+/** Open the record for one invocation of the step and answer its id. Throws when the store does not take it. */
+export async function openModelStepAnswer(contextId: string, executionAttemptId: string, stepId: string): Promise<string> {
+  if (!contextId || !executionAttemptId || !stepId) throw new Error("a model step's answer record needs its context, attempt and step");
+  const invocation = randomUUID();
+  await getPublisher().set(modelStepAnswerKey(contextId, executionAttemptId, stepId), openRecordOf(invocation), "EX", GATE_SEQUENCE_TTL_S);
+  return invocation;
+}
+
+const FILL_MODEL_STEP_ANSWER_LUA = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+`;
+
+/** Fill the record that `invocation` opened. False when another invocation opened it since, or it is gone. */
+export async function rememberModelStepAnswer(
+  contextId: string,
+  executionAttemptId: string,
+  stepId: string,
+  invocation: string,
+  digests: Readonly<Record<string, string>>,
+): Promise<boolean> {
+  if (!contextId || !executionAttemptId || !stepId || !invocation) return false;
+  const filled = await getPublisher().eval(FILL_MODEL_STEP_ANSWER_LUA, 1, modelStepAnswerKey(contextId, executionAttemptId, stepId),
+    openRecordOf(invocation), JSON.stringify(digests), GATE_SEQUENCE_TTL_S);
+  return filled === 1;
+}
+
+export async function readModelStepAnswer(
+  contextId: string,
+  executionAttemptId: string,
+  stepId: string,
+): Promise<ReadonlyMap<string, string> | null> {
+  if (!contextId || !executionAttemptId || !stepId) return null;
+  const raw = await getPublisher().get(modelStepAnswerKey(contextId, executionAttemptId, stepId));
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed);
+    if (!entries.every(([, digest]) => typeof digest === "string" && ANSWER_DIGEST.test(digest))) return null;
+    return new Map(entries as Array<[string, string]>);
+  } catch {
+    return null;
+  }
 }
 
 /**
