@@ -59,7 +59,7 @@ jobs:
     # `ref` input below are pinned to the SAME cinatra-ai/ci commit (the
     # multi-repo-capable gate, cinatra-ai/ci#82), so the gate code is never
     # pulled from mutable main.
-    uses: cinatra-ai/ci/.github/workflows/skills-drift-gate.yml@e643ec2ef8474bae81bd93fabb87de09a701c8ad # v0.1.4-next.e643ec2
+    uses: cinatra-ai/ci/.github/workflows/skills-drift-gate.yml@b04160fe6696b25c7229b39a26afd321c92b5dba # v0.1.4-next.b04160f
     with:
       # Successor-skill pins (cinatra#2090 S3): the former single
       # @cinatra-ai/assistant-skills pack was consolidated into six successor
@@ -82,4 +82,4 @@ jobs:
         cinatra-ai/blog-content-skill@a998e4fc22343865b18dc2252ed0ce836864cdb9
         cinatra-ai/hitl-prompt-drive-skill@81b5269c0ddede85a6570cb9783cc34a708d23f8
       mode: enforce
-      ref: e643ec2ef8474bae81bd93fabb87de09a701c8ad # same SHA as the workflow @ref
+      ref: b04160fe6696b25c7229b39a26afd321c92b5dba # same SHA as the workflow @ref
