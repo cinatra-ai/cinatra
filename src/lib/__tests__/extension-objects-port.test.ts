@@ -19,7 +19,7 @@ import { getActorContext } from "@cinatra-ai/llm/actor-context";
 
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import { EXTENSION_ARTIFACT_CONTENT_MAX_BYTES } from "@/lib/artifacts/extension-artifact-reads";
-import { createExtensionObjectsPort } from "@/lib/extension-objects-port";
+import { createExtensionObjectsPort, MAX_NAMING_VALUES } from "@/lib/extension-objects-port";
 import { EXTENSION_TOOL_RUN_IDENTITY_KEYS } from "@/lib/extension-tool-dispatch";
 import { InvalidActivatedTypePayloadError } from "@/lib/objects/claim-activation-gate";
 
@@ -112,7 +112,7 @@ const TYPES: Record<string, { identityKey?: (data: Record<string, unknown>) => s
 };
 
 type FixtureRow = { id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
-type FixtureRun = { id: string; orgId: string; parentRunId: string | null };
+type FixtureRun = { id: string; orgId: string; parentRunId: string | null; startedByRunId?: string | null; inputParams?: unknown };
 
 const RUNS: Record<string, FixtureRun> = {
   [RUN.id]: { id: RUN.id, orgId: ORG, parentRunId: PARENT_RUN },
@@ -594,5 +594,111 @@ describe("the request is read once as plain data — the run's identity never ri
         }),
       });
     }
+  });
+});
+
+describe("a run that another run started reads the records of its starter that its inputs name (cinatra#6834)", () => {
+  const STARTER = "run-fixture-starter";
+  const STARTERS_PARENT = "run-fixture-starters-parent";
+  const STARTERS_STARTER = "run-fixture-starters-starter";
+  const SIBLING = "run-fixture-sibling";
+  const FOREIGN_STARTER = "run-fixture-foreign-starter";
+  const row = (id: string, runId: string, orgId = ORG): FixtureRow => ({ id, type: RECORD, data: { key: id }, runId, orgId });
+  const rows = [
+    row("obj-task", STARTER), row("obj-task-2", STARTER), row("obj-of-starters-parent", STARTERS_PARENT),
+    row("obj-of-starters-starter", STARTERS_STARTER), row("obj-of-sibling", SIBLING), row("obj-of-foreign-run", FOREIGN_STARTER),
+    row("obj-of-other-org", STARTER, OTHER_ORG),
+  ];
+  const run = (id: string, over: object = {}) => ({ id, orgId: ORG, parentRunId: null, ...over });
+  const started = (inputParams: unknown, startedByRunId: string | null = STARTER) =>
+    harness({
+      rows,
+      runs: Object.fromEntries([
+        run(RUN.id, { startedByRunId, inputParams }),
+        run(STARTER, { parentRunId: STARTERS_PARENT, startedByRunId: STARTERS_STARTER }),
+        run(STARTERS_PARENT), run(STARTERS_STARTER), run(SIBLING, { startedByRunId: STARTER }),
+        run(FOREIGN_STARTER, { orgId: OTHER_ORG }),
+      ].map((entry) => [entry.id, entry])),
+    });
+  const everyId = { ids: rows.map((entry) => entry.id) };
+
+  // Fails when the starter is not admitted at all, or when only the top level of the inputs is read.
+  // red-first-expect: promise rejected "ExtensionToolRefusal: extension_tool
+  it.each([
+    ["at the top", { task: "obj-task" }],
+    ["inside a list of the inputs", { work: { tasks: [{ id: "obj-other" }, { id: "obj-task" }] } }],
+  ])("reads the record its inputs name %s", async (_where, inputs) => {
+    const h = started(inputs);
+    await expect(h.port.read({ objectId: "obj-task" })).resolves.toEqual({ objectId: "obj-task", type: RECORD, data: { key: "obj-task" } });
+    expect(h.audit.mock.calls.map(([event]) => event.decision)).toEqual(["allowed"]);
+    expect(h.readRun.mock.calls.filter(([id]) => id === RUN.id)).toHaveLength(1);
+  });
+
+  const nested = (depth: number) => {
+    let inputs: unknown = "obj-task";
+    for (let level = 0; level < depth; level += 1) inputs = [inputs];
+    return inputs;
+  };
+
+  // Fails when the inputs are walked by recursion: the call stack ends before the name.
+  it("reads the record its inputs name deeper than the call stack goes", async () => {
+    await expect(started(nested(50_000)).port.read({ objectId: "obj-task" })).resolves.toMatchObject({ objectId: "obj-task" });
+  });
+
+  const zeros = (length: number) => Array.from({ length }, () => 0);
+  const record = (length: number) => Object.fromEntries(zeros(length).map((zero, index) => [`k${index}`, zero]));
+
+  // Fails when inputs of the greatest allowed size are refused. Each has the limit's number of values, itself included.
+  it.each([
+    ["nested", () => nested(MAX_NAMING_VALUES - 1)],
+    ["listed", () => ["obj-task", ...zeros(MAX_NAMING_VALUES - 2)]],
+    ["recorded", () => ({ ...record(MAX_NAMING_VALUES - 2), task: "obj-task" })],
+  ])("reads the record that %s inputs exactly at the limit name", async (_how, inputs) => {
+    await expect(started(inputs()).port.read({ objectId: "obj-task" })).resolves.toMatchObject({ objectId: "obj-task" });
+  });
+
+  // Fails when the walk has no limit, when it answers before all is counted (the id stands first and last in the
+  // order of the inputs), or when it ends in an error of its own and not in the one refusal.
+  it.each([
+    ["nested", () => nested(MAX_NAMING_VALUES)],
+    ["listed, the id first,", () => ["obj-task", ...zeros(MAX_NAMING_VALUES - 1)]],
+    ["listed, the id last,", () => ({ work: [...zeros(MAX_NAMING_VALUES), "obj-task"] })],
+    ["recorded", () => ({ ...record(MAX_NAMING_VALUES - 1), task: "obj-task" })],
+    ["large, beside the id and before it,", () => ({ work: zeros(MAX_NAMING_VALUES), task: "obj-task" })],
+    ["large, beside the id and after it,", () => ({ task: "obj-task", work: zeros(MAX_NAMING_VALUES) })],
+  ])("refuses a name in %s inputs with more values than the limit, and writes one denial", async (_how, inputs) => {
+    const h = started(inputs());
+    await expect(h.port.read({ objectId: "obj-task" })).rejects.toThrow("obj-task is not an object of this run or of a run it descends from");
+    expect(h.audit.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ decision: "denied", metadata: expect.objectContaining({ reason: "not-in-lineage" }) }),
+    ]);
+  });
+
+  // Fails when the starter's records are admitted without asking the inputs, or by a part of a text or a key.
+  it.each([
+    ["name another record", { task: "obj-task-2" }],
+    ["only contain its id in a longer text", { note: "see obj-task" }],
+    ["only carry its id as a key", { "obj-task": true }],
+    ["are empty", {}],
+    ["are missing", null],
+  ])("refuses a record of the starter when the inputs %s", async (_how, inputs) => {
+    const h = started(inputs);
+    await expect(h.port.read({ objectId: "obj-task" })).rejects.toThrow(
+      "extension_tool: objects.read: obj-task is not an object of this run or of a run it descends from",
+    );
+    expect(h.audit.mock.calls[0]![0]).toMatchObject({ decision: "denied", metadata: { reason: "not-in-lineage" } });
+  });
+
+  // Fails when a name in the inputs is enough by itself, or when the walk goes on past the direct starter.
+  it.each(["obj-of-starters-parent", "obj-of-starters-starter", "obj-of-sibling", "obj-of-foreign-run", "obj-of-other-org"])(
+    "refuses %s, a record of a third run or of another organisation, though the inputs name it",
+    async (objectId) => {
+      await expect(started(everyId).port.read({ objectId })).rejects.toThrow("is not an object of this run");
+    },
+  );
+
+  it("refuses the named record when no run or a run of another organisation started this one", async () => {
+    await expect(started(everyId, null).port.read({ objectId: "obj-task" })).rejects.toThrow("is not an object of this run");
+    await expect(started(everyId, FOREIGN_STARTER).port.read({ objectId: "obj-of-foreign-run" })).rejects.toThrow("is not an object of this run");
   });
 });
