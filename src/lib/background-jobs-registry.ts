@@ -1275,11 +1275,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     payloadSchema: z
       .object({
         type: z.enum(["account", "contact"]),
-        externalId: z.string(),
+        externalId: z.string().regex(/\S/),
         // The CRM that accepted the record, kept from the first write: the choice
         // may have changed since (cinatra#7129).
-        providerId: z.string().min(1),
-        workspaceId: z.string().min(1).nullable(),
+        providerId: z.string().regex(/\S/),
+        workspaceId: z.string().regex(/\S/).nullable(),
         name: z.string(),
         orgId: z.string().nullable(),
         userId: z.string().nullable(),

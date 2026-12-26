@@ -25,9 +25,10 @@ export function resolveIdentity(type: string, data: unknown): string | null {
     if (typeof externalId === "string" && externalId.trim() !== "") {
       const source = dataObj["external_source"];
       if (typeof source === "string" && source.trim() !== "") {
-        const workspace = dataObj["external_workspace"];
+        const value = dataObj["external_workspace"];
+        const workspace = typeof value === "string" && value.trim() !== "" ? value : null;
         return createHash("sha256")
-          .update(JSON.stringify([type, source, typeof workspace === "string" ? workspace : null, externalId]))
+          .update(JSON.stringify([type, source, workspace, externalId]))
           .digest("base64url");
       }
       return hashIdentity(type, `external:${externalId.trim()}`);

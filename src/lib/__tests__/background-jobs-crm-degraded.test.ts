@@ -90,6 +90,33 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
   });
 
   // red-first-expect: promise resolved "undefined" instead of rejecting
+  it.each(["externalId", "providerId", "workspaceId"])("rejects blank %s before calling the writer", async (field) => {
+    const writePointer = vi.fn();
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    for (const value of [" ", ""]) {
+      await expect(
+        dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, { ...payload, [field]: value })),
+      ).rejects.toThrow(field);
+      expect(writePointer).not.toHaveBeenCalled();
+    }
+  });
+
+  // red-first-pin: passes a null workspace and preserves nonblank ids
+  it("passes a null workspace and preserves nonblank ids", async () => {
+    const writePointer = vi.fn();
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    const data = { ...payload, externalId: " ext-1 ", workspaceId: null };
+    await dispatchBackgroundJob(makeJob(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, data));
+    expect(writePointer).toHaveBeenCalledWith(data);
+  });
+
+  // red-first-expect: promise resolved "undefined" instead of rejecting
   it("a payload that names no CRM never reaches the writer (cinatra#7129)", async () => {
     const writePointer = vi.fn(async () => {});
     registerCapabilityProvider("crm-pointer-writer", {

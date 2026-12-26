@@ -54,7 +54,7 @@ import pg from "pg";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedV64CanonicalDemo } from "./lib/seed-v64-canonical-demo.mjs";
-import { DEMO_CRM_ENTRY_SOURCE, demoCrmEntries } from "./lib/seed-demo-crm-entries.mjs";
+import { DEMO_CRM_ENTRY_SOURCE, demoCrmLists } from "./lib/seed-demo-crm-entries.mjs";
 
 const { Pool } = pg;
 
@@ -1037,18 +1037,12 @@ async function seedCrmData(orgMap, adminUserId) {
 
   console.log(`  created ${startups.length} accounts with contacts`);
 
-  const { accounts, contacts } = demoCrmEntries(startups);
-  const orgId = orgMap["acme-group"] ?? "org-acme-group";
-  for (const entry of [...accounts, ...contacts]) {
-    await writeSeedObject({
-      ...entry,
-      source: DEMO_CRM_ENTRY_SOURCE,
-      owner: { level: "organization", id: orgId, orgId },
-      createdBy: adminUserId,
-    });
+  const { entries, lists } = demoCrmLists(startups, orgMap);
+  for (const entry of entries) {
+    await writeSeedObject({ ...entry, source: DEMO_CRM_ENTRY_SOURCE, createdBy: adminUserId });
   }
-  console.log(`  wrote ${accounts.length} companies and ${contacts.length} contacts as demo entries`);
-  return { accountIds: accounts.map((e) => e.id), contactIds: contacts.map((e) => e.id) };
+  console.log(`  wrote ${entries.length} demo entries across list owners' organizations`);
+  return lists;
 }
 
 /** One row of the `objects` substrate. Idempotent on the id. */
@@ -1324,57 +1318,8 @@ async function seedDashboards(orgMap, adminUserId) {
 // Idempotent on objects.source = 'seed-v65-lists'.
 // ---------------------------------------------------------------------------
 
-async function seedLists(orgMap, adminUserId, { contactIds, accountIds }) {
+async function seedLists(adminUserId, lists) {
   console.log("Seeding lists…");
-
-  // The members are the demo entries of this seed, never a contact or company
-  // that was already here.
-  const contactRef = (id) => ({ objectType: "@cinatra-ai/entity-contacts:contact", objectId: id });
-  const accountRef = (id) => ({ objectType: "@cinatra-ai/entity-accounts:account", objectId: id });
-
-  const orgAcme = orgMap["acme-group"] ?? "org-acme-group";
-  const lists = [
-    {
-      id: "obj-list-seed-v65-icp-robotics",
-      name: "ICP — fast-growing robotics startups",
-      description: "Target accounts for the Robotics Q3 outreach play.",
-      memberType: "account",
-      members: accountIds.slice(0, 5).map(accountRef),
-      owner: { level: "team", id: "team-rob-hardware", orgId: orgMap["acme-robotics"] ?? orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-cloud-q3-prospects",
-      name: "Top 10 Q3 cloud prospects",
-      description: "Cloud platform — biggest deals in flight this quarter.",
-      memberType: "account",
-      members: accountIds.slice(2, 10).map(accountRef),
-      owner: { level: "team", id: "team-cloud-platform", orgId: orgMap["acme-cloud"] ?? orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-press-contacts",
-      name: "Press contacts (recent)",
-      description: "Journalists we briefed in the last quarter.",
-      memberType: "contact",
-      members: contactIds.slice(0, 8).map(contactRef),
-      owner: { level: "organization", id: "org-acme-group", orgId: orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-brand-stakeholders",
-      name: "Brand refresh stakeholders",
-      description: "Internal + external reviewers for the ACME Group brand refresh.",
-      memberType: "contact",
-      members: contactIds.slice(4, 12).map(contactRef),
-      owner: { level: "user", id: "usr-alice-cooper", orgId: orgAcme },
-    },
-    {
-      id: "obj-list-seed-v65-hardware-launch-partners",
-      name: "Hardware launch partners",
-      description: "Channel + integration partners coordinating around the Q3 launch.",
-      memberType: "account",
-      members: accountIds.slice(0, 6).map(accountRef),
-      owner: { level: "team", id: "team-rob-fieldops", orgId: orgMap["acme-robotics"] ?? orgAcme },
-    },
-  ];
 
   let inserted = 0;
   for (const l of lists) {
@@ -1395,7 +1340,7 @@ async function seedLists(orgMap, adminUserId, { contactIds, accountIds }) {
     });
     inserted += 1;
   }
-  console.log(`  seeded ${inserted} lists (${contactIds.length} contacts + ${accountIds.length} accounts available as members)`);
+  console.log(`  seeded ${inserted} lists`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1494,9 +1439,8 @@ async function seedChatThreads() {
 // + /teams demo data is one org-switch away via the switcher (acme-group /
 // acme-cloud / acme-robotics / acme-studios).
 //
-// NOTE: `pnpm seed` writes its contacts and companies as demo entries into the
-// ACME Group org only (scripts/lib/seed-demo-crm-entries.mjs), so the Default
-// org shows none of them.
+// Demo contacts and companies live in the organizations with demo lists.
+// Default has no demo lists.
 // ---------------------------------------------------------------------------
 
 async function seedUser1ActiveOrg(adminUserId) {
@@ -1567,12 +1511,12 @@ async function main() {
   await seedTeams(orgMap, admin.id);
   await seedProjects(orgMap, admin.id);
   await seedRbacGrants(orgMap, admin.id);
-  const demoCrmEntries = await seedCrmData(orgMap, admin.id);
+  const lists = await seedCrmData(orgMap, admin.id);
   await seedCampaignTypes();
   await seedCanonicalBlogFixtures();
   await seedV64CanonicalDemo({ q, schema: "cinatra", orgAcmeId: orgMap["acme-group"] ?? "org-acme-group" });
   await seedDashboards(orgMap, admin.id);
-  await seedLists(orgMap, admin.id, demoCrmEntries);
+  await seedLists(admin.id, lists);
   await seedChatThreads();
   await seedUser1ActiveOrg(admin.id);
 

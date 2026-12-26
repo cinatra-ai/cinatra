@@ -24,6 +24,10 @@ describe("an external id that names its source", () => {
     expect(identity(a)).not.toBe(identity(b));
   });
 
+  it.each(["", " "])("a blank workspace %j names no workspace", (external_workspace) => {
+    expect(identity({ external_workspace })).toBe(identity({ external_workspace: undefined }));
+  });
+
   it("is the same record whatever else the entry says", () => {
     expect(identity({ name: "Ada" })).toBe(identity({ name: "Ada Example", title: "CTO" }));
   });

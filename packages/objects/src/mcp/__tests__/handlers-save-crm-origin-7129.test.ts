@@ -1,8 +1,6 @@
 /**
- * One contact or company has ONE row, whichever road names it (cinatra#7129):
- * the first write, the repair of that write, and a reader that knows only the
- * record's CRM, workspace and number. Two CRMs, or two workspaces of one CRM,
- * that use the same number have two rows.
+ * Repeated saves and a lookup by CRM, workspace and number identify one row.
+ * The same number in another CRM or workspace identifies a different row.
  *
  * The identity and the row id are the real ones; the store is a stateful fake of
  * the row read and the upsert. Every name here is a fixture.
@@ -137,9 +135,9 @@ beforeEach(() => {
 });
 
 describe("one CRM record, one row", () => {
-  it("the write, its repair and the reader name the same row", async () => {
+  // red-first-pin: repeated saves and an identity-only lookup name the same row
+  it("repeated saves and an identity-only lookup name the same row", async () => {
     await save(written);
-    // The repair stores what its job carried, after a save that did not return.
     await save({ ...written });
     // The reader knows the identity fields only.
     const { external_id, external_source, external_workspace } = written;
@@ -153,7 +151,7 @@ describe("one CRM record, one row", () => {
   ])("the same number in %s has its own row", async (_name, patch) => {
     await save(written);
     await save({ ...written, ...patch, name: "Grace" });
-    // A late repair of the first write meets its own row, never the newer one.
+    // Repeating the first save meets its own row, never the newer one.
     await save({ ...written });
     expect([...store.values()].map((row) => (row.data as { name: string }).name)).toEqual(["Ada", "Grace"]);
   });
