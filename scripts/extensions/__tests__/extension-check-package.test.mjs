@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, licenseDeclarationFindings, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
@@ -231,6 +231,66 @@ describe("the list of known providers is handed in by the caller", () => {
 
   it("says nothing about the list for a package that declares no provider", () => {
     expect(rulesOf(checkExtensionFiles(fileList(connector)))).toEqual([]);
+  });
+});
+
+describe("license declarations", () => {
+  const pkg = JSON.parse(connector["package.json"]);
+  delete pkg.license;
+  const files = (fields, extra = {}) => fileList({ ...connector, ...extra, "package.json": JSON.stringify({ ...pkg, ...fields }) });
+  const missing = ["manifest.license-missing"];
+  const list = ["manifest.license-list"];
+  const noFile = ["manifest.license-file-missing"];
+
+  it.each([
+    [{}, {}, missing],
+    [{ license: " \t", licenses: "MIT" }, {}, missing],
+    [{ license: null, licenses: { type: " MIT " } }, {}, []],
+    [{ license: [] }, {}, missing],
+    [{ licenses: [null, " ", { type: 1 }, { type: "\n" }] }, {}, missing],
+    [{ licenses: ["", { type: "ISC" }] }, {}, list],
+    [{ license: ["MIT", "ISC"] }, {}, list],
+    [{ license: "A free name", licenses: [] }, {}, []],
+    [{ license: "MIT OR UNLICENSED" }, {}, []],
+    [{ license: "SEE LICENSE INSIDE" }, {}, []],
+    [{ license: "SEE LICENSE IN " }, {}, noFile],
+    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, noFile],
+    [{ license: "SEE LICENSE IN dir/terms" }, { "dir/terms": "ok" }, noFile],
+    [{ license: "SEE LICENSE IN terms" }, { terms: " \n" }, noFile],
+    [{ license: { type: " See\tLicence  IN\n./My Terms " } }, { "My Terms": "ok" }, []],
+    [{ license: "SEE LICENSE IN package.json" }, {}, noFile],
+    [{ license: "SEE LICENSE IN Manifest.JSON" }, { "Manifest.JSON": "ok" }, noFile],
+    [{ license: "SEE LICENSE IN agent.json" }, { "agent.json": "ok" }, noFile],
+    [{ license: "SEE LICENSE IN .ENV.local" }, { ".ENV.local": "ok" }, noFile],
+    [{ license: "UNLICENSED" }, { "dir/LICENSE": "ok", "LICENSE.md": " " }, noFile],
+    [{ license: " Unlicenced " }, { "License.MD": "ok" }, []],
+    [{ license: "unlicensed" }, { "license.txt": "ok" }, []],
+    [{ license: "UNLICENSED" }, { COPYING: "ok" }, []],
+  ])("checks %j with %j", (fields, extra, expected) => {
+    expect(rulesOf(checkExtensionFiles(files(fields, extra)))).toEqual(expected);
+  });
+
+  it.each([
+    ["Buffer", (text) => Buffer.from(text)],
+    ["Uint8Array", bytes],
+    ["ArrayBuffer", (text) => bytes(text).buffer],
+  ])("reads LICENSE as %s", (_, encode) => {
+    const check = (text) => rulesOf(checkExtensionFiles([...files({ license: "UNLICENSED" }), { path: "LICENSE", bytes: encode(text) }]));
+    expect(check("terms")).toEqual([]);
+    expect(check("")).toEqual(noFile);
+  });
+
+  it("reads only candidate files", () => {
+    const paths = [".env", "package.json", "dir/LICENSE", "terms", "LICENSE"];
+    const reads = [];
+    const readText = (path) => {
+      reads.push(path);
+      return "terms";
+    };
+    for (const license of ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"]) {
+      licenseDeclarationFindings({ license }, paths, readText);
+    }
+    expect(reads).toEqual(["terms", "LICENSE"]);
   });
 });
 
