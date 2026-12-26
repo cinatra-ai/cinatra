@@ -7,6 +7,7 @@
  * run are doubled.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { writeFile } from "fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,22 +58,25 @@ vi.mock("@/lib/database", () => ({
   writeConnectorConfigToDatabase: vi.fn(),
   readSkillCatalogFromDatabase: () => db.catalog,
   // Stands in for the database running the guard's statements before the write.
-  replaceSkillCatalogInDatabase: (next: typeof db.catalog & { rowGuard?: Array<{ text: string; values?: unknown[] }> }) => {
+  replaceSkillCatalogInDatabase: (next: typeof db.catalog & {
+    rowGuard?: Array<{ text: string; values?: unknown[] }>;
+  }) => {
     const unmoved = next.rowGuard?.find((q) => q.text.includes("cinatra.skill_catalog_moved"));
     if (unmoved && unmoved.values?.[1] !== String(db.generation)) {
       throw new Error('unrecognized configuration parameter "cinatra.skill_catalog_moved"');
     }
     const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
-    const [id, owner, agentId, name, content] = (own?.values ?? []) as string[];
+    const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
     if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
       const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
       const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
-      const same = row && row.ownerUserId === owner && row.agentId === agentId && row.name === name && row.content === content;
+      const same = row && row.ownerUserId === owner && (row.agentId ?? "") === agentId
+        && row.name === name && row.content === content && (row.description ?? "") === description;
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
         && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
         && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
-      if (!mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
+      if (own?.values?.length === 1 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
     db.generation += 1;
@@ -129,7 +133,7 @@ vi.mock("../llm-matching/skill-matches-store", async (orig) => ({
 
 import { runResolvedDeterministicLlmTask } from "@cinatra-ai/llm";
 import { runSkillAutosaveOnRunCompletion } from "../../../agents/src/skill-autosave";
-import { getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
+import { createOrUpdateChatCaptureSkill, getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
 import { upsertCustomSkill } from "../skills-store";
 import { readAgentsForSkillMatching } from "@/lib/agents-store";
 
@@ -219,6 +223,50 @@ describe("the skill the person made on the skills page", () => {
   });
   const updated = (id: string) => ({
     id, agentId: SLUG, name: "Mine", content: expect.stringContaining("Write short sentences."),
+  });
+
+  const saveChat = (instruction = "Write short sentences.") => createOrUpdateChatCaptureSkill({
+    ownerUserId: USER,
+    instruction,
+    provenance: { threadId: "thread-1", turnId: "turn-1" },
+  }).catch((error: unknown) => error);
+
+  it("creates an owner-only chat skill in a workspace-shared Custom Skills package", async () => {
+    const packageId = "custom:personal-skills";
+    db.catalog.skillPackages.push({
+      id: packageId, packageId, name: "Custom Skills", slug: "custom-skills", description: "",
+      isCustom: true, level: "personal", accessPolicy: policy("workspace"),
+    });
+    const result = await saveChat();
+    expect(result).toMatchObject({ packageId });
+    expect(saved()?.accessPolicy).toEqual(policy("owner"));
+  });
+
+  it("starts the second chat save from the first saved text", async () => {
+    const first = await saveChat();
+    expect(first).toMatchObject({ content: expect.stringContaining("Write short sentences.") });
+    const { id, content } = saved();
+    const second = await saveChat("Use active voice.");
+    expect(second).toMatchObject({ id });
+    expect(runResolvedDeterministicLlmTask).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ user: expect.stringContaining(String(content)) }),
+    );
+  });
+
+  it("surfaces a disk error after the committed chat skill is shared", async () => {
+    const failure = new Error("Disk full");
+    vi.mocked(writeFile).mockImplementationOnce(async () => {
+      saved().accessPolicy = policy("workspace");
+      throw failure;
+    });
+
+    const result = await saveChat();
+    expect(result).toBe(failure);
+    expect(saved()).toMatchObject({
+      accessPolicy: policy("workspace"),
+      content: expect.stringContaining("Write short sentences."),
+    });
   });
 
   it("is updated by the autosave, under its own key and name, instead of getting a second one", async () => {

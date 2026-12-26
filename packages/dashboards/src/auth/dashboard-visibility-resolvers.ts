@@ -23,12 +23,7 @@ import {
   readProjectGrantsForUser,
   readTeamsForUser,
 } from "@/lib/better-auth-db";
-import {
-  getActorContext,
-  resolveOrgRoleForSession,
-  resolveOrgRoleForUser,
-} from "@/lib/auth-session";
-import { getAuthSession } from "@/lib/auth-session";
+import { getActorContext, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { listArtifacts } from "@/lib/artifacts/artifact-service";
 
 import type { VisibilityResolvers } from "./security-context";
@@ -44,8 +39,7 @@ async function getVisibleProjectIds(ctx: SecurityContext): Promise<readonly stri
   if (!ctx.userId || !ctx.organizationId) return [];
   const teams = await readTeamsForUser(ctx.userId, ctx.organizationId);
   const teamIds = teams.map((t) => t.id);
-  const session = await getAuthSession();
-  const orgRole = session ? await resolveOrgRoleForSession(session) : null;
+  const orgRole = await resolveOrgRoleForUser(ctx.organizationId, ctx.userId);
   const grants = await readProjectGrantsForUser(
     ctx.userId,
     ctx.organizationId,
