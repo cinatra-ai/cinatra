@@ -1133,7 +1133,7 @@ export async function upsertSkill(input: {
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
   extensionRegistered?: boolean; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
-  const synced = await readSkillsCatalog(); const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], synced]; // guarded: snapshot read after its token
+  const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
 
   const isPersonal = input.type === "personal";

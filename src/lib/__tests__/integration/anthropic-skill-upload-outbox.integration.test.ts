@@ -22,7 +22,10 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { Client } from "pg";
 
 import {
@@ -40,6 +43,18 @@ import { buildBumpSkillCatalogGenerationQuery, buildSkillCatalogUnmovedGuardQuer
 import * as skillPackages from "../../../../packages/skills/src/skill-packages";
 import { skillUploadConsentSchemaQueries } from "@/lib/skill-lifecycle-schema";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// database-metadata loads postgres-config through the static imports above.
+// The other suites pass their own schemas explicitly to the query builders.
+const chatSchema = vi.hoisted(() => {
+  const schema = `cinatra_chat_7002_${process.pid}_${Date.now()}`;
+  vi.stubEnv("SUPABASE_SCHEMA", schema);
+  return schema;
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb =
@@ -842,3 +857,88 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     expect(await waiting).toBe("aborted");
   });
 });
+
+type Database = typeof import("../../database");
+let beforeNextReplace: (() => void) | undefined;
+
+vi.mock("@/lib/database", async () => {
+  const db = await vi.importActual<Database>("../../database");
+  return {
+    ...db,
+    replaceSkillCatalogInDatabase(input: Parameters<Database["replaceSkillCatalogInDatabase"]>[0]) {
+      const hook = beforeNextReplace;
+      beforeNextReplace = undefined;
+      hook?.();
+      return db.replaceSkillCatalogInDatabase(input);
+    },
+  };
+});
+
+vi.mock("@cinatra-ai/llm", () => ({
+  resolveConfiguredLlmRuntime: async () => ({}),
+  runResolvedDeterministicLlmTask: async ({ user }: { user: string }) => ({
+    text: JSON.stringify({ description: "Chat preferences", content: user }),
+  }),
+  parseStructuredJson: JSON.parse,
+}));
+
+it.skipIf(!hasDb)("a guarded chat save leaves a concurrent edit and unsynced catalog rows intact", async () => {
+  const storePath = await mkdtemp(join(tmpdir(), "chat-7002-"));
+  const cleanup = new Client({ connectionString: dbUrl });
+  try {
+    await cleanup.connect();
+    vi.stubEnv("CINATRA_SKILL_STORE_PATH", storePath);
+    const db = await vi.importActual<Database>("../../database");
+    expect(db.postgresSchema).toBe(chatSchema);
+    db.ensurePostgresSchema();
+    const { writeSkillsStorageConfig } = await import("../../../../packages/skills/src/skills-store");
+    writeSkillsStorageConfig({ storePath, dataPath: join(storePath, "legacy") });
+    const { createOrUpdateChatCaptureSkill } = await import("../../../../packages/skills/src/personal-skills");
+    const save = (instruction: string, turnId: string) => createOrUpdateChatCaptureSkill({
+      ownerUserId: "chat-owner",
+      instruction,
+      provenance: { threadId: "chat-thread", turnId },
+    });
+    const first = await save("Use short sentences.", "one");
+    if (!first) throw new Error("Initial chat skill was not saved");
+
+    // Database reads return untyped payloads. Validate the id required by the writer.
+    const withId = (row: Record<string, unknown>) => {
+      if (typeof row.id !== "string") throw new Error("Missing catalog id");
+      return { ...row, id: row.id };
+    };
+    const readCatalog = () => {
+      const catalog = db.readSkillCatalogFromDatabase();
+      return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
+    };
+    // Valid for the current signature, but neither custom, extension-registered nor on disk.
+    const stale = {
+      id: "installed:gone:obsolete", slug: "obsolete", name: "Obsolete", description: "Removed from disk",
+      content: "Old text", packageId: "installed:gone", packageName: "Gone", packageSlug: "gone",
+    };
+    const initial = readCatalog();
+    db.replaceSkillCatalogInDatabase({ ...initial, skills: [...initial.skills, stale] });
+
+    const edit = "Another writer's edit";
+    beforeNextReplace = () => {
+      const current = readCatalog();
+      db.replaceSkillCatalogInDatabase({
+        ...current,
+        skills: current.skills.map((row) => row.id === first.id ? { ...row, content: edit } : row),
+      });
+    };
+
+    const result = await save("Use metric units.", "two");
+    const { skills } = db.readSkillCatalogFromDatabase();
+    expect(skills.find((row) => row.id === first.id)?.content).toBe(edit);
+    expect(result).toBeNull();
+    expect(skills.some((row) => row.id === stale.id)).toBe(true);
+  } finally {
+    beforeNextReplace = undefined;
+    try {
+      await cleanup.query(`DROP SCHEMA IF EXISTS "${chatSchema}" CASCADE`);
+    } finally {
+      await Promise.all([cleanup.end(), rm(storePath, { recursive: true, force: true })]);
+    }
+  }
+}, 120_000);
