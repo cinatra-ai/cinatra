@@ -1,5 +1,6 @@
 import "server-only";
 
+import { humanizeFieldName } from "@cinatra-ai/agents/humanize-field-name";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -292,7 +293,7 @@ export async function POST(req: Request): Promise<Response> {
         throw new ContextRouteError(
           422,
           "context_selection_too_long",
-          `The run stopped at the context step "${body.slotId}". ${CONTEXT_SELECTION_TOO_LONG}`,
+          `The run stopped at the context step "${humanizeFieldName(body.slotId)}". ${CONTEXT_SELECTION_TOO_LONG}`,
         );
       }
       withText.push({ ...ref, text: item.text });

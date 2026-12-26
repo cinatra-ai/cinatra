@@ -75,8 +75,12 @@ export type GateAllocation = {
   token: string;
   /** Interactive candidates excluded before allocation, with their reasons. */
   unusable: Map<string, UnusableContextItem[]>;
-  /** Initial selection in allocation order for each interactive slot. */
-  offers: Map<string, { refs: PlannerCandidate[]; tooLong: boolean }>;
+  /** Sized candidates and initial selection in allocation order for each interactive slot. */
+  offers: Map<string, {
+    candidates: (PlannerCandidate & { textBytes: number })[];
+    refs: PlannerCandidate[];
+    tooLong: boolean;
+  }>;
 };
 
 export type UnusableContextItem = { ref: PlannerCandidate; reason: string };
@@ -204,16 +208,20 @@ async function planWithItemReadings(
   for (const [index, allocated] of allocation.slots.entries()) {
     const { slot } = inputs[index]!;
     if (slot.selectionMode !== "interactive") continue;
+    const candidates = allocated.refs.map((ref) => ({
+      ...ref,
+      textBytes: readings.get(refTripleKey(ref)) as number,
+    }));
     const refs: PlannerCandidate[] = [];
     let total = 0;
-    for (const ref of allocated.refs) {
-      const bytes = readings.get(refTripleKey(ref)) as number;
-      if (total + bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) break;
-      total += bytes;
+    for (const ref of candidates) {
+      if (total + ref.textBytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) break;
+      total += ref.textBytes;
       refs.push(ref);
     }
     const belowMinimum = refs.length < (slot.minItems ?? 0);
     offers.set(slot.slotId, {
+      candidates,
       refs: belowMinimum ? [] : refs,
       tooLong: belowMinimum && refs.length < allocated.refs.length,
     });

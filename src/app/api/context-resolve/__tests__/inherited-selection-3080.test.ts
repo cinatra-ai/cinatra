@@ -163,7 +163,7 @@ function allocate(refs: ContextCandidate[]) {
   planAllocationForGate.mockResolvedValue({
     token: TOKEN,
     unusable: new Map(),
-    offers: new Map([[SLOT, { refs, tooLong: false }]]),
+    offers: new Map([[SLOT, { candidates: refs, refs, tooLong: false }]]),
     allocation: {
       plannerVersion: "context-allocation-planner-v1",
       manifestDigest: "digest",

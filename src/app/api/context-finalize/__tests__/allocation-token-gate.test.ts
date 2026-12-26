@@ -81,7 +81,7 @@ function gateAllocation(token: string, refs: ContextCandidate[]) {
   return {
     token,
     unusable: new Map(),
-    offers: new Map([[SLOT_ID, { refs, tooLong: false }]]),
+    offers: new Map([[SLOT_ID, { candidates: refs, refs, tooLong: false }]]),
     allocation: {
       plannerVersion: "context-allocation-planner-v1",
       manifestDigest: "digest",

@@ -71,6 +71,8 @@ export type ContextSelectorCandidate = {
    *  the reason (cinatra#7126). */
   displayName?: string;
   description?: string;
+  /** UTF-8 bytes of a usable item's text when the step asks a person. */
+  textBytes?: number;
 };
 
 export type ContextSelectorValue = {
@@ -96,6 +98,8 @@ export type ContextSelectorValue = {
     moreItems?: ContextSelectorCandidate[];
     /** Why nothing is picked to begin with, where the limit on the texts together is the reason (cinatra#7126). */
     selectionNote?: string;
+    /** Maximum combined text bytes for an interactive selection. */
+    textRoomBytes?: number;
   };
 };
 
@@ -224,6 +228,13 @@ export function ContextSelectorRenderer({
   const isAtCap =
     typeof maxItems === "number" && v.selectedRefs.length >= maxItems;
 
+  const room = v.slotMeta?.textRoomBytes;
+  const remaining = !isOverride && room !== undefined
+    ? room - v.selectedRefs.reduce((sum, ref) => sum + (ref.textBytes ?? 0), 0)
+    : undefined;
+  const exceedsRoom = (ref: ContextSelectorCandidate) =>
+    remaining !== undefined && ref.textBytes !== undefined && ref.textBytes > remaining;
+
   // Centralize the userResponse envelope emit so toggle AND clear (and any
   // future caller) both produce a fresh JSON envelope. Without this, the
   // Clear button at the footer emitted `{ ...v, selectedRefs: [] }` WITHOUT
@@ -258,7 +269,7 @@ export function ContextSelectorRenderer({
         // Cap at maxItems when defined. The UI also disables unchecked
         // checkboxes at-cap (see render below) — this is a defense-in
         // -depth guard for keyboard / programmatic toggles.
-        if (isAtCap) return;
+        if (isAtCap || exceedsRoom(ref)) return;
         nextSelected = [...v.selectedRefs, ref];
       }
     }
@@ -345,6 +356,10 @@ export function ContextSelectorRenderer({
                 // unchecked checkboxes so the cap is visible at the UI
                 // surface instead of a silent no-op on click.
                 const capBlocked = !isOverride && isAtCap && !isSelected;
+                const roomBlocked = !capBlocked && !isSelected && exceedsRoom(ref);
+                const description = roomBlocked
+                  ? "Cannot be used here: no room left beside the selected items."
+                  : ref.description;
                 return (
                   <Label
                     key={key}
@@ -352,7 +367,7 @@ export function ContextSelectorRenderer({
                   >
                     <Checkbox
                       checked={isSelected}
-                      disabled={disabled === true || capBlocked || unusableKeys.has(key)}
+                      disabled={disabled === true || capBlocked || roomBlocked || unusableKeys.has(key)}
                       onCheckedChange={() => handleToggle(ref)}
                       aria-label={`Select ${ref.displayName ?? ref.artifactId}`}
                     />
@@ -360,9 +375,9 @@ export function ContextSelectorRenderer({
                       <span className="text-sm font-medium text-foreground">
                         {ref.displayName ?? ref.artifactId}
                       </span>
-                      {ref.description && (
+                      {description && (
                         <span className="text-xs text-muted-foreground">
-                          {ref.description}
+                          {description}
                         </span>
                       )}
                       <span className="text-xs text-muted-foreground">

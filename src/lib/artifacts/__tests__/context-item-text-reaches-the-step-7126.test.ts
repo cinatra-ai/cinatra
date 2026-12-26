@@ -116,11 +116,11 @@ const { __clearContextAllocationGateCache } = await import("@/lib/artifacts/cont
 const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
 const { extensionArtifactContentRead } = await import("@/lib/artifacts/extension-artifact-reads");
 
-type Row = { artifactId: string; displayName?: string; description?: string; text?: string };
+type Row = { textBytes?: number; artifactId: string; displayName?: string; description?: string; text?: string };
 type Shown = {
   candidates: Row[];
   plannedRefs: Row[];
-  slotMeta: { unusableItems?: Row[]; moreItems?: Row[]; selectionNote?: string };
+  slotMeta: { textRoomBytes?: number; unusableItems?: Row[]; moreItems?: Row[]; selectionNote?: string };
   selectionMode: string;
   allocationToken: string;
 };
@@ -355,8 +355,24 @@ describe("the limit on the texts together holds for the pick, not for an item", 
   const TOO_LONG_TOGETHER = {
     error: "context_selection_too_long",
     message:
-      'The run stopped at the context step "voice". The items are too long together: one step takes at most 1 MB of text. Fewer or shorter items fit.',
+      'The run stopped at the context step "Voice". The items are too long together: one step takes at most 1 MB of text. Fewer or shorter items fit.',
   };
+
+  // red-first-expect: the card receives the UTF-8 bytes finalize counts
+  it("accepts exactly the room and refuses one more byte at the named step", async () => {
+    const full = "é".repeat(128 * KB);
+    state.items = ["a", "b", "c", "d"].map((id) => ({ id, body: full }));
+    state.items.push({ id: "e", body: "x" });
+    const shown = await show();
+    const sizes = (rows: Row[]) => rows.map((row) => row.textBytes);
+    const picked = Array(4).fill(256 * KB);
+    expect(sizes(shown.candidates), "the card receives the UTF-8 bytes finalize counts").toEqual([...picked, 1]);
+    expect(sizes(shown.plannedRefs)).toEqual(picked);
+    expect(shown.slotMeta.moreItems?.[0]?.textBytes).toBe(1);
+    expect(shown.slotMeta.textRoomBytes).toBe(1024 * KB);
+    expect((await submit(shown)).status).toBe(200);
+    expect(await submit(shown, shown.candidates)).toEqual({ status: 422, body: TOO_LONG_TOGETHER });
+  });
 
   // red-first-expect: the first offer stops at the first item that does not fit
   it("leaves even a shorter item after the cutoff unpicked", async () => {

@@ -19,7 +19,7 @@ import {
   type GateAllocation,
 } from "@/lib/artifacts/context-allocation-gate";
 import { allocationForSlot } from "@/lib/artifacts/context-allocation-planner";
-import { CONTEXT_SELECTION_TOO_LONG } from "@/lib/artifacts/context-item-text";
+import { CONTEXT_SELECTION_TOO_LONG, CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES } from "@/lib/artifacts/context-item-text";
 import { withContextItemNames } from "@/lib/artifacts/context-item-names";
 import {
   effectiveSelectionMode,
@@ -188,13 +188,14 @@ export async function POST(req: Request): Promise<Response> {
     const asks = selectionMode === "interactive";
     const named = (refs: ContextCandidate[]) => (asks ? withContextItemNames(ctx!.actor, refs) : refs);
     const left = asks ? (gate.unusable.get(parsed.data.slotId) ?? []) : [];
-    const offered = asks ? named(allocatedRefs) : candidates;
     const offer = asks ? gate.offers.get(slot.slotId) : undefined;
+    const offered = asks ? named(offer?.candidates ?? []) : candidates;
     const initial = asks ? offered.slice(0, offer?.refs.length ?? 0) : allocatedRefs;
     const more = asks ? offered.slice(initial.length) : [];
     const slotMeta = {
       ...declaredSlotMeta,
       selectionMode,
+      ...(asks ? { textRoomBytes: CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES } : {}),
       ...(offer?.tooLong ? { selectionNote: CONTEXT_SELECTION_TOO_LONG } : {}),
       ...(more.length > 0 ? { moreItems: more } : {}),
       ...(left.length > 0

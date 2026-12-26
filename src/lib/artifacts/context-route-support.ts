@@ -29,6 +29,8 @@ import type { ResolvedContextRef } from "./context-resolver";
 export type ContextCandidate = ResolvedContextRef & {
   displayName?: string;
   description?: string;
+  /** UTF-8 bytes of a usable item's text when the step asks a person. */
+  textBytes?: number;
 };
 
 /**
@@ -92,6 +94,8 @@ export type ContextSlotMeta = {
   moreItems?: ContextCandidate[];
   /** Why nothing is picked to begin with, where the limit on the texts together is the reason (cinatra#7126). */
   selectionNote?: string;
+  /** Maximum combined text bytes for an interactive selection. */
+  textRoomBytes?: number;
 };
 
 export class ContextRouteError extends Error {

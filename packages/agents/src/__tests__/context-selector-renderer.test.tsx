@@ -695,6 +695,55 @@ describe("an item that is offered and not picked to begin with (cinatra#7126)", 
     return onChange;
   };
 
+  const first = { ...CANDIDATE_ORG, textBytes: 6 };
+  const second = { ...SECOND, textBytes: 5 };
+  const exact = { ...CANDIDATE_PROJECT, textBytes: 4 };
+  const limited = {
+    candidates: [first, second, exact],
+    selectedRefs: [first],
+    // Every row is a candidate here: none is handed over a second time.
+    slotMeta: { ...slotMeta, moreItems: [], textRoomBytes: 10 },
+  };
+  const reason = "Cannot be used here: no room left beside the selected items.";
+  const boxFor = (row: ContextSelectorCandidate) =>
+    screen.getByRole("checkbox", { name: `Select ${row.displayName}` });
+
+  // red-first-expect: the longer row is disabled until space is freed
+  it.each(["unpick", "Clear"])("frees the longer row after %s", (action) => {
+    const change = draw(limited);
+    expect(boxFor(second).hasAttribute("disabled"), "the longer row is disabled until space is freed").toBe(true);
+    expect(screen.getByText(reason)).toBeTruthy();
+    fireEvent.click(boxFor(second));
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.click(action === "Clear" ? screen.getByRole("button", { name: "Clear" }) : boxFor(first));
+    cleanup();
+    draw(change.mock.calls[0]![0]);
+    expect(boxFor(second).hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
+  // red-first-pin: an exact fit can be picked
+  it("an exact fit can be picked", () => {
+    const change = draw(limited);
+    fireEvent.click(boxFor(exact));
+    expect(change.mock.calls[0]![0].selectedRefs).toEqual([first, exact]);
+  });
+
+  // red-first-pin: single pick replaces the longer selection
+  it("single pick replaces the longer selection", () => {
+    const change = draw({ ...limited, slotMeta: { ...limited.slotMeta, resolutionMode: "override" } });
+    fireEvent.click(boxFor(second));
+    expect(change.mock.calls[0]![0].selectedRefs).toEqual([second]);
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
+  // red-first-pin: the count cap keeps its existing description
+  it("the count cap keeps its existing description", () => {
+    draw({ ...limited, slotMeta: { ...limited.slotMeta, maxItems: 1 } });
+    expect(boxFor(second).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
   // red-first-expect: the note follows the minimum
   it("shows the selection note only below the minimum", () => {
     const meta = { ...slotMeta, minItems: 1, selectionNote: "Choose shorter items." };
