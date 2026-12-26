@@ -4,7 +4,7 @@ import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from 
 
 // Instance-side vendor delegation.
 // Backs the "Extensions" tab at /configuration/development. Stores a single
-// scalar publishScopeOverride. When set in dev mode, publishToRegistry routes
+// scalar publishScopeOverride. When set in dev mode, the publish tools route
 // the publish under @<override>/<package> instead of @<instanceNamespace>/<package>.
 // Hard-ignored in prod (CINATRA_RUNTIME_MODE !== "development"). Never mutates
 // canonical identity — the override is a publish-path-only parameter.

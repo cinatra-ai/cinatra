@@ -159,6 +159,10 @@ The mechanics are the sibling gates' own (`vendor-token-core-gate.mjs`):
 - `HOST_DISPLAY_FLOOR_BASE=<ref>` fails closed on a flag-like or unresolvable
   reference and refuses a committed floor that grew against the base; it
   imposes nothing when the base holds no baseline (the introducing change).
+  When the base moved after the change branched off and the change does not
+  touch the baseline file, the floor and the step kinds below are compared with
+  the merge base (`floorComparisonBase` in `lib/floor-base-guard.mjs`), so the
+  base's own shrink is not this change's growth.
 
 A change that removes a display (cinatra#3319 for the content forms) reads
 stale entries in every section it empties and ratchets them down with
@@ -387,9 +391,8 @@ card component (cinatra#5361).
 ## The one double reading
 
 The `topLevel` measure of `packages/agents/src/campaign-recipients-review-renderer.tsx`
-and `email-drafts-review-renderer.tsx`
-repeats the class 3 ceiling of the sibling leg of cinatra#3821 over those
-modules. A change that grows one is red in both gates with the same cause, and
+repeats the class 3 ceiling of the sibling leg of cinatra#3821 over that
+module. A change that grows one is red in both gates with the same cause, and
 a ratchet of one is a ratchet of both. This gate reads no file of that leg, so
 the two merge in either order.
 

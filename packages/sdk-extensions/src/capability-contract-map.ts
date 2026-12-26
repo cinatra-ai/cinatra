@@ -56,6 +56,7 @@ import type {
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
+  MODEL_PRICE_LIST_CAPABILITY,
 } from "./host-connector-services-contract";
 import type { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
 import type { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";
@@ -84,6 +85,7 @@ import type { NangoSystemSurface } from "./nango-system-contract";
 import type { ChatUserContextContributor } from "./chat-user-context-contract";
 import type { EmailSenderIdentitiesProvider } from "./email-sender-identities-contract";
 import type { AppointmentSchedulesProvider } from "./appointment-schedules-contract";
+import type { ModelPriceListProvider } from "./model-price-list-contract";
 
 /**
  * The typed capability-id -> contract-surface map. Each property key is the
@@ -113,6 +115,7 @@ export type CapabilityContractMap = {
   [OBJECT_TYPE_REGISTRAR_CAPABILITY]: ObjectTypeRegistrarProvider;
   [DEV_TUNNEL_STATUS_CAPABILITY]: DevTunnelStatusProvider;
   [APPOINTMENT_SCHEDULES_CAPABILITY_ID]: AppointmentSchedulesProvider;
+  [MODEL_PRICE_LIST_CAPABILITY]: ModelPriceListProvider;
   [CHAT_USER_CONTEXT_CAPABILITY_ID]: ChatUserContextContributor;
   // Host-registered per-concern service ids are keyed the same way (via
   // `typeof` off the fenced constants object — no re-typed literal to drift).

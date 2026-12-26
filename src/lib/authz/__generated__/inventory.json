@@ -508,14 +508,9 @@
       "road": "mcp"
     },
     {
-      "primitiveName": "email_outreach_recipients_update",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "email_outreach_recipients_update",
-      "file": "src/app/api/agents/passthrough/route.ts",
-      "road": "passthrough"
+      "primitiveName": "email_replies_check",
+      "file": "extensions/cinatra-ai/email-connector/src/register.ts",
+      "road": "register_ctx"
     },
     {
       "primitiveName": "email_send",

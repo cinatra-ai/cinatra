@@ -250,9 +250,8 @@ describe("/chat's conversation column is byte-identical after the extraction (#2
 // ---------------------------------------------------------------------------
 // §I INPUT HIERARCHY — the composer is the ONE primary input (#2865).
 // ---------------------------------------------------------------------------
-// Design: `specs/app-lifecycle-cards.html` §I at
-// 60b27dfbb8a2a1594e6e88333cc5c048c244e640 — `.composer.primary { border-color:
-// var(--line-strong); }`, and the rule beneath it: exactly one primary input is
+// Design: `specs/shadcn-neutral/app-lifecycle-cards.html` §I — `.composer` is
+// the filled field primitive (cinatra#7076), and exactly one primary input is
 // drawn per conversation, and it is the chat box.
 //
 // The widget arm is not a second wiring to keep in step — it is the SAME column
@@ -266,25 +265,27 @@ const COMPOSER = '[data-conformance-id="chat-composer-primary"]';
 
 describe("§I — the chat box is the one primary input, on every host (#2865)", () => {
   it.each(["chat", "widget"] as const)(
-    "%s: the composer takes the line-strong edge and names itself",
+    "%s: the composer is drawn as the filled field primitive and names itself",
     async (surface) => {
       const { container } = await mountSurface(surface);
       const composer = container.querySelector<HTMLElement>(COMPOSER);
       expect(composer, `the ${surface} composer's §I field container`).not.toBeNull();
 
       const classes = composer!.className.split(/\s+/).filter(Boolean);
-      expect(classes, "the primary edge").toContain("border-line-strong");
-      expect(classes, "the ordinary edge must be gone").not.toContain("border-line");
-
-      // §I: the primary input KEEPS the three things a subordinate field gives
-      // up — its own box, the raised ground and the send affordance.
-      // Its box takes "the 8px radius the prompt window already gives a
-      // conversational input" (§I, drawn `.composer { border-radius: 8px }`):
-      // the shared `--r-chip` token, never the 10px control radius.
-      expect(classes, "the composer's 8px radius").toContain("rounded-chip");
-      expect(classes, "the 10px control radius must be gone").not.toContain("rounded-control");
+      // The field primitive: filled, no visible edge, the 2xl radius, no shadow.
       expect(classes).toContain("border");
-      expect(classes).toContain("bg-surface-strong");
+      expect(classes, "no visible edge at rest").toContain("border-transparent");
+      expect(classes, "the fill of a field").toContain("bg-input/50");
+      expect(classes, "the radius of a field").toContain("rounded-2xl");
+      expect(classes, "the raised ground must be gone").not.toContain("bg-surface-strong");
+      expect(classes, "the ordinary edge must be gone").not.toContain("border-line");
+      expect(classes.filter((name) => /(^|:)shadow-/.test(name)), "no shadow").toEqual([]);
+      // The focus of the text box is the focus of the field.
+      expect(classes).toContain("has-[[role=textbox]:focus-visible]:border-ring");
+      expect(classes).toContain("has-[[role=textbox]:focus-visible]:ring-3");
+      expect(classes).toContain("has-[[role=textbox]:focus-visible]:ring-ring/30");
+      // The slot that the retro stylesheet draws the earlier look on.
+      expect(composer!.getAttribute("data-slot")).toBe("prompt-field-primary");
       expect(
         composer!.querySelector('[data-testid="chat-prompt-input"]'),
         "the editor",

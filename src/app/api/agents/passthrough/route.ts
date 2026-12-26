@@ -36,14 +36,6 @@ import {
   type ShapedArtifactPageCaptureInput,
 } from "@/lib/artifact-page-capture-shaper";
 import {
-  shapeRecipientsReviewResumeInput,
-  isRecipientsReviewFailureResult,
-} from "./recipients-review-seam";
-import {
-  isRunScopedPersistTool,
-  enforceAnsweredGateProvenance,
-} from "./answered-gate-provenance";
-import {
   isObjectsVersionConflict,
   OBJECTS_VERSION_CONFLICT_CODE,
   OBJECTS_VERSION_CONFLICT_TEXT,
@@ -119,12 +111,6 @@ const ALLOWED_TOOLS = new Set([
   // declaring agent package from the run-bound frame we establish below.
   "agent_run_hitl_prompts_list",
   "agent_run_hitl_prompts_exclude",
-  // Run-scoped campaign-recipients-review PERSIST primitive (cinatra#1960) — the
-  // re-entrant recipients gate's post-resume `apply` node dispatches this to write
-  // the operator's reviewed (kept) recipient set onto the run's own recipients
-  // bundle object. Run + declaring package + actor are derived from the run-bound
-  // frame established below; a runId/campaign in the resume payload is IGNORED.
-  "email_outreach_recipients_update",
   // W7's extension-scoped tools (cinatra#3031, epic #3023; plan (C) 0.25/0.26).
   // NOT MCP primitives: each is dispatched below under a scope DERIVED FROM THE
   // RUN — the extension-data tool to the calling extension's declared tables,
@@ -170,9 +156,6 @@ const ALLOWED_TOOLS = new Set([
 const RUN_SCOPED_CONTEXT_TOOLS = new Set<string>([
   "agent_run_hitl_prompts_list",
   "agent_run_hitl_prompts_exclude",
-  // #1960 — persists the reviewed recipient set onto the run's own recipients
-  // bundle object; reads verifiedRunScopeId from the frame (never the caller runId).
-  "email_outreach_recipients_update",
 ]);
 
 type RequestBody = {
@@ -272,16 +255,6 @@ TOOL_INPUT_SHAPERS.artifact_page_capture = (raw) => shapeArtifactPageCaptureInpu
 // cinatra#5668: a list of records a flow sends as JSON text is parsed before the
 // argument preparation below, which then holds it to that preparation's rules.
 TOOL_INPUT_SHAPERS.objects_save_many = (raw) => shapeObjectsSaveManyInput(raw);
-
-// email-outreach campaign-recipients-review persist input shaping (cinatra#1960)
-// — the pure shaper lives in ./recipients-review-seam (zero-dep, unit-tested). It
-// parses the apply ApiNode's `resumePayloadJson`, unwraps the canonical attachment
-// envelope, and projects ONLY the operator's kept `recipients[]` the persist
-// primitive consumes. FAIL-CLOSED: a present-but-unparseable / unrecognized /
-// wrong-typed payload THROWS (→ HTTP 400, the ApiNode fails visibly) rather than
-// degrading to `{ recipients: [] }` and silently deleting every recipient.
-TOOL_INPUT_SHAPERS.email_outreach_recipients_update = (raw) =>
-  shapeRecipientsReviewResumeInput(raw);
 
 // objects_update (cinatra#3564): the publish packs' write_address leaf renders its
 // address patch through tojson, so input.data arrives as JSON text that the pure
@@ -919,8 +892,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         },
         actor: alsActorContext,
         // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
-        // objects.save write under the actor objects_save gets.
-        ...(tool === "objects_save_many" || tool === "extension_tool" ? { saveActor: actor } : {}),
+        // objects.save write under the actor objects_save gets; cinatra#6285:
+        // objects_read by identity reads under it through objects_get.
+        ...(tool === "objects_save_many" || tool === "extension_tool" || tool === "objects_read"
+          ? { saveActor: actor }
+          : {}),
       });
       if (!outcome.ok) {
         return NextResponse.json(
@@ -969,10 +945,10 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // each interrupt in execution.ts, BEFORE the interrupt is published), NOT
       // from the racy `agent_runs.a2a_task_id` column which a lost "tuple
       // concurrently updated" race can leave pointing at a PREVIOUS visit's id.
-      // Fresh-guaranteed: a plain Redis SET, never a Postgres CAS. Fails CLOSED —
-      // a null/absent value OR a Redis read error OMITS verifiedSubmissionId and
-      // the send handler then denies (resolveRunScopedSubmissionId). NEVER falls
-      // back to run.a2aTaskId (a surviving stale value would reintroduce the
+      // Fresh-guaranteed: a plain Redis SET, never a Postgres CAS. A handler that
+      // sends keys its record of one submission by it. Fails CLOSED — a
+      // null/absent value OR a Redis read error OMITS verifiedSubmissionId. NEVER
+      // falls back to run.a2aTaskId (a surviving stale value would reintroduce the
       // false-dedup hole that suppresses a legitimate distinct send).
       let verifiedSubmissionId: string | undefined;
       if (RUN_SCOPED_CONTEXT_TOOLS.has(tool)) {
@@ -981,35 +957,6 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           verifiedSubmissionId = (await resolveLatestWayflowGateTaskId(run.id)) ?? undefined;
         } catch {
           verifiedSubmissionId = undefined; // fail closed on a Redis read error
-        }
-      }
-      // #1987 — ANSWERED-gate-submission provenance binding (the shared-seam
-      // invariant). A run-scoped PERSIST primitive must originate from the
-      // operator's ANSWERED gate submission for its OWN gate + payload: consume
-      // the single-use answered-gate record keyed by the exact gate task id
-      // (`verifiedSubmissionId`, from the trusted frame — never caller input) and
-      // bound to the operator's canonical resume payload (`rawInput.resume-
-      // PayloadJson`, verbatim-forwarded from the answer). A persist that cannot
-      // present valid, unconsumed provenance FAILS CLOSED — this rejects an
-      // in-run OBO synthesized write, a replay, a mutated payload, and a
-      // substrate-error decision, so no member ships an unbound write. The
-      // read/shape run-scoped primitives (list/exclude) are not persists and are
-      // not bound. Runs BEFORE the handler; a deny is a non-2xx so the apply
-      // ApiNode fails the run rather than completing it with an unauthorized write.
-      // Consuming BEFORE the handler is deliberate: it is the atomic single-use
-      // point (two concurrent applies cannot both pass), per AC3. A subsequent
-      // handler failure fails the run anyway (its own error → non-2xx), so the
-      // burned record changes no outcome; a lost-response transport retry then
-      // fails closed (safe — no unauthorized write; the operator re-answers).
-      if (isRunScopedPersistTool(tool)) {
-        const provenance = await enforceAnsweredGateProvenance({
-          tool,
-          runId: binding.runId,
-          verifiedSubmissionId,
-          resumePayloadJson: rawInput.resumePayloadJson,
-        });
-        if (!provenance.ok) {
-          return NextResponse.json({ error: provenance.error }, { status: provenance.status });
         }
       }
       result = RUN_SCOPED_CONTEXT_TOOLS.has(tool)
@@ -1041,9 +988,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // exact field name expected downstream. The id is read from `id`, then
     // from the declared field itself. objects_save returns the new id as
     // `objectId` (it has no `id`), so for objects_save alone `objectId` comes
-    // last. Other tools keep the declared field: the outreach review persist
-    // primitives return `{ ok, runId, objectId }`, where objectId is the bundle
-    // they wrote, not the id their node declares.
+    // last. Other tools keep the declared field: an `objectId` in their result
+    // can name another object than the one their node declares.
     if (body.result_input_passthrough === true) {
       const idField =
         typeof body.result_id_field === "string" ? body.result_id_field : "id";
@@ -1109,18 +1055,6 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         timezone,
         enabled,
       });
-    }
-
-    // Fail-closed output extraction for the recipients-review apply node
-    // (cinatra#1960): a handler error / ok:false at HTTP 200 would let the
-    // unconditional apply->End edge complete the run after a KNOWN persist failure
-    // (missing bundle, or a partial-match drop of the operator's kept set). Convert
-    // it to a non-2xx so the apply node FAILS the run. Scoped to this tool.
-    if (
-      tool === "email_outreach_recipients_update" &&
-      isRecipientsReviewFailureResult(result)
-    ) {
-      return NextResponse.json(result, { status: 422 });
     }
 
     return NextResponse.json(result);

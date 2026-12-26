@@ -22,7 +22,10 @@ type Gate = {
   staleVerdict: (stale: string[]) => { ok: boolean };
   checkFloorAgainstBase: (input: { repoRoot: string; env: Record<string, string> }) => { ok: boolean; growth: string[] };
 };
-type Packages = { fontAwesomeBrands: (names: string[], entry: string, otherNames: string[]) => Set<string> };
+type Packages = {
+  fontAwesomeBrands: (names: string[], entry: string, otherNames: string[]) => Set<string>;
+  installedFontAwesomeBrands: (entry: string) => Set<string>;
+};
 type FloorFixture = {
   makeFloorRepo: (input: { base: Record<string, unknown>; head: Record<string, unknown> }) => { root: string; cleanup: () => void };
   PULL_REQUEST_RUN: Record<string, string>;
@@ -102,6 +105,42 @@ describe("core/extension border — a brand icon package imported in core", () =
     const [whole] = gate.scanBrandIconImports({ file: "src/a.tsx", text: 'import * as Fa from "react-icons/fa6";' });
     expect(whole?.detail).toBe("whole set (react-icons/fa6)");
     expect(whole?.message).toContain("static import by name");
+  });
+
+  it("refuses in Line Awesome the names of Font Awesome's brands and passes its other icons", () => {
+    expect(details('import { LiaGithub, LiaUserSolid, LiaLinkedin, LiaCoffeeSolid } from "react-icons/lia";')).toEqual([
+      "1 LiaGithub (react-icons/lia)",
+      "1 LiaLinkedin (react-icons/lia)",
+    ]);
+    expect(details('import * as Lia from "react-icons/lia";')).toEqual(["1 whole set (react-icons/lia)"]);
+  });
+
+  it("refuses every brand the installed package lists, of Font Awesome and of Simple Icons", async () => {
+    const { installedFontAwesomeBrands } = (await load("ci", "lib", "brand-icon-packages.mjs")) as unknown as Packages;
+    const simple = [
+      ...readFileSync(path.join(REPO_ROOT, "node_modules", "react-icons", "si", "index.d.ts"), "utf8").matchAll(/^export declare const (\w+): IconType;/gm),
+    ].map((m) => m[1] as string);
+    for (const [entry, names] of [
+      ["react-icons/fa", [...installedFontAwesomeBrands("react-icons/fa")]],
+      ["react-icons/fa6", [...installedFontAwesomeBrands("react-icons/fa6")]],
+      ["react-icons/si", simple],
+    ] as const) {
+      expect(names.length).toBeGreaterThan(100);
+      expect(details(`import { ${names.join(", ")} } from "${entry}";`)).toEqual(names.map((n) => `1 ${n} (${entry})`));
+    }
+  });
+
+  it("passes a generic Font Awesome icon and icons of Remix, Ant Design and css.gg", () => {
+    expect(
+      details(
+        [
+          'import { FaArrowRight } from "react-icons/fa6";',
+          'import { RiSettingsFill } from "react-icons/ri";',
+          'import { AiOutlineArrowRight } from "react-icons/ai";',
+          'import { CgMenu } from "react-icons/cg";',
+        ].join("\n"),
+      ),
+    ).toEqual([]);
   });
 
   it("passes generic icon packages, type-only imports and comments", () => {
