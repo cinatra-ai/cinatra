@@ -328,6 +328,11 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     installRunTable();
   });
 
+  it("agent_run includes the template name alongside the run id and status", async () => {
+    const answer = await run({ idempotencyKey: "named-run" });
+    expect(answer.message).toContain(`(agent: \`Test Template\`, runId: \`${answer.runId}\`, status: \`queued\`).`);
+  });
+
   it("the same key twice yields one run; the second answer is the first run", async () => {
     const first = await run({ idempotencyKey: "project-7/task-3" });
     rows[0]!.status = "running";

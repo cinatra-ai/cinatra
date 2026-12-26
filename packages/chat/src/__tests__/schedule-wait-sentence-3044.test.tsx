@@ -31,8 +31,6 @@ configure({ asyncUtilTimeout: 15_000 });
 import type { UiMessage } from "../types";
 import {
   RUN_START_SCHEDULE_WAIT_CLAUSE,
-  RUN_START_QUEUED_CLAUSE,
-  RUN_START_STARTED_CLAUSE,
   describeStartedRun,
 } from "@cinatra-ai/agents/run-status";
 
@@ -258,7 +256,7 @@ describe.each(["chat", "widget"] as const)(
         }
       });
       // The contradiction the pictures recorded, named so it cannot come back.
-      expect(container.textContent).not.toContain(RUN_START_STARTED_CLAUSE);
+      expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
       expect(container.textContent).not.toContain("status: `queued`");
       expect(container.textContent).not.toContain("queued");
       // AND IT NAMES NOTHING ELSE (cinatra#3174 fix leg 1). This pin used to
@@ -281,7 +279,7 @@ describe.each(["chat", "widget"] as const)(
           throw new Error("the settled card's turn fell back to the started sentence");
         }
       });
-      expect(container.textContent).not.toContain(RUN_START_STARTED_CLAUSE);
+      expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
     }, 30_000);
 
     it("corrects the turn on the page that STREAMED it, which carries no part", async () => {
@@ -296,13 +294,10 @@ describe.each(["chat", "widget"] as const)(
           throw new Error("the streamed turn was not corrected");
         }
       });
-      expect(container.textContent).not.toContain(RUN_START_STARTED_CLAUSE);
+      expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
     }, 30_000);
 
-    it("leaves the sentence ALONE for a run that truly started", async () => {
-      // The "Run right after setup" road. The turn still carries the injected
-      // part — it is durable — but the run is running, and "The run started."
-      // is the true reading of it.
+    it("shows the agent name for a run that truly started", async () => {
       runReading.current = RUN_PAST_SCHEDULE;
       const { container } = await mountOn(surface, { carriesPart: true });
 
@@ -311,11 +306,7 @@ describe.each(["chat", "widget"] as const)(
           throw new Error("the run's own reading did not come back");
         }
       });
-      // LEFT ALONE means the sentence still carries the clause it was minted
-      // with -- the status table's own answer for `queued` -- and not the
-      // schedule wait's. The correction reaches only a run standing at its
-      // schedule moment.
-      expect(container.textContent).toContain(RUN_START_QUEUED_CLAUSE);
+      expect(container.textContent).toContain("Blog Idea Generator Agent has started.");
       expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
     }, 30_000);
   },
@@ -370,12 +361,12 @@ describe("the turn whose prose is flat content beside the card — the Slack lay
         throw new Error("the flat-content turn kept the frozen sentence above its card");
       }
     });
-    expect(container.textContent).not.toContain(RUN_START_STARTED_CLAUSE);
+    expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
     expect(container.textContent).not.toContain("queued");
     expect(container.textContent).toContain(PROSE);
   }, 30_000);
 
-  it("leaves the sentence ALONE for a run that truly started", async () => {
+  it("shows the agent name for a run that truly started", async () => {
     runReading.current = RUN_PAST_SCHEDULE;
     widgetStub = installChatFetchStub();
     const { container } = await mountSurface("chat", {
@@ -388,8 +379,7 @@ describe("the turn whose prose is flat content beside the card — the Slack lay
         throw new Error("the run's own reading did not come back");
       }
     });
-    // As above: the frozen sentence is untouched, clause and all.
-    expect(container.textContent).toContain(RUN_START_QUEUED_CLAUSE);
+    expect(container.textContent).toContain("Blog Idea Generator Agent has started.");
     expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
   }, 30_000);
 });

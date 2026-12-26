@@ -371,32 +371,15 @@ const TURN_REFUSALS = [
   "I tried to dispatch",
 ] as const;
 
-/**
- * THE RUN ID, TAKEN FROM THE BROWSER — never from the database.
- *
- * The dispatch boundary prints the run id into the very turn that carries the card
- * (`Dispatched … (runId: …, status: pending_input)`), so the transcript is the one
- * place that says WHICH run the card on screen belongs to. Reading it from there
- * makes attribution flow browser → database.
- *
- * The tempting alternative — "the newest row in `agent_runs`" — is not the run on
- * screen. It is whatever was written last, by anyone. A concurrent run, or a
- * leftover from an earlier attempt, would satisfy every status, park and queue
- * assertion in this file while the card being measured belonged to something else:
- * a vacuous pass of exactly the DOM↔runtime pairing the suite exists to establish.
- */
+// Bind the database checks to the run whose card the browser drew.
 async function runIdFromTranscript(page: Page): Promise<string> {
-  const transcript = await page.locator(CONVERSATION_LIST).innerText();
-  const match = transcript.match(
-    /runId:\s*`?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`?/,
-  );
-  if (!match) {
-    throw new Error(
-      "the transcript does not name a runId — the dispatch boundary prints one into the " +
-        "held turn, so its absence means no dispatch happened in this turn",
-    );
+  const runId = await page.locator(CONVERSATION_LIST).locator(AGENT_RUN_SLOT)
+    .filter({ has: page.locator(CARD_ROOT) })
+    .getAttribute("data-agent-run-slot");
+  if (!runId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(runId)) {
+    throw new Error("The held card has no valid run id in its transcript slot");
   }
-  return match[1]!;
+  return runId;
 }
 
 /**

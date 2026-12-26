@@ -1253,6 +1253,7 @@ const RUN_START_CLAUSES: Readonly<Record<AgentRunStatus, string>> = {
  * pin it without any of them pulling a graph.
  */
 export function describeStartedRun(input: {
+  agentTitle?: string | null;
   packageName: string;
   runId: string;
   status: string;
@@ -1288,10 +1289,6 @@ export function describeStartedRun(input: {
   // card "is the only thing drawn". So this reading is the clause, whole, and
   // nothing else.
   //
-  // Section V's recommendation card still draws the head verbatim, chips and
-  // status token included, and every other status here keeps it: this is a
-  // narrowing to the one reading section VI draws.
-  //
   // THE CHAIN THAT KEPT THE RUN ID IS KEPT ANOTHER WAY. The two corrections
   // this module mints are a chain — a turn corrected to the wait is corrected
   // again to the fired reading when the one-off fires — and the second pass
@@ -1307,9 +1304,11 @@ export function describeStartedRun(input: {
   // value outside the vocabulary lands on the floor rather than on a start it
   // cannot vouch for: the sentence still prints the status the answer named,
   // and the card beside the line is right where the two could disagree.
+  const title = input.agentTitle?.replace(/`/g, "").replace(/\s+/g, " ").trim();
+  const agent = title ? `agent: \`${title}\`, ` : "";
   const clause = RUN_START_CLAUSES[input.status as AgentRunStatus] ?? RUN_START_NOT_STARTED_CLAUSE;
   return (
-    `Dispatched \`${input.packageName}\` (runId: \`${input.runId}\`, ` +
+    `Dispatched \`${input.packageName}\` (${agent}runId: \`${input.runId}\`, ` +
     `status: \`${input.status}\`). ${clause}`
   );
 }
@@ -1451,12 +1450,13 @@ const PLATFORM_START_CLAUSES: readonly string[] = [
  * ONE definition, so the two corrections below cannot come to disagree about
  * which sentences are the platform's to rewrite.
  */
-function platformStartSentencePattern(runId: string): RegExp {
+function platformStartSentencePattern(runId?: string): RegExp {
   const clauses = PLATFORM_START_CLAUSES.map(escapeLiteral).join("|");
+  const id = runId === undefined ? "[^`\\r\\n]+" : escapeLiteral(runId);
   return new RegExp(
-    "Dispatched\\s+`([^`\\n]+)`\\s+\\(runId:\\s*`" +
-      escapeLiteral(runId) +
-      "`(?:,\\s*status:\\s*`[^`\\n]*`)?\\)\\.(?:[ \\t]*(" +
+    "Dispatched\\s+`([^`\\n]+)`\\s+\\((?:agent:\\s*`([^`\\n]*)`,\\s*)?runId:\\s*`" +
+      id +
+      "`(?:,\\s*status:\\s*`([^`\\n]*)`)?\\)\\.(?:[ \\t]*(" +
       clauses +
       "))?",
     "g",
@@ -1539,12 +1539,59 @@ export function textCarriesRunStartSentence(text: string, runId: string): boolea
   if (!runId) return false;
   for (const m of text.matchAll(platformStartSentencePattern(runId))) {
     const offset = m.index ?? 0;
-    if (isThePlatformsOwnMatch(text, m[0], m[2], offset)) return true;
-    if (m[2] === undefined && endsInAMintedClauseStillArriving(text.slice(offset + m[0].length))) {
+    if (isThePlatformsOwnMatch(text, m[0], m[4], offset)) return true;
+    if (m[4] === undefined && endsInAMintedClauseStillArriving(text.slice(offset + m[0].length))) {
       return true;
     }
   }
   return false;
+}
+
+// Compare only the fixed parts of a head, ignoring the values between backticks.
+function unfinishedStartHead(line: string): boolean {
+  if (!line.startsWith("Dispatched `")) return false;
+  const skeleton = line.replace(/`[^`\r\n]*`?/g, "`");
+  return ["", "agent: `, "].some((agent) =>
+    ["", ", status: `"].some((status) => {
+      const head = `Dispatched \` (${agent}runId: \`${status}).`;
+      return skeleton !== head && head.startsWith(skeleton);
+    }),
+  );
+}
+
+/** Keep run identifiers in the transcript until the last step before Markdown. */
+export function drawRunStartSentence(text: string, { streaming = false } = {}): string {
+  if (!text.includes("Dispatched")) return text;
+  if (streaming) {
+    const start = text.lastIndexOf("\n") + 1;
+    if (unfinishedStartHead(text.slice(start).trimStart())) text = text.slice(0, start);
+  }
+  let drawn = "";
+  let cursor = 0;
+  for (const match of text.matchAll(platformStartSentencePattern())) {
+    const [, packageName, title, status, clause] = match;
+    const offset = match.index ?? 0;
+    const end = offset + match[0].length;
+    const partial = clause === undefined && endsInAMintedClauseStillArriving(text.slice(end));
+    if (!partial && !isThePlatformsOwnMatch(text, match[0], clause, offset)) continue;
+
+    drawn += text.slice(cursor, offset);
+    cursor = partial ? text.length : end;
+    const waitsForAPerson = status === "pending_input" || status === "pending_approval";
+    const says = RUN_START_CLAUSES[status as AgentRunStatus] ?? RUN_START_NOT_STARTED_CLAUSE;
+    // The other clauses say themselves that the run has not started, or how it ended.
+    if (status !== undefined && !waitsForAPerson && !["queued", "running", "waiting_trigger", "completed"].includes(status)) {
+      drawn += says;
+      continue;
+    }
+    const name = title?.trim() || packageName!.split("/").pop()!
+      .split(/[-_.]+/)
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(" ");
+    drawn += name.replace(/[\\*_[\]<>#|~$]/g, "\\$&") + " has started." + (waitsForAPerson ? ` ${says}` : "");
+  }
+  return drawn + text.slice(cursor);
 }
 
 /**
@@ -1565,6 +1612,8 @@ function rewritePlatformStartSentence(input: {
     (
       match: string,
       packageName: string,
+      _title: string | undefined,
+      _status: string | undefined,
       clause: string | undefined,
       offset: number,
     ) => {

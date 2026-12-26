@@ -27,6 +27,11 @@ const run = (runId: string, name = "agent_run"): AssistantMessagePart =>
 const text = (content: string): AssistantMessagePart => ({ kind: "text", content });
 
 describe("textCarriesRunStartSentence", () => {
+  it("moves a titled sentence above its own run", () => {
+    const titled = line(RUN_A).replace("(runId:", "(agent: `Policy`, runId:");
+    expect(drawOrderWithRunStartLinesFirst([run(RUN_A), text(titled)])).toEqual([1, 0]);
+  });
+
   it("reads the platform's own sentence for the named run, with or without a clause", () => {
     expect(textCarriesRunStartSentence(line(RUN_A), RUN_A)).toBe(true);
     expect(textCarriesRunStartSentence(line(RUN_A, ""), RUN_A)).toBe(true);

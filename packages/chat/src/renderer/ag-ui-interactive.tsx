@@ -31,6 +31,7 @@
 // nothing imports this module. S2 (#1218) cuts `/chat` over.
 // ---------------------------------------------------------------------------
 
+import { drawRunStartSentence } from "@cinatra-ai/agents/run-status";
 import { isRunStartToolName } from "../run-start-tool-names";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -328,7 +329,8 @@ export function InteractiveParts({
         if (part.kind === "text") {
           // Only the last text part of a live stream can hold an incomplete
           // embed; trim it so the renderer never flashes partial JSON.
-          const text = streaming && idx === lastIdx ? trimIncompleteEmbeds(part.content) : part.content;
+          const live = streaming && idx === lastIdx;
+          const text = drawRunStartSentence(live ? trimIncompleteEmbeds(part.content) : part.content, { streaming: live });
           if (text.trim().length === 0) return null;
           return (
             <div key={`text-${idx}`} className="max-w-none">

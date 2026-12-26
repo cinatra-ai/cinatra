@@ -1059,7 +1059,13 @@ async function handleAgentBuilderRun(
       runId: run.id,
     });
 
-    return settleLater({ runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) });
+    const message = describeStartedRun({
+      packageName: template.packageName ?? identifierForError,
+      agentTitle: template.name,
+      runId: run.id,
+      status: launched.status,
+    });
+    return settleLater({ runId: run.id, status: launched.status, message });
   } catch (err) {
     const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).then(settleLater).catch(() => failure);

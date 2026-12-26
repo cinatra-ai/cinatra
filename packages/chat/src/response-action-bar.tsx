@@ -12,6 +12,7 @@
 // safely under Slack's concurrent-stream ordering needs a data-model change,
 // which is out of scope for this fix.
 
+import { drawRunStartSentence } from "@cinatra-ai/agents/run-status";
 import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { UiMessage } from "./types";
@@ -61,7 +62,7 @@ export function ResponseActionBar({
         type="button"
         variant="ghost"
         size="icon"
-        onClick={() => void navigator.clipboard.writeText(message.content)}
+        onClick={() => void navigator.clipboard.writeText(drawRunStartSentence(message.content))}
         className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
         title="Copy response"
       >

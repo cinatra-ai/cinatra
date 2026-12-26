@@ -40,6 +40,12 @@ import {
   RUN_START_STOPPED_CLAUSE,
   RUN_START_TRIGGER_NOT_SET_CLAUSE,
   describeStartedRun,
+  drawRunStartSentence,
+  correctRunStartSentenceForScheduleWait,
+  correctRunStartSentenceForFiredSchedule,
+  correctRunStartSentenceForFiredRecurringSchedule,
+  RUN_START_SCHEDULE_FIRED_SENTENCE,
+  RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
 } from "../run-status";
 import {
   AGENT_TEMPLATE_SCOPE_START_REFUSAL,
@@ -441,5 +447,72 @@ describe("cinatra#3174 — the schedule-wait line drops the status token", () =>
       expect(report).toContain(`runId: \`${STARTED.runId}\``);
       expect(report).toContain(`status: \`${status}\``);
     }
+  });
+});
+
+describe("drawRunStartSentence", () => {
+  const run = { packageName: "@x/author-agent", runId: "one", status: "queued" };
+  const head = "Dispatched `@x/author-agent` (runId: `one`).";
+
+  it.each(["queued", "running", "waiting_trigger", "completed"])("draws %s by name", (status) => {
+    expect(drawRunStartSentence(describeStartedRun({ ...run, status }))).toBe("Author Agent has started.");
+    expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle: "Writer" }))).toBe("Writer has started.");
+  });
+
+  it.each([
+    ["pending_input", RUN_START_PARKED_CLAUSE],
+    ["pending_approval", RUN_START_AWAITING_APPROVAL_CLAUSE],
+  ] as const)("says for %s that the agent has started and what it waits for", (status, clause) => {
+    expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle: "Writer" }))).toBe(`Writer has started. ${clause}`);
+  });
+
+  it.each([
+    ["pending_trigger", RUN_START_TRIGGER_NOT_SET_CLAUSE],
+    ["armed", RUN_START_AWAITING_TRIGGER_CLAUSE],
+    ["failed", RUN_START_FAILED_CLAUSE],
+    ["stopped", RUN_START_STOPPED_CLAUSE],
+    ["unknown", RUN_START_NOT_STARTED_CLAUSE],
+  ] as const)("keeps only the clause for %s", (status, clause) => {
+    for (const agentTitle of ["", "Writer"]) {
+      expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle }))).toBe(clause);
+    }
+  });
+
+  it("normalizes the stored title and escapes Markdown only when drawing", () => {
+    const text = describeStartedRun({ ...run, agentTitle: "  `A`\n *[B]*  " });
+    expect(text).toContain("(agent: `A *[B]*`, runId: `one`, status: `queued`).");
+    expect(drawRunStartSentence(text)).toBe("A \\*\\[B\\]\\* has started.");
+    expect(describeStartedRun({ ...run, agentTitle: " `\t " })).toBe(describeStartedRun(run));
+  });
+
+  it("preserves quotations and CRLF around two runs, including a statusless head", () => {
+    const quoted = `See ${head} for details.\r\n`;
+    const second = describeStartedRun({ ...run, runId: "two", agentTitle: "Editor" });
+    expect(drawRunStartSentence(`${quoted}${head}\r\n${second}\r\n`))
+      .toBe(`${quoted}Author Agent has started.\r\nEditor has started.\r\n`);
+  });
+
+  it("consumes a trailing clause prefix and hides only a live unfinished line", () => {
+    expect(drawRunStartSentence(`${head} The run is que`)).toBe("Author Agent has started.");
+    const prose = "Dispatched `mail` yesterday";
+    expect(drawRunStartSentence(prose, { streaming: true })).toBe(prose);
+    const titled = describeStartedRun({ ...run, agentTitle: "Writer" });
+    for (let i = "Dispatched `".length; i <= titled.indexOf(").") + 1; i++) {
+      expect(drawRunStartSentence(titled.slice(0, i), { streaming: true })).toBe("");
+    }
+    for (const partial of ["Dispatched `", head.slice(0, -1)]) {
+      expect(drawRunStartSentence(partial)).toBe(partial);
+      expect(drawRunStartSentence("Before\n" + partial, { streaming: true })).toBe("Before\n");
+      expect(drawRunStartSentence("Before " + partial, { streaming: true })).toBe("Before " + partial);
+    }
+  });
+
+  it("keeps all schedule corrections keyed to the titled run", () => {
+    const text = describeStartedRun({ ...run, agentTitle: "Writer" });
+    const input = { text, runId: run.runId };
+    expect(correctRunStartSentenceForScheduleWait(input)).toBe(RUN_START_SCHEDULE_WAIT_CLAUSE);
+    expect(correctRunStartSentenceForFiredSchedule(input)).toBe(RUN_START_SCHEDULE_FIRED_SENTENCE);
+    expect(correctRunStartSentenceForFiredRecurringSchedule(input)).toBe(RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE);
+    expect(correctRunStartSentenceForScheduleWait({ text, runId: "other" })).toBe(text);
   });
 });

@@ -825,13 +825,13 @@ describe("the agentic run progress card waits for the skills decision", () => {
     const lineCarrier = () =>
       [...result.container.querySelectorAll("*")].filter(
         (el) =>
-          el.textContent?.includes("Dispatched") &&
-          ![...el.children].some((c) => c.textContent?.includes("Dispatched")),
+          el.textContent?.includes("The run paused for a decision") &&
+          ![...el.children].some((c) => c.textContent?.includes("The run paused for a decision")),
       );
     for (const [at, state] of states.entries()) {
       if (at > 0) result.rerender(surfaceElement("chat", { messages: turnWith(state), streamingIds: ["a1"] }));
       await waitFor(() => {
-        if (!lineCarrier()[0]?.textContent?.includes(state.replace(/`/g, ""))) {
+        if (!lineCarrier()[0]?.textContent?.includes("The run paused for a decision on the recommended skills.")) {
           throw new Error(`state ${at} is not drawn`);
         }
       });
@@ -845,6 +845,29 @@ describe("the agentic run progress card waits for the skills decision", () => {
         carriers[0]!.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING,
         `state ${at}: the row is drawn beneath the line`,
       ).toBeTruthy();
+    }
+  });
+
+  it("draws the agent name above the card live and after reloading the stored turn", async () => {
+    holdState.current = { state: "none" };
+    const [user, assistant] = dispatchTurn() as [UiMessage, UiMessage];
+    const content = `Dispatched \`${PACKAGE}\` (agent: \`Author Agent\`, runId: \`${RUN_ID}\`, status: \`queued\`). The run is queued and will start on its own.`;
+    const stored = JSON.stringify([user, {
+      ...assistant, content,
+      parts: [
+        { ...assistant.parts![0], result: JSON.stringify({ runId: RUN_ID, status: "queued" }) },
+        { kind: "text", content },
+      ],
+    }]);
+    for (const streamingIds of [["a1"], []]) {
+      const result = await mountSurface("chat", { messages: JSON.parse(stored), streamingIds });
+      const card = await result.findByTestId("inline-run-panel");
+      const line = result.container.querySelector("[data-embed-content]")!;
+      expect(line.textContent?.trim()).toBe("Author Agent has started.");
+      expect(line.textContent).not.toMatch(/Dispatched|status/);
+      expect(line.textContent).not.toContain(RUN_ID);
+      expect(line.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      result.unmount();
     }
   });
 

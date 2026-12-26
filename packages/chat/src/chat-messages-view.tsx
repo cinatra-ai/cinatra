@@ -107,6 +107,7 @@ import {
   correctRunStartSentenceForFiredRecurringSchedule,
   correctRunStartSentenceForFiredSchedule,
   correctRunStartSentenceForScheduleWait,
+  drawRunStartSentence,
   runIsWaitingForItsSchedule,
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   RUN_START_SCHEDULE_FIRED_SENTENCE,
@@ -1577,6 +1578,7 @@ function OrderedPartsSection({
             if (idx !== firstRunStandingTextSlot) return null;
             raw = runStandingLine;
           }
+          raw = drawRunStartSentence(raw, { streaming: !!trimContent && idx === parts.length - 1 });
           // Skip pure-whitespace text parts (they're separator artifacts).
           if (!raw.replace(/\s+/g, "").length) return null;
           return (
@@ -2570,6 +2572,7 @@ function FlatAssistantContent({
   for (const runId of scheduleSentences?.waitingRunIds ?? []) {
     raw = correctRunStartSentenceForScheduleWait({ text: raw, runId });
   }
+  raw = drawRunStartSentence(raw, { streaming });
   return (
     <div
       data-embed-content
@@ -2937,7 +2940,7 @@ export function ChatMessagesView({
                     variant="ghost"
                     size="icon"
                     title="Copy message"
-                    onClick={() => void navigator.clipboard.writeText(message.content)}
+                    onClick={() => void navigator.clipboard.writeText(isUser ? message.content : drawRunStartSentence(message.content))}
                     className="h-auto w-auto rounded p-1 text-muted-foreground hover:text-foreground hover:bg-surface-muted transition-colors"
                   >
                     <Copy className="h-3.5 w-3.5" />
