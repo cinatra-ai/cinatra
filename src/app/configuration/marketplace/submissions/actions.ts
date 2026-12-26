@@ -10,9 +10,10 @@
  *      for the operation (#1224): the `PRINCIPAL_ADMIN`-bound moderation
  *      actions (approve / reject / promotion-retry) resolve the ADMIN token
  *      (`MARKETPLACE_ADMIN_TOKEN` via `resolveMarketplaceAdminToken()`), while
- *      the vendor/self `withdraw` keeps the consumer/instance token
- *      (`MARKETPLACE_INSTANCE_TOKEN`) — reading the consumer token for an admin
- *      op is a confused-deputy. An absent admin token FAILS CLOSED with the
+ *      the vendor/self `withdraw` keeps the consumer/instance credential
+ *      (`MARKETPLACE_INSTANCE_TOKEN`, else the stored login of an attached
+ *      instance via `resolveConsumerOrVendorMarketplaceToken`, cinatra#6600) —
+ *      reading the consumer token for an admin op is a confused-deputy. An absent admin token FAILS CLOSED with the
  *      operator-visible `admin-token-missing` flash. Authority on the
  *      marketplace side is enforced separately: the WP cap `CAP_VENDOR_APPROVE`
  *      on the admin actions, vendor ownership on `extension_submission_withdraw`.
@@ -31,7 +32,11 @@ import { redirect } from "next/navigation";
 
 import { requireAdminSession } from "@/lib/auth-session";
 import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
-import { resolveMarketplaceAdminToken } from "@/lib/marketplace-credentials";
+import { readInstanceIdentity } from "@/lib/instance-identity-store";
+import {
+  resolveConsumerOrVendorMarketplaceTokenOrUndefined,
+  resolveMarketplaceAdminToken,
+} from "@/lib/marketplace-credentials";
 import { enqueueCatalogSyncForApprovedSubmission } from "./catalog-sync-enqueue";
 
 const VENDOR_LIST_PATH = "/configuration/marketplace/submissions";
@@ -50,9 +55,11 @@ const ADMIN_FILTER_STATUSES = new Set([
   "superseded",
 ]);
 
-/** Consumer/instance bearer — used ONLY by the vendor/self `withdraw` path. */
+/** Consumer/instance bearer — used ONLY by the vendor/self `withdraw` path.
+ *  `MARKETPLACE_INSTANCE_TOKEN` when set, else the stored login of an attached
+ *  instance (cinatra#6600). Never the admin token. */
 function resolveInstanceToken(): string | undefined {
-  return process.env.MARKETPLACE_INSTANCE_TOKEN;
+  return resolveConsumerOrVendorMarketplaceTokenOrUndefined(readInstanceIdentity());
 }
 
 /**
