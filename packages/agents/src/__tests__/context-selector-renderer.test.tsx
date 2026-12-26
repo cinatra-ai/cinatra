@@ -239,6 +239,61 @@ describe("ContextSelectorRenderer — accumulate mode (multi-pick)", () => {
 });
 
 describe("ContextSelectorRenderer — override mode (single-pick)", () => {
+  function renderPreselected(minItems: number) {
+    const gateValues: ContextSelectorValue = {
+      candidates: [CANDIDATE_USER],
+      selectedRefs: [CANDIDATE_USER],
+      slotMeta: {
+        slotId: "voice",
+        resolutionMode: "override",
+        selectionMode: "interactive",
+        acceptedArtifactExtensions: [CANDIDATE_USER.extension],
+        minItems,
+        maxItems: 1,
+      },
+    };
+    const onChange = vi.fn();
+    const card = (value: ContextSelectorValue) => (
+      <ContextSelectorRenderer
+        fieldName="voice"
+        schema={{} as never}
+        value={value}
+        onChange={onChange}
+        context={{ connectedApps: [] }}
+      />
+    );
+    const { rerender } = render(card(gateValues));
+    const checkbox = screen.getByRole("checkbox");
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    return { gateValues, checkbox, onChange, card, rerender };
+  }
+
+  // red-first-expect: clicking the checked optional row clears the selection
+  it("keeps an optional single pick empty through Continue after unchecking it", () => {
+    const { gateValues, checkbox, onChange, card, rerender } = renderPreselected(0);
+    fireEvent.click(checkbox);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const cleared = onChange.mock.calls[0]![0];
+    expect(cleared.selectedRefs, "clicking the checked optional row clears the selection").toEqual([]);
+    expect(JSON.parse(cleared.userResponse).selectedRefs).toEqual([]);
+
+    rerender(card(cleared));
+    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
+    expect(gateValues.selectedRefs).toEqual([CANDIDATE_USER]);
+    const answer = withContextSelectorEnvelope("example:context-selector", gateValues, cleared);
+    expect(JSON.parse(answer.userResponse as string).selectedRefs).toEqual([]);
+  });
+
+  // red-first-pin: clicking the checked row keeps a required single pick
+  it("clicking the checked row keeps a required single pick", () => {
+    const { checkbox, onChange } = renderPreselected(1);
+    fireEvent.click(checkbox);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const kept = onChange.mock.calls[0]![0];
+    expect(kept.selectedRefs).toEqual([CANDIDATE_USER]);
+    expect(JSON.parse(kept.userResponse).selectedRefs).toEqual([CANDIDATE_USER]);
+  });
+
   it("clicking a second candidate REPLACES the first selection", () => {
     const onChange = vi.fn();
     render(
@@ -489,65 +544,6 @@ describe("ContextSelectorRenderer — payload and validation invariants", () => 
 });
 
 describe("ContextSelectorRenderer — clear selection", () => {
-  const preselected = (minItems: number) => ({
-    candidates: [CANDIDATE_USER],
-    selectedRefs: [CANDIDATE_USER],
-    slotMeta: {
-      slotId: "voice",
-      resolutionMode: "override" as const,
-      selectionMode: "interactive" as const,
-      acceptedArtifactExtensions: [CANDIDATE_USER.extension],
-      minItems,
-      maxItems: 1,
-    },
-  });
-
-  // red-first-expect: an optional single pick offers Clear
-  it("keeps a cleared optional single pick empty through Continue", () => {
-    const gateValues = preselected(0);
-    const onChange = vi.fn();
-    const card = (value: ContextSelectorValue) => (
-      <ContextSelectorRenderer
-        fieldName="voice"
-        schema={{} as never}
-        value={value}
-        onChange={onChange}
-        context={{ connectedApps: [] }}
-      />
-    );
-    const { rerender } = render(card(gateValues));
-    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("true");
-    const clear = screen.queryByRole("button", { name: "Clear" });
-    expect(clear, "an optional single pick offers Clear").toBeTruthy();
-    fireEvent.click(clear!);
-    expect(onChange).toHaveBeenCalledTimes(1);
-    const cleared = onChange.mock.calls[0]![0];
-    expect(cleared.selectedRefs).toEqual([]);
-    expect(JSON.parse(cleared.userResponse).selectedRefs).toEqual([]);
-
-    rerender(card(cleared));
-    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-
-    const answer = withContextSelectorEnvelope("example:context-selector", gateValues, cleared);
-    expect(JSON.parse(answer.userResponse as string).selectedRefs).toEqual([]);
-  });
-
-  // red-first-pin: a required single pick has no Clear button
-  it("a required single pick has no Clear button", () => {
-    render(
-      <ContextSelectorRenderer
-        fieldName="voice"
-        schema={{} as never}
-        value={preselected(1)}
-        onChange={vi.fn()}
-        context={{ connectedApps: [] }}
-      />,
-    );
-    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("true");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-
   it("Clear button emits a FRESH userResponse JSON envelope (no stale payload)", () => {
     const onChange = vi.fn();
     render(

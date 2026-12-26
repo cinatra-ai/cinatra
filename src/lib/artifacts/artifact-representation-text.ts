@@ -11,6 +11,7 @@ import "server-only";
 // resolver it loads from there stays a separate module, as before the move.
 
 import { isUtf8 } from "node:buffer";
+import { createHash } from "node:crypto";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
 import { isJsonDocumentMime } from "./artifact-content-channel";
@@ -152,11 +153,20 @@ export async function readArtifactRepresentationText(input: {
         `does not have the size its revision records`,
     );
   }
+  // Only a whole read can be compared with the recorded SHA-256. A cut
+  // read has just a prefix, so it keeps the length checks above.
+  const truncated = handle.totalSize > buf.length;
+  if (!truncated && createHash("sha256").update(buf).digest("hex") !== resolved.sha256) {
+    throw new ArtifactContentRefusal(
+      "damaged",
+      `artifact_content_read: the stored file of representation ${revisionId} of ${request.artifactId} ` +
+        `does not match its recorded SHA-256`,
+    );
+  }
   // A whole read of bytes that are not UTF-8 is refused as not text
   // (cinatra#7126): the context step, a bound revision's text and the current
   // decided revision hand it on as the item itself. The content read and a cut
   // read keep the replacement character.
-  const truncated = handle.totalSize > buf.length;
   if (!input.allowReplacementCharacters && !truncated && !isUtf8(buf)) {
     // No mime on this refusal: the form is a text form, the bytes are not.
     throw new ArtifactContentRefusal(

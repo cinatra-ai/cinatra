@@ -10,6 +10,7 @@
  * Doubled: the resolver, the installed manifest, the write of the selection, the
  * stored artifact rows and the bytes on disk.
  */
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
@@ -17,7 +18,18 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 vi.mock("server-only", () => ({}));
 
 const KB = 1024;
-type Item = { id: string; mime?: string; body?: string | Buffer; splitAt?: number; recorded?: number; unreadable?: boolean };
+type Item = {
+  id: string;
+  revisionId?: string;
+  revisionOrgId?: string;
+  mime?: string;
+  body?: string | Buffer;
+  diskBody?: string | Buffer;
+  splitAt?: number;
+  recorded?: number;
+  unreadable?: boolean;
+};
+const revisionOf = (item: Item) => item.revisionId ?? `${item.id}-picked-revision`;
 const state: { items: Item[]; slot: AgentContextSlot; inherited?: Row[]; served: Array<Record<string, unknown>> } = {
   items: [],
   slot: undefined as never,
@@ -35,7 +47,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
       .slice(0, applyMaxItems === false ? undefined : slot.maxItems)
       .map((i) => ({
         artifactId: i.id,
-        representationRevisionId: `${i.id}-picked-revision`,
+        representationRevisionId: revisionOf(i),
         semanticAssertionId: `${i.id}-sem`,
         extension: "@example/made-up-voice-artifact",
         sourceScope: "organization",
@@ -81,20 +93,21 @@ vi.mock("@/lib/artifacts/context-selection-finalize", () => ({
 }));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({ readArtifactTypeClaimsForOrg: vi.fn() }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
-  getArtifact: ({ artifactId }: { artifactId: string }) =>
-    itemOf(artifactId)
-      ? { objectType: "voice", latestRepresentationRevisionId: `${artifactId}-picked-revision` }
-      : null,
+  getArtifact: ({ artifactId }: { artifactId: string }) => {
+    const item = itemOf(artifactId);
+    return item ? { objectType: "voice", latestRepresentationRevisionId: revisionOf(item) } : null;
+  },
 }));
 vi.mock("@/lib/artifacts/artifact-read", () => ({
-  resolveArtifactVersionForServe: (input: { artifactId: string; representationRevisionId: string }) => {
+  resolveArtifactVersionForServe: (input: { orgId: string; artifactId: string; representationRevisionId: string }) => {
     state.served.push(input);
     const item = itemOf(input.artifactId);
-    return item && input.representationRevisionId === `${item.id}-picked-revision`
+    return item && input.orgId === (item.revisionOrgId ?? "org-1") && input.representationRevisionId === revisionOf(item)
       ? {
           storageKey: item.id,
           mime: item.mime ?? "text/markdown",
           sizeBytes: item.recorded ?? Buffer.byteLength(item.body ?? ""),
+          sha256: createHash("sha256").update(item.body ?? "").digest("hex"),
           originKind: "upload",
         }
       : null;
@@ -105,7 +118,7 @@ vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
     openRangeByStorageKey: async ({ storageKey, end }: { storageKey: string; end: number }) => {
       const item = itemOf(storageKey)!;
       if (item.unreadable) throw new Error("ENOENT: /made/up/path");
-      const whole = Buffer.from(item.body ?? "");
+      const whole = Buffer.from(item.diskBody ?? item.body ?? "");
       const range = whole.subarray(0, end + 1);
       const chunks = item.splitAt === undefined ? [range] : [range.subarray(0, item.splitAt), range.subarray(item.splitAt)];
       return { stream: Readable.from(chunks), totalSize: whole.length };
@@ -254,20 +267,84 @@ describe("the text of a picked item is in the slot's answer", () => {
     expect(body.contextSlotBindings).toEqual([{ slotId: "voice", refs: [] }]);
   });
 
-  // red-first-pin: a person can decline the preselected item of an optional single pick
-  it("a person can decline the preselected item of an optional single pick", async () => {
-    state.slot = { ...state.slot, resolutionMode: "override", minItems: 0, maxItems: 1 };
-    state.items = [{ id: "a", body: "Say it plainly." }];
+  // red-first-pin: an empty optional single pick reads no text and adds no about or refs
+  it("an empty optional single pick reads no text and adds no about or refs", async () => {
+    state.slot = { ...state.slot, resolutionMode: "override", maxItems: 1 };
     const shown = await show();
-    expect(ids(shown.candidates)).toEqual(["a"]);
-    expect(ids(shown.plannedRefs)).toEqual(["a"]);
-
+    expect(shown.plannedRefs).toHaveLength(1);
     const { status, body } = await submit(shown, []);
     expect(status).toBe(200);
     expect(body.contextSlotBindings).toEqual([{ slotId: "voice", refs: [] }]);
-    expect(body.wrote).toBe(false);
-    expect(written).toHaveBeenCalledTimes(1);
-    expect(written).toHaveBeenCalledWith([]);
+    expect(state.served).toEqual([]);
+  });
+
+  // red-first-pin: finalize refuses a newer revision after the step was drawn
+  it("finalize refuses a newer revision after the step was drawn", async () => {
+    const shown = await show();
+    state.items[0] = { id: "a", revisionId: "a-newer-revision", body: "Newer text." };
+    expect(await submit(shown)).toMatchObject({ status: 409, body: { error: "allocation_drift" } });
+    expect(written).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: finalize refuses an item deleted after the step was drawn
+  it("finalize refuses an item deleted after the step was drawn", async () => {
+    const shown = await show();
+    state.items.shift();
+    expect(await submit(shown)).toMatchObject({ status: 409, body: { error: "allocation_drift" } });
+    expect(written).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: finalize refuses another organization's stored revision
+  it("the reader asks only in the run's organization for a revision stored in another", async () => {
+    state.items = [{ id: "a", body: "Other organization's text.", revisionOrgId: "org-2" }];
+    const result = await submit(await show());
+    expect(result, "finalize refuses another organization's stored revision").toMatchObject({
+      status: 422,
+      body: { error: "context_item_not_usable" },
+    });
+    expect(state.served).toEqual([
+      { orgId: "org-1", artifactId: "a", representationRevisionId: "a-picked-revision", liveOnly: true },
+    ]);
+    expect(written).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file of the recorded length with other bytes", () => {
+  beforeEach(() => {
+    state.items = [{ id: "a", body: "first", diskBody: "other" }];
+  });
+
+  // red-first-expect: the reader refuses changed bytes at the recorded length
+  it("the reader refuses changed bytes even when replacement characters are allowed", async () => {
+    const outcome = await readArtifactRepresentationText({
+      orgId: "org-1",
+      artifactId: "a",
+      maxBytes: 5,
+      allowReplacementCharacters: true,
+    }).then(
+      () => "read",
+      (err: { reason?: string }) => err.reason,
+    );
+    expect(outcome, "the reader refuses changed bytes at the recorded length").toBe("damaged");
+  });
+
+  // red-first-expect: finalize refuses changed bytes at the recorded length
+  it("finalize refuses changed bytes at the recorded length and writes nothing", async () => {
+    const result = await submit(await show());
+    expect(result, "finalize refuses changed bytes at the recorded length").toEqual({
+      status: 422,
+      body: {
+        error: "context_item_not_usable",
+        message: 'The run stopped at the context item "a" of the context step "Voice". Cannot be used here: its stored file is damaged.',
+      },
+    });
+    expect(written).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a cut read does not compare the prefix with the whole file's digest
+  it("a cut read does not compare the prefix with the whole file's digest", async () => {
+    const read = await readArtifactRepresentationText({ orgId: "org-1", artifactId: "a", maxBytes: 3 });
+    expect(read).toMatchObject({ text: "oth", truncated: true, bytesRead: 3, totalBytes: 5 });
   });
 });
 

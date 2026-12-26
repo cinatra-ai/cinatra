@@ -182,6 +182,7 @@ export function readArtifactRowForActor(input: {
 
 export type ServeResolution = {
   storageKey: string;
+  sha256: string;
   mime: string;
   sizeBytes: number;
   originKind: string;
@@ -228,7 +229,7 @@ export function resolveArtifactVersionForServe(input: {
         // resource. The OR-clause below mirrors the invariant:
         // `o.deleted_at IS NULL` OR a pinning artifact_refs row exists on
         // (artifact, representation).
-        text: `SELECT b.storage_key, r.mime, r.size_bytes
+        text: `SELECT b.storage_key, b.sha256, r.mime, r.size_bytes
 FROM "${schema}"."representation" rep
 JOIN "${schema}"."resource" r
   ON r.id = rep.resource_id AND r.org_id = rep.org_id
@@ -344,6 +345,7 @@ LIMIT 1`,
   const row = res?.rows?.[0] as
     | {
         storage_key: string | null;
+        sha256: string;
         mime: string;
         size_bytes: string | number;
       }
@@ -351,6 +353,7 @@ LIMIT 1`,
   if (!row || !row.storage_key) return null;
   return {
     storageKey: row.storage_key,
+    sha256: row.sha256,
     mime: row.mime,
     sizeBytes:
       typeof row.size_bytes === "number"
