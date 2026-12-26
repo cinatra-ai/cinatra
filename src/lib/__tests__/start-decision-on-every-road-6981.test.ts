@@ -156,9 +156,9 @@ beforeEach(() => {
   return () => vi.restoreAllMocks();
 });
 
-// red-first-pin: the release job > 'missing beside present is refused' -6981
-// red-first-pin: a run right after setup > 'missing beside present is refused' -6981
-// red-first-pin: a start from the chat > 'missing beside present is refused' -6981
+// red-first-pin: the release job 'missing beside present is refused' -6981
+// red-first-pin: a run right after setup 'missing beside present is refused' -6981
+// red-first-pin: a start from the chat 'missing beside present is refused' -6981
 describe.each(Object.keys(ROADS))("%s", (road) => {
   it.each(PAIRS)("$pair -6981", async ({ needs, starts }) => {
     state.needs = needs;

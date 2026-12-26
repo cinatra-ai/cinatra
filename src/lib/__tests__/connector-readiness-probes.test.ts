@@ -185,8 +185,8 @@ describe("built-in connector readiness probes", () => {
     expect((await check("linkedin-connector"))?.unconfiguredConnectors).toHaveLength(1);
   });
 
-  // red-first-pin: built-in connector readiness probes > start check: 'not connected' -6981
-  // red-first-pin: built-in connector readiness probes > start check: 'an empty list' -6981
+  // red-first-pin: built-in connector readiness probes start check: 'not connected' -6981
+  // red-first-pin: built-in connector readiness probes start check: 'an empty list' -6981
   // Every answer or failure of a check, and what the start makes of it.
   it.each([
     { answer: "connected", needs: ["apollo-connector"], refused: [] },
