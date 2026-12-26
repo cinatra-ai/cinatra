@@ -501,7 +501,7 @@ describe("the launch every run is created by", () => {
       Object.assign(account, { orgId, scopes });
       const token = ["head", Buffer.from(JSON.stringify({ azp: "client", scope: "a2a:connect" })).toString("base64url"), "signature"].join(".");
       const authResult = await verifyA2AAccessToken(new Request("https://cinatra.invalid/api/a2a", { headers: { authorization: `Bearer ${token}` } }));
-      const resolved = await resolveA2AActorContext({ authResult, body: {}, env: {}, deps: {} as never });
+      const resolved = await resolveA2AActorContext({ authResult, env: {}, deps: {} as never });
       expect(resolved).toMatchObject({ kind: "ok", actorContext: { principalType: "ServiceAccount", principalId: "account", organizationId: orgId } });
       return launch("external_a2a_invocation", null, { scopeActor: (resolved as { actorContext: unknown }).actorContext });
     };

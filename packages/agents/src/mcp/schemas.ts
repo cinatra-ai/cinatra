@@ -73,7 +73,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Read an agent run", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_list": {
-    description: "List agent builder runs. When templateId is omitted, returns runs across all templates for the org. Supports status filter and cursor-based pagination. Returns metadata only (id, templateId, status, inputParams, startedAt, completedAt). If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. NOTE: `total` reflects the post-policy-filter visible count for this page, not the global DB count — paginate via nextCursor (or until items.length < limit) rather than relying on `total` for an overall row count.",
+    description: "List agent builder runs. When templateId is omitted, returns runs across all templates for the org. Supports status filter and cursor-based pagination. Returns metadata only (id, templateId, status, inputParams, startedAt, completedAt). If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. `total` counts all runs of the list that you may read, not only those of this page; runs you may not read are never counted.",
     inputSchema: z.object({
       templateId: z.string().optional().describe("ID of a specific agent template to filter by. Omit to return runs across all templates."),
       templateIds: z.array(z.string()).optional().describe("List of template IDs to filter by (multi-select). Takes precedence over templateId when both are provided."),

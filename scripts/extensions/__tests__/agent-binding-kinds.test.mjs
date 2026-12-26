@@ -17,14 +17,14 @@ import {
 import * as bindingKinds from "../agent-binding-kinds.mjs";
 
 const PKG = "@cinatra-ai/some-agent";
-const VALID = { id: `${PKG}:thing`, kind: "cta", priority: 90 };
+const VALID = { id: `${PKG}:thing`, kind: "list-picker", priority: 90 };
 
 describe("validateFieldRendererDeclarations", () => {
   it("accepts a minimal valid entry and normalizes it", () => {
     const { entries, errors } = validateFieldRendererDeclarations(PKG, [VALID]);
     expect(errors).toEqual([]);
     expect(entries).toEqual([
-      { id: `${PKG}:thing`, kind: "cta", priority: 90, declaredBy: PKG },
+      { id: `${PKG}:thing`, kind: "list-picker", priority: 90, declaredBy: PKG },
     ]);
   });
 

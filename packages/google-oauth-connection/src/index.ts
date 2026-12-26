@@ -336,7 +336,7 @@ export async function getGoogleOAuthSettings(): Promise<GoogleOAuthSettings> {
 
 export async function getGoogleOAuthStatus() {
   const { settings, marker, nangoIsStale } = await resolveGoogleOAuthSettings();
-  const savedConnection = getPrimarySavedNangoConnection("googleOAuth");
+  const savedConnection = getPrimarySavedNangoConnection("googleOAuth", { scope: "app" });
 
   // cinatra#2545 — reconcile the sync marker BEFORE any "connected" return,
   // including the saved-connection one (Codex round 1): an install that already
@@ -604,7 +604,10 @@ export async function refreshGoogleOAuthAccessTokenIfNeeded(input?: { userId?: s
         scope: "user",
         userId: input.userId,
       })
-    : getPrimarySavedNangoConnection(connectorKey) ?? getPrimarySavedNangoConnection("googleOAuth");
+    // Without a person only the installation-wide connection counts, never a
+    // person's own (cinatra#7095).
+    : getPrimarySavedNangoConnection(connectorKey, { scope: "app" }) ??
+      getPrimarySavedNangoConnection("googleOAuth", { scope: "app" });
   if (!savedConnection) {
     throw new Error("Google OAuth is not connected.");
   }

@@ -108,6 +108,8 @@ trap 'on_err $LINENO' ERR
 trap cleanup EXIT
 fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "$NEO4J_IMAGE" "${GRAPHITI_IMAGE:-$GRAPHITI_BASE_IMAGE}" "${KG_EMBEDDER_IMAGE:-$KG_EMBEDDER_BASE_IMAGE}" \
+  || fail "Could not prepare graphiti images."
 # BUILD the candidates by default (cinatra#2591): the indexer is no longer a
 # registry tag we pull, it is an image this repo builds from a pinned upstream
 # commit. Building here is what makes the proof bind the shipped Dockerfile.
