@@ -361,7 +361,53 @@ export type HostMcpToolRegistration = {
   annotations?: ExtensionToolAnnotations;
 };
 
-/** MCP tool registration + self-client + external-server registry. */
+/**
+ * What a tool asks `mcp.readStoredFile` for: one stored file by reference, the
+ * exact media types the tool takes and the most bytes it takes.
+ */
+export type HostStoredFileRequest = {
+  /** The item that holds the file. */
+  readonly artifactId: string;
+  /** The item's version; the latest one when absent. */
+  readonly representationRevisionId?: string;
+  /** Exact media types, for example `image/png`. No wildcard; at least one. */
+  readonly mimeTypes: readonly string[];
+  /** The most bytes the tool takes. The host's own maximum (25 MiB) applies on top. */
+  readonly maxBytes: number;
+};
+
+/** One whole stored file. The bytes are for the tool's own outside call; never answer them to the model. */
+export type HostStoredFile = {
+  readonly artifactId: string;
+  readonly representationRevisionId: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+};
+
+/**
+ * Why `mcp.readStoredFile` was refused: the `code` of the error it rejects with,
+ * beside the readable sentence in `message`. An item that does not exist and an
+ * item this run may not read share `not-found`.
+ */
+export type HostStoredFileRefusalCode =
+  | "no-run"
+  | "run-ended"
+  | "no-scope"
+  | "not-member"
+  | "invalid-request"
+  | "not-found"
+  | "type-not-declared"
+  | "no-file"
+  | "not-binary"
+  | "type-not-accepted"
+  | "too-large"
+  | "damaged"
+  | "not-recorded"
+  | "not-registered"
+  | "read-failed";
+
+/** MCP tool registration + self-client + external-server registry + the files a tool is given by reference. */
 export type HostMcpPort = {
   registerTool(tool: HostMcpToolRegistration): void;
   callPrimitive(primitiveName: string, input: unknown): Promise<unknown>;
@@ -374,6 +420,21 @@ export type HostMcpPort = {
    * port, the connector only consumes `ctx.mcp.getPublicBaseUrl()`).
    */
   getPublicBaseUrl?(): Promise<{ publicBaseUrl: string | null }>;
+  /**
+   * The bytes of one stored BINARY file, for a tool that was called with a
+   * reference to it, so that the model never carries the bytes (cinatra#4893).
+   *
+   * Works only while the tool serves a call of an agent run, and only once the
+   * extension's `register(ctx)` has succeeded. The host judges the
+   * read by that run (its organisation, its person, its scope and the artifact
+   * types its agent declares as dependencies), never by the connector and never
+   * by an argument. It answers the whole file, or rejects with one readable
+   * sentence and a stable `code` ({@link HostStoredFileRefusalCode}).
+   *
+   * ADDITIVE, OPTIONAL port method (ABI 2.26.0): a host without it is an older
+   * host; a caller feature-detects it.
+   */
+  readStoredFile?(request: HostStoredFileRequest): Promise<HostStoredFile>;
 };
 
 /**

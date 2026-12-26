@@ -756,6 +756,7 @@ export type StoredFileRefusalCode =
   | "too-large"
   | "damaged"
   | "not-recorded"
+  | "not-registered"
   | "read-failed";
 
 /** The most bytes one stored-file read hands over, whatever limit the caller names. */
@@ -794,6 +795,10 @@ type RequestFields = Partial<Record<keyof StoredFileRequest, unknown>>;
 /** The request of the call: the item it names, and the checked request or its refusal. */
 type TakenRequest = { namedId?: string; checked: CheckedRequest | StoredFileRefusal };
 
+const unreadableRequest = (): TakenRequest => ({
+  checked: new StoredFileRefusal("invalid-request", "the request could not be read."),
+});
+
 /** Read the caller's request once, before anything is waited for. Never throws. */
 function takeRequest(input: StoredFileRequest): TakenRequest {
   let fields: RequestFields;
@@ -801,7 +806,7 @@ function takeRequest(input: StoredFileRequest): TakenRequest {
     const { artifactId, representationRevisionId, mimeTypes, maxBytes } = (input ?? {}) as RequestFields;
     fields = { artifactId, representationRevisionId, maxBytes, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : null };
   } catch {
-    return { checked: new StoredFileRefusal("invalid-request", "the request could not be read.") };
+    return unreadableRequest();
   }
   const { artifactId } = fields;
   const named = typeof artifactId === "string" && artifactId.trim() !== "" ? { namedId: artifactId } : {};
@@ -1020,8 +1025,16 @@ export async function readStoredFileForRun(input: {
   runId: string;
   reader: StoredFileReader;
   request: StoredFileRequest;
+  /** Why the caller itself gives nothing; it is recorded like every other refusal. */
+  refusal?: StoredFileRefusal;
 }): Promise<StoredFile> {
-  const { namedId, checked } = takeRequest(input.request);
+  return readTakenRequest(input, takeRequest(input.request));
+}
+
+async function readTakenRequest(
+  input: { runId: string; reader: StoredFileReader; refusal?: StoredFileRefusal },
+  { namedId, checked }: TakenRequest,
+): Promise<StoredFile> {
   const known: KnownRun = { runId: input.runId };
   const reader = { ...input.reader };
   const record = async (decision: "allowed" | "denied", facts: Record<string, unknown>) => {
@@ -1044,6 +1057,7 @@ export async function readStoredFileForRun(input: {
     });
   };
   try {
+    if (input.refusal) throw input.refusal;
     if (checked instanceof StoredFileRefusal) {
       await liveRun(known);
       throw checked;
@@ -1067,4 +1081,43 @@ export async function readStoredFileForRun(input: {
     });
     throw stated;
   }
+}
+
+/**
+ * The run that the current tool call provably belongs to, from the request frame
+ * the host verified: the run its agent-run token was signed for, or the one a
+ * server-side seam proved. Two that disagree, or none, prove no run. A frame's
+ * plain `runId` proves nothing and is not read.
+ */
+async function verifiedRunOfCall(): Promise<string | null> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const frame = mcpRequestContextStorage.getStore();
+  const caller = frame?.delegatedActor;
+  const signed = caller?.delegation === "agent_run" ? caller.runId : undefined;
+  const seam = frame?.verifiedRunScopeId;
+  if (signed && seam && signed !== seam) return null;
+  return signed || seam || null;
+}
+
+/**
+ * The stored-file read of an extension's tool (`ctx.mcp.readStoredFile`), for the
+ * run of the current call. `registered` is whether the extension's registration
+ * was committed when the tool asked.
+ */
+export async function readStoredFileForCall(input: {
+  reader: StoredFileReader;
+  registered: boolean;
+  /** Absent only when the host could not read the fields. */
+  request: StoredFileRequest | undefined;
+}): Promise<StoredFile> {
+  const { reader, request } = input;
+  const refusal = input.registered
+    ? undefined
+    : new StoredFileRefusal("not-registered", "the extension that asks for it is not registered.");
+  const runId = await verifiedRunOfCall();
+  // Without a run there is nothing to record the refusal under.
+  if (runId === null) {
+    throw refusal ?? new StoredFileRefusal("no-run", "a file is handed to a tool only during an agent run.");
+  }
+  return readTakenRequest({ runId, reader, refusal }, request === undefined ? unreadableRequest() : takeRequest(request));
 }

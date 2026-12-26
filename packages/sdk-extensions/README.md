@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.17.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.26.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -155,6 +155,13 @@ The ABI is semantic-versioned independently of the npm package version (see
   not known), the unit the service bills for and the quantity. The host stores
   the cost as given under the package name of the emitting extension; it drops
   a malformed event and counts it in its log (cinatra#5066).
+- **`2.26.0`** — added optional `readStoredFile` on `ctx.mcp`: a connector's
+  tool that was called with a reference to a stored binary file gets the file's
+  bytes from the host, so the model never carries them. It works only during an
+  agent run. The host judges the read by that run and rejects with a readable
+  sentence and a stable `code` (`HostStoredFileRefusalCode`); the tool names the
+  exact media types and the size it takes, and the host hands over at most
+  25 MiB (cinatra#4893).
 
 ### ABI-evolution policy
 
