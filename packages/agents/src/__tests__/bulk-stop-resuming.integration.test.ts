@@ -84,6 +84,15 @@ async function seedSending(templateId: string) {
 }
 
 describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store)", () => {
+  it("stops and counts the only live run among 70,000 ids", async () => {
+    const live = await seed("running", await seedTemplate());
+    const ids = Array.from({ length: 69_999 }, (_, i) => `missing-${i}`);
+    ids.push(live);
+    const result = await store.bulkStopAgentRuns(ids, SESSION);
+    expect(result).toEqual({ stopped: 1, alreadyTerminal: 0, resuming: 0, total: 1 });
+    expect(await statusOf(live)).toBe("stopped");
+  });
+
   it("E1: by ids, the sending run is counted as resuming and stays running; the others stop", async () => {
     const t = await seedTemplate();
     const sending = await seedSending(t);

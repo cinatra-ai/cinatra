@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({
@@ -10,7 +12,8 @@ const store = vi.hoisted(() => ({
   })),
 }));
 vi.mock("../store", () => store);
-vi.mock("../db", () => ({ db: {} }));
+const select = vi.hoisted(() => vi.fn());
+vi.mock("../db", () => ({ db: { select }, agentBuilderPool: { end: vi.fn() } }));
 const audit = vi.hoisted(() => vi.fn(async (_event: {
   operation: string; decision: string; resourceId: string;
 }) => undefined));
@@ -87,6 +90,38 @@ describe("agent_runs_stop follows each run's execute access", { timeout: 30000 }
   beforeEach(() => {
     vi.clearAllMocks();
     store.readAgentTemplateById.mockResolvedValue({ id: templateId, orgId, agentAuthPolicy: null });
+  });
+
+  it("by template, execute access alone cannot stop a run the caller cannot read", async () => {
+    const { readAgentRunById } = await vi.importActual<typeof import("../store")>("../store");
+    const { runCoOwners } = await import("../schema");
+    const runs = ["owner", "org"].map((visibility) => ({
+      id: `read-${visibility}`, templateId, orgId, runBy: "u2", status: "running", inputParams: "{}",
+      authPolicy: JSON.stringify({
+        runListVisibility: ["org"], runDataVisibility: [visibility],
+        runExecuteVisibility: ["org"], allowRunSharing: false,
+      }),
+    }));
+    select.mockImplementation(() => ({
+      from: (table: unknown) => ({
+        where: (condition: SQL) => {
+          if (table === runCoOwners) return { orderBy: async () => [] };
+          const [id] = new PgDialect().sqlToQuery(condition).params;
+          return runs.filter(run => run.id === id);
+        },
+      }),
+    }));
+    store.readStoppableRunIdsByTemplate.mockResolvedValue(runs.map(run => run.id));
+    store.readAgentRunById.mockImplementation(readAgentRunById);
+
+    expect(await stop()).toEqual(one);
+    expect(store.readStoppableRunIdsByTemplate).toHaveBeenCalledWith(templateId);
+    expect(store.bulkStopAgentRuns).toHaveBeenCalledTimes(1);
+    expect(store.bulkStopAgentRuns).toHaveBeenCalledWith(["read-org"], authority);
+    const denied = audit.mock.calls.filter(([event]) => event.decision === "denied");
+    expect(denied.map(([event]) => [event.operation, event.resourceId])).toEqual([
+      ["stop", "read-owner"],
+    ]);
   });
 
   it("the owner stops their own run by template", async () => {

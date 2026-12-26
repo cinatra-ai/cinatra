@@ -2091,7 +2091,8 @@ export async function bulkStopAgentRuns(
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
-    .where(inArray(agentRuns.id, runIds));
+    // Bind one array so large batches stay below PostgreSQL's 65,535 parameter limit.
+    .where(sql`${agentRuns.id} = any(${sql.param(runIds)}::text[])`);
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
   const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
   for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
