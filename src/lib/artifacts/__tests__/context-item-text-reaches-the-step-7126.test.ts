@@ -359,6 +359,22 @@ describe("an item that cannot be handed over is named where a person is asked", 
     expect((await submit(shown)).status).toBe(200);
   });
 
+  // red-first-pin: a person can decline the preselected item of an optional single pick
+  it("a person can decline the preselected item of an optional single pick", async () => {
+    state.slot = { ...state.slot, resolutionMode: "override", minItems: 0, maxItems: 1 };
+    state.items = [{ id: "a", title: "Our voice", body: "Say it plainly." }];
+    const shown = await show();
+    expect(ids(shown.candidates)).toEqual(["a"]);
+    expect(ids(shown.plannedRefs)).toEqual(["a"]);
+
+    const { status, body } = await submit(shown, []);
+    expect(status).toBe(200);
+    expect(body.contextSlotBindings).toEqual([{ slotId: "voice", refs: [] }]);
+    expect(body.wrote).toBe(false);
+    expect(written).toHaveBeenCalledTimes(1);
+    expect(written).toHaveBeenCalledWith([]);
+  });
+
   // red-first-expect: an item that cannot be used is not offered
   it("nothing usable: the person goes on without, and the run gets an empty answer", async () => {
     state.items = [{ id: "a", title: "Brochure", mime: "application/pdf" }];
