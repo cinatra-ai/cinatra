@@ -57,7 +57,7 @@ import {
   resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
-import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
+import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
 
