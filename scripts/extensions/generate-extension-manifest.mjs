@@ -3235,11 +3235,19 @@ function emitGuardedOptionalLoadersTest({
   );
 }
 
+// The strict form of an npm package name; no other value is written into client code.
+const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+const clientLiteral = (value) =>
+  JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 // The connect window loads in the browser, without the server load guard.
 export function emitClient(connectWindow) {
+  if (connectWindow && !PACKAGE_NAME.test(connectWindow.packageName)) {
+    throw new Error(`[extension-manifest] connect window: ${JSON.stringify(connectWindow.packageName)} is not a package name`);
+  }
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const entry = connectWindow
-    ? `{ packageName: ${JSON.stringify(connectWindow.packageName)}, load: () => import(${JSON.stringify(`${connectWindow.packageName}/connect-window`)}) }`
+    ? `{ packageName: ${clientLiteral(connectWindow.packageName)}, load: () => import(${clientLiteral(`${connectWindow.packageName}/connect-window`)}) }`
     : "null";
   return (
     `${HEADER(script)}"use client";\n\n` +

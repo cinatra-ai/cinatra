@@ -1779,3 +1779,10 @@ describe("artifact kind labels — bounded declared type migration (#3527)", () 
     expect(emitted).not.toContain('"@owner/blog:post":');
   });
 });
+
+it.each(['@test/a"b', "@test/a</script>", "@test/a\nb", "@test/first\n"])(
+  "the client map refuses %j as a package name",
+  (packageName) => {
+    expect(() => emitClient({ packageName })).toThrow("is not a package name");
+  },
+);
