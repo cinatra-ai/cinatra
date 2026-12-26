@@ -835,6 +835,18 @@ function suppliedRowSource(ref: PackageRef): InstalledExtension["source"] | null
   };
 }
 
+export function matchesInstallAnchor(
+  row: InstalledExtension,
+  anchor: { organizationId: string | null; ownerLevel: string },
+  updateRowId?: string,
+): boolean {
+  const orgId = anchor.organizationId ?? null;
+  if ((row.organizationId ?? null) !== orgId) return false;
+  if (updateRowId !== undefined) return row.id === updateRowId;
+  // Workspace and platform rows can share a null organization.
+  return orgId !== null || (row.ownerLevel ?? anchor.ownerLevel) === anchor.ownerLevel;
+}
+
 // Ensure EXACTLY ONE canonical row (at the install's RESOLVED ROW ANCHOR) before
 // the native handler + the real pipeline run (the host installer owns this
 // ordering). The anchor is the actor's org scope UNLESS the caller threaded a
@@ -936,31 +948,7 @@ async function syncCanonicalManifestInstall(
       "./lifecycle-primitive"
     );
     const { isPackageRequiredInProd } = await import("./required-in-prod");
-    // Operate on the rows at THIS install's ROW IDENTITY only — the pipeline +
-    // the workflow saga both resolve the single row at that identity, so the
-    // dispatcher must ensure/retry/roll back the row at the SAME identity (a
-    // different org's row is unrelated to this install).
-    //
-    // cinatra#2698 (S4, change 1): at the ORG-NULL scope the identity is the
-    // ANCHOR, not the org alone. A product-installed WORKSPACE row and a
-    // bundled PLATFORM anchor can coexist there for one package — the DB's
-    // org-NULL identity index keys on `owner_level`, so it permits exactly
-    // that — and an org-only filter matched BOTH: the archived-row
-    // re-activation below would flip a stranger's row, and
-    // `existing.find(live)` would hand the update pipeline whichever row came
-    // first.
-    const existing = all.filter((r) => {
-      if ((r.organizationId ?? null) !== orgId) return false;
-      if (updateRowId !== undefined) return r.id === updateRowId;
-      // An ORGANIZATION scope carries exactly one tier (the org identity index
-      // keys on the organization), so the org filter alone IS the identity
-      // there — left untouched, byte-identical. The tier only discriminates at
-      // the org-NULL scope. A row that carries no tier at all (a partial
-      // projection) falls back to matching, so this can never make an existing
-      // row invisible and cause a duplicate install.
-      if (orgId !== null) return true;
-      return (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel;
-    });
+    const existing = all.filter((row) => matchesInstallAnchor(row, rowAnchor, updateRowId));
     if (replaceInstalledRowId !== undefined) {
       // cinatra#5567: the person confirmed the replacement of THIS installation.
       // Another one, or none, is not what was confirmed.

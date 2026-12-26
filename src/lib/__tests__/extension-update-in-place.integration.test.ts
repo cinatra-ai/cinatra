@@ -692,6 +692,47 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       },
     );
 
+    it.each(["organization", "workspace", "organization meanwhile", "workspace meanwhile"])(
+      "refuses an update needing an archived dependency (%s)",
+      async (scenario) => {
+        const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+        const owner = scenario.startsWith("workspace") ? WORKSPACE : org;
+        const late = scenario.endsWith("meanwhile");
+        const root = nameOf("artifact");
+        const dep = nameOf("skill");
+        await publish("artifact", root, "1.0.0");
+        await install("artifact", root, ORG_A, owner);
+        await publish("skill", dep, "1.0.0");
+        await publish("artifact", root, "2.0.0", { dependencies: [{ ...requires(dep, "^1.0.0"), kind: "skill" }] });
+        const before = await rowsOf(root);
+        let archived: Row[] = [];
+        async function addArchived() {
+          await install("skill", dep, ORG_A, owner);
+          await registry.archive("skill", ref(dep, "1.0.0"), adminOf(ORG_A));
+          archived = await rowsOf(dep);
+        }
+        if (!late) await addArchived();
+        const deps = await makeDefaultInstallBatchSagaDeps();
+        const withLock = deps.withPackageInstallLock;
+        deps.withPackageInstallLock = async (pkg, fn) => {
+          if (late && pkg === dep) await addArchived();
+          return withLock(pkg, fn);
+        };
+        const input = { packageName: root, version: "2.0.0", rootAction: "update" as const, actor: adminOf(ORG_A) };
+        const result = await installExtensionWithDependencies(input, deps).catch((e) => e);
+        expect(late ? result.cause : result).toMatchObject({
+          code: "UPDATE_NEEDS_ARCHIVED_INSTALL",
+          message: `The update needs ${dep}, which is archived. Activate it first, then update.`,
+        });
+        expect(archived).toMatchObject([{ status: "archived" }]);
+        expect(await rowsOf(dep)).toEqual(archived);
+        expect(await rowsOf(root)).toEqual(before);
+        await registry.restore("skill", ref(dep, "1.0.0"), adminOf(ORG_A));
+        const retry = await installExtensionWithDependencies(input).catch((e) => e);
+        expect(retry.updated).toEqual([{ packageName: root, version: "2.0.0" }]);
+      },
+    );
+
     async function prepareBatch(scenario: "live" | "archived" | "workspace dependency" | "dependent" | "drops edge") {
       const root = nameOf("artifact");
       const first = nameOf("artifact");
@@ -806,27 +847,110 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         if (packageName === earlier) await wait();
         return result;
       };
-      const running = installExtensionWithDependencies(first, deps);
+      const running = installExtensionWithDependencies(first, deps).catch((e) => e);
       try {
         await Promise.race([entered, running]);
         if (uses) await publish("artifact", dep, "1.1.0");
         const active = await deps.ledger.listActive();
-        const member = active.find((b) => b.rootPackage === first.packageName)?.members.find((m) => m.packageName === dep);
+        const batch = active.find((b) => b.rootPackage === first.packageName);
         const keys = await collectActiveBatchMemberKeys();
-        const refused = await installExtensionWithDependencies(second).catch((error) => error);
-        expect(refused.message).toContain("overlaps this install");
-        expect(member).toMatchObject({ rowOwnership: WORKSPACE, preState: { present: true, version: "1.0.0" } });
-        expect(keys.has(`${dep}::(global)`)).toBe(true);
-        expect(keys.has(`${dep}::${ORG_A}`)).toBe(false);
+        const result = await installExtensionWithDependencies(second).catch((error) => error);
+        if (alone) {
+          expect(batch).toBeUndefined();
+          expect(result.updated).toContainEqual({ packageName: dep, version: "1.1.0" });
+        } else {
+          expect(result.message).toContain("overlaps this install");
+          const member = batch?.members.find((m) => m.packageName === dep);
+          expect(member).toMatchObject({ rowOwnership: WORKSPACE, preState: { present: true, version: "1.0.0" } });
+          expect(keys.has(`${dep}::(global)`)).toBe(true);
+          expect(keys.has(`${dep}::${ORG_A}`)).toBe(false);
+        }
       } finally {
         release();
         await running;
       }
-      await installExtensionWithDependencies(second);
+      const outcome = await running;
+      if (alone) {
+        expect(outcome).toMatchObject({ code: "BATCH_PLAN_CHANGED" });
+        expect(await rowsOf(first.packageName)).toMatchObject([{ source: { version: "1.0.0" } }]);
+      } else {
+        expect(outcome.updated).toContainEqual({ packageName: first.packageName, version: "2.0.0" });
+        await installExtensionWithDependencies(second);
+      }
       const rows = await rowsOf(dep);
       const roots = await rowsOf(second.packageName);
       expect(rows).toMatchObject([{ source: { version: "1.1.0" } }]);
       expect(roots).toMatchObject([{ source: { version: "2.0.0" } }]);
+    });
+
+    it("refuses a planned workspace update when another batch starts using the dependency", async () => {
+      const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+      const dep = nameOf("artifact");
+      const extra = nameOf("artifact");
+      const root = nameOf("artifact");
+      await publish("artifact", dep, "1.0.0");
+      await install("artifact", dep, ORG_A, WORKSPACE);
+      await publish("artifact", extra, "1.0.0");
+      await publish("artifact", root, "1.0.0", { dependencies: [requires(dep, "^1.0.0"), requires(extra, "^1.0.0")] });
+      await publish("artifact", dep, "1.1.0");
+      const input = { packageName: dep, version: "1.1.0", rootAction: "update" as const, actor: adminOf(ORG_A) };
+
+      async function pauseBeforeLock(request: Parameters<typeof installExtensionWithDependencies>[0]) {
+        const deps = await makeDefaultInstallBatchSagaDeps();
+        const withLock = deps.withPackageInstallLock;
+        const entered = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<void>();
+        deps.withPackageInstallLock = async (pkg, fn) => {
+          entered.resolve();
+          await held.promise;
+          return withLock(pkg, fn);
+        };
+        const running = installExtensionWithDependencies(request, deps).catch((e) => e);
+        await Promise.race([entered.promise, running]);
+        return { running, release: held.resolve };
+      }
+
+      const first = await pauseBeforeLock(input);
+      // The other planner must resolve the installed version within the compatible range.
+      const versions = published.get(dep)!;
+      const next = versions.get("1.1.0")!;
+      versions.delete("1.1.0");
+      const other = await pauseBeforeLock({ packageName: root, version: "1.0.0", actor: adminOf(ORG_B) });
+      versions.set("1.1.0", next);
+      first.release();
+      const result = await first.running;
+      const before = await rowsOf(dep);
+      other.release();
+      const installed = await other.running;
+      expect(result).toMatchObject({ message: expect.stringContaining("overlaps this install") });
+      expect(before).toMatchObject([{ source: { version: "1.0.0" } }]);
+      expect(installed.alreadyInstalled).toContain(dep);
+      const retry = await installExtensionWithDependencies(input).catch((e) => e);
+      expect(retry.updated).toEqual([{ packageName: dep, version: "1.1.0" }]);
+      expect(await rowsOf(dep)).toMatchObject([{ source: { version: "1.1.0" } }]);
+    });
+
+    it.each([false, true])("an update that never ends blocks nothing after a restart (installed dependency: %s)", async (usesDep) => {
+      const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+      const dep = nameOf("artifact");
+      const root = nameOf("artifact");
+      await publish("artifact", dep, "1.0.0");
+      await install("artifact", dep, ORG_A);
+      await publish("artifact", root, "1.0.0");
+      await install("artifact", root, ORG_A);
+      await publish("artifact", root, "2.0.0", { dependencies: usesDep ? [requires(dep, "^1.0.0")] : [] });
+      const input = { packageName: root, version: "2.0.0", rootAction: "update" as const, actor: adminOf(ORG_A) };
+      // A process that ends takes its lock with it, so this one takes none.
+      const deps = await makeDefaultInstallBatchSagaDeps();
+      deps.withPackageInstallLock = (_pkg, fn) => fn();
+      const started = Promise.withResolvers<void>();
+      deps.updateMemberPackage = () => {
+        started.resolve();
+        return new Promise(() => {});
+      };
+      await Promise.race([started.promise, installExtensionWithDependencies(input, deps)]);
+      const next = await installExtensionWithDependencies(input).catch((e) => e);
+      expect(next.updated).toEqual([{ packageName: root, version: "2.0.0" }]);
     });
 
     it("updates a live root and its dependency", async () => {

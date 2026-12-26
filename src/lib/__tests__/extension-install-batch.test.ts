@@ -647,7 +647,78 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
     expect(result).toEqual(refused ? expect.stringMatching(/overlaps this install/) : "ran");
   });
 
-  it("records a root that uses an installed dependency, and keeps the root's own error", async () => {
+  it.each([false, true])("refuses a root under its lock when a batch started meanwhile (installed dependency: %s)", async (usesDep) => {
+    const dep = "@cinatra-ai/dep-a";
+    const active: InstallBatch[] = [];
+    const h = makeHarness({
+      plan: [...(usesDep ? [member(dep, { alreadyInstalled: true })] : []), member(ROOT)],
+      activeBatches: active,
+    });
+    h.deps.withPackageInstallLock = async (pkg, fn) => {
+      active.push({
+        batchId: "other", orgId: null, rootPackage: "@cinatra-ai/other", phase: "installing",
+        createdAt: "now", updatedAt: "now",
+        members: [{
+          packageName: usesDep ? dep : pkg, typeId: "connector", version: "1.0.0",
+          action: "update", status: "installing", preState: { present: true },
+        }],
+      });
+      return fn();
+    };
+    const result = await installExtensionWithDependencies({ packageName: ROOT, actor }, h.deps).catch((e) => e);
+    expect(result.message).toMatch(/overlaps this install/);
+    expect(h.deps.installMember).not.toHaveBeenCalled();
+    expect(h.ledgerRows.size).toBe(0);
+  });
+
+  it.each(["root alone", "recorded batch", "current member"])("refuses a changed plan before mutation (%s)", async (scenario) => {
+    const dep = "@cinatra-ai/dep-a";
+    const fresh = "@cinatra-ai/dep-b";
+    const recorded = scenario !== "root alone";
+    const changed = scenario === "current member" ? fresh : dep;
+    const h = makeHarness({
+      plan: [
+        member(dep, { alreadyInstalled: true, installedRowOwnership: workspace }),
+        ...(recorded ? [member(fresh)] : []), member(ROOT, { action: "update" }),
+      ],
+      batchOrgId: "org-a",
+    });
+    const changedScope = changed === dep ? null : "org-a";
+    const waitingFor = changed === dep ? ROOT : fresh;
+    let version = "original";
+    h.deps.withPackageInstallLock = async (pkg, fn) => {
+      if (pkg === waitingFor) version = "changed";
+      return fn();
+    };
+    h.deps.readLiveVersions = async (pkg, scope) =>
+      pkg === changed && scope === changedScope ? version : "original";
+    const result = await installExtensionWithDependencies(
+      { packageName: ROOT, rootAction: "update", actor: admin }, h.deps,
+    ).catch((e) => e);
+    expect(recorded ? result.cause : result).toMatchObject({
+      code: "BATCH_PLAN_CHANGED", message: `${changed} was changed in the meantime. Reload the page and try again.`,
+    });
+    expect(h.deps.updateMemberPackage).not.toHaveBeenCalled();
+    expect(h.rowScopedUninstalls).toEqual(scenario === "recorded batch" ? [fresh] : []);
+    if (changed === fresh) expect(h.deps.installMember).not.toHaveBeenCalled();
+  });
+
+  it.each([[undefined, 0], ["1.0.0", 1]])("asks for the root's planned version unless one is expected (%s)", async (expected, updates) => {
+    const h = makeHarness({ plan: [member(ROOT, { action: "update" })], preInstalled: [ROOT], batchOrgId: "org-a" });
+    let version = "1.0.0";
+    h.deps.withPackageInstallLock = async (_pkg, fn) => {
+      version = "1.1.0";
+      return fn();
+    };
+    h.deps.readLiveVersions = async () => version;
+    await installExtensionWithDependencies(
+      { packageName: ROOT, rootAction: "update", actor: admin, expectedRootInstalledVersion: expected }, h.deps,
+    ).catch((e) => e);
+    // An automatic update that lost the race must hear it from the dispatcher.
+    expect(h.deps.updateMemberPackage).toHaveBeenCalledTimes(updates);
+  });
+
+  it("leaves no record for a root that uses an installed dependency and keeps the root's own error", async () => {
     const h = makeHarness({
       plan: [member("@cinatra-ai/dep-a", { alreadyInstalled: true }), member(ROOT, { action: "update" })],
       preInstalled: ["@cinatra-ai/dep-a", ROOT], batchOrgId: "org-a",
@@ -657,11 +728,7 @@ describe("installExtensionWithDependencies — #1039 Option B update-time (rootA
     const result = await installExtensionWithDependencies(
       { packageName: ROOT, rootAction: "update", actor: admin }, h.deps,
     ).catch((error) => error);
-    const [batch] = [...h.ledgerRows.values()];
-    expect(batch?.members.map((m) => [m.packageName, m.status])).toEqual([
-      ["@cinatra-ai/dep-a", "already-installed"], [ROOT, "failed"],
-    ]);
-    expect(batch?.phase).toBe("compensated");
+    expect(h.ledgerRows.size).toBe(0);
     expect(result).toBe(refusal);
     expect(h.allRowIds()).toEqual(h.preExistingRowIds);
   });
