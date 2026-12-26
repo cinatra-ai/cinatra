@@ -257,8 +257,8 @@ beforeEach(() => {
   runSeq = 0;
   readAgentTemplateById.mockResolvedValue({
     status: "published", id: TEMPLATE,
-    name: "Frost",
-    packageName: "@example/frost",
+    name: "Weekly digest",
+    packageName: "@cinatra-ai/weekly-digest",
     packageVersion: "1.0.0",
     orgId: ORG,
   });
@@ -284,7 +284,7 @@ describe("a reader's OWN expired proposal resolves to the expired phase", () => 
     if (resolved.phase !== "expired") return;
     // The rows the reader last saw, so the card re-opens on their own schedule.
     expect(resolved.proposal.schedule).toEqual(WEEKDAYS_9AM);
-    expect(resolved.agentName).toBe("Frost");
+    expect(resolved.agentName).toBe("Weekly digest");
     // The floor is still read against the reader, exactly as the live card's is.
     expect(resolved.canConfirm).toBe(true);
     expect(resolved.restrictedReason).toBeNull();
