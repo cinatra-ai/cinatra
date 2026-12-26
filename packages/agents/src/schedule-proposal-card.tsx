@@ -545,6 +545,7 @@ export function ScheduleProposalCard({
   // the rest of this pass — and everything below must be about the new one.
   const currentRef = wireChanged ? view.ref : liveRef;
   const [reloadToken, setReloadToken] = useState(0);
+  const [pollToken, setPollToken] = useState(0);
 
   // THE SAME-SESSION SETTLE (cinatra#2853, the picture leg) — the same seam the
   // review card takes, on the ref this card is CURRENTLY drawn from, so an
@@ -591,21 +592,23 @@ export function ScheduleProposalCard({
     ref: liveRef,
     enabled: present,
     reloadToken: reloadToken + settleSignal,
+    pollToken,
   });
   const refresh = useCallback(() => setReloadToken((n) => n + 1), []);
 
   // TIME ALONE CAN CHANGE THIS CARD (cinatra#6981). Once the moment that the
   // answer names has passed, a visible card reads again and again until a new
-  // answer arrives. A failed read keeps the old answer, and so this timer.
+  // answer arrives. A failed read keeps the old answer, and so this timer. A read
+  // that is still running is never cancelled for the next one.
   useEffect(() => {
     const delay = resolved?.aside?.nextReadInMs;
     if (delay === undefined) return;
     const due = Date.now() + delay;
     const timer = window.setInterval(() => {
-      if (Date.now() >= due && document.visibilityState !== "hidden") refresh();
+      if (Date.now() >= due && document.visibilityState !== "hidden") setPollToken((n) => n + 1);
     }, PARK_READ_RECOVERY_SPACING_MS);
     return () => window.clearInterval(timer);
-  }, [resolved, refresh]);
+  }, [resolved]);
 
   const state: LifecycleCardState | null = resolved?.state ?? null;
   const body = resolved?.body ?? null;

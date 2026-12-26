@@ -1556,14 +1556,18 @@ export function useLifecycleCardColorScheme(): LifecycleColorScheme | null {
  * decision lands, or when the reader presses the §IV "no longer open" Refresh,
  * the card bumps the token and the SAME identity is re-resolved through the
  * same monotonic-request guard.
+ *
+ * `pollToken` asks for a read only when none is outstanding (cinatra#6981). It
+ * never cancels one, so an answer that takes longer than the poll still lands.
  */
 export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(params: {
   viewType: K;
   ref: string;
   enabled: boolean;
   reloadToken?: number;
+  pollToken?: number;
 }): LifecycleResolveAnswerFor<K> | null {
-  const { viewType, ref, enabled, reloadToken = 0 } = params;
+  const { viewType, ref, enabled, reloadToken = 0, pollToken = 0 } = params;
   // The host's credential declaration (cinatra#2577). Read here so the resolve
   // callback closes over ONE value; a host that declares none keeps S1's exact
   // same-origin cookie request.
@@ -1602,10 +1606,14 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
   // on a state the server has already superseded, which is precisely the stale
   // decision the refetch exists to prevent.
   const latestRequestRef = useRef(0);
+  // The id of the newest request while it is outstanding, else null.
+  const outstandingRequestRef = useRef<number | null>(null);
+  const signalRef = useRef<AbortSignal | null>(null);
 
   const resolve = useCallback(
     async (signal: AbortSignal): Promise<void> => {
       const requestId = ++latestRequestRef.current;
+      outstandingRequestRef.current = requestId;
       // The identity is CLOSURE-CAPTURED, not read at commit time: a response
       // must be stamped with the identity its request was ISSUED for. Reading a
       // ref at commit time would let a slow request for the old ref be filed
@@ -1648,6 +1656,8 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
         setResolved({ identity: requestIdentity, envelope });
       } catch {
         // Aborted or transport-failed — stay silent (see the doc above).
+      } finally {
+        if (outstandingRequestRef.current === requestId) outstandingRequestRef.current = null;
       }
     },
     [viewType, ref, identity, auth],
@@ -1661,6 +1671,7 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    signalRef.current = controller.signal;
     void resolve(controller.signal);
     // Focus is the cheap stand-in for "the user came back to this tab after
     // deciding elsewhere" — the page-vs-card race the epic cares about.
@@ -1671,6 +1682,13 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
       window.removeEventListener("focus", onFocus);
     };
   }, [enabled, resolve, reloadToken]);
+
+  // After the effect above, so a card that has just mounted reads once.
+  useEffect(() => {
+    const signal = signalRef.current;
+    if (!enabled || pollToken === 0 || signal === null || signal.aborted) return;
+    if (outstandingRequestRef.current === null) void resolve(signal);
+  }, [enabled, resolve, pollToken]);
 
   return resolved !== null && resolved.identity === identity ? resolved.envelope : null;
 }

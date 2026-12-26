@@ -495,9 +495,13 @@ export async function resolveTriggerScheduleProposalCard(params: {
       ...(resolved.nextReadInMs == null ? {} : { nextReadInMs: resolved.nextReadInMs }),
       durationCopy: resolved.durationCopy,
     };
-  } catch {
-    // A store/transport failure must not become an existence signal either.
-    return ABSENT_PROPOSAL_CARD;
+  } catch (err) {
+    // A FAILED READ IS NOT AN ABSENCE (cinatra#6981): an open card that is told
+    // `absent` goes away with what the person typed. It tells nobody that a
+    // schedule exists: a reader who may not see it is answered `absent` above,
+    // and a run that is not there fails in the same way when the store is down.
+    console.warn("[schedule-card] could not read a schedule card:", err);
+    throw err;
   }
 }
 

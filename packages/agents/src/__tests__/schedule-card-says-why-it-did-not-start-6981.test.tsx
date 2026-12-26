@@ -143,3 +143,21 @@ it("a card without a coming moment reads once, and an unmounted card reads no mo
   await advance(DAY);
   expect(waiting.ask).toHaveBeenCalledTimes(1);
 });
+
+it("a read that takes longer than the interval lands, and no other one starts beside it -6981", async () => {
+  const { ask, line } = await mountCard(60_000, true);
+  const answer = ask.getMockImplementation()!;
+  const signals: AbortSignal[] = [];
+  ask.mockImplementationOnce((async (_url: string, init: RequestInit) => {
+    signals.push(init.signal!);
+    await new Promise((resolve) => setTimeout(resolve, 95_000));
+    return answer();
+  }) as unknown as typeof answer);
+  await advance(60_000);
+  for (let i = 0; i < 3; i++) await advance(30_000);
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(line()).toBeUndefined();
+  await advance(10_000);
+  expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+  expect(line()).toBe(missing);
+});
