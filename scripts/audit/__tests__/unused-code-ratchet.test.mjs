@@ -62,6 +62,69 @@ test("the base permits shrinkage and refuses even an equal-size replacement", ()
   expect(check(list(), current, list(), "--init").errors).toHaveLength(1);
 });
 
+const inputs = {
+  "package.json": '{"devDependencies":{"knip":"^6.17.0"}}',
+  "pnpm-lock.yaml": "importers:\n  .:\n    devDependencies:\n      knip:\n        version: 6.17.1\n",
+  "knip.json": "{}",
+};
+
+function compare(edits = {}, original = inputs) {
+  const files = {
+    ...original,
+    "scripts/audit/unused-code-ratchet.baseline.json": JSON.stringify(list()),
+  };
+  const local = { ...inputs, ...edits };
+  return readBase("base", (args) => {
+    if (args[0] === "rev-parse") return "abc";
+    if (args[0] === "ls-tree") return Object.hasOwn(files, args.at(-1)) ? args.at(-1) : "";
+    const name = args[1].slice("abc:".length);
+    if (args[0] !== "show" || files[name] == null) throw new Error(`Cannot read ${name}`);
+    return files[name];
+  }, (name) => local[name]);
+}
+
+test.each([
+  ["package.json", '{"devDependencies":{"knip":"^6.18.0"}}'],
+  ["pnpm-lock.yaml", inputs["pnpm-lock.yaml"].replace("6.17.1", "6.17.2")],
+])("allows growth when the knip version changes in %s", (name, content) => {
+  const base = compare({ [name]: content });
+  const result = check(list(entry), current, base);
+  expect(result.errors).toEqual([]);
+  expect(result.notice).toContain("Allowed 1 baseline addition because knip version changed");
+  expect(check(list(), current, base, "--init")).toMatchObject({ errors: [], findings: [entry] });
+});
+
+test("a knip.json edit allows growth but still requires an up-to-date list", () => {
+  const base = compare({ "knip.json": "{}\n" });
+  const result = check(list(entry), current, base);
+  expect(result.errors).toEqual([]);
+  expect(result.notice).toContain("Allowed 1 baseline addition because knip.json changed");
+  const { errors } = check(list(), current, base);
+  expect(errors.join("\n")).toContain("New unused");
+  expect(errors.join("\n")).toContain("--init");
+  expect(check(list(entry), report(), base).errors.join("\n")).toContain("Strike stale entry");
+});
+
+test("unchanged knip inputs forbid growth and omit the regeneration hint", () => {
+  const base = compare();
+  expect(check(list(entry), current, base).errors.join("\n"))
+    .toContain("Only a change to the knip version or knip.json may add entries");
+  expect(check(list(), current, base).errors.join("\n")).not.toContain("--init");
+});
+
+test("an unrelated package.json edit cannot authorize growth", () => {
+  const base = compare({ "package.json": '{"name":"new-name","devDependencies":{"knip":"^6.17.0"}}' });
+  expect(check(list(entry), current, base).errors.join("\n"))
+    .toContain("Only a change to the knip version or knip.json may add entries");
+});
+
+test("distinguishes a new knip.json from an unreadable base file", () => {
+  const original = { ...inputs };
+  delete original["knip.json"];
+  expect(check(list(entry), current, compare({}, original)).errors).toEqual([]);
+  expect(() => compare({}, { ...inputs, "knip.json": null })).toThrow("Cannot read knip.json");
+});
+
 test("a readable base without the file permits the first list", () => {
   const base = readBase("origin/main", ([command]) => {
     if (command === "rev-parse") return "abc\n";

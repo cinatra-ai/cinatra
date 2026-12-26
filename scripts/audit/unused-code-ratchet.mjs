@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
 const kinds = [
@@ -70,13 +71,40 @@ function baselineKeys(doc) {
   return keys;
 }
 
-export function readBase(ref, git = (args) => execFileSync("git", args, options)) {
+function knipVersions(read) {
+  const manifest = JSON.parse(read("package.json"));
+  const root = parseYaml(read("pnpm-lock.yaml")).importers["."];
+  const declared = manifest.devDependencies?.knip ?? manifest.dependencies?.knip;
+  const resolved = root.devDependencies?.knip ?? root.dependencies?.knip;
+  return { declared, resolved: resolved?.version.split("(")[0] };
+}
+
+function readLocal(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if (file === "knip.json" && error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export function readBase(ref, git = (args) => execFileSync("git", args, options), read = readLocal) {
   if (!ref.trim()) throw new Error("Missing base ref");
   const commit = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
-  if (!git(["ls-tree", "--name-only", commit, "--", path]).trim()) return null;
-  const doc = JSON.parse(git(["show", `${commit}:${path}`]));
+  const exists = (file) => git(["ls-tree", "--name-only", commit, "--", file]).trim() !== "";
+  const show = (file) => git(["show", `${commit}:${file}`]);
+  if (!exists(path)) return null;
+  const doc = JSON.parse(show(path));
   if (doc === null) throw new Error(`Invalid ${path} at ${ref}`);
-  return doc;
+  const changes = [];
+  const before = knipVersions(show);
+  const after = knipVersions(read);
+  if (before.declared !== after.declared || before.resolved !== after.resolved) {
+    changes.push("knip version");
+  }
+  const config = exists("knip.json") ? show("knip.json") : null;
+  if (read("knip.json") !== config) changes.push("knip.json");
+  return { ...doc, changes };
 }
 
 export function check(doc, current, base, mode) {
@@ -85,18 +113,29 @@ export function check(doc, current, base, mode) {
   if (mode === "--init") findings = current;
   if (mode === "--write") findings = listed.intersection(current);
   const errors = [];
+  const changes = base?.changes ?? [];
+  let notice;
   if (base !== null) {
-    for (const key of findings.difference(baselineKeys(base))) {
-      errors.push(`Baseline grew ${key}. Remove it or use it and strike the entry.`);
+    const added = findings.difference(baselineKeys(base));
+    if (added.size && changes.length) {
+      notice = `Allowed ${added.size} baseline addition${added.size === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`;
+    } else {
+      for (const key of added) {
+        errors.push(`Baseline grew ${key}. Only a change to the knip version or knip.json may add entries.`);
+      }
     }
   }
-  for (const key of current.difference(findings)) {
+  const unlisted = current.difference(findings);
+  for (const key of unlisted) {
     errors.push(`New unused ${key}. Remove it or use it.`);
+  }
+  if (unlisted.size && changes.length) {
+    errors.push("Run node scripts/audit/unused-code-ratchet.mjs --init to regenerate the list.");
   }
   const stale = findings.difference(current);
   for (const key of stale) errors.push(`Strike stale entry ${key}.`);
   if (stale.size) errors.push("Run node scripts/audit/unused-code-ratchet.mjs --write");
-  return { errors, findings: [...findings].sort().map((key) => JSON.parse(key)) };
+  return { errors, notice, findings: [...findings].sort().map((key) => JSON.parse(key)) };
 }
 
 function main() {
@@ -105,7 +144,8 @@ function main() {
   const doc = JSON.parse(readFileSync(path, "utf8"));
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
   const base = ref === undefined ? null : readBase(ref);
-  const { errors, findings } = check(doc, scan(), base, mode);
+  const { errors, findings, notice } = check(doc, scan(), base, mode);
+  if (notice) console.log(`[unused-code-ratchet] ${notice}`);
   if (mode === "--write" || (mode === "--init" && !errors.length)) {
     writeFileSync(path, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");
   }
