@@ -43,6 +43,9 @@ export function useChatAttachments(
     <ChatAttachmentRefusalNotice
       refusals={attachmentRefusals}
       onDismiss={() => setAttachmentRefusals([])}
+      // The notice stands outside the message list that declares the broker
+      // credential, so the transport says which host this is, not AppRouteLink.
+      openLinksInNewTab={transport !== undefined}
     />
   );
   return { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice };

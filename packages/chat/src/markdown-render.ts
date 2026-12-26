@@ -13,6 +13,7 @@ import { type Tokens } from "marked";
 // on `@cinatra-ai/agents` — so the shared half lives one package DOWN, where
 // both surfaces may reach it, and /chat supplies the parts only /chat has.
 import {
+  APP_LINK_NEW_TAB,
   LINK_CLASSES,
   createCoreMarked,
   escapeHtml,
@@ -42,7 +43,7 @@ import type { DetectedWidget } from "./widget-runtime";
 
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
-function createMarkedInstance(theme: ThemeName = "github-light") {
+function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
   const appLinks: { html: string; label: string }[] = [];
 
   function appLinkPlaceholder(href: string, label: string): string {
@@ -54,7 +55,7 @@ function createMarkedInstance(theme: ThemeName = "github-light") {
     const html =
       safe === null
         ? `<span class="${LINK_CLASSES}">${safeLabel}</span>`
-        : `<a href="${escapeHtml(safe)}" class="${LINK_CLASSES}">${safeLabel}</a>`;
+        : `<a href="${escapeHtml(safe)}"${appLinksInNewTab ? APP_LINK_NEW_TAB : ""} class="${LINK_CLASSES}">${safeLabel}</a>`;
     appLinks.push({ html, label });
     return `%%APPLINK_${idx}%%`;
   }
@@ -86,6 +87,7 @@ function createMarkedInstance(theme: ThemeName = "github-light") {
     // GONE with cinatra#3230 — the drawing gives an assistant turn's table no
     // chrome of its own — so nothing is supplied for them any more.
     tablePageSize: 25,
+    appLinksInNewTab,
   });
 
   return { md, appLinks, appLinkPlaceholder };
@@ -98,8 +100,10 @@ export function renderMarkdown(
   text: string,
   theme: ThemeName,
   detectWidgets: (content: string) => DetectedWidget[],
+  /** The embedded conversation: an app page must not open inside the frame. */
+  appLinksInNewTab = false,
 ) {
-  const { md, appLinks, appLinkPlaceholder } = createMarkedInstance(theme);
+  const { md, appLinks, appLinkPlaceholder } = createMarkedInstance(theme, appLinksInNewTab);
 
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
