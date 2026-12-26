@@ -60,6 +60,7 @@ import type {
   DependencyInstallPlan,
   DependencyPlanDeps,
   MemberSummary,
+  PlannedMember,
   RowOwnership,
 } from "@/lib/extension-dependency-plan";
 import type {
@@ -74,12 +75,7 @@ export type BatchInstallResult = {
   rootVersion: string;
   /** Members THIS call installed FRESH (dependencies first; the root is last). */
   installed: { packageName: string; version: string }[];
-  /**
-   * Shared dependencies THIS call UPGRADED in place (#1039 Option B dedupe-
-   * upward `action:"update"` members) — a committed, provably-non-breaking
-   * upgrade that stays even if a later member fails. Empty on the gatekept path
-   * (which keeps the hard refusal).
-   */
+  /** Committed root and dependency updates. Only roots can update under a grant. */
   updated: { packageName: string; version: string }[];
   /**
    * Shared dependencies THIS call installed SIDE BY SIDE as non-default
@@ -333,8 +329,6 @@ export type InstallBatchSagaDeps = {
      *  forced onto every member. */
     rowOwnership?: RowOwnership;
     closure: GatekeptInstallResolution["authorize"]["closure"] | null;
-    /** #1039 Option B (update-time): the root is a committed in-place update
-     *  (dev/non-gatekept path) rather than a fresh install. */
     rootAction?: "install" | "update";
     /** cinatra#4920: refuses the root from its registry summary (visibility). */
     checkRoot?: (summary: MemberSummary) => Promise<void>;
@@ -366,17 +360,7 @@ export type InstallBatchSagaDeps = {
     },
     actor: Actor,
   ) => Promise<void>;
-  /**
-   * Upgrade ONE already-installed shared dependency in place through the real
-   * dispatcher's durable UPDATE pipeline (#1039 Option B `action:"update"`
-   * member). Distinct from `installMember` because the member is already
-   * present at an OLDER version — the update pipeline atomically re-materializes
-   * it at the new pin (its own durable rollback covers the single update). This
-   * is a COMMITTED upgrade: the compensation inverse never touches it (it is a
-   * pre-existing member — `preState.present` — so the newly-installed-only
-   * compensation loop and the boot sweeper both skip it), so no cross-batch
-   * durable-restore is required (that is the deferred Option A subsystem).
-   */
+  /** Compensation skips committed updates regardless of pre-state. */
   updateMemberPackage: (
     member: { typeId: string; packageName: string; version: string },
     actor: Actor,
@@ -537,8 +521,7 @@ export type InstallBatchSagaDeps = {
   }) => Promise<void>;
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
-  /** Throws when the dispatcher would refuse to update this package for this actor. */
-  assertUpdateTarget?: (packageName: string, actor: Actor, expectedInstalledVersion?: string) => Promise<void>;
+  preflightMember?: typeof import("@cinatra-ai/extensions").preflightHostInstall;
   /** Only a resolved row exempts an update from the access target check. */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
@@ -663,7 +646,7 @@ export type MemberCompensationDecision =
  * Pure + exported so the rule is unit-testable independently of the saga.
  *
  * Precedence (provenance OUTRANKS the legacy pre-state heuristic):
- *   1. an `action:"update"` member is a COMMITTED dedupe-upward (#1039 Option B)
+ *   1. an `action:"update"` member is a committed root or dependency update
  *      — never rolled back;
  *   2. an `install-side-by-side` member takes its VERSION-scoped inverse
  *      (cinatra#1040 S3), which can never touch the default install;
@@ -1128,11 +1111,9 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
-    assertUpdateTarget: async (packageName, actor, expectedInstalledVersion) => {
-      const { resolveUpdateTarget } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
-      const { assertExpectedInstalledVersion } = await import("@cinatra-ai/extensions");
-      const { row } = await resolveUpdateTarget(packageName, actor);
-      assertExpectedInstalledVersion(row, expectedInstalledVersion);
+    preflightMember: async (...args) => {
+      const { preflightHostInstall } = await import("@cinatra-ai/extensions");
+      return preflightHostInstall(...args);
     },
     updateFindsRow: async (packageName, actor) => {
       try {
@@ -1181,15 +1162,7 @@ export async function installExtensionWithDependencies(
     packageName: string;
     version?: string;
     actor: Actor;
-    /**
-     * #1039 Option B (update-time slice): `"update"` routes the ROOT through
-     * the durable UPDATE pipeline as a COMMITTED in-place member (its new
-     * required deps auto-install as fresh members first; a clean shared-dep
-     * dedupe-upward executes as its own committed update). Set by
-     * `updateExtensionPackage` / `extensions_update` on the dev/non-gatekept
-     * path only. Absent/`"install"` (default) = the unchanged fresh-install
-     * flow. The gatekept update path is deferred (#1296) and never sets this.
-     */
+    /** Update the root in place after its required dependencies. */
     rootAction?: "install" | "update";
     /**
      * cinatra#2696 — THE THREADED ROW ANCHOR. The canonical row-ownership tuple
@@ -1406,10 +1379,6 @@ export async function installExtensionWithDependencies(
           organizationId: orgId ?? null,
         },
         closure: resolution ? resolution.authorize.closure : null,
-        // #1039 Option B (update-time): route the root through the durable
-        // update pipeline as a committed member. `resolution == null` on the
-        // dev/non-gatekept path (the only path an update is routed here); on the
-        // gatekept path the planner defensively ignores this (closure != null).
         rootAction: input.rootAction ?? "install",
         // cinatra#4920: visibility of the requested package. On the gatekept
         // path the marketplace decided it when it authorized the root.
@@ -1438,17 +1407,21 @@ export async function installExtensionWithDependencies(
         await assertNoOtherAgentInstalled(plan, input.packageName);
       }
 
-      // Compensation leaves completed upgrades in place.
-      for (const member of plan.ordered) {
-        if (member.action !== "update") continue;
-        await deps.assertUpdateTarget?.(
-          member.packageName,
+      const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
+      // Compensation keeps upgrades, so check the whole plan before starting one.
+      const upgrades = new Map<string, PlannedMember>();
+      for (const member of toInstall) {
+        const { packageName, version, action } = member;
+        const target = await deps.preflightMember?.(
+          { registryUrl: "", packageName, version },
           input.actor,
-          member.packageName === input.packageName ? input.expectedRootInstalledVersion : undefined,
+          action === "update" ? "update" : "install",
+          packageName === input.packageName ? { expectedInstalledVersion: input.expectedRootInstalledVersion } : undefined,
+          upgrades,
         );
+        if (target) upgrades.set(target.row.id, member);
       }
 
-      const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
       const alreadyInstalled = plan.ordered
         .filter((m) => m.alreadyInstalled)
         .map((m) => m.packageName);
@@ -1538,11 +1511,6 @@ export async function installExtensionWithDependencies(
     // an agent (installAgentFromPackage does not reload on its own).
     if (batch === null) {
       const root = toInstall[0]!;
-      // #1039 Option B (update-time): a lone root can itself be a committed
-      // in-place UPDATE (`updateExtensionPackage`/`extensions_update` on the
-      // dev/non-gatekept path with no NEW deps to add) — route it through the
-      // durable update pipeline, not a fresh install. A fresh depless install
-      // stays exactly as before (installMember).
       const rootIsUpdate = root.action === "update";
       try {
         await deps.withSagaOwnedFanout(input.packageName, () =>
@@ -1746,13 +1714,6 @@ export async function installExtensionWithDependencies(
           // saga-owned-fan-out context — the saga (this loop) owns the dependency
           // fan-out, so no second registries dep-resolver runs per member.
           //
-          // #1039 Option B: an `action:"update"` member is a CLEAN dedupe-upward of
-          // an already-installed shared dependency — routed through the durable
-          // UPDATE pipeline (in-place re-materialize at the new pin), not a fresh
-          // install. It is a COMMITTED upgrade: because it is a pre-existing member
-          // (`preState.present`), the newly-installed-only compensation loop below
-          // and the boot sweeper both skip it, so a later member's failure leaves
-          // it at the new (provably non-breaking) version.
           // cinatra#1040 S3: an `install-side-by-side` member routes through the
           // version-scoped storage installer — NEVER the package-scoped install
           // (which would resolve/short-circuit against the DEFAULT row) and never

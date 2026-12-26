@@ -758,6 +758,41 @@ function resolveRefSourceRoad(ref: PackageRef): RefSourceRoad {
   return guessRegistryBackedFromName(ref) ? "registry" : "handler-owned";
 }
 
+/** The batch projects earlier upgrades. The dispatcher repeats these checks under lock. */
+export async function preflightHostInstall(
+  ref: PackageRef,
+  actor: Actor,
+  op: "install" | "update",
+  options?: {
+    rowSelector?: LifecycleRowSelector | null;
+    replaceInstalledRowId?: string;
+    expectedInstalledVersion?: string;
+  },
+  upgrades?: ReadonlyMap<string, { version: string; edges: InstalledExtension["dependencies"] }>,
+) {
+  const { checkRequiredExtensionVersionPin } = await import("./required-in-prod");
+  const pin = checkRequiredExtensionVersionPin({ packageName: ref.packageName, version: ref.version, op });
+  if (!pin.ok) throw new Error(pin.reason);
+
+  const target = op === "update" && resolveRefSourceRoad(ref) !== "handler-owned"
+    ? await (await import("./lifecycle-target-resolver")).resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
+    : null;
+  if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
+    const { listInstalledExtensions } = await import("./canonical-store");
+    const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
+    const rows = await listInstalledExtensions({});
+    const projected = upgrades?.size ? rows.map((row) => {
+      const next = upgrades.get(row.id);
+      return next ? { ...row, version: next.version, dependencies: next.edges, dependencyEdges: undefined } : row;
+    }) : rows;
+    assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, projected, {
+      organizationId: target ? target.row.organizationId : actor.orgId ?? null,
+    });
+  }
+  if (target) assertExpectedInstalledVersion(target.row, options?.expectedInstalledVersion);
+  return target;
+}
+
 /**
  * The canonical `source` a SUPPLIED ref's row records — honest provenance, with
  * the content digest — or null for every other road (which keeps the registry
@@ -1610,46 +1645,7 @@ class ExtensionRegistryImpl {
   ): Promise<void> {
     const handler = this.resolve(typeId);
 
-    // 0. REQUIRED-PIN GATE (the host → extension half of the compatibility
-    //    contract). A package PINNED in the host's `cinatra.extensions`
-    //    may only be installed/updated at a CONCRETE version satisfying the
-    //    pinned range — so an update can never silently move a required
-    //    extension outside the host's declared compatibility intent, on ANY
-    //    kind's path (connector pipeline, workflow saga, agent/skill/artifact
-    //    handlers — they all dispatch through here). Pure read of the host's
-    //    own package.json, BEFORE the row-ensure/handler/pipeline mutations, so
-    //    a refused op leaves nothing to roll back. The MCP install/update
-    //    handlers already dispatch the registry-RESOLVED concrete version, so a
-    //    dist-tag input never reaches a pinned package's gate unresolved.
-    {
-      const { checkRequiredExtensionVersionPin } = await import("./required-in-prod");
-      const pin = checkRequiredExtensionVersionPin({
-        packageName: ref.packageName,
-        version: ref.version,
-        op,
-      });
-      if (!pin.ok) throw new Error(pin.reason);
-    }
-
-    const updateTarget = op === "update" && resolveRefSourceRoad(ref) !== "handler-owned"
-      ? await (await import("./lifecycle-target-resolver")).resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
-      : null;
-
-    // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
-    //    version that VIOLATES any live dependent's install-blocking edge —
-    //    refused HERE, before the row-ensure/handler/pipeline mutations, so
-    //    the refusal is fully inert on EVERY kind's path. Pure read over the
-    //    canonical snapshot; the error NAMES the dependents + constraints.
-    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
-      // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
-      // version; a versionless ref has nothing to evaluate.)
-      const { listInstalledExtensions } = await import("./canonical-store");
-      const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
-      const allRows = await listInstalledExtensions({});
-      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
-        organizationId: updateTarget ? updateTarget.row.organizationId : actor.orgId ?? null,
-      });
-    }
+    const updateTarget = await preflightHostInstall(ref, actor, op, options);
 
     const rowAnchor =
       updateTarget?.anchor ??
@@ -1676,8 +1672,6 @@ class ExtensionRegistryImpl {
       rowOrgId === null && rowAnchor.ownerLevel === "workspace"
         ? { ownerLevel: rowAnchor.ownerLevel }
         : undefined;
-
-    if (updateTarget) assertExpectedInstalledVersion(updateTarget.row, options?.expectedInstalledVersion);
 
     // 1. Ensure exactly one canonical row BEFORE the native handler (so the
     //    workflow saga's recordProvenance + the pipeline both resolve it — the

@@ -480,7 +480,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
   });
 
   describe("updates with required dependencies", () => {
-    async function prepareBatch(scenario: "live" | "archived" | "workspace dependency") {
+    async function prepareBatch(scenario: "live" | "archived" | "workspace dependency" | "dependent" | "drops edge") {
       const org = { ownerLevel: "organization", ownerId: ORG_A, organizationId: ORG_A };
       const root = nameOf("artifact");
       const first = nameOf("artifact");
@@ -489,19 +489,24 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       await publish("artifact", root, "1.0.0");
       await install("artifact", root, ORG_A, org);
       if (scenario === "archived") await registry.archive("artifact", ref(root, "1.0.0"), adminOf(ORG_A));
+      const requires = (packageName: string, range: string) => ({
+        packageName, kind: "artifact", edgeType: "runtime", requirement: "required",
+        versionConstraint: { kind: "semver-range", range },
+      });
+      const dependent = scenario === "dependent" ? nameOf("artifact") : undefined;
+      if (dependent) {
+        await publish("artifact", dependent, "1.0.0", { dependencies: [requires(root, "^1.0.0")] });
+        await install("artifact", dependent, ORG_A, org);
+      }
+      const dropsEdge = scenario === "drops edge";
+      const next = dropsEdge ? "2.0.0" : "1.1.0";
       for (const dep of dependencies) {
-        await publish("artifact", dep, "1.0.0");
+        await publish("artifact", dep, "1.0.0", dropsEdge ? { dependencies: [requires(root, "^1.0.0")] } : {});
         await install("artifact", dep, ORG_A, dep === first ? org : WORKSPACE);
-        await publish("artifact", dep, "1.1.0");
+        await publish("artifact", dep, next);
       }
       await publish("artifact", root, "2.0.0", {
-        dependencies: dependencies.map((packageName) => ({
-          packageName,
-          kind: "artifact",
-          edgeType: "runtime",
-          requirement: "required",
-          versionConstraint: { kind: "semver-range", range: "^1.1.0" },
-        })),
+        dependencies: dependencies.map((dep) => requires(dep, `^${next}`)),
       });
       const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
       const actor = scenario === "workspace dependency"
@@ -511,16 +516,19 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const run = (expectedRootInstalledVersion?: string) => installExtensionWithDependencies({
         packageName: root, version: "2.0.0", rootAction: "update", actor, expectedRootInstalledVersion,
       });
-      return { root, dependencies, run };
+      return { root, dependencies, dependent, run };
     }
 
     it.each([
       ["a stale root", "EXPECTED_VERSION_MISMATCH", "0.9.0"],
       ["archived", "ARCHIVED_UPDATE_TARGET", undefined],
+      ["dependent", "UPDATE_BREAKS_DEPENDENTS", undefined],
       ["workspace dependency", "NO_ADDRESSABLE_ROW", undefined],
     ] as const)("refuses %s before changing any member", async (scenario, code, expected) => {
-      const { root, dependencies, run } = await prepareBatch(scenario === "a stale root" ? "live" : scenario);
-      const snapshot = () => Promise.all([root, ...dependencies].map(everythingOf));
+      const { root, dependencies, dependent, run } = await prepareBatch(scenario === "a stale root" ? "live" : scenario);
+      const packages = [root, ...dependencies];
+      if (dependent) packages.push(dependent);
+      const snapshot = () => Promise.all(packages.map(everythingOf));
       const before = await snapshot();
       const result = await run(expected).catch((error) => error.cause ?? error);
       const after = await snapshot();
@@ -531,6 +539,28 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(after).toEqual(before);
       expect(batches.rows).toEqual([]);
       expect(downloads).toEqual([]);
+    });
+
+    it("updates the root after its dependency drops the old root constraint", async () => {
+      const { root, dependencies, run } = await prepareBatch("drops edge");
+      const closure = await import("@cinatra-ai/extensions/dependency-closure");
+      const check = closure.assertUpdateDoesNotBreakDependents;
+      let checkedBeforeDownload = false;
+      const spy = vi.spyOn(closure, "assertUpdateDoesNotBreakDependents").mockImplementation((...args) => {
+        if (args[0] === root && !requests.some((url) => url.endsWith(".tgz"))) checkedBeforeDownload = true;
+        return check(...args);
+      });
+      try {
+        await run();
+      } finally {
+        spy.mockRestore();
+      }
+      const rows = await Promise.all([root, ...dependencies].map(rowsOf));
+      expect(checkedBeforeDownload).toBe(true);
+      expect(rows).toMatchObject([
+        [{ source: { version: "2.0.0" } }],
+        [{ source: { version: "2.0.0" } }],
+      ]);
     });
 
     it("updates a live root and its dependency", async () => {

@@ -165,18 +165,9 @@ export type PlannedMember = {
    */
   rowOwnership: RowOwnership;
   /**
-   * How the saga realizes this member (#1039 Option B, dev/non-gatekept path):
-   *  - `"install"`: a member NOT present pre-batch — installed fresh; rolled
-   *    back (compensated) if a later member fails.
-   *  - `"update"`: a shared dependency already installed at an OLDER version
-   *    that is a CLEAN dedupe-upward (`upgradable-clean`) — upgraded in place to
-   *    the new pin via the durable update pipeline. It is a COMMITTED upgrade:
-   *    the compatibility proof (every live dependent admits the pin + the new
-   *    version is self-satisfiable in place) makes leaving it at the new version
-   *    provably non-breaking, so a later member's failure does NOT roll it back
-   *    (only fresh `install` members roll back). Emitted ONLY on the
-   *    non-gatekept path; the gatekept path keeps the hard refusal (its
-   *    host-computed-set dedupe rides the deferred durable-restore subsystem).
+   *  - `"install"`: a fresh install, compensated if a later member fails.
+   *  - `"update"`: a committed in-place update of the root on either path,
+   *    or a clean shared dependency upgrade without a marketplace closure.
    *  - `"install-side-by-side"` (cinatra#1040 S3): a shared dependency whose
    *    conflict class is `disjoint-dependents` — the admissible-range
    *    intersection is EMPTY (the installed default is OLDER, and at least one
@@ -665,19 +656,8 @@ export type PlanDependencyInstallInput = {
   closure: DependencyClosurePin[] | null;
   /**
    * How the saga realizes the ROOT member (#1039 Option B, update-time slice).
-   *  - `"install"` (default): a FRESH root install — the root is exempt from
-   *    the installed-version conflict check (installing over an existing root is
-   *    the caller's chosen update flow) and installs LAST as a fresh member.
-   *  - `"update"`: the caller (`updateExtensionPackage` / `extensions_update` on
-   *    the dev/non-gatekept path) is UPDATING an already-installed root in place.
-   *    The root member is emitted as a COMMITTED `action:"update"` (routed
-   *    through the durable update pipeline), while the NEW version's newly
-   *    required dependencies auto-install as fresh members FIRST (dependencies-
-   *    first) and a clean shared-dependency dedupe-upward executes as its own
-   *    committed update. Honored ONLY on the non-gatekept path (`closure ===
-   *    null`); the gatekept update path is the deferred durable-restore slice
-   *    (#1296) and keeps the direct in-place update, so the root stays
-   *    `action:"install"` there and is never routed through this planner.
+   * The root keeps the requested action with or without a marketplace closure.
+   * Only dependencies are subject to installed-version conflict resolution.
    */
   rootAction?: "install" | "update";
   /**
@@ -957,14 +937,7 @@ export async function planDependencyInstall(
     const memberScopeChain =
       packageName === root.packageName ? scopeChain : await scopeChainFor(memberRowOwnership);
     if (packageName === root.packageName) {
-      // #1039 Option B (update-time): the ROOT of an UPDATE is a committed
-      // `action:"update"` member on the non-gatekept path. A fresh install
-      // keeps `action:"install"`; the gatekept update path is the deferred
-      // durable-restore slice (#1296) and never reaches this planner, so the
-      // root there would (defensively) stay a fresh install.
-      if (rootAction === "update" && closure === null) {
-        action = "update";
-      }
+      action = rootAction;
     } else {
       // Scope-resolved live SET (cinatra#1040 S3): a scope can hold multiple
       // side-by-side version rows. A row already at the EXACT pin (any
