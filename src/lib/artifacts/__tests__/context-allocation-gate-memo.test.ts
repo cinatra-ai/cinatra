@@ -17,6 +17,7 @@
  * shared computation under concurrency, the `fresh` recompute finalize asks
  * for, and that a failed computation is never the cached answer.
  */
+import ownerCases from "../../../../docker/wayflow/tests/fixtures/context_owner_parity.json";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 
@@ -30,7 +31,8 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: (...a: unknown[]) => readInstalledOasForPackage(...a),
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
 }));
-vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
+vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
 vi.mock("@/lib/agent-assigned-context-store", () => ({
@@ -67,10 +69,13 @@ function candidate(id: string) {
   };
 }
 
+const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
 const GATE = {
   actor: { organizationId: "org-1" } as never,
   runId: "run-1",
-  trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  slotId: SLOT_ID,
+  runPackageName: PACKAGE,
+  trustedSlotPackageName: PACKAGE,
   projectId: undefined,
   assignmentScope: { snapshot: null, durableOrgId: "org-1" },
 };
@@ -81,6 +86,19 @@ beforeEach(() => {
   readInstalledOasForPackage.mockResolvedValue({});
   readAgentContextSlotsFromOas.mockReturnValue([slot()]);
   resolveCandidates.mockResolvedValue([candidate("a")]);
+});
+
+it("allocates the only readable note to the slot the child still asks for", async () => {
+  const name = "parent supplies one of two child slots";
+  const slotId = "notes";
+  const { flow, runPackageName } = ownerCases.find((row) => row.name === name)!;
+  readAgentContextSlotsFromOas.mockImplementation((oas) => oas.metadata.cinatra.contextSlots ?? []);
+  readInstalledOasForPackage.mockResolvedValue(flow);
+  resolveCandidates.mockResolvedValue([{ ...candidate("only"), extension: "@example-org/note" }]);
+  const gate = await planAllocationForGate({
+    ...GATE, runPackageName, trustedSlotPackageName: "@example-org/child", slotId,
+  });
+  expect(gate.allocation.slots).toMatchObject([{ slotId, refs: [{ artifactId: "only" }] }]);
 });
 
 describe("the manifest digest is part of the gate's identity", () => {

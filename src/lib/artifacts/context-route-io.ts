@@ -11,7 +11,6 @@ import {
 } from "@cinatra-ai/agents";
 import { verifyRunToken, RUN_TOKEN_HEADER } from "@/lib/agent-run-token";
 import {
-  readAgentContextSlotsFromOas,
   type AgentContextSlot,
 } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
@@ -31,6 +30,7 @@ import { getInstalledExtensionDescriptors } from "./context-mcp";
 import {
   ContextRouteError,
   findBoundChildPackageForSlot,
+  readTrustedContextSlots,
   normalizeProjectId,
   type ContextCandidate,
 } from "./context-route-support";
@@ -104,7 +104,7 @@ async function readInstalledOas(
 /** The trusted installed OAS for a package, or null when it is missing or
  *  unreadable (both already logged by the miss recorder above). Exported for
  *  the manifest-wide allocation gate (cinatra#2815 S3 part 3), which must read
- *  EVERY declared slot rather than the one a callback names — it reads through
+ *  EVERY requested slot rather than the one a callback names — it reads through
  *  this so there is still exactly ONE trust root for an installed OAS. */
 export async function readInstalledOasForPackage(
   packageName: string,
@@ -112,35 +112,37 @@ export async function readInstalledOasForPackage(
   return readInstalledOas(packageName);
 }
 
-/** Load + validate the trusted slot from the parent package's installed OAS.
+/** Load + validate the trusted slot from the installed OAS.
  *  Throws ContextRouteError(404) when missing/duplicate. NEVER trusts a
  *  caller-supplied OAS body. */
 export async function loadTrustedSlot(
-  parentPackageName: string,
+  runPackageName: string,
   slotId: string,
+  slotPackageName = runPackageName,
 ): Promise<AgentContextSlot> {
-  const oas = await readInstalledOas(parentPackageName);
-  if (!oas) {
+  const slots = await readTrustedContextSlots(
+    readInstalledOasForPackage, runPackageName, slotId, slotPackageName,
+  );
+  if (!slots) {
     throw new ContextRouteError(
       404,
       "oas_missing",
-      `no installed OAS for parent package '${parentPackageName}'`,
+      `no installed OAS for parent package '${slotPackageName}'`,
     );
   }
-  const slots = readAgentContextSlotsFromOas(oas);
   const matches = slots.filter((s) => s.slotId === slotId);
   if (matches.length === 0) {
     throw new ContextRouteError(
       404,
       "slot_missing",
-      `no contextSlot '${slotId}' on parent package '${parentPackageName}'`,
+      `no contextSlot '${slotId}' on parent package '${slotPackageName}'`,
     );
   }
   if (matches.length > 1) {
     throw new ContextRouteError(
       404,
       "slot_ambiguous",
-      `duplicate contextSlot '${slotId}' on '${parentPackageName}'`,
+      `duplicate contextSlot '${slotId}' on '${slotPackageName}'`,
     );
   }
   return matches[0];

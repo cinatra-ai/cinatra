@@ -39,6 +39,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
 }));
 vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
+  readParentSatisfiedContextSlotsFromOas: () => [],
   readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
 // The store, as an in-memory table read at ONE exact scope and ordered by
@@ -116,6 +117,8 @@ function gateFor(runId: string, projectId: string) {
   return {
     actor: { organizationId: "org-1" } as never,
     runId,
+    slotId: SLOT_ID,
+    runPackageName: AGENT,
     trustedSlotPackageName: AGENT,
     projectId,
     assignmentScope: {
@@ -150,6 +153,29 @@ function allocated(gate: Awaited<ReturnType<typeof planAllocationForGate>>) {
 }
 
 describe("an assigned context reaches the runs of that agent in that scope", () => {
+  it("plans the embedded declaration with the child's assigned context", async () => {
+    const runPackageName = "@example-org/parent-agent";
+    const child = {
+      component_type: "Flow", id: "child", nodes: [],
+      metadata: { cinatra: { packageName: AGENT, contextSlots: [slot()] } },
+    };
+    readInstalledOasForPackage.mockResolvedValueOnce({
+      metadata: { cinatra: { packageName: runPackageName } },
+      nodes: [{ $component_ref: "caller" }],
+      $referenced_components: {
+        child,
+        caller: {
+          component_type: "FlowNode", subflow: { $component_ref: "child" },
+          metadata: { cinatra: { packageName: AGENT } },
+        },
+      },
+    });
+    const gate = await planAllocationForGate({ ...gateFor("run-p", "project-p"), runPackageName });
+    expect(readInstalledOasForPackage).toHaveBeenCalledWith(runPackageName);
+    expect(readAgentContextSlotsFromOas).toHaveBeenCalledWith(child);
+    expect(allocated(gate)).toEqual([["org-voice", "assigned"]]);
+  });
+
   it("a run in the assigned project gets the assigned artifact as its context", async () => {
     const gate = await planAllocationForGate(gateFor("run-p", "project-p"));
     expect(allocated(gate)).toEqual([["org-voice", "assigned"]]);

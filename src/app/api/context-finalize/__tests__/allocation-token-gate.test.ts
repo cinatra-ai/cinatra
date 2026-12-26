@@ -127,6 +127,26 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     finalizeContextSelectionPinsAtomic.mockReturnValue([{ selectionWritten: true }]);
   });
 
+  it("reads and plans the embedded slot from the run package on both routes", async () => {
+    const runPackageName = "@example-org/parent";
+    const trustedSlotPackageName = "@example-org/child";
+    deriveContextRouteContext.mockResolvedValue({
+      actor: { sub: "user-1", organizationId: "org-1" },
+      run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
+      servedBy: "run_token",
+      trustedPackageName: runPackageName,
+      trustedSlotPackageName,
+    });
+    const token = "ContextAllocationTokenV1.same";
+    planAllocationForGate.mockResolvedValue(gateAllocation(token, [candidate("a")]));
+    await RESOLVE(resolveRequest());
+    await FINALIZE(finalizeRequest(token));
+    for (const index of [0, 1]) {
+      expect(loadTrustedSlot.mock.calls[index]).toEqual([runPackageName, SLOT_ID, trustedSlotPackageName]);
+      expect(planAllocationForGate.mock.calls[index][0]).toMatchObject({ runPackageName, trustedSlotPackageName, slotId: SLOT_ID });
+    }
+  });
+
   it("resolve returns the ContextAllocationTokenV1 and the slot's planned refs", async () => {
     planAllocationForGate.mockResolvedValue(
       gateAllocation("ContextAllocationTokenV1.abc", [candidate("a")]),

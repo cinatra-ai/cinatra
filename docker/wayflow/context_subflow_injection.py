@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1356,6 +1357,185 @@ def _fill_allocation_token_plumbing(
 # ---------------------------------------------------------------------------
 
 
+def _run_id_source(parent, node_id, registry):
+    """Classify a calling place without changing its ports or edges."""
+    title = "cinatra_run_id"
+    node = registry[node_id]
+    start_id = _component_ref(parent.get("start_node"))
+    start = registry.get(start_id)
+    if not start or start.get("component_type") != "StartNode":
+        return False
+    if not any(_component_ref(entry) == start_id for entry in parent["nodes"]):
+        return False
+
+    # Check every port before changing either end of the edge.
+    for owner, field in ((parent, "inputs"), (start, "inputs"),
+                         (start, "outputs"), (node, "inputs")):
+        ports = owner.get(field, [])
+        if not isinstance(ports, list):
+            return False
+        for port in ports:
+            if not isinstance(port, dict):
+                return False
+            if port.get("title") == title and port.get("type") != "string":
+                return False
+
+    edges = parent.get("data_flow_connections", [])
+    if not isinstance(edges, list):
+        return False
+    source = "missing"
+    for item in edges:
+        ref = _component_ref(item)
+        edge = registry.get(ref) if ref is not None else item
+        if not isinstance(edge, dict):
+            return False
+        if (_component_ref(edge.get("destination_node")) == node_id
+                and edge.get("destination_input") == title):
+            if (_component_ref(edge.get("source_node")) != start_id
+                    or edge.get("source_output") != title):
+                source = "author"
+            elif source == "missing":
+                source = "start"
+
+    meta = start.get("metadata", {})
+    if not isinstance(meta, dict):
+        return False
+    cin = meta.get("cinatra", {})
+    if not isinstance(cin, dict) or not isinstance(cin.get("hidden", []), list):
+        return False
+    return source
+
+
+def _forward_run_id(parent, node_id, registry, names):
+    """Add the missing run id edge and ports at a checked calling place."""
+    title = "cinatra_run_id"
+    node = registry[node_id]
+    start_id = _component_ref(parent["start_node"])
+    start = registry[start_id]
+    _ensure_input(parent, start, title, None, node_id)
+    for ports in (start.get("outputs"), node.get("inputs")):
+        if ports is not None and not any(port.get("title") == title for port in ports):
+            ports.append({"title": title, "type": "string", "default": ""})
+    name = f"{node_id}_dfe_{title}"
+    while name in names:
+        name += "_"
+    names.add(name)
+    parent.setdefault("data_flow_connections", []).append({
+        "component_type": "DataFlowEdge",
+        "name": name,
+        "source_node": {"$component_ref": start_id},
+        "source_output": title,
+        "destination_node": {"$component_ref": node_id},
+        "destination_input": title,
+    })
+
+
+def _feed_nested_run_ids(root, asking):
+    """Forward the run id only along complete paths to each asking flow."""
+    flows = [root]
+    flow_keys = {id(root): _component_ref(root.get("id"))}
+    users = {}
+    owners = {}
+    registry = {}
+    names = set()
+
+    def reserve(component):
+        if isinstance(component, dict):
+            for field in ("name", "id"):
+                if isinstance(component.get(field), str):
+                    names.add(component[field])
+
+    reserve(root)
+    for flow in flows:
+        refs = flow.get("$referenced_components")
+        if not isinstance(refs, dict):
+            continue
+        for key, component in refs.items():
+            if not isinstance(key, str):
+                continue
+            names.add(key)
+            reserve(component)
+            if not isinstance(component, dict):
+                registry[key] = None
+                continue
+            if component.get("component_type") == "Flow":
+                flows.append(component)
+                flow_keys[id(component)] = key
+            elif component.get("component_type") == "FlowNode":
+                target = _component_ref(component.get("subflow"))
+                if target is not None:
+                    users.setdefault(target, []).append((key, component))
+            if key in registry or component.get("id", key) != key:
+                registry[key] = None
+            else:
+                registry[key] = component
+
+    for flow in flows:
+        for field in ("control_flow_connections", "data_flow_connections", "nodes"):
+            entries = flow.get(field)
+            if isinstance(entries, list):
+                for entry in entries:
+                    reserve(entry)
+                    if field == "nodes":
+                        owners.setdefault(_component_ref(entry), {})[id(flow)] = flow
+
+    # Every mention of a component, so a user of another kind is noticed too.
+    mentions = Counter()
+    todo = [root]
+    for value in todo:
+        if isinstance(value, dict):
+            if isinstance(value.get("$component_ref"), str):
+                mentions[value["$component_ref"]] += 1
+            todo.extend(value.values())
+        elif isinstance(value, list):
+            todo.extend(value)
+
+    def collect(leaf):
+        pending = []
+        active = set()
+        done = set()
+        stack = [(leaf, False)]
+        while stack:
+            flow, leaving = stack.pop()
+            if leaving:
+                active.remove(id(flow))
+                done.add(id(flow))
+                continue
+            if id(flow) in done:
+                continue
+            if id(flow) in active:
+                return []
+            active.add(id(flow))
+            stack.append((flow, True))
+            flow_id = flow_keys.get(id(flow))
+            callers = users.get(flow_id, [])
+            if flow is not root and (
+                registry.get(flow_id) is not flow
+                or not callers
+                or len(callers) != mentions[flow_id]
+            ):
+                return []
+            for key, node in callers:
+                parents = owners.get(key, {})
+                if registry.get(key) is not node or len(parents) != 1:
+                    return []
+                parent, = parents.values()
+                source = _run_id_source(parent, key, registry)
+                if not source:
+                    return []
+                if source == "author":
+                    continue
+                if source == "missing":
+                    pending.append((parent, key))
+                stack.append((parent, False))
+        return pending
+
+    # A new flow input must be supplied by every caller or loading can fail.
+    for leaf in asking:
+        for parent, key in collect(leaf):
+            _forward_run_id(parent, key, registry, names)
+
+
 def inject_context_subflows(
     doc: Dict[str, Any], label: str
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -1446,6 +1626,7 @@ def inject_context_subflows(
         )
 
     report: List[Dict[str, Any]] = []
+    asking = []
     for definition, raw in copy_carriers:
         def_id = definition.get("id")
         def_label = (
@@ -1464,6 +1645,7 @@ def inject_context_subflows(
                 if line["childSlotId"] in slot_ids:
                     hand_down.append((line, candidate))
                     break
+        before = len(report)
         report.extend(
             _inject_into_definition(
                 composed,
@@ -1474,4 +1656,9 @@ def inject_context_subflows(
                 hand_down,
             )
         )
+        added = report[before:]
+        if definition is not composed and any("satisfies" not in r for r in added):
+            asking.append(definition)
+    if asking:
+        _feed_nested_run_ids(composed, asking)
     return composed, fill_report + report
