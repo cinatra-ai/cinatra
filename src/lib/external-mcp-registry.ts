@@ -17,6 +17,8 @@ import {
 } from "@/lib/nango-system";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
 import type { LlmMcpServerTool } from "@cinatra-ai/llm";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
+import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 import { listManagedExternalMcpEndpointUrls } from "@/lib/connector-client-providers";
 
 // ---------------------------------------------------------------------------
@@ -442,93 +444,24 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
   return rows.length > 0 ? toRecord(rows[0]) : null;
 }
 
-/** Gate one external-MCP row's connection use (cinatra#952 W2). Returns true
- * when the use-gate ALLOWS; false when the identity row is missing or the
- * gate denies (both fail closed to "no bearer"). Deny/allow are audited by
- * the gate; the deny row is durable + flood-controlled and lands BEFORE this
- * returns. */
-async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promise<boolean> {
-  if (!row.nangoConnectionId) return false;
+/** The live identity of a row's connection, or null when none is recorded. A
+ * server without a key has its own identity, under the id derived from the row. */
+async function readExternalMcpConnectionIdentity(row: ExternalMcpServerRecord) {
   const { readNangoConnectionByNaturalKey } = await import(
     "@cinatra-ai/extensions/connection-identity-store"
   );
-  const { enforceConnectionUse, ConnectionUseDeniedError } = await import(
-    "@/lib/connection-use-gate"
+  return readNangoConnectionByNaturalKey(
+    "externalMcp",
+    row.nangoConnectionId ?? externalMcpKeylessConnectionId(row.id),
   );
-  const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
-  const identity = await readNangoConnectionByNaturalKey("externalMcp", row.nangoConnectionId);
-  if (!identity) return false;
-  // A user-scoped (personal) row mints ONLY for its owner (cinatra#1407): resolve
-  // the current human subject from the trusted context and let the gate's OWN
-  // short-circuit (subjectUserId === identity.ownerUserId) authorize the mint for
-  // the InternalWorker acting on the owner's behalf. A non-owner subject — or no
-  // trusted subject (e.g. a server-side path with no human actor) — leaves
-  // subjectUserId undefined and falls through to the owner-only grant, which
-  // DENIES (defense-in-depth: an owner's personal key never mints for another
-  // actor). Global/shared rows keep subjectUserId undefined and mint via their
-  // org/workspace grant exactly as before (unchanged).
-  let subjectUserId: string | undefined;
-  if (row.scope === "user") {
-    try {
-      const { resolveExtensionActorSummary } = await import("@/lib/extension-host-actor");
-      subjectUserId = (await resolveExtensionActorSummary())?.userId ?? undefined;
-    } catch {
-      subjectUserId = undefined;
-    }
-  }
-  try {
-    await enforceConnectionUse({
-      identity,
-      actor: {
-        principalType: "InternalWorker",
-        principalId: `worker:external-mcp:${row.id}`,
-        organizationId: identity.organizationId ?? undefined,
-        teamIds: [],
-        projectGrants: [],
-        projectIds: [],
-        authSource: "worker",
-        policyVersion: POLICY_VERSION,
-      },
-      subjectUserId,
-      source: "external-mcp-registry",
-    });
-    return true;
-  } catch (err) {
-    if (err instanceof ConnectionUseDeniedError) return false;
-    throw err;
-  }
 }
 
-/**
- * Resolve the upstream bearer for an external MCP server row via Nango. Used
- * by both the LLM-side injection (when the row has no catalog allowlist and
- * the bearer is forwarded directly in the Authorization header) and by the
- * host-side Layer B proxy route (when the row has a catalog allowlist and
- * the proxy forwards the bearer server-side after validating the toolName).
- *
- * Returns null when Nango is not configured, the row has no Nango connection,
- * or credential resolution fails. Callers must treat null as "no auth header"
- * (unauthenticated MCP call, upstream returns 401 if it requires auth).
- */
-export async function resolveExternalMcpServerBearer(
-  row: ExternalMcpServerRecord,
-): Promise<string | null> {
-  if (!row.nangoConnectionId) return null;
-  if (!isNangoConfigured()) return null;
-  // Per-connection use-gate (cinatra#952 W2, external-MCP identity special
-  // case): external-MCP connections carry identity rows (connector_key
-  // "externalMcp") but NO blob pointer record — they are connection-ADDRESSED
-  // (use-gate only; no candidate selection; no blob lookup). The mint is
-  // audited as an InternalWorker BOUND to the identity row's organization. A
-  // missing identity row (pre-seed deployments run core__0015) or a deny
-  // fails CLOSED into the callers' `null = no auth header` contract — no
-  // credential is ever fetched past a deny.
-  const gated = await gateExternalMcpConnectionUse(row);
-  if (!gated) return null;
+/** The stored key of a row whose use was decided already. */
+async function readExternalMcpStoredKey(connectionId: string): Promise<string | null> {
   try {
     const credentials = await getNangoCredentials(
       EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
-      row.nangoConnectionId,
+      connectionId,
     );
     if (credentials && typeof credentials === "object" && "apiKey" in credentials) {
       return (credentials as { apiKey: string }).apiKey;
@@ -540,6 +473,75 @@ export async function resolveExternalMcpServerBearer(
   } catch {
     return null;
   }
+}
+
+/**
+ * A refusal throws ConnectionUseDeniedError. A saved key requires a live
+ * identity. A keyless server follows its sharing when it has an identity.
+ * Returns true when the caller may fetch a stored key.
+ */
+async function enforceExternalMcpServerUse(
+  row: ExternalMcpServerRecord,
+  call?: ConnectionCall,
+): Promise<boolean> {
+  const identity = await readExternalMcpConnectionIdentity(row);
+  const source = "external-mcp-registry";
+  if (!identity) {
+    const connectionId = row.nangoConnectionId;
+    if (!connectionId) return false;
+    const { requireConnectionCall, refuseConnectionForCall } = await import("@/lib/connection-use-gate");
+    const asked = { connectorKey: "externalMcp", connectionId, source };
+    return refuseConnectionForCall({
+      ...asked,
+      call: call?.userId && call.organizationId ? call : await requireConnectionCall(asked),
+      message: "This server's saved connection has no recorded owner. An administrator must save it again.",
+    });
+  }
+  const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
+  await enforceConnectionUseForCall({ identity, call, source });
+  return Boolean(row.nangoConnectionId) && isNangoConfigured();
+}
+
+/**
+ * The headers of a server that is offered to a model, after the decision for
+ * the call. With the proxy in front the proxy route attaches the key, so the
+ * tool definition carries none.
+ */
+async function offeredServerHeaders(
+  row: ExternalMcpServerRecord,
+  isProxyMode: boolean,
+): Promise<Record<string, string> | undefined> {
+  const usable = await enforceExternalMcpServerUse(row);
+  if (isProxyMode || !usable) return undefined;
+  const bearer = await readExternalMcpStoredKey(row.nangoConnectionId!);
+  return bearer ? { Authorization: `Bearer ${bearer}` } : undefined;
+}
+
+/**
+ * Resolve the upstream bearer for an external MCP server row via Nango. Used
+ * by both the LLM-side injection (when the row has no catalog allowlist and
+ * the bearer is forwarded directly in the Authorization header) and by the
+ * host-side Layer B proxy route (when the row has a catalog allowlist and
+ * the proxy forwards the bearer server-side after validating the toolName).
+ *
+ * The connection is judged for the CALL (cinatra#7169): the person and the
+ * organization that ask for it, read from the host's trusted context, or
+ * `call` from a host caller that already holds both. A refusal throws
+ * `ConnectionUseDeniedError`, which names who can give access: nothing is sent
+ * upstream for a call that may not use the connection. `call` never comes from
+ * an extension; the published host service passes the row only.
+ *
+ * Returns null for an allowed server without a key, when the credential
+ * service is unconfigured or when the key cannot be read. A saved connection
+ * without a live identity is refused.
+ */
+export async function resolveExternalMcpServerBearer(
+  row: ExternalMcpServerRecord,
+  call?: ConnectionCall,
+): Promise<string | null> {
+  return (await enforceExternalMcpServerUse(row, call))
+    ? readExternalMcpStoredKey(row.nangoConnectionId!)
+    : null;
 }
 
 /**
@@ -563,7 +565,7 @@ export async function resolveExternalMcpServerBearer(
  *   credential another row still references) and rolls it back on failure.
  * @param apiKey the raw key, already trimmed + validated non-empty by the caller.
  * @param identity owner/org + grant seed for the `externalMcp` connection-identity
- *   row. REQUIRED because `gateExternalMcpConnectionUse` fails closed without a
+ *   row. REQUIRED because `resolveExternalMcpServerBearer` mints nothing without a
  *   live identity — the stored key would never mint a bearer (apiKeyConfigured
  *   would be a lie). `seed:"owner"` for a per-user row (never auto-shares);
  *   `seed:"workspace"` for a shared (global) row minted by an org-bound
@@ -1139,13 +1141,14 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
 
       const isProxyMode = injectedUrl !== row.serverUrl;
       let headers: Record<string, string> | undefined;
-      // In proxy mode the bearer is resolved + attached server-side by the
-      // proxy route; the LLM-facing tool definition stays unauthenticated.
-      // Only attach the bearer to the LLM-facing tool when the LLM hits the
-      // upstream URL directly (no Layer B catalog allowlist).
-      if (!isProxyMode) {
-        const bearer = await resolveExternalMcpServerBearer(row);
-        if (bearer) headers = { Authorization: `Bearer ${bearer}` };
+      try {
+        headers = await offeredServerHeaders(row, isProxyMode);
+      } catch (err) {
+        if (!isConnectionUseDeniedError(err)) throw err;
+        // This caller may not use the server's connection: the server is
+        // left out for this call, the others stay.
+        console.warn(`[external-mcp-registry] skipping ${row.label} — ${(err as Error).message}`);
+        continue;
       }
 
       tools.push({
@@ -1236,11 +1239,8 @@ export async function buildSingleExternalMcpTool(
     }
 
     const isProxyMode = injectedUrl !== row.serverUrl;
-    let headers: Record<string, string> | undefined;
-    if (!isProxyMode) {
-      const bearer = await resolveExternalMcpServerBearer(row);
-      if (bearer) headers = { Authorization: `Bearer ${bearer}` };
-    }
+    // A refusal leaves the server out (the catch below).
+    const headers = await offeredServerHeaders(row, isProxyMode);
 
     return {
       type: "mcp",
@@ -1694,10 +1694,10 @@ export function getDevInstallConnectionOwner(): { userId: string; organizationId
  * it. This closes the demo-boot credential gap: the twenty-connector's dev-mint
  * used to import the raw Nango credential directly, which leaves
  * `resolveExternalMcpServerBearer` failing CLOSED because
- * `gateExternalMcpConnectionUse` requires an `externalMcp` connection-identity
+ * the use-gate requires an `externalMcp` connection-identity
  * row + workspace grant that ONLY the sanctioned save seeds (a raw
  * `getNangoCredentials` readback passes — a false positive — while the gated
- * resolver returns null → the agent 401s). `saveTwentyConnection` runs the live
+ * resolver refuses the call). `saveTwentyConnection` runs the live
  * key probe, the foreign-identity preflight, the Nango import + readback, the
  * `twenty-workspace` row upsert, the identity + `seed:"workspace"` grant, and
  * the prior-key cleanup — all bound to the seeded dev actor.
@@ -1776,7 +1776,10 @@ export async function devAttachTwentyBearerFromMintedKey(input: {
   if (!row) return devAttachNotResolved("no-row", null);
   let bearer: string | null;
   try {
-    bearer = await resolveExternalMcpServerBearer(row);
+    bearer = await resolveExternalMcpServerBearer(row, {
+      userId: actor.userId,
+      organizationId: actor.organizationId,
+    });
   } catch {
     return devAttachNotResolved("resolver-error", row.nangoConnectionId);
   }
@@ -1847,13 +1850,33 @@ export async function devReownRefusedFixtureConnection(input: {
     const row = getExternalMcpServerByIdFresh(input.serverId);
     if (!row?.nangoConnectionId) return "no-connection";
     connectionId = row.nangoConnectionId;
-    identity = await identityStore.readNangoConnectionByNaturalKey("externalMcp", connectionId);
-    if (!identity || identity.ownerUserId !== fixtureUserId) return "not-fixture-owned";
+    const fullIdentity = await identityStore.readNangoConnectionByNaturalKey("externalMcp", connectionId);
+    identity = fullIdentity;
+    if (!fullIdentity || fullIdentity.ownerUserId !== fixtureUserId) return "not-fixture-owned";
     if (!isNangoConfigured()) return "deferred";
 
-    // Read through the GATED resolver (the connection's own use-gate), never
-    // a raw credential read. No answer is not proof the key is gone.
-    const apiKey = await resolveExternalMcpServerBearer(row);
+    // No call asks for this read: the boot moves the connection of the account
+    // it refused, checked by name just above, to its new owner. So it is
+    // decided and audited as the hand-over's own worker, and nothing else uses
+    // this read. No answer is not proof the key is gone.
+    const { enforceConnectionUse } = await import("@/lib/connection-use-gate");
+    const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
+    await enforceConnectionUse({
+      identity: fullIdentity,
+      actor: {
+        principalType: "InternalWorker",
+        principalId: "worker:dev-refused-fixture-handover",
+        organizationId: fullIdentity.organizationId ?? undefined,
+        teamIds: [],
+        projectGrants: [],
+        projectIds: [],
+        authSource: "worker",
+        policyVersion: POLICY_VERSION,
+      },
+      subjectUserId: undefined,
+      source: "dev-refused-fixture-handover",
+    });
+    const apiKey = await readExternalMcpStoredKey(connectionId);
     if (typeof apiKey !== "string" || apiKey.length === 0) return "deferred";
     const verdict = await input.checkKey({ apiKey, serverUrl: row.serverUrl });
     if (verdict === "unauthorized") {

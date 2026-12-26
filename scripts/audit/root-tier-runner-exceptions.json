@@ -64,6 +64,11 @@
       "config": "vitest/integration/3091.config.ts",
       "slice": "https://github.com/cinatra-ai/cinatra/issues/3091",
       "reason": "Reached by `pnpm test:w3-kind-typed-row`, which no workflow invokes. The tier mints artifact rows through the real write boundary against a real Postgres and writes real bytes to a blob root, so a runner needs a database service step inside the job; adding that step is a workflow change, and this change makes none. The slice that owns the tier wires it when a job carrying that combination exists."
+    },
+    {
+      "config": "vitest/integration/7169.config.ts",
+      "slice": "https://github.com/cinatra-ai/cinatra/issues/7169",
+      "reason": "Reached by `pnpm test:connection-use-for-call`. No workflow names that script, so this checker does not credit it; the job of the required-only root integration tiers runs it from its list (scripts/ci/required-only-root-integration-suite.list.json). A step of its own in the full tree is a workflow change, and this change makes none."
     }
   ]
 }

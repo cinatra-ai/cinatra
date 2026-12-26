@@ -45,10 +45,14 @@ import type {
   ExtensionDevSetupStatus,
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
+import { HOST_CONNECTOR_SERVICE_CAPABILITIES } from "@cinatra-ai/sdk-extensions/internal";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   devReownRefusedFixtureConnection,
+  getDevInstallConnectionOwner,
+  resolveExternalMcpServerBearer,
+  type ExternalMcpServerRecord,
   setDevActorForExternalMcp,
 } from "@/lib/external-mcp-registry";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
@@ -367,13 +371,28 @@ async function discoverDevSetupExtensions(): Promise<DeclaringDevSetupExtension[
  * bundle; `mintDevConnectCredential` + `browserBaseUrl` carry the host-seeded
  * dev-actor affordances the CMS hooks need.
  */
-function buildDevSetupContext(packageName: string): ExtensionDevSetupContext {
+function buildDevSetupContext(packageName: string, isRunning: () => boolean): ExtensionDevSetupContext {
   const logPrefix = `[dev-auto-setup:${packageName}]`;
+  // A boot is nobody's call. Only this hook's own service names the owner
+  // of the connections the boot makes, and only while the hook runs.
+  const owner = getDevInstallConnectionOwner();
   return {
     capabilities: {
       // cinatra#5317: a hook changes connections only under a key its connector owns.
-      resolveProviders: (capability: string) =>
-        providersForCaller(capability, resolveCapabilityProviders(capability), packageName),
+      resolveProviders: (capability: string) => {
+        const providers = providersForCaller(capability, resolveCapabilityProviders(capability), packageName);
+        if (!owner || capability !== HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry) return providers;
+        return providers.map((provider) => ({
+          ...provider,
+          impl: {
+            ...(provider.impl as object),
+            async resolveBearer(row: ExternalMcpServerRecord) {
+              if (!isRunning()) throw new Error("Development setup hook has ended.");
+              return resolveExternalMcpServerBearer(row, { ...owner, authSource: "worker" });
+            },
+          },
+        }));
+      },
     },
     helpers: DEV_SETUP_HELPERS,
     log: (message: string) => console.log(`${logPrefix} ${message}`),
@@ -454,8 +473,9 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
       continue;
     }
     let status: ExtensionDevSetupStatus;
+    let running = true;
     try {
-      status = await mod.runDevSetup(buildDevSetupContext(ext.packageName));
+      status = await mod.runDevSetup(buildDevSetupContext(ext.packageName, () => running));
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a
       // status). A throw is a contract violation — and its message can carry
@@ -466,6 +486,8 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
       // reason.
       console.error(`[dev-auto-setup:${ext.packageName}] devSetup hook threw (contract violation):`, err instanceof Error ? err.name : "unknown");
       status = { status: "error", reason: "devSetup hook threw (contract violation; hooks must soft-fail)" };
+    } finally {
+      running = false;
     }
     results.push({ packageName: ext.packageName, status });
     logDevSetupStatus(ext.packageName, status);
