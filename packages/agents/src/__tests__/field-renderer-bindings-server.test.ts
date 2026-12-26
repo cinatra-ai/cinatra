@@ -93,6 +93,17 @@ describe("collectInstalledFieldRendererBindings", () => {
     warn.mockRestore();
   });
 
+  it("keeps a binding of the removed call-to-action kind as an unknown kind, with a warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    writePkg("s", "older-agent", {
+      name: "@s/older-agent",
+      cinatra: { fieldRenderers: [{ id: "@s/older-agent:step", kind: "cta", priority: 70 }] },
+    });
+    expect(collectInstalledFieldRendererBindings().map((e) => e.id)).toEqual(["@s/older-agent:step"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/unknown kind "cta".*kept/));
+    warn.mockRestore();
+  });
+
   it("returns [] when the install dir is unreadable (normal degraded state)", () => {
     rmSync(FIXTURE_DIR, { recursive: true, force: true });
     expect(collectInstalledFieldRendererBindings()).toEqual([]);
@@ -169,7 +180,6 @@ describe("resolveRendererIdForKind", () => {
   });
 
   it("a kind whose only pack binding was retired resolves to nothing (the idea step is a declared choice)", () => {
-    // red-first-expect: expected '@cinatra-ai/blog-pipeline-agent:idea-…' to be undefined
     expect(resolveRendererIdForKind("blog-idea-selection")).toBeUndefined();
   });
 
