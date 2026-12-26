@@ -36,15 +36,15 @@ it("restores each field list after storage and removes the private key", () => {
   expect(Object.getPrototypeOf(read.properties)).toBe(Object.prototype);
 });
 
-it("keeps stored order without a usable list and appends unlisted fields", () => {
+it("keeps stored order without a list of exactly these fields", () => {
   const properties = { a: {}, bb: {}, ccc: {} };
   const plain = restoreGateSchema({ properties });
   expect(Object.keys(plain.properties as object)).toEqual(Object.keys(properties));
-  for (const order of ["ccc", ["ccc", 1], ["ccc", "unknown"], ["ccc", "__proto__"], ["ccc", "ccc"]]) {
+  for (const order of ["ccc", ["ccc"], ["ccc", "bb"], ["ccc", "bb", "bb"], ["ccc", "bb", "a", "bb"], ["ccc", "bb", "a", "unknown"], ["ccc", 1], ["ccc", "unknown"], ["ccc", "__proto__"], ["ccc", "ccc"]]) {
     const read = restoreGateSchema({ properties, [key]: order });
     expect(read).toEqual({ properties });
     expect(Object.keys(read.properties as object)).toEqual(Object.keys(properties));
   }
-  const partial = restoreGateSchema({ properties, [key]: ["ccc"] });
-  expect(Object.keys(partial.properties as object)).toEqual(["ccc", "a", "bb"]);
+  const complete = restoreGateSchema({ properties, [key]: ["ccc", "a", "bb"] });
+  expect(Object.keys(complete.properties as object)).toEqual(["ccc", "a", "bb"]);
 });

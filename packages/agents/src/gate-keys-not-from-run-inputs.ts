@@ -127,11 +127,10 @@ function mapGateSchema(schema: Record<string, unknown>, writing: boolean): Recor
     const names = Object.keys(properties);
     if (writing) result[FIELD_ORDER] = names;
     const order = writing ? null : readStoredKeyList(schema[FIELD_ORDER]);
-    let keys = names;
-    if (order?.length && order.every(name => Object.hasOwn(properties, name))) {
-      const listed = new Set(order);
-      if (listed.size === order.length) keys = [...order, ...names.filter(name => !listed.has(name))];
-    }
+    // Only a list of exactly these fields, each once, gives the order.
+    const fits = order !== null && order.length === names.length && new Set(order).size === names.length
+      && order.every(name => Object.hasOwn(properties, name));
+    const keys = fits ? order : names;
     const fields: Record<string, unknown> = {};
     for (const name of keys) {
       Object.defineProperty(fields, name, {
