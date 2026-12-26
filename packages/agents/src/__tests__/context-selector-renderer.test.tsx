@@ -744,15 +744,62 @@ describe("an item that is offered and not picked to begin with (cinatra#7126)", 
     expect(screen.queryByText(reason)).toBeNull();
   });
 
-  // red-first-expect: the note follows the minimum
-  it("shows the selection note only below the minimum", () => {
-    const meta = { ...slotMeta, minItems: 1, selectionNote: "Choose shorter items." };
-    draw({ candidates: [CANDIDATE_ORG], selectedRefs: [], slotMeta: meta });
-    expect(screen.getByText(/need at least 1/i).textContent, "the note follows the minimum")
-      .toContain("need at least 1. Choose shorter items.");
+  const short = [1, 2, 3].map((id) => ({
+    ...first, artifactId: `short-${id}`, displayName: `Short ${id}`, textBytes: 2,
+  }));
+  const minimum = { ...slotMeta, minItems: 5, moreItems: short, textRoomBytes: 16 };
+  const footer = () => screen.getByText(/need at least/).textContent;
+  const countOnly = "— need at least 5";
+
+  // red-first-pin: one pick leaves room for shorter rows
+  it("one pick leaves room for shorter rows", () => {
+    draw({ ...limited, slotMeta: { ...minimum, textRoomBytes: 17 } });
+    expect(footer(), "one pick leaves room for shorter rows").toBe(countOnly);
+  });
+
+  // red-first-pin: the smallest free rows fit exactly
+  it("the smallest free rows fit exactly", () => {
+    draw({ ...limited, slotMeta: minimum });
+    expect(footer(), "the smallest free rows fit exactly").toBe(countOnly);
+  });
+
+  // red-first-expect: the three shortest free rows exceed the remaining five bytes
+  it.each(["unpick", "Clear"])("explains the shortage until %s frees room", (action) => {
+    const pick = draw({ ...limited, slotMeta: minimum });
+    fireEvent.click(boxFor(second));
     cleanup();
-    draw({ candidates: [CANDIDATE_ORG], selectedRefs: [CANDIDATE_ORG], slotMeta: meta });
-    expect(screen.queryByText(/Choose shorter items/i)).toBeNull();
+    const change = draw(pick.mock.calls[0]![0]);
+    expect(footer(), "the three shortest free rows exceed the remaining five bytes")
+      .toBe("— need at least 5. The items are too long together: one step takes at most 1 MB of text. Choose shorter items.");
+    fireEvent.click(action === "Clear" ? screen.getByRole("button", { name: "Clear" }) : boxFor(second));
+    cleanup();
+    draw(change.mock.calls[0]![0]);
+    expect(footer()).toBe(countOnly);
+  });
+
+  // red-first-expect: nothing is picked and no five rows fit together
+  it("says it with nothing picked too", () => {
+    draw({ ...limited, selectedRefs: [], slotMeta: { ...minimum, textRoomBytes: 9 } });
+    expect(footer(), "nothing is picked and no five rows fit together")
+      .toBe("— need at least 5. The items are too long together: one step takes at most 1 MB of text. Choose shorter items.");
+  });
+
+  // red-first-pin: too few usable rows show only the minimum
+  it("too few usable rows show only the minimum", () => {
+    draw({ ...limited, slotMeta: { ...minimum, moreItems: short.slice(1), unusableItems: [exact] } });
+    expect(footer(), "too few usable rows show only the minimum").toBe(countOnly);
+  });
+
+  // red-first-pin: single pick shows only the minimum
+  it("single pick shows only the minimum", () => {
+    draw({ ...limited, selectedRefs: [], slotMeta: { ...minimum, resolutionMode: "override", minItems: 1, textRoomBytes: 1 } });
+    expect(footer(), "single pick shows only the minimum").toBe("— need at least 1");
+  });
+
+  // red-first-pin: without a byte limit only the minimum appears
+  it("without a byte limit only the minimum appears", () => {
+    draw({ ...limited, selectedRefs: [first, second], slotMeta: { ...minimum, textRoomBytes: undefined } });
+    expect(footer(), "without a byte limit only the minimum appears").toBe(countOnly);
   });
 
   // red-first-expect: Second voice

@@ -96,8 +96,6 @@ export type ContextSelectorValue = {
     /** Items that are offered and not picked to begin with: shown in the list
      *  as any other row (cinatra#7126). */
     moreItems?: ContextSelectorCandidate[];
-    /** Why nothing is picked to begin with, where the limit on the texts together is the reason (cinatra#7126). */
-    selectionNote?: string;
     /** Maximum combined text bytes for an interactive selection. */
     textRoomBytes?: number;
   };
@@ -234,6 +232,18 @@ export function ContextSelectorRenderer({
     : undefined;
   const exceedsRoom = (ref: ContextSelectorCandidate) =>
     remaining !== undefined && ref.textBytes !== undefined && ref.textBytes > remaining;
+
+  const missing = minItems - v.selectedRefs.length;
+  let roomPreventsMinimum = false;
+  if (missing > 0 && remaining !== undefined) {
+    const freeSizes = listed
+      .filter((ref) => !selectedKeys.has(refKey(ref)) && !unusableKeys.has(refKey(ref)))
+      .map((ref) => ref.textBytes ?? 0);
+    if (freeSizes.length >= missing) {
+      const smallest = freeSizes.sort((a, b) => a - b).slice(0, missing);
+      roomPreventsMinimum = smallest.reduce((sum, size) => sum + size, 0) > remaining;
+    }
+  }
 
   // Centralize the userResponse envelope emit so toggle AND clear (and any
   // future caller) both produce a fresh JSON envelope. Without this, the
@@ -399,9 +409,10 @@ export function ContextSelectorRenderer({
                 — maximum selected
               </span>
             )}
-            {minItems > 0 && v.selectedRefs.length < minItems && (
+            {missing > 0 && (
               <span className="ml-2 text-destructive">
-                — need at least {minItems}{v.slotMeta?.selectionNote && `. ${v.slotMeta.selectionNote}`}
+                — need at least {minItems}
+                {roomPreventsMinimum && ". The items are too long together: one step takes at most 1 MB of text. Choose shorter items."}
               </span>
             )}
           </span>

@@ -19,7 +19,7 @@ import {
   type GateAllocation,
 } from "@/lib/artifacts/context-allocation-gate";
 import { allocationForSlot } from "@/lib/artifacts/context-allocation-planner";
-import { CONTEXT_SELECTION_TOO_LONG, CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES } from "@/lib/artifacts/context-item-text";
+import { CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES } from "@/lib/artifacts/context-item-text";
 import { withContextItemNames } from "@/lib/artifacts/context-item-names";
 import {
   effectiveSelectionMode,
@@ -196,7 +196,6 @@ export async function POST(req: Request): Promise<Response> {
       ...declaredSlotMeta,
       selectionMode,
       ...(asks ? { textRoomBytes: CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES } : {}),
-      ...(offer?.tooLong ? { selectionNote: CONTEXT_SELECTION_TOO_LONG } : {}),
       ...(more.length > 0 ? { moreItems: more } : {}),
       ...(left.length > 0
         ? {

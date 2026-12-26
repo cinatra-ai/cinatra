@@ -120,7 +120,7 @@ type Row = { textBytes?: number; artifactId: string; displayName?: string; descr
 type Shown = {
   candidates: Row[];
   plannedRefs: Row[];
-  slotMeta: { textRoomBytes?: number; unusableItems?: Row[]; moreItems?: Row[]; selectionNote?: string };
+  slotMeta: { textRoomBytes?: number; unusableItems?: Row[]; moreItems?: Row[] };
   selectionMode: string;
   allocationToken: string;
 };
@@ -381,7 +381,6 @@ describe("the limit on the texts together holds for the pick, not for an item", 
     expect(ids(shown.plannedRefs), "the first offer stops at the first item that does not fit").toEqual(["a", "b", "c", "d"]);
     expect(ids(shown.slotMeta.moreItems)).toEqual(["e", "f"]);
     expect(ids(shown.candidates)).toEqual(["a", "b", "c", "d", "e", "f"]);
-    expect(shown.slotMeta.selectionNote).toBeUndefined();
     expect((await submit(shown)).status).toBe(200);
     expect((await submit(shown, shown.candidates.filter((c) => c.artifactId !== "a"))).status).toBe(200);
   });
@@ -396,17 +395,14 @@ describe("the limit on the texts together holds for the pick, not for an item", 
     expect(written).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: the byte limit prevents the minimum
+  // red-first-expect: the initial pick is empty when the fitting prefix falls short
   it.each([5, 1_000_000_000])("leaves all five rows unpicked for a minimum of %i", async (minItems) => {
     state.slot = { ...state.slot, minItems };
     state.items = sized(["a", 256], ["b", 256], ["c", 256], ["d", 256], ["e", 256]);
     const shown = await show();
-    expect(shown.plannedRefs, "the byte limit prevents the minimum").toEqual([]);
+    expect(shown.plannedRefs, "the initial pick is empty when the fitting prefix falls short").toEqual([]);
     expect(ids(shown.candidates)).toEqual(["a", "b", "c", "d", "e"]);
     expect(shown.slotMeta.moreItems).toEqual(shown.candidates);
-    expect(shown.slotMeta.selectionNote).toBe(
-      "The items are too long together: one step takes at most 1 MB of text. Fewer or shorter items fit.",
-    );
     const { status, body } = await submit(shown, shown.candidates);
     expect(status).toBe(422);
     if (minItems === 5) expect(body).toEqual(TOO_LONG_TOGETHER);
@@ -432,16 +428,14 @@ describe("the limit on the texts together holds for the pick, not for an item", 
     const shown = await show();
     expect(ids(shown.plannedRefs)).toEqual(["a", "b"]);
     expect(shown.slotMeta.moreItems).toBeUndefined();
-    expect(shown.slotMeta.selectionNote).toBeUndefined();
   });
 
   // red-first-expect: too few items leave the offer empty
-  it("does not blame the byte limit when two short items fall short of three", async () => {
+  it("offers both short items unpicked when three are required", async () => {
     state.slot = { ...state.slot, minItems: 3 };
     const shown = await show();
     expect(shown.plannedRefs, "too few items leave the offer empty").toEqual([]);
     expect(ids(shown.slotMeta.moreItems)).toEqual(["a", "b"]);
-    expect(shown.slotMeta.selectionNote).toBeUndefined();
   });
 });
 

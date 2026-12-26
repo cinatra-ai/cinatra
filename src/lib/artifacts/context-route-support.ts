@@ -92,8 +92,6 @@ export type ContextSlotMeta = {
   unusableItems?: ContextCandidate[];
   /** Allocated items outside the initial selection (cinatra#7126). */
   moreItems?: ContextCandidate[];
-  /** Why nothing is picked to begin with, where the limit on the texts together is the reason (cinatra#7126). */
-  selectionNote?: string;
   /** Maximum combined text bytes for an interactive selection. */
   textRoomBytes?: number;
 };

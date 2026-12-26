@@ -79,7 +79,6 @@ export type GateAllocation = {
   offers: Map<string, {
     candidates: (PlannerCandidate & { textBytes: number })[];
     refs: PlannerCandidate[];
-    tooLong: boolean;
   }>;
 };
 
@@ -223,7 +222,6 @@ async function planWithItemReadings(
     offers.set(slot.slotId, {
       candidates,
       refs: belowMinimum ? [] : refs,
-      tooLong: belowMinimum && refs.length < allocated.refs.length,
     });
   }
   return { allocation, unusable, offers };

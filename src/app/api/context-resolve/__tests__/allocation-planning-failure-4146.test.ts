@@ -218,7 +218,7 @@ describe("cinatra#4146 — a failed allocation planning at /api/context-resolve"
     planAllocationForGate.mockResolvedValue({
       token: "ContextAllocationTokenV1.planned",
       unusable: new Map(),
-      offers: new Map([[SLOT_ID, { candidates: [candidate("a")], refs: [candidate("a")], tooLong: false }]]),
+      offers: new Map([[SLOT_ID, { candidates: [candidate("a")], refs: [candidate("a")] }]]),
       allocation: {
         plannerVersion: "context-allocation-planner-v1",
         manifestDigest: "digest",
