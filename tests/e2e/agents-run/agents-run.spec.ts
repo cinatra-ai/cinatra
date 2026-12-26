@@ -5,8 +5,8 @@
  *   1. Skip with DEFERRED-PENDING-TUNNEL if the fixture is
  *      `tunnelDependent` AND no public MCP base URL is configured. The
  *      preflight already logs the state.
- *   2. Navigate to /agents, click the row's Run link. The /new
- *      server-action auto-starts the run and redirects.
+ *   2. Seed prerequisites and create the run directly for seeded fixtures.
+ *      Otherwise use the Run link on /agents.
  *   3. For each declared HITL screen: poll the runs API until status is
  *      `pending_approval`, then drive the renderer's advancement (UI
  *      clicks). Renderer identity is asserted indirectly via
@@ -60,7 +60,7 @@ async function readPublicMcpBaseUrl(): Promise<string | null> {
 
 for (const fixture of AGENT_FIXTURES) {
   test.describe(`agents-run :: ${fixture.packageName}`, () => {
-    test(`drives ${fixture.hitlScreens.length} HITL screen(s) to ${fixture.expectedTerminalStatus}`, async ({ page, request }) => {
+    test(`drives ${fixture.hitlScreens.length} HITL screen(s) to ${fixture.expectedTerminalStatus}`, async ({ page, request, baseURL }) => {
       test.setTimeout(fixture.runTimeoutMs ?? 180_000);
 
       // Explicit harness deferral. Used when the agent ITSELF runs
@@ -93,7 +93,7 @@ for (const fixture of AGENT_FIXTURES) {
       // job directly, then the test navigates to the detail page.
       let runId: string;
       if (fixture.seedFn) {
-        const seededInputs = await fixture.seedFn();
+        const seededInputs = await fixture.seedFn({ page, baseURL: baseURL! });
         runId = await seedAgentRun(fixture.packageName, seededInputs);
         // 120s nav timeout: the agent-detail route is
         // first-compiled by Turbopack on the first seeded fixture and the

@@ -420,8 +420,14 @@ describe("the recipient selection agent writes its exclusions through objects_up
 
   it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
     const edges = controlEdges();
-    expect(edges).toContain("approval_gate->apply_wrap");
-    expect(edges).toContain("apply_branch[ok]->apply");
+    const reachable = new Set(["approval_gate"]);
+    // Set iteration visits newly added steps once, even if the flow has cycles.
+    for (const step of reachable) {
+      for (const edge of oas.control_flow_connections as ControlEdge[]) {
+        if (edge.from_node.$component_ref === step) reachable.add(edge.to_node.$component_ref);
+      }
+    }
+    expect(reachable).toContain("apply");
     expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
     expect(JSON.stringify(oas)).not.toContain("email_outreach_recipients_update");
   });

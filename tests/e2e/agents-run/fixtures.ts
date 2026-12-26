@@ -18,11 +18,12 @@
  * have exactly one custom-renderer HITL screen each — enough to prove
  * the harness contract — and expands as more renderers are covered.
  */
+import type { Page } from "@playwright/test";
 import {
   seedApprovedDraftBundle,
   seedCampaignContext,
   seedConfirmedRecipients,
-  seedContactList,
+  seedCrmRecipientList,
   SEED_IDS,
 } from "./seed";
 
@@ -36,9 +37,7 @@ async function seedCampaignContextFromFixture(): Promise<void> {
   await seedCampaignContext(SEED_IDS.campaignContextA);
 }
 
-async function seedContactListFromFixture(): Promise<void> {
-  await seedContactList(SEED_IDS.contactListA);
-}
+const recipientListName = "UAT Recipients — Example";
 
 // cinatra#1796 / #2047 row 8: seedDraftBundleFromFixture /
 // seedFollowupBundleFromFixture — and the two seed-module imports behind them —
@@ -161,10 +160,9 @@ export type AgentFixture = {
    * skips them).
    *
    * Return shape is the `inputParams` map the run should be created with.
-   * Seed any prerequisite `cinatra.objects` rows inside the same `seedFn`
-   * (see `seedCampaignContext` in `tests/e2e/agents-run/seed.ts`).
+   * Seed local objects and use the signed-in page for CRM prerequisites.
    */
-  seedFn?: () => Promise<Record<string, unknown>>;
+  seedFn?: (context: { page: Page; baseURL: string }) => Promise<Record<string, unknown>>;
 };
 
 /**
@@ -181,8 +179,8 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
   // email-recipient-selection-agent: prereq-seeded fixture. Uses `seedFn`
   // because campaignId is required+hidden in the StartNode metadata
   // (execution.ts:826 skips x-hidden in the setup-loop), so the empty-/new
-  // redirect can't supply it as a HITL gate. seedFn also seeds a
-  // contact list for the first choice.
+  // redirect can't supply it as a HITL gate. The first choice reads
+  // contact lists through crm_list_search.
   // ---------------------------------------------------------------------
   {
     packageName: "@cinatra-ai/email-recipient-selection-agent",
@@ -190,13 +188,10 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
     slug: "email-recipient-selection-agent",
     classification: "LIVE-RUNNABLE",
     startInputs: {},
-    seedFn: async () => {
-      // seedCampaignContext + seedContactList are static-imported at module
-      // top (Playwright's CJS transform rejects dynamic import() of TS
-      // modules). accountScope intentionally omitted from the return — the
-      // first choice sets the scope.
+    seedFn: async ({ page, baseURL }) => {
+      // The first choice sets accountScope.
       await seedCampaignContextFromFixture();
-      await seedContactListFromFixture();
+      await seedCrmRecipientList(page, baseURL, recipientListName);
       return {
         campaignId: SEED_IDS.campaignContextA,
       };
@@ -206,7 +201,7 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
         // Gate 1: pick the seeded recipient list.
         kind: "generic-form",
         inputs: {},
-        choices: ["UAT Recipients — Example"],
+        choices: [recipientListName],
       },
       {
         // Leave the exclusions empty to keep all recipients.

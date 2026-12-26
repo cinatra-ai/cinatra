@@ -1,9 +1,8 @@
 /**
  * Track A/B fixture prerequisite seeding.
  *
- * Email + auditor + list-curator + reviewer-agent agents need pre-existing
- * Cinatra objects to run end-to-end (campaign context, draft bundles,
- * recipient lists, etc.) AND require pre-filled `inputParams` because
+ * Fixtures need campaign objects and, for recipient selection, a CRM list.
+ * They also require pre-filled `inputParams` because
  * their StartNode declares fields as `cinatra.required + cinatra.hidden`.
  * Hidden+required fields are skipped by the setup-loop (execution.ts:826
  * `x-hidden` guard), so the empty-`/new` redirect can't surface them as
@@ -19,10 +18,12 @@
  *   - The seed module owns the run row's ID so it can wire it into
  *     downstream object seeds (`cinatra_agent_run_id` references).
  *
- * Idempotency: each helper uses ON CONFLICT (id) DO UPDATE for objects.
+ * Local objects use ON CONFLICT (id) DO UPDATE. CRM tools look up the
+ * list and contact before creating them.
  * Agent runs use fresh UUIDs per call (each test wants a clean run).
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { Page } from "@playwright/test";
 import { Client } from "pg";
 import { Queue } from "bullmq";
 
@@ -62,8 +63,7 @@ export async function resolveTestActor(): Promise<{ userId: string; orgId: strin
     // ("Default", a UUID) and every agent run + objects row is scoped to
     // it. A `member ORDER BY createdAt ASC LIMIT 1` would pick the
     // FIRST-created org instead, so seeded `cinatra.objects` rows would
-    // land in the wrong org and the list-picker / campaign-context lookups
-    // (which scope by the session's active org) would never find them.
+    // land in the wrong org and campaign-context lookups would miss them.
     const s = await c.query<{ id: string }>(
       `SELECT "activeOrganizationId" AS id
        FROM public."session"
@@ -97,7 +97,6 @@ export async function resolveTestActor(): Promise<{ userId: string; orgId: strin
  */
 export const SEED_IDS = {
   campaignContextA: "00000000-0000-0000-0000-000000000001",
-  contactListA: "00000000-0000-0000-0000-000000000002",
   draftBundleA: "00000000-0000-0000-0000-000000000003",
   followupBundleA: "00000000-0000-0000-0000-000000000004",
   approvedDraftBundleA: "00000000-0000-0000-0000-000000000005",
@@ -364,34 +363,118 @@ export async function seedConfirmedRecipients(
   return id;
 }
 
-export async function seedContactList(
-  id: string = SEED_IDS.contactListA,
-  memberRefs: ReadonlyArray<string> = [],
-): Promise<string> {
-  const { userId, orgId } = await resolveTestActor();
-  const now = new Date().toISOString();
-  const data = {
-    name: "UAT Recipients — Example",
-    createdAt: now,
-    updatedAt: now,
-    memberType: "contact",
-    membership: { kind: "static", memberRefs },
-    ownerUserId: userId,
+/** Use the signed-in user's session for both consent and CRM calls. */
+async function connectSeedClient(page: Page, baseURL: string) {
+  const redirectUri = "http://127.0.0.1/agents-run-callback";
+  const resource = `${baseURL}/api/mcp`;
+  const oauth = `${baseURL}/api/auth/oauth2`;
+  const headers = { Origin: baseURL };
+  const scope = "openid mcp:connect";
+  const registered = await page.request.post(`${oauth}/register`, {
+    headers,
+    data: {
+      client_name: "Agents run fixtures",
+      redirect_uris: [redirectUri],
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+      scope,
+    },
+  });
+  if (!registered.ok()) throw new Error(`Client registration failed (${registered.status()})`);
+  const { client_id } = await registered.json();
+  const verifier = randomBytes(32).toString("base64url");
+  const state = randomUUID();
+  const authorize = new URLSearchParams({
+    client_id,
+    response_type: "code",
+    redirect_uri: redirectUri,
+    scope,
+    state,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    resource,
+  });
+  await page.route(`${redirectUri}**`, (route) => route.fulfill({ status: 200, body: "connected" }), { times: 1 });
+  await page.goto(`/api/auth/oauth2/authorize?${authorize}`);
+  await page.getByRole("button", { name: "Authorize access", exact: true }).click();
+  await page.waitForURL((url) => url.href.startsWith(redirectUri));
+  const params = new URL(page.url()).searchParams;
+  const code = params.get("code");
+  if (!code || params.get("state") !== state) throw new Error("Invalid OAuth callback");
+
+  const exchanged = await page.request.post(`${oauth}/token`, {
+    headers,
+    form: {
+      grant_type: "authorization_code",
+      client_id,
+      code,
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+      resource,
+    },
+  });
+  if (!exchanged.ok()) throw new Error(`Token exchange failed (${exchanged.status()})`);
+  const { access_token: token } = await exchanged.json();
+  if (!token) throw new Error("Token exchange returned no access token");
+
+  let id = 0;
+  return async function call<T>(name: string, input: Record<string, unknown>): Promise<T> {
+    const response = await page.request.post(resource, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json, text/event-stream" },
+      data: { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: input } },
+      timeout: 180_000,
+    }).catch(() => {
+      // Playwright request errors can include the Authorization header.
+      throw new Error(`${name} request failed`);
+    });
+    if (response.status() !== 200) throw new Error(`${name} returned HTTP ${response.status()}`);
+    const { result, error } = await response.json().catch(() => {
+      throw new Error(`${name} returned invalid JSON-RPC`);
+    });
+    if (error !== undefined) throw new Error(`${name} returned a protocol error`);
+    if (result?.isError) throw new Error(`${name} reported a tool error`);
+    let value: unknown;
+    try {
+      value = JSON.parse(result.content[0].text);
+    } catch {
+      throw new Error(`${name} returned invalid JSON content`);
+    }
+    if (value !== null && typeof value === "object" && "error" in value) {
+      throw new Error(`${name} returned an error`);
+    }
+    return value as T;
   };
-  await withPg((c) =>
-    c.query(
-      // Set the full ownership tuple. See seedCampaignContext above for
-      // why visibility=organization is required.
-      `INSERT INTO ${SCHEMA}.objects (id, type, data, created_by, org_id, source, owner_level, owner_id, visibility)
-       VALUES ($1, '@cinatra-ai/lists:list', $2::jsonb, $3, $4, 'uat-seed', 'organization', $4, 'organization')
-       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data,
-         org_id = EXCLUDED.org_id, created_by = EXCLUDED.created_by,
-         owner_level = EXCLUDED.owner_level, owner_id = EXCLUDED.owner_id,
-         visibility = EXCLUDED.visibility,
-         updated_at = now()`,
-      [id, JSON.stringify(data), userId, orgId],
-    ),
-  );
-  return id;
+}
+
+/** The first gate searches the instance's CRM. Reuse an existing populated list. */
+export async function seedCrmRecipientList(page: Page, baseURL: string, name: string): Promise<void> {
+  const call = await connectSeedClient(page, baseURL);
+  type RecordId = { id: string };
+  const lists = await call<Array<{ id: string; name: string }>>("crm_list_search", {
+    query: name,
+    objectType: "contact",
+  });
+  const list = lists.find((item) => item.name === name) ??
+    await call<RecordId>("crm_list_create", {
+      slug: "uat-recipients-example",
+      name,
+      objectType: "contact",
+    });
+  const listId = list.id;
+  const { contactIds } = await call<{ contactIds: string[] }>("crm_list_members_get", { listId });
+  if (contactIds.length > 0) return;
+
+  const email = "pat@example.com";
+  let contact = await call<RecordId | null>("crm_contact_find_by_email", { email });
+  if (contact === null) {
+    const account = await call<RecordId>("crm_account_create", { name: "Example Co" });
+    contact = await call<RecordId>("crm_contact_create", {
+      name: "Pat Casey",
+      email,
+      accountId: account.id,
+    });
+  }
+  await call("crm_list_member_add", { listId, objectId: contact.id, objectType: "contact" });
 }
 
