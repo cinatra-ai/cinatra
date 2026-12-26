@@ -64,11 +64,15 @@ vi.mock("@/lib/database", () => ({
     }
     const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
     const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
-    if (id) {
+    if (own?.values?.length === 1) {
+      if (db.catalog.skills.some((s) => s.id === id)) {
+        throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
+      }
+    } else if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
       const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
       const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
-      const same = row && row.ownerUserId === owner && row.agentId === agentId && row.name === name && row.content === content
+      const same = row && row.ownerUserId === owner && (row.agentId ?? "") === agentId && row.name === name && row.content === content
         && (row.description ?? "") === description;
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
         && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
@@ -130,7 +134,7 @@ vi.mock("../llm-matching/skill-matches-store", async (orig) => ({
 
 import { runResolvedDeterministicLlmTask } from "@cinatra-ai/llm";
 import { runSkillAutosaveOnRunCompletion } from "../../../agents/src/skill-autosave";
-import { getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
+import { buildChatCaptureSkillId, createOrUpdateChatCaptureSkill, getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
 import { upsertCustomSkill } from "../skills-store";
 import { readAgentsForSkillMatching } from "@/lib/agents-store";
 
@@ -300,6 +304,28 @@ describe("the skill the person made on the skills page", () => {
       skillId, agentId: "theirs", ownerUserId: "user-2", name, content: `---\nidentifier: t\n---\n${name}.`,
       ownerType: "user", ownerId: "user-2", createdBy: "user-2",
     });
+  it("skips occupied chat ids and continues the first free private copy", async () => {
+    const base = buildChatCaptureSkillId(USER);
+    await saveForAnother("Foreign base text", base);
+    await saveForAnother("Foreign copy text", `${base}-private-2`);
+    const theirs = () => personal().filter((s) => s.ownerUserId === "user-2");
+    for (const skill of theirs()) skill.capturedAt = "2026-01-01T00:00:00.000Z";
+    const before = structuredClone(theirs());
+    const save = (turnId: string, instruction: string) => createOrUpdateChatCaptureSkill({
+      ownerUserId: USER, instruction, provenance: { threadId: "thread", turnId },
+    });
+    const id = `${base}-private-3`;
+    await expect(save("1", "Write short sentences.")).resolves.toMatchObject({ id });
+    expect(theirs()).toEqual(before);
+    expect(row(id)).toMatchObject({ ownerUserId: USER, content: expect.stringContaining("Write short sentences.") });
+
+    await expect(save("2", "Use plain language.")).resolves.toMatchObject({ id });
+    expect(theirs()).toEqual(before);
+    const calls = vi.mocked(runResolvedDeterministicLlmTask).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![0].user).toContain("Write short sentences.");
+    expect(JSON.stringify(calls)).not.toContain("Foreign");
+  });
   it("keeps what another person saves while the agents are read again", async () => {
     const made = await saveOnThePage(SLUG);
     const theirs = await saveForAnother("Theirs");

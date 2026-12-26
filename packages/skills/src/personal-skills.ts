@@ -649,11 +649,9 @@ async function saveChatCaptureSkill(
   const base = buildChatCaptureSkillId(ownerUserId);
   let skillId = existing?.id ?? base;
   if (!existing) {
-    const occupied = new Map(skills.map((skill) => [skill.id, skill]));
+    const { readSkillsCatalogSnapshot } = await import("./skill-packages");
+    const occupied = new Set((await readSkillsCatalogSnapshot()).skills.map((skill) => skill.id));
     for (let n = 2; occupied.has(skillId); n += 1) {
-      if (occupied.get(skillId)?.ownerUserId !== ownerUserId) {
-        throw new Error(`createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`);
-      }
       skillId = `${base}-private-${n}`;
     }
   }

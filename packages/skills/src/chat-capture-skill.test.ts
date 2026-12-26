@@ -103,7 +103,7 @@ vi.mock("@/lib/database", () => ({ postgresSchema: "test" }));
 vi.mock("@/lib/database-metadata", () => ({ SKILL_CATALOG_MOVED: "cinatra.skill_catalog_moved" }));
 vi.mock("./skill-packages", async (orig) => ({
   ...(await orig<typeof import("./skill-packages")>()),
-  readSkillsCatalogSnapshot: async () => ({ skillPackages: packages }),
+  readSkillsCatalogSnapshot: async () => ({ skillPackages: packages, skills: [...rows.values()] }),
   readSkillCoOwners: async (id: string) => coOwners.has(id) ? [{ userId: "user-2" }] : [],
 }));
 vi.mock("server-only", () => ({}));
@@ -374,21 +374,6 @@ ${first.content}`);
     );
     expect(upsertSkillMock).toHaveBeenCalledTimes(3);
     expect(rows.size).toBe(0);
-  });
-
-  it("refuses to amend a row owned by a different user (defense-in-depth)", async () => {
-    const skillId = buildChatCaptureSkillId("user-1");
-    listCustomSkillsMock.mockResolvedValue([
-      { id: skillId, ownerUserId: "someone-else", name: "x", description: "d", content: "c" },
-    ]);
-    await expect(
-      createOrUpdateChatCaptureSkill({
-        ownerUserId: "user-1",
-        instruction: "Always answer in German.",
-        provenance: PROVENANCE,
-      }),
-    ).rejects.toThrow(/not owned by/);
-    expect(upsertSkillMock).not.toHaveBeenCalled();
   });
 
   it("fails loudly when no LLM runtime is configured", async () => {
