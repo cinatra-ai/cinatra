@@ -524,7 +524,7 @@ function drawnValue(raw: unknown): string {
  *     item's position is past the records the card draws;
  *   - `action_bound_record_not_item`: the list source names no `key`, or the record at the item's position has no own
  *     value at `key` equal to the item's artifact id (missing, not a string, blank or another item's id);
- *   - `action_bound_value_not_text`: the value is not one the card draws as text (an object, a list).
+ *   - `action_bound_value_not_text`: the card cannot draw the value as text, or a present reference is not a string.
  */
 export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
   subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>,
@@ -547,9 +547,8 @@ export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "decl
     }
     const raw = ownValue(surfaced, input.value);
     if (raw !== undefined && raw !== null) {
-      const text = drawnPublishText(raw);
-      if (text === null) return refuse("action_bound_value_not_text");
-      if (text.trim()) values[OUTWARD_BELONGS_TO_ARGUMENT] = text;
+      if (typeof raw !== "string") return refuse("action_bound_value_not_text");
+      if (raw.trim()) values[OUTWARD_BELONGS_TO_ARGUMENT] = raw;
     }
   }
   for (const [argumentName, source] of sources) {

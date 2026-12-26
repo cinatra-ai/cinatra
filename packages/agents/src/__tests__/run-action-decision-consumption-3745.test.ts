@@ -997,8 +997,8 @@ describe("the values a bound outward call takes from the released decision (cina
   });
 
   // red-first-expect: expected null to be 'action_bound_value_not_text'
-  it("refuses an object or list as the stored reference", async () => {
-    for (const reference of [{ id: "ref-2" }, ["ref-2"]]) {
+  it("refuses a stored reference that is not text", async () => {
+    for (const reference of [{ id: "ref-2" }, ["ref-2"], 42, 0, true, false]) {
       h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
       expect(await refusal(readInput({ belongsTo }))).toBe("action_bound_value_not_text");
     }
