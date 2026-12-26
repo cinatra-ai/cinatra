@@ -163,7 +163,11 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
     actor?.principalType === "HumanUser" ? actor.principalId : null;
   const badgeState = await resolveConnectorBadgeState(packageId, {
     userId: readinessUserId,
+    actor,
   });
+  // Whether Check gets a re-check road: read for the SAME installed version
+  // the badge above was read for.
+  const hasReadinessProbe = await hasConnectorReadinessProbe(packageId, actor);
 
   // HOST-owned per-connection share surface (cinatra#953 W3): rendered on
   // EVERY branch of this route (schema-config, invalid-schema-config, the
@@ -314,7 +318,7 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
         {...(statusProbeActionId ? { statusProbeActionId } : {})}
         connected={badgeState.connected}
         connectedLabel={badgeState.connectedLabel}
-        {...(hasConnectorReadinessProbe(packageId)
+        {...(hasReadinessProbe
           ? { recheck: recheckConnectorReadiness.bind(null, packageId) }
           : {})}
         sharing={sharingTab}

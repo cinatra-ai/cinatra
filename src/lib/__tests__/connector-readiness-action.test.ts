@@ -63,8 +63,10 @@ describe("recheckConnectorReadiness — Check's road for a probe-less connector 
     const reading = await recheckConnectorReadiness("@cinatra-ai/fixture-connector");
 
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(1);
+    // The actor rides along so the installed version's provider answers.
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith("@cinatra-ai/fixture-connector", {
       userId: "user-1",
+      actor: { principalType: "HumanUser", principalId: "user-1" },
     });
     // Verbatim: the card shows what the product knows, not a reworded guess.
     expect(reading).toEqual({ connected: true, connectedLabel: "2" });
@@ -96,6 +98,7 @@ describe("recheckConnectorReadiness — Check's road for a probe-less connector 
 
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith("@cinatra-ai/fixture-connector", {
       userId: null,
+      actor: { principalType: "Agent", principalId: "agent-9" },
     });
   });
 

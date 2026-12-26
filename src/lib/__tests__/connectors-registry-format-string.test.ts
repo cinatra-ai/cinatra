@@ -39,15 +39,17 @@ describe("connectors-registry logging never builds a tainted format string", () 
     expect(typeof format).toBe("string");
     expect(format).not.toContain("vendor");
     expect(format).not.toContain("weird");
-    // ... the slug and the error reach console as positional data instead ...
+    // ... the slug and the error NAME reach console as positional data
+    // instead; the error message never does (a probe may put a secret there) ...
     expect(args).toContain(SLUG_WITH_SPECIFIERS);
-    expect(args).toContain("status read blew up");
+    expect(args).toContain("Error");
+    expect(JSON.stringify(args)).not.toContain("status read blew up");
     // ... the slug is the FIRST positional argument, so it is what the single
     // placeholder consumes ...
     expect(args[0]).toBe(SLUG_WITH_SPECIFIERS);
     // ... and the constant carries exactly one placeholder, never more than it
     // has arguments to feed, so the slug's own specifiers can never eat one,
-    // while the error keeps console's native rendering as a trailing argument.
+    // while the error name stays a trailing argument.
     expect((format.match(/%[sdijoOfc]/g) ?? []).length).toBe(1);
     expect(args.length).toBeGreaterThanOrEqual(1);
   });
