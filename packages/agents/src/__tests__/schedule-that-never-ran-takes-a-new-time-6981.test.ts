@@ -147,6 +147,7 @@ const SECOND = "2027-01-12T12:00:00.000Z";
 const at = (iso: string) => ({ kind: "scheduled" as const, runAt: iso.slice(0, 16), timezone: "UTC" });
 const save = (iso: string) => updateRunTriggerScheduleForActor(OWNER, { runId: RUN, schedule: at(iso) });
 const NOT_STARTED = "This run did not start at its set time. Missing connection: Made-up CRM. Connect it, then set a new time.";
+const MISSED_START = "This run did not start at its set time. Set a new time.";
 const FINISHED = "This run has already finished — it can't be run again. Start a new run instead.";
 const STARTED = "This run has already started, so a time can't start it. Start a new run to schedule it.";
 const ENDED = ["completed", "failed", "stopped"];
@@ -188,6 +189,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("a one-off that is still armed past its time", () => {
+  it("both cards report a missed start when nothing is missing -6981", async () => {
+    vi.setSystemTime(Date.parse(FIRST) + 90_000);
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+  });
+
+  it("both cards report a missed start when the connection check fails -6981", async () => {
+    vi.setSystemTime(Date.parse(FIRST) + 90_000);
+    state.checkFails = true;
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+  });
+
+  it("both cards wait a minute when the cause is unknown -6981", async () => {
+    for (const elapsed of [30_000, 60_000]) {
+      vi.setSystemTime(Date.parse(FIRST) + elapsed);
+      expect((await card()).saveRefusal).toBeNull();
+      expect((await cardInTheConversation()).saveRefusal).toBeNull();
+    }
+    vi.setSystemTime(Date.parse(FIRST) + 60_001);
+    expect((await card()).saveRefusal).toBe(MISSED_START);
+    expect((await cardInTheConversation()).saveRefusal).toBe(MISSED_START);
+  });
+});
+
 describe("a one-off whose start was refused for a missing connection", () => {
   beforeEach(async () => {
     state.missing = ["Made-up CRM"];
@@ -216,13 +243,13 @@ describe("a one-off whose start was refused for a missing connection", () => {
     expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: NOT_STARTED });
   });
 
-  it("the sentence goes with the connection restored, or with a new time -6981", async () => {
+  it("a new time clears the notice and reconnecting clears only the reason -6981", async () => {
     await save(SECOND);
     expect((await card()).saveRefusal).toBeNull();
     await clockTo("2027-01-12T12:05:00.000Z");
     expect((await card()).saveRefusal).toBe(NOT_STARTED);
     state.missing = [];
-    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null });
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
   });
 
   it("started now by hand, it is refused while the connection is missing and starts with it -6981", async () => {
@@ -243,7 +270,7 @@ describe("a one-off whose start was refused for a missing connection", () => {
 
   it("the card still draws and takes a new time when the connections cannot be read -6981", async () => {
     state.checkFails = true;
-    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null });
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
   });
 
   it.each([

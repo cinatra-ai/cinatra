@@ -820,9 +820,7 @@ export type ProposalResolution =
        */
       canSave: boolean;
       /**
-       * WHY **Save changes** IS WITHHELD FROM THIS READER, when the reason is
-       * about the READER rather than about the schedule (cinatra#2934, the
-       * fourth graded capture).
+       * Why saving is blocked, or a missed start notice even when saving is allowed.
        *
        * Plan (A) §1.2: a card a person "may see but not act on" is "drawn in
        * full with its buttons disabled and the reason on the card". A schedule
@@ -830,7 +828,8 @@ export type ProposalResolution =
        * at all there and the window below it answers — so this is `null` for
        * a schedule that fired or was stopped, and carries a sentence where the
        * schedule is not this person's, where a one-off did not start at its time,
-       * and where the run ended before it (cinatra#6981).
+       * and where the run ended before it (cinatra#6981). A missed start with
+       * no known cause appears only after the first minute.
        */
       saveRefusal: string | null;
       /**
@@ -1559,11 +1558,10 @@ async function settledSaveState(input: {
   return { canSave: true, saveRefusal: await missedStartReason({ ...input, trigger, runStatus: run.status }) };
 }
 
-/**
- * Why a one-off did not start at its time, or `null` (cinatra#6981): its run still
- * waits for it, its time has passed, and a connection its agent requires is missing.
- * The release job refuses the start on the same reading, for the same person.
- */
+// Give the release job a minute to start the run.
+const MISSED_START_GRACE_MS = 60_000;
+
+/** Report a missing connection right away, or a missed one-off after a minute. */
 async function missedStartReason(input: {
   trigger: NonNullable<Awaited<ReturnType<typeof readRunTriggerByRunId>>>;
   runStatus: string;
@@ -1572,7 +1570,6 @@ async function missedStartReason(input: {
 }): Promise<string | null> {
   const { trigger, packageName } = input;
   if (
-    !packageName ||
     input.runStatus !== "armed" ||
     trigger.triggerType !== "scheduled" ||
     trigger.releasedAt ||
@@ -1583,12 +1580,16 @@ async function missedStartReason(input: {
   ) {
     return null;
   }
+  const notice = Date.now() - trigger.scheduledAt.getTime() > MISSED_START_GRACE_MS
+    ? "This run did not start at its set time. Set a new time."
+    : null;
+  if (!packageName) return notice;
   try {
     const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
     const block = await assertAgentRunReadyByPackage(packageName, packageName, {
       userId: input.runOwnerId,
     });
-    if (!block) return null;
+    if (!block) return notice;
     const names = block.unconfiguredConnectors.map((c) => c.displayName).join(", ");
     // The card's schema takes at most 400 characters.
     const shown = names.length > 240 ? `${names.slice(0, 239)}…` : names;
@@ -1596,7 +1597,7 @@ async function missedStartReason(input: {
   } catch (err) {
     // The card still draws, and still takes a new time.
     console.warn("[trigger-schedule] could not read the connections of a missed start:", err);
-    return null;
+    return notice;
   }
 }
 
