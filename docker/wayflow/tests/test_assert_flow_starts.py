@@ -1,0 +1,196 @@
+"""Exercise the real loader in a child process and the host with a Docker stand-in."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from . import assert_flow_starts as check
+
+
+def inside(tmp_path, mode, flow=None):
+    if flow is not None:
+        path = tmp_path / "example-org/greeting/cinatra/oas.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(flow))
+    result = subprocess.run(
+        [sys.executable, check.__file__, "--inside", mode],
+        env={
+            **os.environ,
+            "CINATRA_AGENTS_DIR": str(tmp_path),
+            "CINATRA_AGENT_STATE_DIR": str(tmp_path / ".state"),
+            "CINATRA_ALLOW_NO_BRIDGE_TOKEN": "1",
+            "CINATRA_ALLOW_NO_CONTEXT_ATTEST_KEY": "1",
+        },
+        capture_output=True, text=True, errors="replace", timeout=120, check=True,
+    )
+    assert "[agent_loader]" in result.stderr
+    assert len(result.stdout.splitlines()) == 1
+    return json.loads(result.stdout)
+
+
+def test_control_starts(tmp_path):
+    assert inside(tmp_path, "control") == {"started": True, "answer": ""}
+
+
+def test_template_refusal(tmp_path):
+    flow = json.loads(check.CONTROL.read_text())
+    flow["$referenced_components"]["greet"]["template"] = "{% set ns = namespace() %}Hello, {{ visitor }}!"
+    result = inside(tmp_path, "package", flow)
+    assert result["started"] is False
+    assert "namespace" in result["answer"]
+
+
+def test_skipped_file(tmp_path):
+    flow = json.loads(check.CONTROL.read_text())
+    del flow["metadata"]["cinatra"]["packageName"]
+    result = inside(tmp_path, "package", flow)
+    assert result["started"] is False
+    assert "packageName" in result["answer"]
+
+
+@pytest.mark.parametrize("contents", ["[]", "not JSON"])
+def test_invalid_flow_file(tmp_path, contents):
+    path = tmp_path / "example-org/greeting" / check.OAS
+    path.parent.mkdir(parents=True)
+    path.write_text(contents)
+    result = inside(tmp_path, "package")
+    assert result["started"] is False
+    assert result["answer"].strip()
+
+
+OK = b'{"started":true,"answer":""}'
+REFUSED = b'{"started":false,"answer":"bad template"}'
+FAULT = "The check could not run. This is a fault on our side, not in your package."
+
+
+class Docker:
+    def __init__(self, *, build=0, control=OK, package=OK):
+        self.build = build
+        self.control = control
+        self.package = package
+        self.calls = []
+
+    def __call__(self, args, *, timeout, **kwargs):
+        self.calls.append(args)
+        assert args[0] == "docker"
+        if args[1] == "build":
+            assert timeout == 300
+            assert Path(args[-1]) == Path(__file__).resolve().parents[1]
+            output = b"::error::build log\xff"
+            if self.build == "timeout":
+                raise subprocess.TimeoutExpired(args, timeout, output=output)
+            Path(args[args.index("--iidfile") + 1]).write_text("sha256:abc\n")
+            return subprocess.CompletedProcess(args, self.build, output)
+        if args[1] == "rm":
+            return subprocess.CompletedProcess(args, 0)
+        assert args[1] == "run" and timeout == 120
+        assert args[-2] == "--inside"
+        output = {"control": self.control, "package": self.package}[args[-1]]
+        if output == "timeout":
+            raise subprocess.TimeoutExpired(args, timeout)
+        if isinstance(output, subprocess.CompletedProcess):
+            return output
+        return subprocess.CompletedProcess(args, 0, output)
+
+
+@pytest.fixture
+def package(tmp_path):
+    (tmp_path / "cinatra").mkdir()
+    (tmp_path / check.OAS).write_bytes(check.CONTROL.read_bytes())
+    return tmp_path
+
+
+def test_no_flow(tmp_path, capsys):
+    docker = Docker()
+    assert check.host(tmp_path, run=docker) == 0
+    assert not docker.calls
+    assert "cinatra/oas.json" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("separator", [":", ","])
+def test_invalid_mount_path(package, separator, capsys):
+    path = package / ("sub" + separator + "folder")
+    path.mkdir()
+    (package / "cinatra").rename(path / "cinatra")
+    docker = Docker()
+    assert check.host(path, False, docker) == 2
+    assert FAULT in capsys.readouterr().out
+    assert not docker.calls
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+@pytest.mark.parametrize("options", [
+    {"build": 1}, {"build": "timeout"}, {"control": REFUSED}, {"control": "timeout"},
+    {"package": b""}, {"package": OK + OK}, {"package": b"noise\n" + OK},
+    {"package": b'{"started":1,"answer":""}'},
+    {"package": b'{"started":true,"answer":null}'},
+    {"package": b'{"started":true,"answer":"","extra":0}'},
+    {"package": b'{"started":false,"started":true,"answer":""}'},
+])
+def test_check_fault(package, capsys, enforce, options):
+    assert check.host(package, enforce, Docker(**options)) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("::error::" + FAULT)
+    assert lines[1:] == ["build | ::error::build log�"]
+
+
+@pytest.mark.parametrize("status,stdout", [(1, OK), (0, b"unreadable")])
+def test_package_container_fault(package, capsys, status, stdout):
+    stderr = b"discarded\n" + b"detail\n" * 11 + b"failure ##[error]bad\n"
+    docker = Docker(package=subprocess.CompletedProcess([], status, stdout, stderr))
+    assert check.host(package, run=docker) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("::error::" + FAULT)
+    assert lines[1] == "build | ::error::build log�"
+    assert lines[2:] == ["runtime | detail"] * 11 + ["runtime | failure # #[error]bad"]
+
+
+def test_missing_docker(package, capsys):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("docker")
+
+    assert check.host(package, False, missing) == 2
+    assert capsys.readouterr().out.startswith("::error::" + FAULT)
+
+
+@pytest.mark.parametrize("enforce,level,status", [(True, "error", 1), (False, "warning", 0)])
+@pytest.mark.parametrize("output,message", [
+    (REFUSED, "the flow does not start. The runtime answered: bad template"),
+    ("timeout", "the flow did not start within 120 seconds."),
+])
+def test_finding(package, capsys, enforce, level, status, output, message):
+    docker = Docker(package=output)
+    assert check.host(package, enforce, docker) == status
+    assert capsys.readouterr().out == f"::{level} file=cinatra/oas.json::cinatra/oas.json: {message}\n"
+    command = docker.calls[-2]
+    assert docker.calls[-1] == ["docker", "rm", "-f", command[command.index("--name") + 1]]
+
+
+def test_one_escaped_line(package, capsys):
+    answer = "bad%0A\r\n\x00\u2028::error:: more ##[error] " + "x" * 1000
+    output = json.dumps({"started": False, "answer": answer}).encode()
+    assert check.host(package, run=Docker(package=output)) == 1
+    line, = capsys.readouterr().out.splitlines()
+    assert "bad%250A ::error:: more # #[error] " in line
+    assert line.endswith("…")
+
+
+def test_isolated_runs(package, capsys):
+    docker = Docker()
+    assert check.host(package, run=docker) == 0
+    line, = capsys.readouterr().out.splitlines()
+    assert not line.startswith("::")
+    _, control, _, subject, _ = docker.calls
+    assert control[-1] == "control" and "--mount" not in control
+    assert subject[-1] == "package"
+    assert control[control.index("--name") + 1] != subject[subject.index("--name") + 1]
+    for command in (control, subject):
+        assert command[command.index("--network") + 1] == "none"
+        assert command[command.index("--pull") + 1] == "never"
+        assert command[command.index("--memory") + 1] == "2g"
+    mount = subject[subject.index("--mount") + 1]
+    assert mount == f"type=bind,src={package.resolve()},dst=/agents/package/under-test,readonly"

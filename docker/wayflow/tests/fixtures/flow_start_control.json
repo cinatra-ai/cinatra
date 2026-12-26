@@ -1,0 +1,55 @@
+{
+  "agentspec_version": "26.1.0",
+  "component_type": "Flow",
+  "id": "greeting",
+  "name": "Greeting",
+  "metadata": {"cinatra": {"packageName": "@example-org/greeting"}},
+  "inputs": [{"title": "visitor", "type": "string"}],
+  "outputs": [{"title": "text", "type": "string"}],
+  "start_node": {"$component_ref": "start"},
+  "nodes": [{"$component_ref": "start"}, {"$component_ref": "greet"}, {"$component_ref": "end"}],
+  "control_flow_connections": [
+    {
+      "component_type": "ControlFlowEdge", "id": "first", "name": "first",
+      "from_node": {"$component_ref": "start"}, "to_node": {"$component_ref": "greet"}
+    },
+    {
+      "component_type": "ControlFlowEdge", "id": "last", "name": "last",
+      "from_node": {"$component_ref": "greet"}, "to_node": {"$component_ref": "end"}
+    }
+  ],
+  "data_flow_connections": [
+    {
+      "component_type": "DataFlowEdge", "id": "input-edge", "name": "input-edge",
+      "source_node": {"$component_ref": "start"}, "source_output": "visitor",
+      "destination_node": {"$component_ref": "greet"}, "destination_input": "visitor"
+    },
+    {
+      "component_type": "DataFlowEdge", "id": "output-edge", "name": "output-edge",
+      "source_node": {"$component_ref": "greet"}, "source_output": "output",
+      "destination_node": {"$component_ref": "end"}, "destination_input": "text"
+    }
+  ],
+  "$referenced_components": {
+    "start": {
+      "component_type": "StartNode", "id": "start", "name": "start",
+      "inputs": [{"title": "visitor", "type": "string"}]
+    },
+    "greet": {
+      "component_type": "PluginTemplateNode",
+      "component_plugin_name": "NodesPlugin",
+      "component_plugin_version": "26.1.0",
+      "id": "greet",
+      "name": "greet",
+      "inputs": [{"title": "visitor", "type": "string"}],
+      "outputs": [{"title": "output", "type": "string"}],
+      "input_mapping": {},
+      "output_mapping": {},
+      "template": "Hello, {{ visitor }}!"
+    },
+    "end": {
+      "component_type": "EndNode", "id": "end", "name": "end",
+      "outputs": [{"title": "text", "type": "string"}]
+    }
+  }
+}

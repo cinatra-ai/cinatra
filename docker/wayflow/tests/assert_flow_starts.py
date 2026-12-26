@@ -1,0 +1,212 @@
+"""Check one package against a control in separate WayFlow containers."""
+
+import argparse
+import asyncio
+from contextlib import contextmanager, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+TESTS = Path(__file__).resolve().parent
+CONTROL = TESTS / "fixtures/flow_start_control.json"
+OAS = "cinatra/oas.json"
+FAULT = "The check could not run. This is a fault on our side, not in your package."
+
+
+async def start(tree):
+    sys.path.insert(0, "/app")
+    import agent_loader
+    from asgi_lifespan import LifespanManager
+
+    mount = agent_loader._mount_one_sync
+    enter = agent_loader._enter_lifespan
+    answer = ""
+
+    # The registry catches these exceptions and keeps only the failed labels.
+    @contextmanager
+    def remember():
+        nonlocal answer
+        try:
+            yield
+        except Exception as exc:
+            answer = f"{type(exc).__name__}: {exc}"
+            raise
+
+    def mount_one(*args, **kwargs):
+        with remember():
+            return mount(*args, **kwargs)
+
+    async def enter_lifespan(*args, **kwargs):
+        with remember():
+            return await enter(*args, **kwargs)
+
+    agent_loader._mount_one_sync = mount_one
+    agent_loader._enter_lifespan = enter_lifespan
+    try:
+        app = agent_loader.build_parent_app(tree)
+        async with LifespanManager(app, startup_timeout=None, shutdown_timeout=None):
+            health = app.state.registry.health()
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    return health["agents"] == 1 and health["failed"] == 0, answer
+
+
+def inside(mode):
+    log = io.StringIO()
+    try:
+        with redirect_stdout(log), tempfile.TemporaryDirectory() as tmp:
+            if mode == "control":
+                tree = Path(tmp)
+                target = tree / "example-org/greeting" / OAS
+                target.parent.mkdir(parents=True)
+                shutil.copyfile(CONTROL, target)
+            else:
+                tree = Path(os.environ["CINATRA_AGENTS_DIR"])
+            started, answer = asyncio.run(start(tree))
+    finally:
+        sys.stderr.write(log.getvalue())
+    if not started and not answer:
+        answer = next(
+            (line for line in log.getvalue().splitlines() if "[agent_loader] skipping " in line),
+            log.getvalue().strip(),
+        )
+    print(json.dumps({"started": started, "answer": answer}))
+
+
+def one_line(text):
+    clean = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    clean = clean.replace("##[", "# #[")
+    return clean if len(clean) <= 1000 else clean[:999] + "…"
+
+
+def escape(text):
+    return one_line(text).replace("%", "%25")
+
+
+class ContainerFault(RuntimeError):
+    def __init__(self, reason, stderr):
+        super().__init__(reason)
+        self.stderr = stderr
+
+
+def fault(reason, build_output=b"", runtime_output=b""):
+    print(f"::error::{FAULT} {escape(reason)}")
+    for label, output in (("build", build_output), ("runtime", runtime_output)):
+        for line in (output or b"").decode("utf-8", errors="replace").splitlines()[-12:]:
+            print(f"{label} | {one_line(line)}")
+    return 2
+
+
+def result_fields(pairs):
+    if len(pairs) != 2:
+        raise ValueError("Expected two fields")
+    return dict(pairs)
+
+
+def probe(run, image, package=None):
+    mode = "control" if package is None else "package"
+    name = f"flow-start-{uuid.uuid4().hex}"
+    command = [
+        "docker", "run", "--name", name, "--network", "none", "--pull", "never",
+        "--memory", "2g", "-e", "CINATRA_AGENTS_DIR=/agents",
+        "-e", "CINATRA_ALLOW_NO_BRIDGE_TOKEN=1",
+        "-e", "CINATRA_ALLOW_NO_CONTEXT_ATTEST_KEY=1",
+    ]
+    if package is not None:
+        command.extend(["--mount", f"type=bind,src={package},dst=/agents/package/under-test,readonly"])
+    command.extend([image, "python", "/app/tests/assert_flow_starts.py", "--inside", mode])
+    try:
+        result = run(command, capture_output=True, timeout=120)
+    finally:
+        # A timeout stops the Docker client. The container can still be running.
+        try:
+            run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Removing the {mode} container timed out.") from exc
+
+    if result.returncode:
+        raise ContainerFault(f"The {mode} container exited with status {result.returncode}.", result.stderr)
+    try:
+        data = json.loads(result.stdout.decode("utf-8", errors="replace"), object_pairs_hook=result_fields)
+    except (ValueError, RecursionError):
+        data = None
+    if not (isinstance(data, dict) and data.keys() == {"started", "answer"}
+            and isinstance(data["started"], bool) and isinstance(data["answer"], str)):
+        raise ContainerFault(f"The {mode} container returned no readable result.", result.stderr)
+    return data
+
+
+def finding(enforce, message):
+    level = "error" if enforce else "warning"
+    print(f"::{level} file={OAS}::{OAS}: {message}")
+    return 1 if enforce else 0
+
+
+def host(package, enforce=True, run=subprocess.run):
+    if not (package / OAS).is_file():
+        print(f"No {OAS} found. Skipping the flow check.")
+        return 0
+
+    output = b""
+    try:
+        package = package.resolve()
+        if ":" in str(package) or "," in str(package):
+            return fault("The package path contains a colon or comma.")
+        with tempfile.TemporaryDirectory() as tmp:
+            iid = Path(tmp) / "image"
+            try:
+                build = run(
+                    ["docker", "build", "--iidfile", str(iid), str(TESTS.parent)],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+                )
+            except subprocess.TimeoutExpired as exc:
+                return fault("The image build exceeded 300 seconds.", exc.stdout)
+            output = build.stdout
+            if build.returncode:
+                return fault("The image build failed.", output)
+            image = iid.read_text(encoding="utf-8", errors="replace").strip()
+            if not image:
+                return fault("Docker returned no image ID.", output)
+
+        try:
+            control = probe(run, image)
+        except subprocess.TimeoutExpired:
+            return fault("The control exceeded 120 seconds.", output)
+        if not control["started"]:
+            return fault("The control failed to start. " + control["answer"], output)
+        try:
+            result = probe(run, image, package)
+        except subprocess.TimeoutExpired:
+            return finding(enforce, "the flow did not start within 120 seconds.")
+    except ContainerFault as exc:
+        return fault(str(exc), output, exc.stderr)
+    except (OSError, RuntimeError) as exc:
+        return fault(str(exc), output)
+
+    if not result["started"]:
+        return finding(enforce, "the flow does not start. The runtime answered: " + escape(result["answer"]))
+    print(f"{OAS}: the flow starts.")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--package", type=Path)
+    mode.add_argument("--inside", choices=("control", "package"))
+    parser.add_argument("--enforce", choices=("true", "false"), default="true")
+    args = parser.parse_args()
+    if args.inside:
+        inside(args.inside)
+        return 0
+    return host(args.package, args.enforce == "true")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
