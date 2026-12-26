@@ -2152,11 +2152,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/app/campaigns/actions.ts::export setDefaultClaudeModelAction carries claude [vendor-short-name-in-core-export]",
-      "reason": "A settings action of one LLM provider that no longer does anything. It stood in core when this rule landed (cinatra#7325). cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/app/configuration/apps/gmail::route gmail carries gmail [vendor-short-name-in-core-name]",
       "reason": "A core settings screen that names one connector. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
     },
