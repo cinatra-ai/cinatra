@@ -3,7 +3,6 @@ import {
   extensionRegistry,
   ActiveDependentError,
   ExpectedInstalledVersionMismatchError,
-  resolveLiveInstalledVersionForCas,
   PlatformArtifactLifecycleOrgInstallsError,
 } from "../index";
 import { setExtensionDataTeardownHook } from "../data-teardown-hook";
@@ -206,7 +205,10 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor);
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      installedRowId: "iext_seed",
+      rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
+    });
   });
 
   // #1042 slice-1: expected-version CAS threaded through the shared registry
@@ -218,7 +220,10 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor, { expectedInstalledVersion: "1.0.0" });
-    expect(handler.update).toHaveBeenCalledWith(ref, actor);
+    expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      installedRowId: "iext_seed",
+      rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
+    });
   });
 
   it("update with a STALE expectedInstalledVersion refuses (CAS) BEFORE the handler — fail-closed, no double-apply", async () => {
@@ -231,6 +236,20 @@ describe("ExtensionRegistry", () => {
     await expect(
       extensionRegistry.update("agent", ref, actor, { expectedInstalledVersion: "0.9.0" }),
     ).rejects.toBeInstanceOf(ExpectedInstalledVersionMismatchError);
+    expect(handler.update).not.toHaveBeenCalled();
+  });
+
+  it("a missing version resolves to null (cannot prove)", async () => {
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+    const store = await import("../canonical-store");
+    vi.mocked(store.readInstalledExtensionsByPackageName).mockResolvedValueOnce([
+      { id: "r1", packageName: makeRef().packageName, organizationId: null, status: "active", source: { type: "local" } },
+    ] as never);
+    const error = await extensionRegistry.update("agent", makeRef(), makeActor(), {
+      expectedInstalledVersion: "1.0.0",
+    }).catch((err) => err);
+    expect(error).toMatchObject({ code: "EXPECTED_VERSION_MISMATCH", actualVersion: null });
     expect(handler.update).not.toHaveBeenCalled();
   });
 
@@ -254,11 +273,10 @@ describe("ExtensionRegistry", () => {
         source: { type: "verdaccio", version: "1.0.0" },
       },
     ] as never);
-    await expect(
-      extensionRegistry.update("agent", makeRef(), makeActor(), {
-        expectedInstalledVersion: "1.0.0",
-      }),
-    ).rejects.toBeInstanceOf(ExpectedInstalledVersionMismatchError);
+    const error = await extensionRegistry.update("agent", makeRef(), makeActor(), {
+      expectedInstalledVersion: "1.0.0",
+    }).catch((err) => err);
+    expect(error).toMatchObject({ code: "AMBIGUOUS_LIFECYCLE_TARGET" });
     expect(handler.update).not.toHaveBeenCalled();
   });
 
@@ -267,7 +285,7 @@ describe("ExtensionRegistry", () => {
     extensionRegistry.register(handler);
     const canonicalStore = await import("../canonical-store");
     // Even with a wildly different live version, no option → no CAS → proceeds.
-    vi.mocked(canonicalStore.readInstalledExtensionsByPackageName).mockResolvedValueOnce([
+    const live = [
       {
         id: "r1",
         packageName: "@cinatra/my-pkg",
@@ -275,7 +293,11 @@ describe("ExtensionRegistry", () => {
         status: "active",
         source: { type: "verdaccio", version: "5.5.5" },
       },
-    ] as never);
+    ] as never;
+    // Read when the row is chosen and again before the first write.
+    vi.mocked(canonicalStore.readInstalledExtensionsByPackageName)
+      .mockResolvedValueOnce(live)
+      .mockResolvedValueOnce(live);
     await extensionRegistry.update("agent", makeRef(), makeActor());
     expect(handler.update).toHaveBeenCalled();
   });
@@ -1120,58 +1142,6 @@ describe("ExtensionRegistry", () => {
     await expect(extensionRegistry.validate("missing", {})).rejects.toThrow(
       `No extension handler registered for typeId: "missing"`,
     );
-  });
-});
-
-describe("resolveLiveInstalledVersionForCas (#1042 slice-1 — fail-closed)", () => {
-  const row = (over: Partial<{
-    organizationId: string | null;
-    status: string;
-    version?: string;
-    source?: { version?: string } | null;
-  }> = {}) => ({
-    organizationId: null,
-    status: "active",
-    source: { version: "1.0.0" },
-    ...over,
-  });
-
-  it("a single live row at the scope resolves its version", () => {
-    expect(resolveLiveInstalledVersionForCas([row()], null)).toBe("1.0.0");
-  });
-
-  it("prefers the canonical `version` field, falling back to source.version", () => {
-    expect(resolveLiveInstalledVersionForCas([row({ version: "2.0.0" })], null)).toBe("2.0.0");
-    expect(resolveLiveInstalledVersionForCas([{ organizationId: null, status: "active", source: { version: "3.0.0" } }], null)).toBe("3.0.0");
-  });
-
-  it("a `locked` row still counts as live", () => {
-    expect(resolveLiveInstalledVersionForCas([row({ status: "locked" })], null)).toBe("1.0.0");
-  });
-
-  it("ZERO live rows at the scope → null (fail-closed)", () => {
-    expect(resolveLiveInstalledVersionForCas([], null)).toBeNull();
-    // archived-only → not live.
-    expect(resolveLiveInstalledVersionForCas([row({ status: "archived" })], null)).toBeNull();
-  });
-
-  it("MORE THAN ONE live row at the scope → null (ambiguous, fail-closed)", () => {
-    expect(resolveLiveInstalledVersionForCas([row(), row({ version: "1.1.0" })], null)).toBeNull();
-  });
-
-  it("filters by scope — a row in a DIFFERENT scope is not counted", () => {
-    // The candidate is NULL-org; an org-1 row of the same package is ignored.
-    expect(
-      resolveLiveInstalledVersionForCas([row(), row({ organizationId: "org-1", version: "9.9.9" })], null),
-    ).toBe("1.0.0");
-    // Asking for the org-1 scope resolves the org-1 row.
-    expect(
-      resolveLiveInstalledVersionForCas([row(), row({ organizationId: "org-1", version: "9.9.9" })], "org-1"),
-    ).toBe("9.9.9");
-  });
-
-  it("a missing version resolves to null (cannot prove)", () => {
-    expect(resolveLiveInstalledVersionForCas([{ organizationId: null, status: "active", source: null }], null)).toBeNull();
   });
 });
 

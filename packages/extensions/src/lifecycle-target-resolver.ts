@@ -1149,11 +1149,12 @@ export function pickLifecycleTargetRow(
   rows: readonly InstalledExtension[],
   actor: Actor,
   selector?: LifecycleRowSelector | null,
+  packageName?: string,
 ): InstalledExtension {
   const resolution = resolveLifecycleScope(rows, actor, selector);
   if (resolution.ok) return resolution.row;
   if (resolution.code === "no_addressable_row") {
-    throw new NoAddressableRowError(resolution.packageName, resolution.scope);
+    throw new NoAddressableRowError(packageName ?? resolution.packageName, resolution.scope);
   }
   throw new AmbiguousLifecycleTargetError(
     resolution.packageName,
@@ -1161,6 +1162,30 @@ export function pickLifecycleTargetRow(
     resolution.count,
     resolution.reason,
   );
+}
+
+/** The one installed row an update rewrites, by the rule every lifecycle operation
+ *  uses. A missing, archived or superseded one refuses the update. Writes nothing. */
+export async function resolveUpdateTarget(
+  packageName: string,
+  actor: Actor,
+  selector?: LifecycleRowSelector | null,
+): Promise<{ row: InstalledExtension; anchor: InstallRowOwnership }> {
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const rows = await readInstalledExtensionsByPackageName(packageName);
+  // A version installed beside the default one is never what an update rewrites.
+  const row = pickLifecycleTargetRow(rows.filter((r) => r.isDefault !== false), actor, selector, packageName);
+  if (row.status === "archived") {
+    throw Object.assign(new Error(`"${packageName}" is archived. Activate it first, then update it.`), {
+      code: "ARCHIVED_UPDATE_TARGET",
+    });
+  }
+  if (row.ownerLevel !== "workspace" && findLiveWorkspaceRow(rows)) {
+    throw Object.assign(new Error(`"${packageName}" is installed for the whole workspace, and that installation is the one in use.`), {
+      code: "SUPERSEDED_UPDATE_TARGET",
+    });
+  }
+  return { row, anchor: lifecycleRowAnchor(row) };
 }
 
 /** Assert the actor holds destructive-write standing over `row`, else throw

@@ -60,6 +60,7 @@ import type {
   DependencyInstallPlan,
   DependencyPlanDeps,
   MemberSummary,
+  PlannedMember,
   RowOwnership,
 } from "@/lib/extension-dependency-plan";
 import type {
@@ -74,12 +75,7 @@ export type BatchInstallResult = {
   rootVersion: string;
   /** Members THIS call installed FRESH (dependencies first; the root is last). */
   installed: { packageName: string; version: string }[];
-  /**
-   * Shared dependencies THIS call UPGRADED in place (#1039 Option B dedupe-
-   * upward `action:"update"` members) — a committed, provably-non-breaking
-   * upgrade that stays even if a later member fails. Empty on the gatekept path
-   * (which keeps the hard refusal).
-   */
+  /** Committed root and dependency updates. Empty on the gatekept path. */
   updated: { packageName: string; version: string }[];
   /**
    * Shared dependencies THIS call installed SIDE BY SIDE as non-default
@@ -249,8 +245,7 @@ async function assertRootVisible(packageName: string, summary: MemberSummary): P
  * cinatra#4920: refuse a plan in which this batch would create a row for a
  * package of a kind that needs an access target (`accessTargets: "require"`).
  * `createsRow` answers for a member the batch will act on (not already
- * installed); an update member creates a row only when the dispatcher would
- * install it fresh.
+ * installed). An update needs this check unless its row resolves.
  */
 async function assertNoMemberNeedsAccessTarget(
   plan: DependencyInstallPlan,
@@ -334,8 +329,6 @@ export type InstallBatchSagaDeps = {
      *  forced onto every member. */
     rowOwnership?: RowOwnership;
     closure: GatekeptInstallResolution["authorize"]["closure"] | null;
-    /** #1039 Option B (update-time): the root is a committed in-place update
-     *  (dev/non-gatekept path) rather than a fresh install. */
     rootAction?: "install" | "update";
     /** cinatra#4920: refuses the root from its registry summary (visibility). */
     checkRoot?: (summary: MemberSummary) => Promise<void>;
@@ -367,17 +360,7 @@ export type InstallBatchSagaDeps = {
     },
     actor: Actor,
   ) => Promise<void>;
-  /**
-   * Upgrade ONE already-installed shared dependency in place through the real
-   * dispatcher's durable UPDATE pipeline (#1039 Option B `action:"update"`
-   * member). Distinct from `installMember` because the member is already
-   * present at an OLDER version — the update pipeline atomically re-materializes
-   * it at the new pin (its own durable rollback covers the single update). This
-   * is a COMMITTED upgrade: the compensation inverse never touches it (it is a
-   * pre-existing member — `preState.present` — so the newly-installed-only
-   * compensation loop and the boot sweeper both skip it), so no cross-batch
-   * durable-restore is required (that is the deferred Option A subsystem).
-   */
+  /** Compensation skips committed updates regardless of pre-state. */
   updateMemberPackage: (
     member: { typeId: string; packageName: string; version: string },
     actor: Actor,
@@ -538,13 +521,9 @@ export type InstallBatchSagaDeps = {
   }) => Promise<void>;
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
-  /**
-   * cinatra#4920: does `extensionRegistry.update` find an existing row for this
-   * actor? It asks the same question the dispatcher asks
-   * (`resolveLifecycleScope`). No row means the dispatcher installs the package
-   * fresh at the actor's scope. Used only by `accessTargets: "require"`; when
-   * absent, every update counts as a fresh install.
-   */
+  preflightMember?: typeof import("@cinatra-ai/extensions").preflightHostInstall;
+  resolveUpdateAnchor?: (packageName: string, actor: Actor) => Promise<RowOwnership>;
+  /** Only a resolved row exempts an update from the access target check. */
   updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
@@ -668,7 +647,7 @@ export type MemberCompensationDecision =
  * Pure + exported so the rule is unit-testable independently of the saga.
  *
  * Precedence (provenance OUTRANKS the legacy pre-state heuristic):
- *   1. an `action:"update"` member is a COMMITTED dedupe-upward (#1039 Option B)
+ *   1. an `action:"update"` member is a committed root or dependency update
  *      — never rolled back;
  *   2. an `install-side-by-side` member takes its VERSION-scoped inverse
  *      (cinatra#1040 S3), which can never touch the default install;
@@ -1133,10 +1112,15 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
+    preflightMember: async (...args) => {
+      const { preflightHostInstall } = await import("@cinatra-ai/extensions");
+      return preflightHostInstall(...args);
+    },
+    resolveUpdateAnchor: async (packageName, actor) => {
+      const { resolveUpdateTarget } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+      return (await resolveUpdateTarget(packageName, actor)).anchor;
+    },
     updateFindsRow: async (packageName, actor) => {
-      // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
-      // is updated in place; no row (or a failed read, where the dispatcher
-      // falls back to the actor's scope) means a fresh install.
       try {
         const { readInstalledExtensionsByPackageName } = await import(
           "@cinatra-ai/extensions/canonical-store"
@@ -1183,15 +1167,7 @@ export async function installExtensionWithDependencies(
     packageName: string;
     version?: string;
     actor: Actor;
-    /**
-     * #1039 Option B (update-time slice): `"update"` routes the ROOT through
-     * the durable UPDATE pipeline as a COMMITTED in-place member (its new
-     * required deps auto-install as fresh members first; a clean shared-dep
-     * dedupe-upward executes as its own committed update). Set by
-     * `updateExtensionPackage` / `extensions_update` on the dev/non-gatekept
-     * path only. Absent/`"install"` (default) = the unchanged fresh-install
-     * flow. The gatekept update path is deferred (#1296) and never sets this.
-     */
+    /** Update the root in place after its required dependencies. */
     rootAction?: "install" | "update";
     /**
      * cinatra#2696 — THE THREADED ROW ANCHOR. The canonical row-ownership tuple
@@ -1199,21 +1175,11 @@ export async function installExtensionWithDependencies(
      * handed down by the install action. It becomes the plan's ROOT tuple, so
      * every member is planned, ledger-recorded, installed and compensated at
      * that anchor (an agent dependency of a workspace-anchored root excepted —
-     * see `resolveMemberRowOwnership`). ABSENT — every caller that installs
-     * without an access target — falls back to the actor-derived default
-     * (`ownerLevel: orgId ? "organization" : "platform"`), the exact tuple this
-     * saga has always planned with, so those batches are byte-identical.
+     * see `resolveMemberRowOwnership`). Without a tuple, updates use the
+     * target row's anchor and installs use the actor's default.
      */
     rowOwnership?: RowOwnership;
-    /**
-     * #1042 slice-1 (auto-update loop only): the expected currently-installed
-     * version of the ROOT, forwarded to `extensionRegistry.update` as the
-     * compare-and-set precondition (`expectedInstalledVersion`) ONLY for the
-     * root update member. A drift at the mutation boundary refuses the update
-     * before any mutation, so the loop's cached target never overwrites a
-     * concurrent winner. Only meaningful with `rootAction:"update"`; absent for
-     * every manual caller (byte-unchanged).
-     */
+    /** Checked before any member runs and again under the root's install lock. */
     expectedRootInstalledVersion?: string;
     /**
      * @deprecated cinatra#2415 — NO-OP, kept only for source compatibility with
@@ -1236,8 +1202,8 @@ export async function installExtensionWithDependencies(
      * creates a row for is read with the workspace-wide fallback policy unless
      * its caller writes one afterwards. `"fallback"` (default): today's
      * behaviour. `"require"`: such a plan is refused before any work, for the
-     * root and for dependencies. An update counts when the dispatcher finds no
-     * row for the actor (`updateFindsRow`), because it then installs it fresh.
+     * root and for dependencies. An update counts unless `updateFindsRow`
+     * finds a row for the actor.
      */
     accessTargets?: "fallback" | "require";
     /**
@@ -1399,27 +1365,19 @@ export async function installExtensionWithDependencies(
     //    global lock across full installs would serialize every unrelated
     //    lifecycle op behind the batch).
     const planned = await deps.withGlobalLifecycleLock(async () => {
+      // Under a marketplace closure the planner still plans the root as an install.
+      const updateAnchor = !resolution && !input.rowOwnership && input.rootAction === "update"
+        ? await deps.resolveUpdateAnchor?.(input.packageName, input.actor)
+        : undefined;
       const plan = await deps.plan({
         root: { packageName: input.packageName, version: rootVersion },
-        orgId,
-        // cinatra#1039 decision 1+4 / cinatra#2696: the ROOT's rowOwnership.
-        // The install action's THREADED tuple when the install-access target
-        // resolved one (for the two workspace targets: the org-NULL workspace
-        // anchor); otherwise the extension-saga DERIVED-DEFAULT — an org install
-        // is organization-owned, a null-org install platform-owned
-        // (canonical-store's existing default). Forced onto every member (with
-        // the #2696 agent-dependency exception); byte-identical to the previous
-        // behavior whenever no tuple is threaded.
-        rowOwnership: input.rowOwnership ?? {
+        orgId, // Agent dependencies still need the installer's organization.
+        rowOwnership: input.rowOwnership ?? updateAnchor ?? {
           ownerLevel: orgId ? "organization" : "platform",
           ownerId: orgId ?? null,
           organizationId: orgId ?? null,
         },
         closure: resolution ? resolution.authorize.closure : null,
-        // #1039 Option B (update-time): route the root through the durable
-        // update pipeline as a committed member. `resolution == null` on the
-        // dev/non-gatekept path (the only path an update is routed here); on the
-        // gatekept path the planner defensively ignores this (closure != null).
         rootAction: input.rootAction ?? "install",
         // cinatra#4920: visibility of the requested package. On the gatekept
         // path the marketplace decided it when it authorized the root.
@@ -1449,24 +1407,36 @@ export async function installExtensionWithDependencies(
       }
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
+      // Compensation keeps upgrades, so check the whole plan before starting one.
+      const upgrades = new Map<string, PlannedMember>();
+      for (const member of toInstall) {
+        const { packageName, version, action } = member;
+        const target = await deps.preflightMember?.(
+          { registryUrl: "", packageName, version },
+          input.actor,
+          action === "update" ? "update" : "install",
+          packageName === input.packageName ? { expectedInstalledVersion: input.expectedRootInstalledVersion } : undefined,
+          upgrades,
+        );
+        if (target) upgrades.set(target.row.id, member);
+      }
+
       const alreadyInstalled = plan.ordered
         .filter((m) => m.alreadyInstalled)
         .map((m) => m.packageName);
 
-      // CONCURRENCY CONTRACT: refuse when ANY active batch (same org scope)
-      // overlaps this plan's member set — `beginInstallOp`'s reset-on-begin
-      // would otherwise let two installs fight over one (package, org)
-      // journal row. Checked BEFORE the root-only fast path below: a direct
-      // single-package install of a package that is a MEMBER of an in-flight
-      // batch is exactly the reset-on-begin hazard this contract closes.
-      // The DB's partial unique index backstops root-level uniqueness.
+      // CONCURRENCY CONTRACT: refuse when an active batch overlaps this plan, or two
+      // installs would fight over one (package, organization) journal row. A batch
+      // of another organization overlaps where both plan the same shared row. Checked
+      // BEFORE the root-only fast path: a direct install of a package that is a MEMBER
+      // of a batch in flight is the same hazard.
       const active = await deps.ledger.listActive();
-      const plannedNames = new Set(plan.ordered.map((m) => m.packageName));
+      const scopes = new Map(plan.ordered.map((m) => [m.packageName, memberScopeOf(m)]));
       for (const b of active) {
-        if ((b.orgId ?? null) !== orgId) continue;
-        const overlap = [b.rootPackage, ...b.members.map((m) => m.packageName)].filter((n) =>
-          plannedNames.has(n),
-        );
+        const overlap = b.orgId === orgId
+          ? [b.rootPackage, ...b.members.map((m) => m.packageName)].filter((n) => scopes.has(n))
+          : b.members.filter((m) => scopes.get(m.packageName) === recordedScope(m, b.orgId))
+              .map((m) => m.packageName);
         if (overlap.length > 0) {
           throw new Error(
             `[extension-install-batch] another install batch (${b.batchId}, root ${b.rootPackage}) ` +
@@ -1538,11 +1508,6 @@ export async function installExtensionWithDependencies(
     // an agent (installAgentFromPackage does not reload on its own).
     if (batch === null) {
       const root = toInstall[0]!;
-      // #1039 Option B (update-time): a lone root can itself be a committed
-      // in-place UPDATE (`updateExtensionPackage`/`extensions_update` on the
-      // dev/non-gatekept path with no NEW deps to add) — route it through the
-      // durable update pipeline, not a fresh install. A fresh depless install
-      // stays exactly as before (installMember).
       const rootIsUpdate = root.action === "update";
       try {
         await deps.withSagaOwnedFanout(input.packageName, () =>
@@ -1746,13 +1711,6 @@ export async function installExtensionWithDependencies(
           // saga-owned-fan-out context — the saga (this loop) owns the dependency
           // fan-out, so no second registries dep-resolver runs per member.
           //
-          // #1039 Option B: an `action:"update"` member is a CLEAN dedupe-upward of
-          // an already-installed shared dependency — routed through the durable
-          // UPDATE pipeline (in-place re-materialize at the new pin), not a fresh
-          // install. It is a COMMITTED upgrade: because it is a pre-existing member
-          // (`preState.present`), the newly-installed-only compensation loop below
-          // and the boot sweeper both skip it, so a later member's failure leaves
-          // it at the new (provably non-breaking) version.
           // cinatra#1040 S3: an `install-side-by-side` member routes through the
           // version-scoped storage installer — NEVER the package-scoped install
           // (which would resolve/short-circuit against the DEFAULT row) and never
@@ -2302,6 +2260,12 @@ export async function sweepStaleInstallBatches(
   return { swept };
 }
 
+/** The organization of the row a member was planned for. */
+function recordedScope(member: InstallBatchMember, batchOrgId: string | null): string | null {
+  if (member.scopeOrgId !== undefined) return member.scopeOrgId;
+  return member.rowOwnership ? member.rowOwnership.organizationId : batchOrgId;
+}
+
 /**
  * (package, org) keys owned by STILL-ACTIVE batches — the per-op boot-orphan
  * cleanup must SKIP these (the batch sweeper owns batch-member ops; sweeping
@@ -2314,7 +2278,9 @@ export async function collectActiveBatchMemberKeys(
   const active = await listActiveInstallBatches(batchOpsDeps);
   const keys = new Set<string>();
   for (const b of active) {
-    for (const m of b.members) keys.add(`${m.packageName}::${b.orgId ?? "(global)"}`);
+    for (const m of b.members) {
+      keys.add(`${m.packageName}::${recordedScope(m, b.orgId) ?? "(global)"}`);
+    }
   }
   return keys;
 }
