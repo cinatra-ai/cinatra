@@ -7,7 +7,12 @@
 // pair, and the marketplace vendor gating — are unit-testable without a DB.
 // ---------------------------------------------------------------------------
 
-import type { ExtensionKind, InstalledExtension } from "../canonical-types";
+import {
+  connectorAccessDeclarationTier,
+  isResolvedConnectorAccessDeclaration,
+  type ExtensionKind,
+  type InstalledExtension,
+} from "../canonical-types";
 import { lifecycleInvariantReason } from "../lifecycle-ui";
 import type { InstalledUpdateChipState } from "./installed-update-chip";
 // TYPE-only (erased at compile time) — `lifecycle-target-resolver` is
@@ -22,6 +27,25 @@ export const ACCESS_POLICY_KINDS: readonly ExtensionKind[] = [
   "connector",
   "artifact",
 ];
+
+/**
+ * The access value the Permissions control starts with: the one in force. For
+ * a connector it follows the order of `enforceConnectorPolicy`
+ * (src/lib/connector-policy.ts), so page and enforcement never disagree.
+ */
+export function resolveShownAccessVisibility(
+  kind: ExtensionKind,
+  stored: string[] | null,
+  generalDefault: string[],
+  declaration: unknown,
+  shippedTier: () => "admin" | "workspace",
+): string[] {
+  if (kind !== "connector") return stored ?? generalDefault;
+  if (declaration == null) return stored ?? [shippedTier()];
+  if (!isResolvedConnectorAccessDeclaration(declaration)) return ["admin"];
+  if (declaration.mode === "only" && declaration.scope === "admin") return ["admin"];
+  return stored ?? [connectorAccessDeclarationTier(declaration)];
+}
 
 export const VALID_SETTINGS_KINDS: readonly ExtensionKind[] = [
   "agent",
