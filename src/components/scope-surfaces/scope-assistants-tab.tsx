@@ -58,6 +58,7 @@ function ScopeAssistantCard({ row }: { row: ScopeAssistantCardRow }) {
       description={row.description || undefined}
       onAccentActivate={() => setOpen(true)}
       accentLabel={`View details for ${row.displayName}`}
+      wideActions
       actions={
         <>
           {/* The Chat control(s), PRESERVED. A local assistant keeps its single
@@ -80,10 +81,10 @@ function ScopeAssistantCard({ row }: { row: ScopeAssistantCardRow }) {
             </span>
           ) : (
             row.remoteInstances.map((instance) => (
-              <span key={instance.instanceId} className="inline-flex items-center gap-2">
+              <span key={instance.instanceId} className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-center gap-2">
                 {/* The site's own name, as the directory names it — a pair
                     without it cannot be told from the next site's pair. */}
-                <span className="text-sm text-foreground">{instance.name}</span>
+                <span className="min-w-0 text-center text-sm text-foreground wrap-anywhere">{instance.name}</span>
                 <Button asChild size="sm">
                   <Link href={instance.localChatHref} data-slot="scope-assistant-chat">
                     <MessagesSquare data-icon="inline-start" aria-hidden="true" />
@@ -113,7 +114,7 @@ function ScopeAssistantCard({ row }: { row: ScopeAssistantCardRow }) {
               same two text links", Settings to the left of More details, side by
               side in one row. The Settings link opens the assistant's §VII
               assignment page, the Skills pane alone. */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 [&>a]:px-1 [&>button]:px-1">
             <Link
               href={row.settingsHref}
               data-slot="scope-assistant-settings"
