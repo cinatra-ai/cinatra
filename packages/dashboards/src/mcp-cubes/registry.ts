@@ -24,7 +24,7 @@ import {
   listAccessibleOrgIdsForUser,
   readUserIsPlatformAdmin,
 } from "@/lib/better-auth-db";
-import { resolveDashboardCubeIdentity } from "./handlers";
+import { getReadableRunIds, resolveDashboardCubeIdentity } from "./handlers";
 import { buildDashboardCubeMcpSecurityContext } from "./security-context";
 
 // Object-valued (not string-valued) so scripts/build-authz-inventory.mjs
@@ -93,7 +93,7 @@ export function registerDashboardCubePrimitives(server: McpRuntimeToolServer): v
         identity,
         listAccessibleOrgIdsForUser,
         readUserIsPlatformAdmin,
-        { agentRunObo },
+        { agentRunObo, getReadableRunIds },
       );
       if (!sc) {
         throw new Error(
