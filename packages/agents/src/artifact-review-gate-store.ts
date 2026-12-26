@@ -424,10 +424,13 @@ export interface ReviewGateRow {
   createdAtMicros?: string;
 }
 
-/** cinatra#4762 — a review of a run with the gate that continues it after a change request: the successor the repair of
+/** cinatra#4893: `resolvedAtMicros` is `resolved_at` in the form of `createdAtMicros`, null while the gate is open.
+ *
+ *  cinatra#4762 — a review of a run with the gate that continues it after a change request: the successor the repair of
  *  this gate recorded in the gate's org (`lifecycle_repair.successor_gate_id`, one repair per gate), or null when no
  *  repair of it has finished. */
-export type ReviewGateLineageRow = ReviewGateRow & { successorGateId: string | null; reproducedGeneration: number | null };
+export type ReviewGateLineageRow = ReviewGateRow & { successorGateId: string | null; reproducedGeneration: number | null;
+  resolvedAtMicros: string | null };
 
 /** cinatra#4762 — every gate a run owns, as `listReviewGatesForRun` lists it, each with the successor gate its repair
  *  recorded, read in one statement, and the later attempt that reproduced exactly its pinned revisions
@@ -441,6 +444,7 @@ export async function listReviewLineageForRun(runId: string, executor: GateStore
     .select({
       ...getTableColumns(artifactReviewGates),
       createdAtMicros: createdAtMicrosSql(artifactReviewGates.createdAt),
+      resolvedAtMicros: createdAtMicrosSql(artifactReviewGates.resolvedAt),
       successorGateId: lifecycleRepair.successorGateId,
     })
     .from(artifactReviewGates)
@@ -479,6 +483,7 @@ export async function listReviewLineageForRun(runId: string, executor: GateStore
     resolvedAt: row.resolvedAt,
     createdAt: row.createdAt,
     createdAtMicros: row.createdAtMicros,
+    resolvedAtMicros: row.resolvedAtMicros ?? null,
     runGeneration: row.runGeneration,
     successorGateId: row.successorGateId ?? null,
     reproducedGeneration: reproducedGeneration(row),

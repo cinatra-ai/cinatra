@@ -1133,16 +1133,18 @@ afterAll(async () => {
     bindArtifactReviewGateSeam();
     const { runId } = freshGateIds();
     const picture = { artifactId: `picture-${runId}`, representationRevisionId: "picture-2" };
-    /** One review as the store keeps it; `micros`: when it was raised, after one fixed second. */
+    /** One review as the store keeps it; `micros` and `decidedAfter`: when it was raised and decided, each after one
+     *  fixed second. All of them lie in one millisecond. */
     const review = (run: string, revision: string, micros: number, generation: number, disposition: string | null,
-      decidedAfter = micros) =>
+      decidedAfter = micros, artifactId = picture.artifactId) =>
       client.query(
         `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_review_gates"
            (id, run_id, org_id, review_task_id, status, pinned_targets, disposition, fingerprint, resolved_by, resolved_at, created_at, run_generation)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, timestamptz '2026-12-25T10:00:00Z' + $11 * interval '1 microsecond', $12)`,
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9,
+                 timestamptz '2026-12-25T11:00:00Z' + $10::int * interval '1 microsecond', timestamptz '2026-12-25T10:00:00Z' + $11 * interval '1 microsecond', $12)`,
         [randomUUID(), run, ORG, `wayflow-${randomUUID()}`, disposition ? "resolved" : "pending",
-          JSON.stringify([{ ...picture, representationRevisionId: revision }]), disposition, disposition ? "e".repeat(64) : null,
-          disposition ? "user-reviewer" : null, disposition ? new Date(Date.UTC(2026, 11, 25, 11) + decidedAfter * 1000) : null, micros, generation],
+          JSON.stringify([{ artifactId, representationRevisionId: revision }]), disposition, disposition ? "e".repeat(64) : null,
+          disposition ? "user-reviewer" : null, disposition ? decidedAfter : null, micros, generation],
       );
     const admitted = (generation: number, orgId = ORG) => pause.cardItemsAdmittedByEarlierReviews({ runId, orgId, generation, items: {
       releaser: pause.CARD_NOT_ANSWERED,
@@ -1163,12 +1165,18 @@ afterAll(async () => {
     expect(await inAlone(0)).toEqual([{ ...picture, representationRevisionId: "picture-4" }]);
     expect(await inAlone(1)).toBeNull();
     // Another version whose review was raised first and approved last takes the place of this one.
-    await review(alone, "picture-5", -1, 0, "approve", 9);
+    await review(alone, "picture-5", -1, 0, "approve", 1);
     expect(await inAlone(0)).toBeNull();
+    // Until a person approves this one again, one microsecond after that.
+    await review(alone, "picture-4", 1, 0, "approve", 2);
+    expect(await inAlone(0)).toEqual([{ ...picture, representationRevisionId: "picture-4" }]);
     // The next attempt reviews another version first: the approval of attempt 1 does not carry over.
-    await review(runId, "picture-3", 3, 2, "approve");
+    // The next attempt has a review of its own, of another item: the approval of attempt 1 does not carry over.
+    await review(runId, "post-1", 3, 2, "approve", 3, `post-${runId}`);
     expect(await admitted(2)).toBeNull();
-    // And with a later version shown in this run, one microsecond after it, the older one is no longer admitted.
+    // Another version raised one microsecond after this one and approved one microsecond before it: the raise counts.
+    expect(await admitted(1)).toEqual([picture]);
+    await review(runId, "picture-3", 3, 1, "approve", 1);
     expect(await admitted(1)).toBeNull();
   });
 

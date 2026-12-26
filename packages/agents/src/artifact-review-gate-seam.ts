@@ -91,8 +91,8 @@ export type ArtifactReviewGateSeam = {
   listReviews(runId: string, executor?: unknown): Promise<Array<{
     id: string; status: string; disposition: string | null; createdAt: Date; runGeneration: number | null;
     fingerprint: string | null; resolvedBy: string | null; successorGateId: string | null; reproducedGeneration: number | null;
-    /** cinatra#4893: its organization, when it was raised in microseconds, when it was decided, and the revisions it showed. */
-    orgId: string; createdAtMicros: string | null; resolvedAt: Date | null; targets: Array<{ artifactId: string; representationRevisionId: string }>;
+    /** cinatra#4893: its organization, when it was raised and decided in microseconds, and the revisions it showed. */
+    orgId: string; createdAtMicros: string | null; resolvedAtMicros: string | null; targets: Array<{ artifactId: string; representationRevisionId: string }>;
   }>>;
   /** cinatra#4762 — does a produced event of this attempt still wait for the review orchestration (a review it may raise
    *  is not settled yet)? An event with no generation (written before the column existed) counts for every attempt.
@@ -182,7 +182,7 @@ export function bindArtifactReviewGateSeam(): void {
         id: gate.id, status: gate.status, disposition: gate.disposition, createdAt: gate.createdAt,
         runGeneration: gate.runGeneration ?? null, fingerprint: gate.fingerprint ?? null, resolvedBy: gate.resolvedBy ?? null,
         successorGateId: gate.successorGateId ?? null, reproducedGeneration: gate.reproducedGeneration ?? null,
-        orgId: gate.orgId, createdAtMicros: gate.createdAtMicros ?? null, resolvedAt: gate.resolvedAt ?? null,
+        orgId: gate.orgId, createdAtMicros: gate.createdAtMicros ?? null, resolvedAtMicros: gate.resolvedAtMicros ?? null,
         targets: (gate.pinnedTargets ?? []).map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId })),
       }));
     },

@@ -81,16 +81,16 @@ const PICTURE: Target = { artifactId: "picture", representationRevisionId: "pict
 const POST: Target = { artifactId: "post", representationRevisionId: "post-1" };
 const ROWS = [{ label: "Title", input: "title" }, { kind: "artifacts" as const, label: "Picture", input: "picture" }];
 
-/** One review of the store. `at`: when it was raised, in microseconds; it is decided in the same order, `at` seconds after
- *  every review was raised. */
-const decidedAt = (at: number) => new Date(1_766_000_100_000 + at * 1000);
+/** One review of the store. `at`: when it was raised, in microseconds; it is decided in the same order, `at` microseconds
+ *  after one moment. All times of a test lie in one millisecond. */
+const decidedAt = (at: number) => String(1_766_000_100_000_000 + at);
 type Review = { id: string; runId: string; orgId: string; status: string; disposition: string | null; fingerprint: string | null;
   resolvedBy: string | null; runGeneration: number | null; reproducedGeneration?: number | null; successorGateId?: string | null;
-  createdAtMicros?: string; resolvedAt?: Date | null; targets?: Target[] };
+  createdAtMicros?: string; resolvedAtMicros?: string | null; targets?: Target[] };
 let nextId = 0;
 const review = (target: Target, at: number, over: Partial<Review> = {}): Review => ({ id: `g${(nextId += 1)}`, runId: "run-1",
   orgId: "org-1", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", runGeneration: 0,
-  createdAtMicros: String(1_766_000_000_000_000 + at), resolvedAt: decidedAt(at), targets: [target], ...over });
+  createdAtMicros: String(1_766_000_000_000_000 + at), resolvedAtMicros: decidedAt(at), targets: [target], ...over });
 const store = { reviews: [] as Review[], readable: new Set<string>() };
 const same = (a: Target, b: Target) => a.artifactId === b.artifactId && a.representationRevisionId === b.representationRevisionId;
 
@@ -183,6 +183,9 @@ const NOT_COVERED: Array<[string, () => void]> = [
   ["a later version of the item was approved in this run", () => {
     store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-3" }, 3));
   }],
+  ["another version was raised after this one, though it was approved first", () => {
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-3" }, 3, { resolvedAtMicros: decidedAt(1) }));
+  }],
   ["a later version of the item was put before a person in this run", () => {
     store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-3" }, 3, { runGeneration: -1, status: "pending",
       disposition: null, fingerprint: null, resolvedBy: null }));
@@ -194,16 +197,16 @@ const NOT_COVERED: Array<[string, () => void]> = [
     store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { createdAtMicros: "" }));
   }],
   ["another version was approved after this one, though its review was raised first", () => {
-    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAt: decidedAt(9) }));
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAtMicros: decidedAt(9) }));
   }],
   ["another version was approved at the same moment, so the last approval cannot be told", () => {
-    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAt: decidedAt(2) }));
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAtMicros: decidedAt(2) }));
   }],
   ["the approval of another version has no readable time", () => {
-    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAt: null }));
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAtMicros: null }));
   }],
   ["the approval of this version has no readable time and another version was approved", () => {
-    store.reviews[1]!.resolvedAt = null;
+    store.reviews[1]!.resolvedAtMicros = null;
     store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0));
   }],
   ["a review of the item is open", () => {
@@ -233,11 +236,22 @@ describe("cinatra#4893: an item approved in the run's own review", () => {
     expect(await admitted()).toEqual([PICTURE]);
   });
 
-  it("is admitted when an older version, raised first, was declined after it was approved", async () => {
-    // A decline approves nothing, so the last approval is still the one of this version.
-    const old = review({ ...PICTURE, representationRevisionId: "picture-1" }, 1, { disposition: "changes_requested", resolvedAt: decidedAt(9) });
+  it("is admitted when an older version was approved too, one microsecond before this one", async () => {
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 1));
+    expect(await admitted()).toEqual([PICTURE]);
+  });
+
+  // A review that approves nothing does not move the last approval, however late it was decided.
+  it("is admitted when an older version, raised first, was sent back after this one was approved", async () => {
+    const old = review({ ...PICTURE, representationRevisionId: "picture-1" }, 1, { disposition: "changes_requested", resolvedAtMicros: decidedAt(9) });
     store.reviews = [review(POST, 1), { ...old, successorGateId: "next" }, review(PICTURE, 2, { id: "next" })];
     expect(await admitted()).toEqual([PICTURE]);
+  });
+
+  it("is admitted when an older version, shown in an earlier attempt, was declined after this one was approved", async () => {
+    store.reviews = [review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { disposition: "reject", resolvedAtMicros: decidedAt(9) }),
+      review(POST, 1, { runGeneration: 1 }), review(PICTURE, 2, { runGeneration: 1 })];
+    expect(await admitted({ generation: 1 })).toEqual([PICTURE]);
   });
 
   it.each(NOT_COVERED)("is refused when %s", async (_name, arrange) => {

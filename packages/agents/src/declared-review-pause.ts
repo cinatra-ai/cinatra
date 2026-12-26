@@ -10,7 +10,7 @@ import {
 import type { PublishRowDeclaration } from "./publish-decision-card";
 
 /**
- * cinatra#4312 — a review gate's created time in microseconds since the epoch, as
+ * cinatra#4312 — a review gate's created time (cinatra#4893: or its decision time) in microseconds since the epoch, as
  * decimal text, signed for a time before 1970 (`created_at` has no lower bound).
  * The store keeps `created_at` in microseconds; a JavaScript date keeps
  * milliseconds, so two gates in one millisecond read as equal there. The stores
@@ -134,9 +134,9 @@ export type ReviewOfRun = {
   id: string; status: string; disposition: string | null; createdAt?: Date; runGeneration: number | null;
   fingerprint?: string | null; resolvedBy?: string | null; successorGateId?: string | null;
   reproducedGeneration?: number | null;
-  /** cinatra#4893: the review's organization, when it was raised in microseconds, when it was decided, and the revisions
-   *  it showed. */
-  orgId?: string; createdAtMicros?: string | null; resolvedAt?: Date | null; targets?: readonly ArtifactReviewTarget[];
+  /** cinatra#4893: the review's organization, when it was raised and decided in microseconds, and the revisions it
+   *  showed. */
+  orgId?: string; createdAtMicros?: string | null; resolvedAtMicros?: string | null; targets?: readonly ArtifactReviewTarget[];
 };
 
 /** The gate seam's review reads. `executor`: a transaction to read in (withRunRowLock's, or the call's). */
@@ -300,7 +300,7 @@ async function approvedInThisAttempt(input: {
       .filter((g) => !showsOther(g) && g.orgId === orgId && g.runGeneration === generation && personApproved(g));
     const last = (time: (g: ReviewOfRun) => string | null) =>
       approvals.map(time).filter((at) => at !== null).sort().at(-1) ?? null;
-    const decided = (g: ReviewOfRun) => timeKey({ createdAt: g.resolvedAt });
+    const decided = (g: ReviewOfRun) => timeKey({ createdAtMicros: g.resolvedAtMicros });
     const before = (a: string | null, b: string | null) => a !== null && b !== null && a < b;
     const [lastRaised, lastDecided] = [last(timeKey), last(decided)];
     return approvals.length > 0 && ofItem.every((g) => g.status === "resolved" && (!showsOther(g) ||
