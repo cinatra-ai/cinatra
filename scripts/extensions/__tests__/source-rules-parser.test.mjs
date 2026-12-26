@@ -112,9 +112,26 @@ it("reads the entry the loader takes and the default entry", () => {
   expect(ports("", files, { import: "./src/fallback.js", default: "./src/main.ts" })).toEqual(unknownPort("src/main.ts"));
 });
 
-it.each(["src/register.js", "src/register.ts"])("reads both files a JavaScript path can stand for: %s", (bad) => {
-  const files = { "src/register.js": "ctx.logger.info()", "src/register.ts": "ctx.logger.info()", [bad]: "ctx.unknown()" };
-  expect(ports('export { register } from "./register.js"', files)).toEqual(unknownPort(bad));
+it.each([
+  ["./register.js", ["src/register.js", "src/register.ts"], "src/register.js"],
+  ["./register.mjs", ["src/register.ts", "src/register.mts"], "src/register.mts"],
+  ["./register.cjs", ["src/register.ts", "src/register.cts"], "src/register.cts"],
+])("reads only the file the bundler takes for %s", (specifier, paths, taken) => {
+  const entry = `export { register } from "${specifier}"`;
+  const files = (bad) => Object.fromEntries(paths.map((path) => [path, path === bad ? "ctx.unknown()" : "ctx.logger.info()"]));
+  expect(ports(entry, files(taken))).toEqual(unknownPort(taken));
+  expect(ports(entry, files(paths.find((path) => path !== taken)))).toEqual([]);
+});
+
+it.each([
+  ['export { register } from "."', "src/index.ts"],
+  ['export * from ".."', "index.ts"],
+])("follows the folder that %s names", (entry, target) => {
+  expect(ports(entry, { [target]: "ctx.unknown()" })).toEqual(unknownPort(target));
+});
+
+it("still reads what the text names and the bundler cannot resolve", () => {
+  expect(ports('export * from "./helpers"', { "src/helpers.mts": "ctx.unknown()" })).toEqual(unknownPort("src/helpers.mts"));
 });
 
 it("follows only direct local value re-exports", () => {

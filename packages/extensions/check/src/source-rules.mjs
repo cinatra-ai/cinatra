@@ -1,4 +1,5 @@
-import { extname, posix } from "node:path";
+import { posix } from "node:path";
+import { bundledImport } from "./bundled-import.mjs";
 import {
   candidateFile,
   CODE_FILE_RE,
@@ -249,13 +250,7 @@ export function* localReexports(text) {
   }
 }
 
-/** The code file a path names: itself, a source file or folder index, else the same without a JavaScript ending. */
-function resolveCodeFile(tree, rel) {
-  let file = candidateFile(tree, rel);
-  const ext = extname(rel);
-  if (!file && [".js", ".mjs", ".cjs", ".jsx"].includes(ext)) file = candidateFile(tree, rel.slice(0, -ext.length));
-  return file && CODE_FILE_RE.test(file) ? file : null;
-}
+const codeFile = (file) => (file && CODE_FILE_RE.test(file) ? file : null);
 
 /** The relative value re-exports of a parsed file, in every spelling. */
 function valueReexports(ts, file) {
@@ -266,29 +261,34 @@ function valueReexports(ts, file) {
       return !(clause && ts.isNamedExports(clause) && clause.elements.length && clause.elements.every((item) => item.isTypeOnly));
     })
     .map((statement) => statement.moduleSpecifier.text)
-    .filter((specifier) => specifier.startsWith("./") || specifier.startsWith("../"));
+    .filter((specifier) => /^\.\.?(\/|$)/.test(specifier));
 }
 
-// Two readings, added together: the entry and re-exports as the text shows them,
-// and those the loader takes (`import`, `default`, `require`) from the syntax tree.
-export function checkCtxPorts(tree, rules, pkg, paths = posix) {
+// Two readings of the entry, added together: the one the text shows and the one
+// the loader takes (`import`, `default`, `require`). The re-exports are those of
+// the text and those of the syntax tree; each names the file the bundler takes.
+export function checkCtxPorts(tree, rules, pkg) {
   const findings = [];
   const loaded = declaredServerEntry(pkg)?.rel;
-  const entries = [resolveServerEntryFile(tree, pkg), loaded ? resolveCodeFile(tree, loaded) : null];
+  const entries = [resolveServerEntryFile(tree, pkg), loaded ? codeFile(bundledImport(tree, "package.json", `./${loaded}`)) : null];
   const entryFiles = new Set(entries.filter(Boolean));
 
   const filesToScan = new Set(entryFiles);
   for (const entryFile of entryFiles) {
     const source = tree.readText(entryFile);
-    const from = (specifier) => paths.join(paths.dirname(entryFile), specifier);
-    for (const { specifier } of localReexports(stripComments(source))) {
-      const resolved = candidateFile(tree, from(specifier).replace(/\.[^./]+$/, ""));
-      if (resolved) filesToScan.add(resolved);
+    const written = new Set(Array.from(localReexports(stripComments(source)), (found) => found.specifier));
+    const specifiers = new Set(written);
+    if (CODE_FILE_RE.test(entryFile)) {
+      const ts = loadTypeScriptParser();
+      for (const specifier of valueReexports(ts, parseCodeFile(ts, entryFile, source))) specifiers.add(specifier);
     }
-    if (!CODE_FILE_RE.test(entryFile)) continue;
-    const ts = loadTypeScriptParser();
-    for (const specifier of valueReexports(ts, parseCodeFile(ts, entryFile, source))) {
-      const resolved = resolveCodeFile(tree, from(specifier));
+    for (const specifier of specifiers) {
+      const bundled = bundledImport(tree, entryFile, specifier);
+      let resolved = codeFile(bundled);
+      // Where the bundler finds nothing, a re-export the text shows is read as before.
+      if (!bundled && written.has(specifier)) {
+        resolved = candidateFile(tree, posix.join(posix.dirname(entryFile), specifier).replace(/\.[^./]+$/, ""));
+      }
       if (resolved) filesToScan.add(resolved);
     }
   }

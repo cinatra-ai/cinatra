@@ -768,7 +768,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   try {
     source = {
       imports: checkImports(readText, pkg, rules, sourceFiles),
-      ctxPorts: checkCtxPorts(tree, rules, pkg, { join, dirname }),
+      ctxPorts: checkCtxPorts(tree, rules, pkg),
       bans: checkFsAndEnvBans(pkg, sourceFiles, readText, NODE_FS_ALLOWLIST, PROCESS_ENV_ALLOWLIST),
     };
   } catch (err) {
