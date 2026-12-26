@@ -115,6 +115,30 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
+  it("judges an assistant declaration excluded by files in a whole tree", async () => {
+    const dir = storeDir({
+      "package.json": JSON.stringify(agent({ files: ["src"] })),
+      "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
+      "src/notes.txt": "",
+    });
+    expect(await rulesAtInstall(dir, true)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(processes).toEqual([]);
+  });
+
+  it("warns about a file list beyond the limits without printing a file name", async () => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "notes\n[install] success": "" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await readKindRoleFindingsFromStore(dir);
+      const lines = warn.mock.calls.map((call) => call.join(" "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`${dir}: [files.unsafe-path] Use a relative path`);
+      expect(lines[0]).not.toContain("success");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each([".npmignore", ".gitignore"])("finds manifest.agent-oas-invalid-json in a whole tree when %s excludes cinatra/oas.json", async (ignoreFile) => {
     const dir = storeDir({ "package.json": JSON.stringify(agent({ files: undefined })), "cinatra/oas.json": "{", [ignoreFile]: "cinatra/oas.json\n" });
 

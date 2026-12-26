@@ -193,18 +193,21 @@ export class KindRoleRuleError extends Error {
   }
 }
 
-async function regularFilesUnder(storeDir: string, rel: string): Promise<string[]> {
+async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<string, number>): Promise<string[]> {
   let st;
   try {
     st = await lstat(path.join(storeDir, rel));
   } catch {
     return [];
   }
-  if (st.isFile()) return [rel];
+  if (st.isFile()) {
+    sizes?.set(rel, st.size);
+    return [rel];
+  }
   if (!st.isDirectory()) return [];
   const out: string[] = [];
   for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name)));
+    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes)));
   }
   return out;
 }
@@ -237,9 +240,10 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // As in CI, every rule here but the program file rule leaves out a
   // `node_modules` folder; that rule reads it (bundled code in an agent is
   // program code).
-  const files = (await regularFilesUnder(storeDir, "")).sort();
-  const sized = await Promise.all(files.map(async (rel) => ({ path: rel, size: (await lstat(path.join(storeDir, rel))).size })));
-  for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${String(judged?.name)}: [${f.rule}] ${f.file}: ${f.detail}`);
+  const sizes = new Map<string, number>();
+  const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
+  const sized = files.map((rel) => ({ path: rel, size: sizes.get(rel) ?? 0 }));
+  for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`);
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
