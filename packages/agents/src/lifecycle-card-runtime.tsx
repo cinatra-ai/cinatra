@@ -2439,7 +2439,7 @@ const PARK_READ_FAILURE_LIMIT = 5;
  * ordinary cadence returns with it, so a transport that comes back brings the
  * card with it in place, with nothing pressed.
  */
-const PARK_READ_RECOVERY_SPACING_MS = 30_000;
+export const PARK_READ_RECOVERY_SPACING_MS = 30_000;
 
 /**
  * AND THE PARK FLAG IS AS FAIL-SOFT AS THE GATE FIELDS IT IS READ BESIDE

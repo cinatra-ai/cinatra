@@ -90,16 +90,19 @@ describe("the window and Save changes read ONE predicate", () => {
 });
 
 describe("a refusal the window can say out loud", () => {
-  it("names the state, from the table the card already refuses from", () => {
-    expect(saveScheduleRefusalFor({ trigger: row({ stoppedAt: PAST }), arming: false })).toBe(
-      SAVE_SCHEDULE_REFUSALS.stopped,
-    );
+  it("says nothing about a one-off whose time passed without a start -6981", () => {
     expect(
       saveScheduleRefusalFor({
         trigger: row({ triggerType: "scheduled", cronExpression: null, scheduledAt: PAST }),
         arming: false,
       }),
-    ).toBe(SAVE_SCHEDULE_REFUSALS.firedOneOff);
+    ).toBeNull();
+  });
+
+  it("names the state, from the table the card already refuses from", () => {
+    expect(saveScheduleRefusalFor({ trigger: row({ stoppedAt: PAST }), arming: false })).toBe(
+      SAVE_SCHEDULE_REFUSALS.stopped,
+    );
     expect(
       saveScheduleRefusalFor({
         trigger: row({ triggerType: "scheduled", cronExpression: null, scheduledAt: FUTURE, releasedAt: PAST }),

@@ -211,6 +211,7 @@ import {
   useLifecycleCardSettleSignal,
   useReportSettledSchedule,
   useReportScheduleReading,
+  PARK_READ_RECOVERY_SPACING_MS,
   type LifecycleCardAuth,
 } from "./lifecycle-card-runtime";
 import {
@@ -591,6 +592,21 @@ export function ScheduleProposalCard({
     enabled: present,
     reloadToken: reloadToken + settleSignal,
   });
+  const refresh = useCallback(() => setReloadToken((n) => n + 1), []);
+
+  // TIME ALONE CAN CHANGE THIS CARD (cinatra#6981). Once the moment that the
+  // answer names has passed, a visible card reads again and again until a new
+  // answer arrives. A failed read keeps the old answer, and so this timer.
+  useEffect(() => {
+    const delay = resolved?.aside?.nextReadInMs;
+    if (delay === undefined) return;
+    const due = Date.now() + delay;
+    const timer = window.setInterval(() => {
+      if (Date.now() >= due && document.visibilityState !== "hidden") refresh();
+    }, PARK_READ_RECOVERY_SPACING_MS);
+    return () => window.clearInterval(timer);
+  }, [resolved, refresh]);
+
   const state: LifecycleCardState | null = resolved?.state ?? null;
   const body = resolved?.body ?? null;
   // THE FIRED READING, OFF THE ANSWER'S OWN ASIDE (cinatra#3193). It is the
@@ -663,8 +679,6 @@ export function ScheduleProposalCard({
             ? "fired-recurring"
             : "never-fired",
   );
-
-  const refresh = useCallback(() => setReloadToken((n) => n + 1), []);
 
   // ONE BINDING ROAD FOR EVERY LIFECYCLE CARD KIND (cinatra#2853, the picture
   // leg; plan (A) §2.2 — "the prompt window acts on the ACTIVE card").
@@ -1216,10 +1230,9 @@ function SettledPhase({
   //
   // WHAT THIS DELIBERATELY DOES NOT CATCH. A one-off whose moment has passed
   // while the release job has not drained yet has NOT fired — its gate is still
-  // shut and the server still authorizes what it authorized. The server does
-  // refuse a SAVE there (`canSaveInstalled` wants a future instant), so that
-  // card keeps its floor with Save changes dead. Widening "fired" to cover it
-  // would take away an operation the server is still granting.
+  // shut and the server still authorizes what it authorized, a new time among it
+  // (cinatra#6981), so that card keeps its floor and its form. Widening "fired"
+  // to cover it would take away an operation the server is still granting.
   //
   // AND WHY `arming` IS NOT CONSULTED. The installer exposes the schedule to
   // the scheduler BEFORE it marks the intent done, so a near-term one-off can

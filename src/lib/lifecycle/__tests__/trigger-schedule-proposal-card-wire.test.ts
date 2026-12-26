@@ -467,6 +467,30 @@ describe("cinatra#3174 - the fired signal reaches the card, on the answer", () =
     expect(answer?.aside).toEqual({ firedOnce: false, durationCopy: null });
   });
 
+  it("sends the delay beside the body and omits it when null -6981", async () => {
+    for (const nextReadInMs of [5000, null]) {
+      resolveProposalForReader.mockResolvedValue({
+        ...settledResolution(false),
+        triggerType: "scheduled",
+        schedule: { kind: "scheduled", runAt: "2027-01-12T10:00", timezone: "UTC" },
+        scheduleCopy: "Once at 10:00",
+        nextReadInMs,
+      });
+      const card = await resolveTriggerScheduleProposalCard(READER);
+      expect(card.view).not.toHaveProperty("nextReadInMs");
+      const answer = parseLifecycleResolveEnvelope("trigger_schedule_proposal", {
+        kind: "trigger_schedule_proposal", ...card, body: card.view,
+      });
+      expect(answer?.aside).toBeDefined();
+      if (nextReadInMs === null) {
+        expect(card).not.toHaveProperty("nextReadInMs");
+        expect(answer?.aside).not.toHaveProperty("nextReadInMs");
+      } else {
+        expect(answer?.aside?.nextReadInMs).toBe(nextReadInMs);
+      }
+    }
+  });
+
   it("the answer's aside is what carries the reading across the seam", async () => {
     resolveProposalForReader.mockResolvedValue({
       ...settledResolution(false),

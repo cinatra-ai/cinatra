@@ -156,6 +156,7 @@ export type TriggerScheduleProposalCard = {
    * every other key). `false` for every phase but `settled`.
    */
   firedOnce: boolean;
+  nextReadInMs?: number;
   /**
    * THE ESTIMATED-DURATION LINE FOR THE SETTLED READING (cinatra#3174 fix leg
    * 1), beside the body on the same seam and for the same reason as
@@ -491,6 +492,7 @@ export async function resolveTriggerScheduleProposalCard(params: {
       state: { state: "settled" },
       view,
       firedOnce: resolved.firedOnce,
+      ...(resolved.nextReadInMs == null ? {} : { nextReadInMs: resolved.nextReadInMs }),
       durationCopy: resolved.durationCopy,
     };
   } catch {

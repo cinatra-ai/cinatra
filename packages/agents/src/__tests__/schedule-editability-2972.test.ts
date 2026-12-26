@@ -102,7 +102,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
     ).toBe(false);
   });
 
-  it("Schedule for later, past its moment but not yet released: still frozen by the instant", () => {
+  it("Schedule for later, past its moment but never released: it has not run, so it takes a new time -6981", () => {
     expect(
       canSaveInstalled({
         triggerType: "scheduled",
@@ -111,7 +111,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
         arming: false,
         stopped: false,
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("Run right after setup, once it has FIRED: frozen", () => {
