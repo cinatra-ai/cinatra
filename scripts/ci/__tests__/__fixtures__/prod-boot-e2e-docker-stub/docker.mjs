@@ -325,6 +325,12 @@ function execPg(cmd, stdin) {
 
 const [verb, ...rest] = args;
 switch (verb) {
+  case "image": {
+    const [op, ref] = rest;
+    if (rest.length !== 2 || op !== "inspect" || (ref !== STUB_IMAGE && !SIDE_IMAGES.has(ref))) die("unknown image call");
+    // All three images are local. pull-images.sh checks only the exit status.
+    process.exit(0);
+  }
   case "network": {
     if (rest.length !== 2 || !NAME.test(rest[1])) die("unknown network call");
     const [op, net] = rest;

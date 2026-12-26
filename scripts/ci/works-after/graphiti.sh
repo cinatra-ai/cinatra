@@ -108,6 +108,15 @@ trap 'on_err $LINENO' ERR
 trap cleanup EXIT
 fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 
+# Both Dockerfiles have a single literal FROM. An override bypasses that build.
+base_image() {
+  awk '$1 == "FROM" { print $2; exit }' "${REPO_ROOT}/docker/$1/Dockerfile"
+}
+graphiti_ref="${GRAPHITI_IMAGE:-$(base_image graphiti)}"
+embedder_ref="${KG_EMBEDDER_IMAGE:-$(base_image kg-embedder)}"
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "$NEO4J_IMAGE" "$graphiti_ref" "$embedder_ref" \
+  || fail "Could not prepare graphiti images."
+
 # BUILD the candidates by default (cinatra#2591): the indexer is no longer a
 # registry tag we pull, it is an image this repo builds from a pinned upstream
 # commit. Building here is what makes the proof bind the shipped Dockerfile.
