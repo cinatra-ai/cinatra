@@ -243,8 +243,8 @@ function recordAnthropicUploadConsent(
  * When a `native-skills-probe` failure reports mode `function-tools`, its
  * remedy is flipping the Anthropic connection's MCP mode to `"native"` — and
  * nothing in the product could perform that: the connector declares no
- * `mcpMode` field on its settings schema, the host's legacy
- * `setAnthropicMcpModeAction` is a stub that writes nothing, and every admin
+ * `mcpMode` field on its settings schema, no host settings action
+ * writes that setting, and every admin
  * route redirects back into the wizard while setup is incomplete. So the
  * failure named a control that did not exist anywhere. This action IS that
  * control, offered exactly where the failure is rendered.
