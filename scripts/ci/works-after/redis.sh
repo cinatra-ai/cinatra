@@ -38,6 +38,8 @@ fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 
 wa_log "works-after redis: candidate redis:${REDIS_TAG}"
 
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "redis:${REDIS_TAG}" \
+  || fail "Could not prepare redis images."
 docker network create "$NET" >/dev/null
 # Loopback-only ephemeral host port so the host-side tsx round-trip can connect;
 # never a fixed port → no collision with a dev stack or a parallel CI job.

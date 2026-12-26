@@ -14,6 +14,7 @@
 WORKS_AFTER_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC2034  # used by sourcing arm scripts
 REPO_ROOT="$(cd "${WORKS_AFTER_LIB_DIR}/../../.." && pwd)"
+source "${WORKS_AFTER_LIB_DIR}/../lib/images.sh"
 
 # ANSI (only when stdout is a TTY).
 if [ -t 1 ]; then
@@ -98,7 +99,7 @@ wa_host_port() {
 # sorted entry list, folded once more. The upgrade-from arms use it to prove
 # byte-level "the source volume was not touched" across an injected failure.
 wa_volume_digest() {
-  docker run --rm -v "$1:/wa-vol:ro" alpine     sh -ec 'cd /wa-vol && { find . -type f | sort | xargs -r sha256sum; find . | sort; } | sha256sum' | awk '{print $1}'
+  docker run --rm -v "$1:/wa-vol:ro" "$WA_ALPINE_IMAGE" sh -ec 'cd /wa-vol && { find . -type f | sort | xargs -r sha256sum; find . | sort; } | sha256sum' | awk '{print $1}'
 }
 
 # wa_throwaway_b64key — a 32-byte base64 key minted per call (Nango/Neo4j/etc.).
