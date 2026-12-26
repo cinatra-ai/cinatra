@@ -505,14 +505,24 @@ export type PlannedOutwardRowSource =
   | { readonly input: string; readonly field?: never; readonly key?: never }
   | { readonly input: string; readonly field: string; readonly key: string };
 
+export const OUTWARD_BELONGS_TO_ARGUMENT = "belongsTo";
+
 /**
  * What the host fills (cinatra#4860): `fromRow` maps a tool argument to the
  * drawn row it is taken from; `revisionText` names the tool argument that
  * receives the text of the item's pinned revision (null: none).
+ *
+ * `belongsTo` is only a reference to what the call belongs to. It must never
+ * change what is sent or to whom. The host stores it with the decision when
+ * the run stops, before the person decides. The approver does not see it on
+ * the card. The fixed argument name keeps a connector from declaring a
+ * recipient, subject or text as undrawn without core needing a list of names.
+ * Connector code could still misuse the value. Reviewers must check for that.
  */
 export type PlannedOutwardBind = {
   readonly fromRow: Readonly<Record<string, PlannedOutwardRowSource>>;
   readonly revisionText: string | null;
+  readonly belongsTo?: { readonly input: string };
 };
 
 /**
@@ -928,8 +938,8 @@ export function readDeclaredChatStep(config: unknown): PlannedChatStep | null {
 
 /**
  * Read an outward declaration's `bind` (cinatra#4860), or null when it cannot be
- * read. A plain object with only `fromRow` and `revisionText`, at least one
- * argument in all. `fromRow` is a plain object whose every own key is a tool
+ * read. At least one argument must come from `fromRow` or `revisionText`,
+ * even with `belongsTo`. `fromRow` is a plain object whose every own key is a tool
  * argument and whose every value is a plain object of exactly `{input}` (a text
  * row's value) or `{input, field, key}` (a list row's column, and the record
  * field that holds the item's artifact id): nothing else names a value the
@@ -946,8 +956,20 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
   const argument = (v: unknown): v is string => name(v) && !OUTWARD_BIND_RESERVED_NAMES.has(v);
   if (!isPlainObject(value)) return null;
   const keys = Reflect.ownKeys(value as object);
-  if (keys.some((key) => key !== "fromRow" && key !== "revisionText")) return null;
+  if (keys.some((key) => key !== "fromRow" && key !== "revisionText" && key !== OUTWARD_BELONGS_TO_ARGUMENT)) return null;
   const used = new Set<string>(subjectFields);
+  let belongsTo: PlannedOutwardBind["belongsTo"];
+  if (keys.includes(OUTWARD_BELONGS_TO_ARGUMENT)) {
+    if (used.has(OUTWARD_BELONGS_TO_ARGUMENT)) return null;
+    const member = Object.getOwnPropertyDescriptor(value, OUTWARD_BELONGS_TO_ARGUMENT);
+    if (!member?.enumerable || !("value" in member)) return null;
+    const source = member.value;
+    if (!isPlainObject(source) || Reflect.ownKeys(source).length !== 1) return null;
+    const input = Object.getOwnPropertyDescriptor(source, "input");
+    if (!input?.enumerable || !("value" in input) || !name(input.value)) return null;
+    belongsTo = Object.freeze({ input: input.value });
+    used.add(OUTWARD_BELONGS_TO_ARGUMENT);
+  }
   const fromRow: Record<string, PlannedOutwardRowSource> = Object.create(null);
   // The key each list source over an input names: all sources over one input name the same key.
   const keyOfInput = new Map<string, string>();
@@ -989,7 +1011,7 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
     revisionText = argumentName;
   }
   if (Object.keys(fromRow).length === 0 && revisionText === null) return null;
-  return Object.freeze({ fromRow: Object.freeze(fromRow), revisionText });
+  return Object.freeze({ fromRow: Object.freeze(fromRow), revisionText, ...(belongsTo && { belongsTo }) });
 }
 
 /** An object literal: its prototype is `Object.prototype` or `null`. */

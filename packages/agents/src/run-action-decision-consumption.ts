@@ -58,6 +58,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
 
 import {
   RunStepToolPolicyRefusal,
@@ -417,7 +418,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
 // The values a bound outward call takes from the released decision (cinatra#4860).
 //
 // A tool that declares `outward.bind` takes from the model only its item and revision; the host fills its other
-// arguments from what the person released. Each bound value is a value the publish card DRAWS to the person: a text
+// arguments from what the person released. Each fromRow value is a value the publish card DRAWS to the person: a text
 // row's value, or one column of a list row taken at the item's position in the artifacts row that holds the item, from
 // a record whose declared `key` field holds that item's artifact id (else refused, `action_bound_record_not_item`). A
 // member of an entry the card does not draw (an artifacts row's entry, a list column the row does not declare) is never
@@ -439,8 +440,9 @@ export type ReadBoundRunActionValuesInput = {
   readonly publishDecisionId: string | undefined;
   /** The call's item and revision. */
   readonly subject: RunActionSubject;
-  /** The tool argument each bound value goes to, and its source. */
+  /** The tool argument each drawn value goes to, and its source. */
   readonly fromRow: Readonly<Record<string, RunActionBoundRowSource>>;
+  readonly belongsTo?: { readonly input: string };
 };
 
 /** cinatra#5649: how the host fills the call. `contentFromRevision`: the text the call sends is read from the item's
@@ -525,12 +527,32 @@ function drawnValue(raw: unknown): string {
  *   - `action_bound_value_not_text`: the value is not one the card draws as text (an object, a list).
  */
 export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
-  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>): Readonly<Record<string, string>> {
+  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>,
+  belongsTo?: ReadBoundRunActionValuesInput["belongsTo"]): Readonly<Record<string, string>> {
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const surfaced = decision.surfacedValues;
   const item = locateBoundItem(rows, surfaced, subject);
+  const sources = readBoundSources(fromRow);
   const values: Record<string, string> = Object.create(null);
-  for (const [argumentName, source] of readBoundSources(fromRow)) {
+  // The card omits this reference. The run stored it with the decision when it stopped, before the person decided.
+  if (belongsTo !== undefined) {
+    if (!belongsTo || typeof belongsTo !== "object" || Object.hasOwn(fromRow, OUTWARD_BELONGS_TO_ARGUMENT)) {
+      return refuse("action_decision_input_invalid");
+    }
+    const proto = Object.getPrototypeOf(belongsTo);
+    const input = Object.getOwnPropertyDescriptor(belongsTo, "input");
+    if ((proto !== null && proto !== Object.prototype) || Reflect.ownKeys(belongsTo).length !== 1 ||
+        !input?.enumerable || !("value" in input) || !fieldValid(input.value)) {
+      return refuse("action_decision_input_invalid");
+    }
+    const raw = ownValue(surfaced, input.value);
+    if (raw !== undefined && raw !== null) {
+      const text = drawnPublishText(raw);
+      if (text === null) return refuse("action_bound_value_not_text");
+      if (text.trim()) values[OUTWARD_BELONGS_TO_ARGUMENT] = text;
+    }
+  }
+  for (const [argumentName, source] of sources) {
     const over = rows.filter((row) => row.input === source.input);
     if (over.length === 0) refuse("action_bound_source_missing");
     if (over.length > 1) refuse("action_bound_source_ambiguous");
@@ -594,7 +616,11 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, runGeneration, fromRevision });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
-      return boundRunActionRowValues(decision, subject, fromRow);
+      const source = Object.getOwnPropertyDescriptor(input, OUTWARD_BELONGS_TO_ARGUMENT);
+      if (source && (!source.enumerable || !("value" in source) || source.value === undefined)) {
+        return refuse("action_decision_input_invalid");
+      }
+      return boundRunActionRowValues(decision, subject, fromRow, source?.value);
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
