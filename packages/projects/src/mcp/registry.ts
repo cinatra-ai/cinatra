@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import {
@@ -68,23 +68,27 @@ async function resolveActorRoleExtensionFromSession(): Promise<{
   }
 }
 
-const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
+const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
   projects_get: {
     description: "Fetch a project by id (404-hidden when caller cannot read it).",
     inputSchema: schemas.projectsGetSchema,
+    annotations: { title: "Read a project", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   projects_list: {
     description:
       "List projects visible to the actor (owned ∪ accessed) with effectiveRole/accessSource per row. Default archived=false; pass includeArchived=true to include archived rows.",
     inputSchema: schemas.projectsListSchema,
+    annotations: { title: "List projects", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   projects_create: {
     description: "Create a project. Caller must hold project.create at the requested ownerLevel.",
     inputSchema: schemas.projectsCreateSchema,
+    annotations: { title: "Create a project", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   projects_update: {
     description: "Update a project's mutable fields (name, description, visibility).",
     inputSchema: schemas.projectsUpdateSchema,
+    annotations: { title: "Update a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   // projects_delete is intentionally absent. Archive lifecycle is exposed
   // through projects_archive / projects_unarchive.
@@ -94,11 +98,13 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Archive a project. Idempotent — re-archiving an already-archived project returns { alreadyArchived: true }. Admin/owner authz required. Archived projects reject every new write (inherited writes, moves into archived projects, and binding mutations) via assertProjectWritable; they remain readable for grant-holders and the project can still be moved OUT of (or unarchived).",
     inputSchema: schemas.projectsArchiveSchema,
+    annotations: { title: "Archive a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   projects_unarchive: {
     description:
       "Unarchive a project. Idempotent — re-activating an already-active project returns { alreadyActive: true }. Admin/owner authz required.",
     inputSchema: schemas.projectsUnarchiveSchema,
+    annotations: { title: "Unarchive a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
 
   // project_access_* primitives.
@@ -106,21 +112,25 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Grant a principal (user/team/organization/workspace) a role (read/write/admin) on a project. Idempotent — re-granting the same principal updates the role. Owner self-insert rejected; admin-role grants are owner-only.",
     inputSchema: schemas.projectAccessGrantSchema,
+    annotations: { title: "Grant project access", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   project_access_revoke: {
     description:
       "Revoke a principal's role on a project. No-op if the principal had no row.",
     inputSchema: schemas.projectAccessRevokeSchema,
+    annotations: { title: "Revoke project access", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   project_access_list: {
     description:
       "List effective access rows for a project, including the derived owner row (computed from projects.owner_level/owner_id — never stored).",
     inputSchema: schemas.projectAccessListSchema,
+    annotations: { title: "List project access", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   project_access_check: {
     description:
       "Return the effective role for the queried principal on a project (or null if none).",
     inputSchema: schemas.projectAccessCheckSchema,
+    annotations: { title: "Check project access", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 
   // project_agent_template_bindings_* primitives.
@@ -128,20 +138,24 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Pin an agent template to a project with a visibility filter and optional pinned_version + per-project default context overrides. Idempotent — re-create updates the existing row.",
     inputSchema: schemas.projectAgentTemplateBindingsCreateSchema,
+    annotations: { title: "Pin an agent to a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   project_agent_template_bindings_update: {
     description:
       "Update a binding's mutable fields (visibility, pinned_version, default_context_overrides).",
     inputSchema: schemas.projectAgentTemplateBindingsUpdateSchema,
+    annotations: { title: "Update a pinned agent", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   project_agent_template_bindings_delete: {
     description:
       "Remove a binding. The agent template itself stays ambient; the substrate table never gains project_id.",
     inputSchema: schemas.projectAgentTemplateBindingsDeleteSchema,
+    annotations: { title: "Unpin an agent from a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   project_agent_template_bindings_list: {
     description: "List all agent-template bindings curated for a project.",
     inputSchema: schemas.projectAgentTemplateBindingsListSchema,
+    annotations: { title: "List pinned agents", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 };
 
@@ -159,6 +173,7 @@ export function registerProjectsPrimitives(server: McpRuntimeToolServer) {
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        annotations: TOOL_META[name]?.annotations,
       },
       (async (input: unknown) => {
         const requestCtx = mcpRequestContextStorage.getStore();
