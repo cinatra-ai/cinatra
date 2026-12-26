@@ -16,6 +16,10 @@
  *      built at runtime so this file does not trip the route-banned gate)
  *   - /entity/skills*  → /skills* (4 mapped rules, permanent)
  *   - /profile/skills* → /skills* (3 legacy rules, permanent)
+ *   - no redirect source lies under `/connectors/` unless it is listed
+ *     (cinatra#5367). This case alone loads the configuration and reads what
+ *     `redirects()` returns, as `next-config-referrer-policy-3712.test.ts`
+ *     does for `headers()`.
  *
  * Workflow approval notifications cover an emit-time body contract —
  * see `workflow-notifier-body-for.test.ts`. The two files are complementary
@@ -24,6 +28,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { PHASE_PRODUCTION_SERVER } from "next/constants";
 
 type Redirect = { source: string; destination: string; permanent: boolean };
 
@@ -51,6 +56,16 @@ function findRedirect(source: string): Redirect | undefined {
 describe("next.config.ts redirects — behavioral table", () => {
   it("loads at least one redirect (sanity)", () => {
     expect(REDIRECTS.length).toBeGreaterThan(5);
+  });
+
+  it("redirects no source under /connectors/ that is not listed here", async () => {
+    // A redirect whose source lies under this area is added to the list on
+    // purpose, in the change that adds the redirect. The list is empty today.
+    const listed: string[] = [];
+
+    const config = (await import("../../../next.config")).default(PHASE_PRODUCTION_SERVER);
+    const sources = (await config.redirects!()).map((rule) => rule.source);
+    expect(sources.filter((source) => source.startsWith("/connectors/"))).toEqual(listed);
   });
 
   describe("legacy admin-route redirects (branch-state-aware)", () => {
