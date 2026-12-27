@@ -24,7 +24,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
   getCustomSkillForCurrentUserAndAgentMock,
-  resolveAssignedSkillsActorForRunMock,
+  buildActorContextFromRunMock,
   resolveAgentRunMcpActorMock,
   getLlmMcpCredentialsMock,
   readAgentRunByContextIdMock,
@@ -43,7 +43,7 @@ const {
   getCustomSkillForCurrentUserAndAgentMock: vi.fn(
     async (): Promise<{ id: string; content: string; revisionId: string } | null> => null,
   ),
-  resolveAssignedSkillsActorForRunMock: vi.fn(),
+  buildActorContextFromRunMock: vi.fn(),
   resolveAgentRunMcpActorMock: vi.fn(async () => null),
   getLlmMcpCredentialsMock: vi.fn(() => ({ clientId: "c", clientSecret: "s" })),
   readAgentRunByContextIdMock: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
@@ -192,8 +192,12 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   },
 }));
 
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: resolveAssignedSkillsActorForRunMock,
+vi.mock("@/lib/better-auth-db", () => import("@/lib/test-support/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: buildActorContextFromRunMock,
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 
@@ -349,7 +353,7 @@ beforeEach(async () => {
   runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: "ok", artifacts: [] });
   getCustomSkillForCurrentUserAndAgentMock.mockResolvedValue(null);
   getLlmMcpCredentialsMock.mockReturnValue({ clientId: "c", clientSecret: "s" });
-  resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
+  buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
   resolveAgentRunMcpActorMock.mockResolvedValue(null);
   readAgentRunByContextIdMock.mockResolvedValue(null);
   readAgentRunByIdMock.mockResolvedValue(null);
@@ -418,7 +422,7 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
   it("ATTRIBUTED run — a vetted run with a scope-aware actor", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -443,13 +447,13 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
     readAgentRunByIdMock.mockResolvedValue(WORKER_RUN);
     // Left at its default (SCOPED_ACTOR would be a lie for a worker run); the
     // assertion below is that it is never consulted.
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
     );
 
-    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
+    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
     expect(deliveredCatalogIds()).toContain(ASSIGNED);
   });
 
@@ -459,20 +463,20 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
     // to the actor-less resolution. Assignments must survive that too.
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
+    buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
     );
 
-    expect(resolveAssignedSkillsActorForRunMock).toHaveBeenCalledOnce();
+    expect(buildActorContextFromRunMock).toHaveBeenCalledOnce();
     expect(deliveredCatalogIds()).toContain(ASSIGNED);
   });
 
   it("UNATTRIBUTABLE dispatch — no run claimed, no verified owner", async () => {
     await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }));
 
-    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
+    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
     expect(deliveredCatalogIds()).toContain(ASSIGNED);
   });
 
@@ -517,7 +521,7 @@ describe("uninstall TRANSITION reaches all three delivery paths (cinatra#2350 S5
   it("ATTRIBUTED run: delivers before the sweep, does not after", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -590,7 +594,7 @@ describe("cap pressure at the REAL bridge — the union order survives to the mo
     });
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -626,7 +630,7 @@ describe("cap pressure at the REAL bridge — the union order survives to the mo
     });
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
 
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),
@@ -649,7 +653,7 @@ describe("selected-revision parity", () => {
     // A scope-aware actor, so the workspace-level automatic match WOULD be
     // deliverable on the fallback path — otherwise "the auto-match is bypassed"
     // would be true for the wrong reason.
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue([
       {
         id: "sel-1",
@@ -705,7 +709,7 @@ describe("selected-revision parity", () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
     readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue(
       continuation.selection.map((s, i) => ({
         id: `sel-${i}`,
@@ -731,7 +735,7 @@ describe("selected-revision parity", () => {
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue([]);
     await POST(
       makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }),

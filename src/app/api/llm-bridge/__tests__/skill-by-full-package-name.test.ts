@@ -94,6 +94,7 @@ vi.mock("@/lib/agents-store", () => ({
 }));
 
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAssignedSkillsActorForRun: vi.fn(async () => undefined),
   resolveAgentRunMcpActor: vi.fn(async () => null),
 }));

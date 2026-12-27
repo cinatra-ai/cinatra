@@ -197,7 +197,17 @@ export type VerifiedRunForAssignedSkills = {
   orgId: string;
   sourceType?: string | null;
   dependentInstallId?: string | null;
+  assignmentScopeSnapshot?: unknown;
 } | null | undefined;
+
+export async function resolveAssignedSkillIdsForRun(run: VerifiedRunForAssignedSkills, agentId: string) {
+  const actor = await resolveAssignedSkillsActorForRun(run);
+  const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
+  return getAssignedSkillIdsForAgent(agentId, actor, {
+    snapshot: run?.assignmentScopeSnapshot ?? undefined,
+    durableOrgId: run?.orgId ?? null,
+  });
+}
 
 export async function resolveAssignedSkillsActorForRun(
   run: VerifiedRunForAssignedSkills,

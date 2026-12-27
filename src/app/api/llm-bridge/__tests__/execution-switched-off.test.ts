@@ -81,6 +81,7 @@ vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
 vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveAssignedSkillsActorForRun: async () => undefined,
+  resolveAssignedSkillIdsForRun: async () => [],
   resolveAgentRunMcpActor: async () => null,
 }));
 vi.mock("@/lib/run-selected-skill-revisions", async (importOriginal) => ({

@@ -230,7 +230,7 @@ export function clearRunSelectedSkillRevisionsBeforeStart(input: {
 }
 
 /**
- * REPLACE the run's recommendation-sourced selection for one hold's offer, in
+ * Replace the whole choice (including pins) or just one hold's offer in
  * ONE transaction, and ONLY while the run has not started (cinatra#3047,
  * convergence finding 3).
  *
@@ -254,7 +254,7 @@ export function clearRunSelectedSkillRevisionsBeforeStart(input: {
  */
 export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   runId: string;
-  scopeSkillIds: readonly string[];
+  scopeSkillIds?: readonly string[];
   selections: Array<{
     skillId: string;
     skillRevisionId: string;
@@ -267,24 +267,22 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   const runs = `"${schema}"."agent_runs"`;
   const preStart = [...PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP];
   const kept = new Set(input.selections.map((s) => s.skillId));
-  const dropped = input.scopeSkillIds.filter((skillId) => !kept.has(skillId));
+  const dropped = input.scopeSkillIds?.filter((skillId) => !kept.has(skillId)) ?? null;
 
   const queries: Array<{ text: string; values: unknown[] }> = [
-    // 1. THE ANSWER THE CALLER GETS. Read inside the same transaction as the two
-    //    writes, so "it applied" is the transaction's own view and not a probe
-    //    taken a moment earlier.
+    // Keep dispatch from changing the guard between the probe, delete and insert.
     {
-      text: `SELECT 1 FROM ${runs} WHERE id = $1 AND started_at IS NULL AND human_wait_attempt_id IS NULL AND status = ANY($2::text[])`,
+      text: `SELECT 1 FROM ${runs} WHERE id = $1 AND started_at IS NULL AND human_wait_attempt_id IS NULL AND status = ANY($2::text[]) FOR UPDATE`,
       values: [input.runId, preStart],
     },
   ];
-  if (dropped.length > 0) {
+  if (dropped === null || dropped.length > 0) {
     queries.push({
       text: `DELETE FROM ${table} s
              USING ${runs} r
              WHERE s.run_id = $1
                AND r.id = s.run_id
-               AND s.skill_id = ANY($2::text[])
+               AND ($2::text[] IS NULL OR s.skill_id = ANY($2::text[]))
                AND r.started_at IS NULL
                AND r.human_wait_attempt_id IS NULL
                AND r.status = ANY($3::text[])`,

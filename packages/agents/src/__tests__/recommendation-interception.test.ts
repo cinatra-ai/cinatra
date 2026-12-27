@@ -14,6 +14,7 @@ const resolveOrgPolicyRule = vi.fn();
 const readRunSkillChoice = vi.fn();
 const writeRunRejectedRecommendations = vi.fn();
 const writeRunSelectedSkillRevisions = vi.fn();
+const replaceSelection = vi.fn();
 
 vi.mock("@cinatra-ai/skills/recommendation-server", () => ({
   recommendSkillsForAgentTask: (...a: unknown[]) => recommendSkillsForAgentTask(...a),
@@ -26,9 +27,7 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   // The pre-start selection clear (cinatra#3047) — a no-op for these arms,
   // which is exactly what it is on a run that has nothing to clear.
   clearRunSelectedSkillRevisionsBeforeStart: vi.fn(() => 0),
-  // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
-  // one guarded write. `true` = it applied, which is what a pre-start run gives.
-  replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
+  replaceRunSelectedSkillRevisionsBeforeStart: (...args: unknown[]) => replaceSelection(...args),
   writeRunSelectedSkillRevisions: (...a: unknown[]) => writeRunSelectedSkillRevisions(...a),
   readRunSkillChoice: (runId: string) => readRunSkillChoice(runId),
   writeRunRejectedRecommendations: (...a: unknown[]) => writeRunRejectedRecommendations(...a),
@@ -41,6 +40,7 @@ import {
   autoApplyHeadlessRecommendation,
   confirmRunSkillSelection,
   OFFERED_SET_STALE_REASON,
+  RUN_ALREADY_STARTED_REASON,
   parseLifecycleConfig,
 } from "../recommendation-interception";
 
@@ -63,6 +63,7 @@ beforeEach(() => {
   readRunSkillChoice.mockReset().mockReturnValue({ kind: "unanswered" });
   writeRunRejectedRecommendations.mockReset();
   writeRunSelectedSkillRevisions.mockReset();
+  replaceSelection.mockReset().mockReturnValue(true);
 });
 
 describe("parseLifecycleConfig", () => {
@@ -162,7 +163,7 @@ describe("confirmRunSkillSelection (AC-6)", () => {
       ok: false,
       refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: confirmedSkillIds },
     });
-    expect(writeRunSelectedSkillRevisions).not.toHaveBeenCalled();
+    expect(replaceSelection).not.toHaveBeenCalled();
     expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
   });
 
@@ -184,6 +185,16 @@ describe("confirmRunSkillSelection (AC-6)", () => {
       { skillId: "a", skillRevisionId: "a@1", selectionSource: "recommended_confirmed" },
     ]);
     expect(out.efficacy).toEqual({ accepted: ["a"], rejected: ["b"] });
-    expect(writeRunSelectedSkillRevisions).toHaveBeenCalledOnce();
+    expect(replaceSelection).toHaveBeenCalledWith({ runId: "run1", selections: out.selection });
+    expect(writeRunSelectedSkillRevisions).not.toHaveBeenCalled();
+  });
+
+  it("refuses a late confirm without recording rejections", async () => {
+    recommendSkillsForAgentTask.mockResolvedValue([ranked()]);
+    replaceSelection.mockReturnValue(false);
+    expect(await confirmRunSkillSelection({
+      runId: "run1", agentId: "@x/a", intent: { promptText: "" }, confirmedSkillIds: [],
+    })).toEqual({ ok: false, refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] } });
+    expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
   });
 });

@@ -340,20 +340,9 @@ function persistRejectedHalf(
  *
  * Only a missing offer allows scoring at confirm time. A failed read refuses.
  *
- * Writes idempotently (first write per (run, skill) wins) — and because the
- * offer is claimed once and never replaced, a retried confirm derives the same
- * rows from the same offer and converges on them, instead of accumulating a
- * mixed set across a live-state change.
- *
- * WHAT THIS DOES NOT CLOSE, stated plainly rather than left to be discovered.
- *
- * TWO DIFFERENT DECISIONS on one live hold still both write. The hold-instance
- * binding is a read-and-compare, not an atomic claim (see `resolveDecisionHold`),
- * so two readers keeping different subsets can still union in the run's rows.
- * That race predates this change and is unchanged by it; removing it means
- * claiming the park before writing, which belongs with the park store's own
- * transaction. What IS closed is the substitution: whichever of them writes,
- * every row it writes carries a revision that was actually on a card.
+ * A recorded offer is claimed once. Each confirm replaces only that offer's
+ * choices and retains the pins shown on the card. Without an offer, a confirm
+ * replaces the whole choice, including the pins. Both refuse after start.
  *
  * "BEFORE ANY WRITE" MEANS THE DECISION, NOT A LOCK. The honourability probe
  * runs before the first statement, so a refusal leaves nothing behind. It does
@@ -498,7 +487,12 @@ async function confirmWithoutOfferedSet(
       refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: input.confirmedSkillIds },
     };
   }
-  writeRunSelectedSkillRevisions({ runId: input.runId, selections: selection });
+  if (!replaceRunSelectedSkillRevisionsBeforeStart({ runId: input.runId, selections: selection })) {
+    return {
+      ok: false,
+      refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] },
+    };
+  }
   const efficacy = summarizeRecommendationEfficacy({
     recommendations,
     selectedSkillIds: selection.map((s) => s.skillId),

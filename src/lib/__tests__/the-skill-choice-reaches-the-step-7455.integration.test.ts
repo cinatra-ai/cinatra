@@ -1,11 +1,10 @@
 //
 // Real Postgres, recommendation hold and skip, recurring release and model step resolver.
-// We supply the assignments and double dispatch, the queue and its Redis flag.
+// Only dispatch, the queue and its Redis flag are doubled in the delivery path.
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
-import type { VettedRunHandle } from "@/app/api/llm-bridge/route";
 import {
   injectedCatalogSkillIds,
   injectedSkillMembers,
@@ -49,6 +48,8 @@ const alpha = "@test/notes-skill:alpha";
 const beta = "@test/notes-skill:beta";
 const gamma = "@test/notes-skill:gamma";
 const assigned = [alpha, beta, gamma];
+const projectSkills = [...assigned, "@test/notes-skill:delta", "@test/notes-skill:epsilon"].sort();
+const workspaceSkill = "@test/notes-skill:workspace";
 const revision = (skillId: string) => `${skillId}@7`;
 
 let admin: Client;
@@ -57,9 +58,15 @@ let store: typeof import("../../../packages/agents/src/store");
 let choices: typeof import("@/lib/run-selected-skill-revisions");
 let bridge: typeof import("@/app/api/llm-bridge/route");
 
-async function newRun() {
+async function assign(agent: string, ids: string[], kind: string, owner: string) {
+  await admin.query(`INSERT INTO "${schema}".custom_skill_assignments
+    (skill_id, agent_id, owner_type, owner_id, created_by)
+    SELECT id, $2, $3, $4, $5 FROM unnest($1::text[]) AS id`, [ids, agent, kind, owner, userId]);
+}
+
+async function newRun(template = templateId, projectId?: string) {
   const run = await store.createAgentRunPendingInput(
-    { templateId, orgId, runBy: userId, inputParams: {} },
+    { templateId: template, projectId, orgId, runBy: userId, inputParams: {} },
     { orgId, can: () => true },
   );
   expect(run.status).toBe("pending_input");
@@ -126,12 +133,36 @@ function pins(runId: string) {
   }));
 }
 
-function step(runId: string, permitted = assigned) {
-  const run: VettedRunHandle = { id: runId, runBy: userId, orgId, assignmentScopeSnapshot: null };
+async function assignments(runId: string) {
+  const { resolveAssignedSkillIdsForRun } = await import("@/lib/agent-run-actor-resolve");
+  const run = await store.readAgentRunById(runId);
+  if (!run) throw new Error(`Missing run ${runId}`);
+  const agentId = (await store.readAgentTemplateById(run.templateId))?.packageName;
+  if (!agentId) throw new Error("Missing agent package");
+  return { run, agentId, resolveAssignedSkillIds: () => resolveAssignedSkillIdsForRun(run, agentId) };
+}
+
+async function workerAssignments(runId: string) {
+  const { resolveAssignedSkillIds } = await assignments(runId);
+  return resolveAssignedSkillIds();
+}
+
+async function step(runId: string) {
+  const { run, agentId, resolveAssignedSkillIds } = await assignments(runId);
   const ports = bridge.buildAgentRunInjectionPorts({
-    run, agentId, declaredDependencySkillIds: [], resolveAssignedSkillIds: async () => permitted,
+    run, agentId, declaredDependencySkillIds: [], resolveAssignedSkillIds,
   });
   return resolveInjectedSkillSet({ kind: "agent-run", agentId, runId, userId }, ports);
+}
+
+async function stepWithoutAlpha(runId: string) {
+  await admin.query(`DELETE FROM "${schema}".custom_skill_assignments
+    WHERE skill_id = $1 AND agent_id = $2`, [alpha, agentId]);
+  try {
+    return await step(runId);
+  } finally {
+    await assign(agentId, [alpha], "organization", orgId);
+  }
 }
 
 async function secondCopyId(runId: string, betweenTicks?: () => void) {
@@ -197,8 +228,18 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       VALUES ($1, $2, $3, 'member', now())`, [`member-${suffix}`, orgId, userId]);
     await store.createAgentTemplate({
       id: templateId, orgId, name: "Notes", sourceNl: "Write notes", packageName: agentId,
-      compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
     });
+    for (const id of [...projectSkills, workspaceSkill]) {
+      const slug = id.split(":")[1];
+      const skill = {
+        id, slug, name: slug, description: slug, content: slug, prefillText: slug, isCustom: true,
+        level: "organization", packageId: "@test/notes-skill", packageName: "Notes", packageSlug: "notes",
+      };
+      await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
+        VALUES ($1, $2, 'active')`, [id, skill]);
+    }
+    await assign(agentId, assigned, "organization", orgId);
   }, 90_000);
 
   afterAll(async () => {
@@ -254,6 +295,51 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     expect(injectedCatalogSkillIds(await step(await newRun()))).toEqual(assigned);
   });
 
+  it("an unanswered run fills all five slots from its project before workspace", async () => {
+    const projectId = randomUUID();
+    const agent = "@test/project-agent-7455";
+    const projectTemplate = randomUUID();
+    await store.createAgentTemplate({
+      id: projectTemplate, orgId, name: "Project notes", sourceNl: "Write notes", packageName: agent,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    await assign(agent, projectSkills, "project", projectId);
+    await assign(agent, [workspaceSkill], "workspace", "");
+    const id = await newRun(projectTemplate, projectId);
+    expect(await workerAssignments(id)).toEqual(projectSkills);
+    expect(injectedCatalogSkillIds(await step(id))).toEqual(projectSkills);
+  });
+
+  it("without an offer a second confirm replaces the choice only before start", async () => {
+    const { confirmRunSkillSelection, RUN_ALREADY_STARTED_REASON } =
+      await import("../../../packages/agents/src/recommendation-interception");
+    const runId = await newRun();
+    const holdId = randomUUID();
+    expect(await choices.readRunRecommendationOfferedSet(holdId)).toEqual([]);
+    const confirm = async (confirmedSkillIds: string[]) => confirmRunSkillSelection({
+      runId, holdId, agentId, confirmedSkillIds, intent: { promptText: "notes" },
+      restrictToSkillIds: await workerAssignments(runId),
+    });
+    expect(await confirm([alpha, beta])).toMatchObject({ ok: true, written: 2 });
+    expect(pins(runId).map((p) => p.skillId)).toEqual([alpha, beta]);
+    const nextPin = `${beta}@8`;
+    await admin.query(`INSERT INTO "${schema}".skill_revisions (id, skill_id, source)
+      VALUES ($1, $2, 'manual')`, [nextPin, beta]);
+    await admin.query(`UPDATE "${schema}".skills SET active_revision_id = $1 WHERE id = $2`, [nextPin, beta]);
+    expect(await confirm([beta])).toMatchObject({ ok: true, written: 1 });
+    const kept = pins(runId);
+    expect(kept).toEqual([{ skillId: beta, skillRevisionId: nextPin }]);
+    expect(injectedCatalogSkillIds(await step(runId))).toEqual([beta]);
+    const copy = await secondCopyId(runId);
+    expect(pins(copy)).toEqual(kept);
+    expect(injectedCatalogSkillIds(await step(copy))).toEqual([beta]);
+    await admin.query(`UPDATE "${schema}".agent_runs SET started_at = now() WHERE id = $1`, [runId]);
+    expect(await confirm([alpha, beta])).toMatchObject({
+      ok: false, refusal: { reason: RUN_ALREADY_STARTED_REASON },
+    });
+    expect(pins(runId)).toEqual(kept);
+  });
+
   it("The second copy gets only the newly kept skill at its pinned revision -7455", async () => {
     const id = await newRun();
     keep(id, [alpha]);
@@ -289,7 +375,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     const id = await newRun();
     keep(id, [alpha, beta]);
     const copy = await secondCopyId(id);
-    const set = await step(copy, [beta, gamma]);
+    const set = await stepWithoutAlpha(copy);
     expect(injectedCatalogSkillIds(set)).toEqual([beta]);
     expect(injectedSkillMembers(set)).toMatchObject([{ skillId: beta, revisionId: revision(beta) }]);
     expect(pins(copy)).toEqual([alpha, beta].map((skillId) => ({ skillId, skillRevisionId: revision(skillId) })));
@@ -299,7 +385,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     const id = await newRun();
     keep(id, [alpha]);
     const copy = await secondCopyId(id);
-    expect(injectedSkillMembers(await step(copy, [beta, gamma]))).toEqual([]);
+    expect(injectedSkillMembers(await stepWithoutAlpha(copy))).toEqual([]);
     expect(choices.hasRunRecommendationSkip(copy)).toBe(false);
   });
 
@@ -319,7 +405,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     async function applyOnCopy(id: string) {
       const runId = await secondCopyId(id);
       await autoApplyHeadlessRecommendation({
-        runId, orgId, agentId, intent: { promptText: "{}" }, restrictToSkillIds: assigned,
+        runId, orgId, agentId, intent: { promptText: "{}" }, restrictToSkillIds: await workerAssignments(runId),
       });
       return { runId, skills: injectedCatalogSkillIds(await step(runId)) };
     }

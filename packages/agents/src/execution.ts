@@ -50,7 +50,7 @@ import {
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
-import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
+import { resolveAssignedSkillIdsForRun } from "@/lib/agent-run-actor-resolve";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
 // FULL lifecycle with NO session, so they mint the SYSTEM `agent-run-dispatch`
@@ -63,7 +63,6 @@ import { OrgWriteRefusedError, type OrgWriteAuthority } from "@cinatra-ai/org-wr
 import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { resolveRunSkillDelivery } from "@cinatra-ai/skills/recommendation";
-import { resolveRecommendationCandidateSkillIds } from "./recommendation-hold";
 import {
   autoApplyHeadlessRecommendation,
   parseLifecycleConfig,
@@ -4677,7 +4676,7 @@ async function runAgentBuilderExecutionJobInner(
     // computed fallback the snapshot uses for an unanswered run.
     let assignedSkillIds: string[] = [];
     try {
-      assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName);
+      assignedSkillIds = await resolveAssignedSkillIdsForRun(run, template.packageName);
     } catch (err) {
       console.warn(
         `[agent-builder] assigned-skill resolve failed for run ${runId}:`,
@@ -4718,9 +4717,7 @@ async function runAgentBuilderExecutionJobInner(
         choice,
         computedAssignedIds: assignedSkillIds,
       });
-      const permitted = choice.kind === "selected"
-        ? new Set(await resolveRecommendationCandidateSkillIds({ run, packageName: template.packageName }))
-        : null;
+      const permitted = choice.kind === "selected" ? new Set(assignedSkillIds) : null;
       const recorded = permitted ? skillIds.filter((id) => permitted.has(id)) : skillIds;
       await snapshotSkillsAtRunStart({
         runId,

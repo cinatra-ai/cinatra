@@ -31,7 +31,6 @@ import {
   resolveDeclaredSkillEdgeForExtensionDir,
   resolveDeclaredSkillEdgeForExtensionPackage,
 } from "@cinatra-ai/skills";
-import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { readSkillLifecycleStates } from "@/lib/database";
 import {
   recordSkillExposure,
@@ -102,7 +101,7 @@ import {
 import { issueAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
 import {
   resolveAgentRunMcpActor,
-  resolveAssignedSkillsActorForRun,
+  resolveAssignedSkillIdsForRun,
 } from "@/lib/agent-run-actor-resolve";
 import {
   verifyRunToken,
@@ -957,24 +956,15 @@ function bridgeAssignments(
   dispatchAgentId: string | undefined,
 ): AgentRunInjectionPortsInput["resolveAssignedSkillIds"] {
   let permitted: readonly string[] | undefined;
-  return async (actorUserId, scope) => {
+  return async (_actorUserId, scope) => {
     if (scope === "run" && permitted) return permitted;
     let agentId: string | null | undefined = dispatchAgentId;
     if (scope === "run") {
       const template = run?.templateId ? await readAgentTemplateById(run.templateId) : null;
       agentId = template?.packageName;
     }
-    let ids: readonly string[] = [];
-    if (agentId) {
-      // The actor comes from the vetted run only (#1401); an identity that cannot
-      // be verified gives the actor-less list, never more. The frozen scopes come
-      // from the same run (cinatra#2815 S3).
-      const actor = actorUserId ? await resolveAssignedSkillsActorForRun(run) : undefined;
-      ids = await getAssignedSkillIdsForAgent(agentId, actor, {
-        snapshot: run?.assignmentScopeSnapshot ?? undefined,
-        durableOrgId: run?.orgId ?? null,
-      });
-    }
+    // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
+    const ids = agentId ? await resolveAssignedSkillIdsForRun(run, agentId) : [];
     if (scope === "run") permitted = ids;
     return ids;
   };

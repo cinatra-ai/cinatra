@@ -22,7 +22,7 @@ vi.mock("../../../../../packages/llm/src/mcp-access", () => ({}));
 const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
   getCustomSkillForCurrentUserAndAgentMock,
-  resolveAssignedSkillsActorForRunMock,
+  buildActorContextFromRunMock,
   resolveAgentRunMcpActorMock,
   getLlmMcpCredentialsMock,
   readAgentRunByContextIdMock,
@@ -41,7 +41,7 @@ const {
   getCustomSkillForCurrentUserAndAgentMock: vi.fn(
     async (): Promise<{ id: string; content: string; revisionId: string } | null> => null,
   ),
-  resolveAssignedSkillsActorForRunMock: vi.fn(),
+  buildActorContextFromRunMock: vi.fn(),
   resolveAgentRunMcpActorMock: vi.fn(async () => null),
   getLlmMcpCredentialsMock: vi.fn(() => ({ clientId: "c", clientSecret: "s" })),
   readAgentRunByContextIdMock: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
@@ -192,8 +192,12 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   },
 }));
 
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: resolveAssignedSkillsActorForRunMock,
+vi.mock("@/lib/better-auth-db", () => import("@/lib/test-support/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: buildActorContextFromRunMock,
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
 
@@ -347,7 +351,7 @@ beforeEach(async () => {
   runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: "ok", artifacts: [] });
   getCustomSkillForCurrentUserAndAgentMock.mockResolvedValue(null);
   getLlmMcpCredentialsMock.mockReturnValue({ clientId: "c", clientSecret: "s" });
-  resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
+  buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
   resolveAgentRunMcpActorMock.mockResolvedValue(null);
   readAgentRunByContextIdMock.mockResolvedValue(null);
   readAgentRunByIdMock.mockResolvedValue(null);
@@ -430,7 +434,7 @@ const SNAPSHOT_RUN = {
 async function unverifiedCall(run: Record<string, unknown> = SNAPSHOT_RUN) {
   readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
   readAgentRunByIdMock.mockResolvedValue(run);
-  resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+  buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
   await POST(makeRequest({ user: "hi", agent_id: AGENT_SLUG }, { "x-cinatra-run-token": RUN_TOKEN }));
 }
 

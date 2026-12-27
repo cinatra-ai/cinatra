@@ -16,21 +16,17 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ---------------------------------------------------------------------------
-// Skill-ledger seam under test: getAssignedSkillIdsForAgent (resolution) +
+// Skill-ledger seam under test: resolveAssignedSkillIdsForRun (resolution) +
 // snapshotSkillsAtRunStart (the writer). Captured via vi.hoisted so the
 // factories can reference them.
 // ---------------------------------------------------------------------------
 const skillLedgerMock = vi.hoisted(() => ({
-  getAssignedSkillIdsForAgent: vi.fn(async () => [] as string[]),
+  resolveAssignedSkillIdsForRun: vi.fn(async () => [] as string[]),
   snapshotSkillsAtRunStart: vi.fn(),
   readRunSkillChoice: vi.fn(),
-  resolveRecommendationCandidateSkillIds: vi.fn(),
 }));
-vi.mock("../recommendation-hold", () => ({
-  resolveRecommendationCandidateSkillIds: skillLedgerMock.resolveRecommendationCandidateSkillIds,
-}));
-vi.mock("@/lib/agents-store", () => ({
-  getAssignedSkillIdsForAgent: skillLedgerMock.getAssignedSkillIdsForAgent,
+vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillIdsForRun: skillLedgerMock.resolveAssignedSkillIdsForRun,
 }));
 vi.mock("@/lib/agent-run-skills-used", () => ({
   snapshotSkillsAtRunStart: skillLedgerMock.snapshotSkillsAtRunStart,
@@ -154,7 +150,8 @@ function makeRun(overrides: Partial<AgentRunRecord> = {}): AgentRunRecord {
     producedReviewPark: null,
     authPolicy: null,
     orgId: "org-test",
-    projectId: null,
+    projectId: "proj-1",
+    assignmentScopeSnapshot: { projectId: "proj-1", orgId: "org-test" },
     idempotencyKey: null,
     oboCeiling: null,
     dependentInstallId: null,
@@ -196,8 +193,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "unanswered" });
-    skillLedgerMock.resolveRecommendationCandidateSkillIds.mockResolvedValue(["leaf", "twig"]);
-    skillLedgerMock.getAssignedSkillIdsForAgent.mockResolvedValue([]);
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue([]);
     storeMock.transitionRunStatus.mockResolvedValue(undefined);
   });
 
@@ -212,18 +208,16 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
         required: ["website"],
       }),
     );
-    skillLedgerMock.getAssignedSkillIdsForAgent.mockResolvedValue([
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue([
       "@cinatra-ai/reviewer:agent-review-content",
       "@cinatra-ai/blog:blog-writing",
     ]);
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-1");
 
-    // Resolution uses the template's packageName (matches the sessionless
-    // llm-bridge resolution — no actor argument).
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledTimes(1);
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).toHaveBeenCalledWith(
-      "@cinatra-ai/blog-pipeline",
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledTimes(1);
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledWith(
+      run, "@cinatra-ai/blog-pipeline",
     );
 
     // The writer is invoked with the run id + the resolved skills, kind=installed.
@@ -246,8 +240,9 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
         required: ["topic"],
       }),
     );
-    skillLedgerMock.getAssignedSkillIdsForAgent.mockResolvedValue(["leaf", "twig"]);
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue(["leaf", "twig"]);
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-choice");
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledExactlyOnceWith(run, "made-up-agent");
   }
 
   it("snapshots only the selected skills", async () => {
@@ -265,11 +260,10 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     skillLedgerMock.readRunSkillChoice.mockReturnValue({
       kind: "selected", selections: [{ skillId: "leaf" }, { skillId: "branch" }],
     });
-    skillLedgerMock.resolveRecommendationCandidateSkillIds.mockResolvedValue(["branch", "twig"]);
     await startWithSkills();
     expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
       runId: "run-ledger-1",
-      skills: [{ skillId: "branch", skillKind: "installed" }],
+      skills: [{ skillId: "leaf", skillKind: "installed" }],
     });
   });
 
@@ -301,7 +295,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
 
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-2");
 
-    expect(skillLedgerMock.getAssignedSkillIdsForAgent).not.toHaveBeenCalled();
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).not.toHaveBeenCalled();
     expect(skillLedgerMock.snapshotSkillsAtRunStart).not.toHaveBeenCalled();
   });
 });

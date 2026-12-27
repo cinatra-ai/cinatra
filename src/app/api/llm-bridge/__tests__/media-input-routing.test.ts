@@ -252,8 +252,12 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   },
 }));
 
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: skillReads.actor,
+vi.mock("@/lib/better-auth-db", () => import("@/lib/test-support/run-owner-membership"));
+vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
+  buildActorContextFromRun: skillReads.actor,
+}));
+vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
+  ...await importOriginal<object>(),
   resolveAgentRunMcpActor: vi.fn(async () => null),
 }));
 
@@ -1621,7 +1625,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     // The agent's own skill and the step's own text stay.
     expect(system).toContain("SPEAKER_LABEL_FIXTURE");
     expect(system).toContain("CALLER-SYSTEM");
-    expect(skillReads.assigned).toHaveBeenCalledWith(AGENT, ACTOR, {
+    expect(skillReads.assigned).toHaveBeenCalledWith(AGENT, { ...ACTOR, platformRole: "member" }, {
       snapshot: RUN.assignmentScopeSnapshot,
       durableOrgId: RUN.orgId,
     });
