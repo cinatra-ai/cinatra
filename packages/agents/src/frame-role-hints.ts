@@ -164,10 +164,13 @@ export async function resolveStartProbeRoleHints(
 
 /**
  * Whether the roles a person holds in `organizationId` count for this call: the
- * person calls for themselves, and in the chat only in the organization the
- * chat acts in.
+ * person calls for themselves, the request is their own, and in the chat only in
+ * the organization the chat acts in.
  */
 export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
-  const delegated = mcpRequestContextStorage.getStore()?.delegatedActor;
-  return isPersonalCall(actor) && (!delegated || delegated.orgId === organizationId);
+  const frame = mcpRequestContextStorage.getStore();
+  const delegated = frame?.delegatedActor;
+  return isPersonalCall(actor) &&
+    (!frame?.userId || frame.userId === actor.userId) &&
+    (!delegated || delegated.orgId === organizationId);
 }

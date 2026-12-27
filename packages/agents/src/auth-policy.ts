@@ -570,8 +570,13 @@ export async function actorContextFromMcpRequest(
       const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
       standing = { teamIds, projectGrants: await readProjectGrantsForUser(userId, orgId, { teamIds }) };
       // The role the transport resolved counts only for its own person and
-      // organization; `orgId` is sometimes the organization of the resource.
-      if (requestCtx?.orgRole && requestCtx.orgId === orgId && requestCtx.userId === userId) {
+      // organization; `orgId` is sometimes the organization of the resource. A
+      // delegation without an organization of its own has no role in one.
+      const delegated = requestCtx?.delegatedActor;
+      if (
+        requestCtx?.orgRole && requestCtx.orgId === orgId && requestCtx.userId === userId &&
+        (!delegated || delegated.orgId === orgId)
+      ) {
         standing.orgRole = requestCtx.orgRole;
       }
     }

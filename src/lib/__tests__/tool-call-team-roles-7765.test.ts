@@ -15,6 +15,8 @@
  * red-first-pin: a borrowed user id keeps its limits
  * red-first-pin: a run of a team administrator does not reach what is outside its ceiling
  * red-first-pin: a chat gets no role in an organization it does not act in
+ * red-first-pin: a person named in the request of another person has no role: their own request
+ * red-first-pin: a person named in the request of another person has no role: their chat
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -186,6 +188,22 @@ describe("a person's own call", () => {
     const office = await throughTool("ada", { orgId: "office", frame: { delegatedActor: inChat("ada"), orgRole: "member" } });
     expect(office.orgRole).toBeUndefined();
     expect(office.teamRoles).toBeUndefined();
+  });
+
+  // red-first-expect: to deeply equal
+  it("a chat without an organization gets no role in the organization of the request", async () => {
+    const chat = { ...inChat("eve"), orgId: null } as McpRequestContext["delegatedActor"];
+    const { teamRoles, orgRole } = await throughTool("eve", { frame: { delegatedActor: chat, orgRole: "org_admin" } });
+    expect({ teamRoles, orgRole }).toEqual({ teamRoles: undefined, orgRole: undefined });
+  });
+
+  it.each<[string, McpRequestContext]>([
+    ["their own request", { userId: "bea" }],
+    ["their chat", { userId: "bea", delegatedActor: inChat("bea") }],
+  ])("a person named in the request of another person has no role: %s", async (_label, frame) => {
+    const ada = rightsOf(await throughTool("ada", { frame }));
+    expect(ada).toMatchObject({ teamIds: ["art"], projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")] });
+    expect([ada.teamRoles, ada.orgRole]).toEqual([undefined, undefined]);
   });
 
   // Catches: falling back to the role of the request when the store does not answer.
