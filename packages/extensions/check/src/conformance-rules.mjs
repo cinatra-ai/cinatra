@@ -3260,13 +3260,10 @@ export function isFileAt(tree, rel) {
   return tree.isFile(rel);
 }
 
-// The published-package scope: package.json's own `files` allowlist (npm's
-// authoritative "what ships" declaration), or a sane default when absent.
-// This is the boundary EVERY check below runs against — a repo's dev-only
-// tooling (eslint.config.mjs, tools/, a root vitest config) is real content
-// but outside the extension→host boundary #979 polices; the actual shipped
-// runtime tree is what the manifest generator, the install pipeline, and
-// npm's own `pack` all agree on.
+// Approximate publication by matching literal paths in package.json's `files`
+// list (src/ and cinatra/ without one). The gate's import and other source
+// rules read this scope. A rule that needs what really ships reads npm's
+// published list instead and takes this scope only when that is unavailable.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {
@@ -4813,7 +4810,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
@@ -4822,7 +4819,7 @@ const FORBIDDEN_PACK_PATTERNS = [
 
 export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
   const findings = [];
-  // Shared, memoized (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
+  // One list per run (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
   // proves the declared logo against, so the two can never disagree about what
   // ships. This is the sole reporter of a dry-run failure.
   if (files === null) {

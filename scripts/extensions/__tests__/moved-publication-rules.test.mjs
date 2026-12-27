@@ -83,7 +83,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
@@ -298,6 +298,8 @@ it.each([
     ...["test", "spec"].flatMap((kind) =>
       ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"].map((ext) => `a.${kind}.${ext}`)),
   ].map(published),
+  ["only the mts test", "checkPacklist", [{ files: ["dist"] }, { files: ["dist/a.mts", "dist/a.test.mts"] }, () => false]],
+  ["only the cts spec", "checkPacklist", [{ files: ["dist"] }, { files: ["dist/a.cts", "dist/a.spec.cts"] }, () => false]],
   ["no allowlist with ignore", "checkPacklist", [{}, { files: ["main.js"] }, () => true]],
   ["no allowlist without ignore", "checkPacklist", [{}, { files: ["coverage/a.log", ".git/.env"] }, () => false]],
   ["failed dry run", "checkPacklist", [{}, { files: null, error: "pack failed" }, () => false]],
