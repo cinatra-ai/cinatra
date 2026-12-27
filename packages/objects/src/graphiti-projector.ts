@@ -257,6 +257,37 @@ function projectUnregisteredType(data: Record<string, unknown>): Record<string, 
   );
 }
 
+// What of a row may reach the graph. Decided once per projection, before the
+// first await, so a type registered or removed while the projector waits cannot
+// change the answer half way. Nothing after the decision asks the registry.
+type ProjectionDecision =
+  | { mode: "none" }
+  | { mode: "restricted"; body: Record<string, unknown>; nameFrom: Record<string, unknown> }
+  | { mode: "artifact-safe"; claimedBody?: Record<string, unknown> }
+  | { mode: "full" };
+
+function decideProjection(row: CanonicalRow): ProjectionDecision {
+  // A type nobody registers is always restricted, whatever its row carries.
+  if (objectTypeRegistry.resolve(row.type) == null) {
+    const body = projectUnregisteredType(row.data);
+    return { mode: "restricted", body, nameFrom: body };
+  }
+  // Claimed typed rows leave the raw path (#1427 AC-3). Generic artifact rows
+  // are never claimed.
+  const claimed =
+    row.org_id !== null && row.type !== GENERIC_ARTIFACT_OBJECT_TYPE
+      ? resolveClaimedRowProjection(row)
+      : null;
+  if (claimed?.kind === "skip") return { mode: "none" };
+  if (claimed?.kind === "faceted") return { mode: "artifact-safe", claimedBody: claimed.body };
+  if (claimed?.kind === "raw") return { mode: "full" };
+  // Memory rows are never claimed: their capped body (#1379 AC3).
+  if (row.type === MEMORY_CONCEPT_TYPE_ID) {
+    return { mode: "restricted", body: projectMemoryConceptCapped(row.data), nameFrom: row.data };
+  }
+  return projectArtifactSafe(row.data) ? { mode: "artifact-safe" } : { mode: "full" };
+}
+
 // ---------------------------------------------------------------------------
 // Claimed-row faceted projection (#1427 AC-3). Rows whose `objects.type`
 // carries a WINNING artifact-type claim leave the raw-data projection path:
@@ -770,16 +801,10 @@ export async function projectObjectToGraphiti(input: {
     return { episodeUuid: adapterEpisodeUuid };
   }
 
-  // Claimed typed rows leave the raw path (#1427 AC-3). Resolved AFTER
-  // adapter routing on purpose: adapter-owned types are
-  // never claimed in this epic (#1424 guardrail) and keep adapter ownership
-  // regardless. Generic artifact rows are never claimed either — they keep
-  // the projectArtifactSafe path below.
-  const claimedProjection =
-    row.org_id !== null && row.type !== GENERIC_ARTIFACT_OBJECT_TYPE
-      ? resolveClaimedRowProjection(row)
-      : null;
-  if (claimedProjection?.kind === "skip") {
+  // Decided AFTER adapter routing on purpose: adapter-owned types are never
+  // claimed in this epic (#1424 guardrail) and keep adapter ownership.
+  const decision = decideProjection(row);
+  if (decision.mode === "none") {
     // The winning claim's dispositions say projection: 'none' — terminal skip:
     // the outbox row settles done, nothing is projected, no retry. If the row
     // was PREVIOUSLY projected (e.g. an artifact-safe -> none disposition flip
@@ -803,11 +828,10 @@ export async function projectObjectToGraphiti(input: {
   // those). All lane-eligible classes reuse the SAME hardened scope->lane
   // function (deriveScopeLane) — no independent artifact branch that could
   // reintroduce the #1379 phantom-team-lane bug (#1436 AC6).
-  const isMemory = row.type === MEMORY_CONCEPT_TYPE_ID;
   const isLaneEligible =
-    isMemory ||
+    row.type === MEMORY_CONCEPT_TYPE_ID ||
     row.type === GENERIC_ARTIFACT_OBJECT_TYPE ||
-    claimedProjection?.kind === "faceted";
+    (decision.mode === "artifact-safe" && decision.claimedBody !== undefined);
   // The prior lane is the PERSISTED `projected_group_id` (NOT re-derived from
   // the current scope — that already reflects the NEW scope). The lane-scoped
   // deterministic UUID (identityHashToUuid(row.id, priorLane)) locates the
@@ -909,24 +933,12 @@ export async function projectObjectToGraphiti(input: {
     row.type === "@cinatra-ai/artifact:object" && row.org_id !== null
       ? readSemanticIdentityForProjection(row.org_id, row.id)
       : undefined;
-  // Precedence: claimed faceted body > claimed explicit-raw opt-in >
-  // memory-concept capped body (#1379 AC3) > generic-artifact safe projection >
-  // for a type nobody registers its selected fields, else raw data (unclaimed
-  // non-artifact rows — unchanged pre-#1427 behavior).
-  // Memory rows are never claimed (claims are artifact-type claims), so the
-  // capped branch sits just after the claim branches: it replaces the raw-data
-  // default those rows previously fell through to (which leaked the full 64 KiB
-  // envelope — frontmatter, links, bundleId).
-  const unregistered = objectTypeRegistry.resolve(row.type) == null;
   const projectionData =
-    claimedProjection?.kind === "faceted"
-      ? claimedProjection.body
-      : claimedProjection?.kind === "raw"
+    decision.mode === "restricted"
+      ? decision.body
+      : decision.mode === "full"
         ? row.data
-        : isMemory
-          ? projectMemoryConceptCapped(row.data)
-          : (projectArtifactSafe(row.data, semanticIdentity) ??
-            (unregistered ? projectUnregisteredType(row.data) : row.data));
+        : (decision.claimedBody ?? projectArtifactSafe(row.data, semanticIdentity));
   const episodeBody = JSON.stringify({
     ...projectionData,
     cinatra_object_id: row.id,
@@ -939,7 +951,10 @@ export async function projectObjectToGraphiti(input: {
     },
   });
 
-  const entityName = deriveEntityName(unregistered ? projectionData : row.data, row.type);
+  const entityName = deriveEntityName(
+    decision.mode === "restricted" ? decision.nameFrom : row.data,
+    row.type,
+  );
 
   await addEpisode({
     name: `${entityName} [oid:${row.id}]`,
