@@ -44,9 +44,18 @@
  *     The assigned skills come from rows at all five scopes, selected by the
  *     run's chain, ranked into the injected set by the model bridge's real route
  *     (stage 5), and handed with the step's policy to the real model
- *     orchestration (`runSkillAwareDeterministicLlmTask`, packages/llm). A
- *     skill reaches the step when the provider call carries it as instruction
- *     text, in a skill reader tool, or in the container skills tool.
+ *     orchestration (`runSkillAwareDeterministicLlmTask`, packages/llm). We check the place each call uses.
+ *
+ * | call | way | assigned skill | skill chosen at run start |
+ * | --- | --- | --- | --- |
+ * | model orchestration, gemini | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ * | model orchestration, openai | hosted skill reader | reading its SKILL.md through the shell tool returns the installed body | the same read returns the body of the chosen revision |
+ * | model orchestration, anthropic | provider container | an entry in the `container_skills` tool with this catalogue id and the installed upload | the entry names the upload made from the chosen revision |
+ * | media, address the provider reads (`adapter.generate`) | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ * | media, uploaded file (`adapter.generateFromMediaFile`) | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ *
+ *     A kept list that excludes the container or gives a reader name to an
+ *     action puts those skills in `system` instead.
  *   - (b) The slots the screen offers for the agent (`readTrustedContextSlots`,
  *     the screen's and the store's own reading of the manifest) and, for each
  *     scope, the run's allocation planned by the real context gate
@@ -209,9 +218,7 @@
  *       `agent_id`, a step of an inline child flow included, and the real
  *       assignment resolver (src/lib/agents-store.ts) looks that agent up among
  *       the installed ones. A step with no known or unread match is a finding.
- *       Steps sending media must reach the media adapter. We check the skill bodies in the
- *       model's instructions. lifecycle-settings-media-step.test.ts checks
- *       both media calls.
+ *       We check each media step on both calls above.
  *       A declared skill dependency is found by the real resolver over the pinned
  *       manifests; the person's personal skill for the agent takes a place too.
  *       Declared dependencies that leave fewer places of the cap than the
@@ -257,8 +264,8 @@ const { bridge, installedGetMock, generateMock, revisionStore } = vi.hoisted(() 
     skills: [] as string[],
     /** What the route handed the model orchestration. */
     handed: null as { injectedSkills: unknown; readSkillRevisionFiles?: unknown; extraTools?: unknown[] } | null,
-    /** The model call of a media step, which the route makes itself. */
-    mediaCall: null as { system?: string } | null,
+    /** The calls the route makes directly for one media request. */
+    mediaCalls: [] as Array<{ member: MediaCall["member"]; system: string }>,
   },
   installedGetMock: vi.fn(),
   generateMock: vi.fn(),
@@ -429,6 +436,13 @@ vi.mock("@cinatra-ai/agents", async () => {
     ...(await import("@cinatra-ai/agents/llm-provider-policy")),
   };
 });
+function recordMedia(member: MediaCall["member"]) {
+  return async ({ system }: { system?: string }) => {
+    bridge.mediaCalls.push({ member, system: system ?? "" });
+    return { text: "ok" };
+  };
+}
+
 // The model orchestration the route calls: it records what the route handed it. The check then runs the real
 // orchestration with that, once per delivery way.
 vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
@@ -443,10 +457,10 @@ vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
   resolveProviderAdapter: async () => ({
     defaultModel: "m",
     mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["media.example.invalid"] },
-    generate: async (input: { system?: string }) => {
-      bridge.mediaCall = input;
-      return { text: "ok" };
-    },
+    generate: recordMedia("generate"),
+    uploadFile: async () => ({ id: "files/made-up" }),
+    generateFromMediaFile: recordMedia("generateFromMediaFile"),
+    deleteFile: async () => undefined,
   }),
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {},
 }));
@@ -544,7 +558,7 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
       .map((r) => ({ ...r, createdBy: "admin-1", createdAt: "" })),
 }));
 
-import { runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
+import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
 import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
@@ -633,6 +647,11 @@ const readRevisionFiles = (id: string, rev: string) =>
 const uploadOf = (rev: string) => `upload-of-${rev}`;
 const BRIDGE_TOKEN = "made-up-bridge-token-0123456789";
 const MEDIA_URL = "https://media.example.invalid/a.mp3";
+const MEDIA_CALLS = [
+  { member: "generate", label: "an address the provider reads", url: MEDIA_URL },
+  { member: "generateFromMediaFile", label: "an uploaded file", url: "https://files.example.invalid/a.mp3" },
+] as const;
+type MediaCall = (typeof MEDIA_CALLS)[number];
 let skillRoot: string;
 let madeUpTree: ExtensionTree;
 /** (g) The skills of the written extensions, by folder name: the catalogue holds them too. */
@@ -658,12 +677,15 @@ const declaring = (name: string, skillPacks: string[]): TreePack[] => [
   ...skillPacks.map((packageName) => ({ name: packageName, pkg: { name: packageName, cinatra: { kind: "skill" } }, skills: [packageName.split("/")[1]!.replace(/-skill$/, "")] })),
 ];
 beforeAll(() => {
+  vi.stubGlobal("fetch", async () => new Response(new Uint8Array(8), { headers: { "content-type": "audio/mpeg" } }));
   madeUpTree = writeTree(path.join(skillRoot, "instance"), [
     ...declaring("@example/made-up-agent", ["@example/made-up-dependency-skill"]),
     ...declaring("@example/made-up-child-agent", []),
     ...declaring("@example/made-up-many-agent", ["one", "two", "three", "four"].map((n) => `@example/made-up-${n}-skill`)),
   ]);
 });
+
+afterAll(() => { vi.unstubAllGlobals(); });
 
 let captured: GenerateInput | undefined;
 beforeEach(() => {
@@ -728,20 +750,29 @@ const mcpServer = (names: string[]) => ({
 });
 
 type SkillReader = { execute: (action: { commands: string[] }) => Promise<Array<{ stdout: string }>> };
-/**
- * Whether a recorded provider call carries a skill with the given body: as text, in a skill reader
- * (its SKILL.md read returns the body), or in the container skills tool (the upload named, when one is).
- */
-async function skillReached(call: GenerateInput, id: string, body: string = bodyOf(id), upload?: string): Promise<boolean> {
-  if ((call.system ?? "").includes(body)) return true;
-  for (const t of (call.tools ?? []) as LlmTool[]) {
-    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string; catalogSkillId?: string; version?: string }> }).skills;
+type Transport = (typeof WAYS)[number]["transport"];
+type RecordedCall = Pick<GenerateInput, "system" | "tools">;
+async function skillReached(call: RecordedCall, transport: Transport, id: string, body = bodyOf(id), upload = "1"): Promise<boolean> {
+  if (transport === "system_prompt_inline") return (call.system ?? "").includes(body);
+  for (const t of call.tools ?? []) {
+    if (transport === "provider_container") {
+      if (t.type === "container_skills" && t.skills.some((s) => s.catalogSkillId === id && s.version === upload)) return true;
+      continue;
+    }
+    if (t.type !== "shell") continue;
+    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string }> }).skills;
     if (!Array.isArray(skills)) continue;
-    if (t.type === "shell" && skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
+    if (skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
       const [read] = await (t as unknown as SkillReader).execute({ commands: [`cat /skills/${slugOf(id)}/SKILL.md`] });
       if (read?.stdout.includes(body)) return true;
     }
-    if (t.type === "container_skills" && skills.some((s) => s.catalogSkillId === id && (upload === undefined || s.version === upload))) return true;
+  }
+  return false;
+}
+
+async function laterRevisionReached(call: GenerateInput, id: string) {
+  for (const { transport } of WAYS) {
+    if (await skillReached(call, transport, id, bodyOf(id), uploadOf(laterRevOf(id)))) return true;
   }
   return false;
 }
@@ -782,9 +813,9 @@ type Handed = { injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSe
  * One step's model call through the real route of the model bridge, for a verified run: the set of skills and the
  * mounted skill readers the route hands the model orchestration, or null when the route calls the model without it.
  */
-async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeof bridge.selected = []): Promise<Handed | null> {
+async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeof bridge.selected = [], mediaCall?: MediaCall): Promise<Handed | null> {
   bridge.handed = null;
-  bridge.mediaCall = null;
+  bridge.mediaCalls.length = 0;
   bridge.readFor = [];
   bridge.selected = selected;
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(tree.root);
@@ -794,7 +825,7 @@ async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeo
     const own: StepData = { ...data };
     delete own.agent_run_id;
     if (own.cinatra_llm) own.cinatra_llm = { ...(own.cinatra_llm as StepData), preferredModel: undefined };
-    const media = own.media ? { media: { url: MEDIA_URL, kind: "audio" } } : {};
+    const media = mediaCall ? { media: { url: mediaCall.url, kind: "audio" } } : {};
     const res = await modelBridgePost(
       new Request("http://localhost:3000/api/llm-bridge", {
         method: "POST",
@@ -953,6 +984,16 @@ async function runChosen(
   return captured;
 }
 
+async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillSetting, media: MediaCall) {
+  const handed = await throughRoute(data, tree, setting.selected(), media);
+  const [call] = bridge.mediaCalls;
+  if (handed || bridge.mediaCalls.length !== 1 || call?.member !== media.member) {
+    return `the route must call only adapter.${media.member} exactly once`;
+  }
+  const lost = setting.expected.filter((id) => !call.system.includes(setting.body(id)));
+  if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
+}
+
 /** Findings of (a) or (c) for one agent: each model step and delivery way on which a skill of the setting does not arrive. */
 async function skillFindings(
   name: string,
@@ -993,21 +1034,16 @@ async function skillFindings(
       let handed: Handed | null;
       try {
         if (pack) installAgents([...known, pack]);
+        if (data.media !== undefined) {
+          for (const media of MEDIA_CALLS) {
+            const problem = await mediaFinding(data, tree, setting, media);
+            if (problem) findings.push(`${name}: ${FLOW_REL} ${stepId}: on the media call for ${media.label} ${problem}`);
+          }
+          continue;
+        }
         handed = await throughRoute(data, tree, setting.selected());
       } finally {
         if (pack) installAgents(known);
-      }
-      if (data.media !== undefined) {
-        if (!bridge.mediaCall || handed) {
-          findings.push(`${name}: ${FLOW_REL} ${stepId}: the step sends media, but the route does not call the media adapter, so the model never gets the media`);
-          continue;
-        }
-        const { system } = bridge.mediaCall;
-        const lost = setting.expected.filter((id) => !system?.includes(setting.body(id)));
-        if (lost.length > 0) {
-          findings.push(`${name}: ${FLOW_REL} ${stepId}: the media call does not carry the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")}`);
-        }
-        continue;
       }
       if (!handed) {
         findings.push(`${name}: ${FLOW_REL} ${stepId}: the route does not call the model orchestration`);
@@ -1018,7 +1054,11 @@ async function skillFindings(
         continue;
       }
       const { injectedSkills, readSkillRevisionFiles, mounts } = handed;
-      for (const { provider, way } of WAYS) {
+      for (const { provider, way, transport } of WAYS) {
+        // A kept list can exclude the container or give a reader name to an action.
+        const inline = (transport === "provider_container" && policy.kind === "declared" && !policy.tools.includes("container_skills")) ||
+          (transport === "hosted_shell" && listed.some((name) => BUILTIN_TOOL_MODEL_FACING_NAMES.shell.includes(name)));
+        const expected = inline ? "system_prompt_inline" : transport;
         captured = undefined;
         await withActorContext(actor, () =>
           runSkillAwareDeterministicLlmTask({
@@ -1034,10 +1074,10 @@ async function skillFindings(
         const call = captured as GenerateInput | undefined;
         const lost: string[] = [];
         for (const id of setting.expected) {
-          if (!call || !(await skillReached(call, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
+          if (!call || !(await skillReached(call, expected, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
         }
         if (lost.length > 0) {
-          findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""} the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
         }
       }
     }
@@ -1552,6 +1592,41 @@ const sharedIdCollision = () =>
   ]);
 
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
+  for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+    for (const { provider, transport, way } of WAYS) {
+      it(`${provider} delivers skills (${setting.label}) through ${way}`, async () => {
+        const handed = await throughRoute(MADE_UP_STEP, madeUpTree, setting.selected());
+        const call = await runChosen(provider, async () => handed!.injectedSkills);
+        expect(call).toBeDefined();
+        for (const id of setting.expected) {
+          expect(await skillReached(call!, transport, id, setting.body(id), setting.upload?.(id)), id).toBe(true);
+        }
+      });
+    }
+    for (const media of MEDIA_CALLS) {
+      // red-first-pin: adapter.generateFromMediaFile receives skills (assigned) in system for an uploaded file
+      // red-first-pin: adapter.generateFromMediaFile receives skills (chosen at run start) in system for an uploaded file
+      it(`adapter.${media.member} receives skills (${setting.label}) in system for ${media.label}`, async () => {
+        const data = { ...MADE_UP_STEP, media: { url: media.url, kind: "audio" }, cinatra_llm: { capabilityRequired: "media_input" } };
+        expect(await mediaFinding(data, madeUpTree, setting, media)).toBeUndefined();
+      });
+    }
+  }
+
+  // red-first-pin: instruction text cannot replace a hosted reader or a container upload
+  it("instruction text cannot replace a hosted reader or a container upload", async () => {
+    const id = CHOSEN[0]!;
+    const body = pinnedBodyOf(id);
+    const upload = uploadOf(pinnedRevOf(id));
+    expect(await skillReached({ system: body }, "hosted_shell", id, body, upload)).toBe(false);
+    expect(await skillReached({ system: body }, "provider_container", id, body, upload)).toBe(false);
+    const wrong = { skillId: `skill_${slugOf(id)}`, catalogSkillId: id, version: uploadOf(laterRevOf(id)) };
+    const call: RecordedCall = { system: "", tools: [{ type: "container_skills", skills: [wrong] }] };
+    expect(await skillReached(call, "provider_container", id, body, upload)).toBe(false);
+    wrong.catalogSkillId = ASSIGNED.user;
+    expect(await skillReached(call, "provider_container", ASSIGNED.user)).toBe(false);
+  });
+
   // red-first-pin: (a) a model step must name one installed agent for assigned skills to reach it
   it("(a) a model step must name one installed agent for assigned skills to reach it", () => {
     const installed = [agentIdentity(MADE_UP)];
@@ -1626,10 +1701,10 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     // Five assigned skills and the person's own personal skill need six of the places a call has.
     for (const [declared, lostIds] of [[DECLARED.slice(0, 2), []], [DECLARED, [ASSIGNED.workspace]]] as const) {
       const set = await withPorts([...declared]);
-      for (const { provider, way } of WAYS) {
+      for (const { provider, way, transport } of WAYS) {
         const call = await runChosen(provider, async () => set);
         const lost: string[] = [];
-        for (const id of Object.values(ASSIGNED)) if (!(await skillReached(call!, id))) lost.push(id);
+        for (const id of Object.values(ASSIGNED)) if (!(await skillReached(call!, transport, id))) lost.push(id);
         expect(lost, `${way}: ${declared.length} declared`).toEqual(lostIds);
       }
     }
@@ -1681,7 +1756,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const flow = flowOf([modelStep("listen", undefined, { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: {} })]);
     const r = await skillFindings(MADE_UP, flow, () => false);
     expect(r.findings).toEqual([
-      `${MADE_UP}: ${FLOW_REL} listen: the step sends media, but the route does not call the media adapter, so the model never gets the media`,
+      `${MADE_UP}: ${FLOW_REL} listen: on the media call for an address the provider reads the route must call only adapter.generate exactly once`,
+      `${MADE_UP}: ${FLOW_REL} listen: on the media call for an uploaded file the route must call only adapter.generateFromMediaFile exactly once`,
     ]);
   }, 60_000);
 
@@ -1773,12 +1849,12 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     // The choice pinned the revision offered then; the skill's head has since moved to a later revision.
     expect(chosenSelectionRows().map((r) => [r.skillId, r.skillRevisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
     for (const id of CHOSEN) expect(revisionStore.active.get(id)).toBe(laterRevOf(id));
-    for (const { provider, way } of WAYS) {
+    for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
       for (const id of CHOSEN) {
-        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
-        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
+        expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
+        expect(await laterRevisionReached(call!, id), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
       }
     }
   });
@@ -1814,12 +1890,12 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   it("(c) a chosen revision that is the active one (a rollback) is delivered from the revision store, not the disk projection, on every way", async () => {
     // A rollback made the pinned revision active again; the installed skill on disk still holds the later text.
     for (const id of CHOSEN) revisionStore.active.set(id, pinnedRevOf(id));
-    for (const { provider, way } of WAYS) {
+    for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
       for (const id of CHOSEN) {
-        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
-        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} from the disk`).toBe(false);
+        expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
+        expect(await laterRevisionReached(call!, id), `${way}: ${slugOf(id)} from the disk`).toBe(false);
       }
     }
   });
@@ -1849,11 +1925,11 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
       ["made-up-personal-skill", "personal_delta", "personal-rev-1"],
       [id, "declared_dependency", pinnedRevOf(id)],
     ]);
-    for (const { provider, way } of WAYS) {
+    for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider, both);
       expect(call, way).toBeDefined();
-      expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
-      expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: at the later revision`).toBe(false);
+      expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
+      expect(await laterRevisionReached(call!, id), `${way}: at the later revision`).toBe(false);
     }
   });
 
