@@ -265,8 +265,8 @@ async function mountAsTheRunPage() {
       initialError={null}
       initialMessages={[]}
       agUiEnabled
-      agentId="cinatra-ai/blog-draft-writer-agent"
-      agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+      agentId="example/draft-writer-agent"
+      agentPackageName="@example/draft-writer-agent"
       templateId="tmpl-3739-moment"
       initialHitlContext={null}
       initialReviewGate={NO_GATE}

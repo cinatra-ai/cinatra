@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fetch as undiciFetch } from "undici";
+import { SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 
 // Mock server-only so imports don't throw in test environment
 vi.mock("server-only", () => ({}));
@@ -14,7 +15,8 @@ const mockClose = vi.fn();
 const clientCtor = vi.fn();
 const transportCtor = vi.fn();
 
-vi.mock("@modelcontextprotocol/client", () => ({
+vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@modelcontextprotocol/client")>(),
   // Arrow functions cannot be constructors — use a regular function so `new` works.
   Client: vi.fn().mockImplementation(function (...args: unknown[]) {
     clientCtor(...args);
@@ -154,12 +156,7 @@ describe("graphiti-client (MCP)", () => {
   });
 
   // -------------------------------------------------------------------------
-  // cinatra#2218 L2a — behaviour parity with the pre-migration client.
-  // Each case below reproduces an error path the SDK-v1 implementation had, so
-  // the package migration is provably CONSUMER-CONTRACT-preserving rather than
-  // merely compiling. (The library's own error taxonomy deliberately DID
-  // change — see the table in graphiti-client.ts. What is preserved is what
-  // callers actually read.)
+  // Transport wiring and caller-visible errors
   // -------------------------------------------------------------------------
   describe("behaviour parity", () => {
     it("keeps the undici fetch + 30s timeout transport wiring", async () => {
@@ -184,26 +181,14 @@ describe("graphiti-client (MCP)", () => {
       timeoutSpy.mockRestore();
     });
 
-    // codex round 2 gap: the cases below inject through `callTool`, but an HTTP
-    // handshake failure normally arises inside `connect`. Both share one
-    // try/finally, so both must reach the caller unchanged — proven separately
-    // so a future connect-specific wrapper cannot slip through.
-    it("propagates a connect-time failure to the caller unchanged", async () => {
-      class SdkHttpErrorLike extends Error {
-        constructor(message: string) {
-          super(message);
-          this.name = "SdkHttpError";
-        }
-      }
-      const thrown = new SdkHttpErrorLike("Error POSTing to endpoint: refused");
+    it("passes a connect-time abort through unchanged and closes the client", async () => {
+      const thrown = new DOMException("The operation timed out", "TimeoutError");
       mockConnect.mockRejectedValue(thrown);
       const { searchNodes } = await import("../graphiti-client");
       await expect(
         searchNodes({ query: "acme", group_ids: ["cinatra-default"] }),
       ).rejects.toBe(thrown);
-      // The client is still closed on the connect-failure path.
-      expect(mockClose).toHaveBeenCalled();
-      // ...and the call is never attempted.
+      expect(mockClose).toHaveBeenCalledOnce();
       expect(mockCallTool).not.toHaveBeenCalled();
     });
 
@@ -231,12 +216,23 @@ describe("graphiti-client (MCP)", () => {
       ).rejects.toThrow(/unexpected response format \(no text content\)/);
     });
 
-    it("propagates a JSON parse failure rather than swallowing it", async () => {
-      mockCallTool.mockResolvedValue({ content: [{ type: "text", text: "not json" }] });
+    it.each(["tool text", "connect", "callTool"])("hides invalid JSON from %s", async (source) => {
+      if (source === "tool text") {
+        mockCallTool.mockResolvedValue({ content: [{ type: "text", text: "private episode" }] });
+      } else {
+        const method = source === "connect" ? mockConnect : mockCallTool;
+        method.mockRejectedValue(new SyntaxError("private episode"));
+      }
       const { searchNodes } = await import("../graphiti-client");
-      await expect(
-        searchNodes({ query: "acme", group_ids: ["cinatra-default"] }),
-      ).rejects.toThrow(SyntaxError);
+      const call = searchNodes({ query: "acme", group_ids: ["cinatra-default"] });
+      await expect(call).rejects.toMatchObject({
+        name: "Error",
+        message: "Graphiti search_nodes: the answer is not valid JSON",
+      });
+      await expect(call).rejects.not.toHaveProperty("cause");
+      // Stack frame paths can start with /private/ on macOS.
+      await expect(call).rejects.toHaveProperty("stack", expect.not.stringMatching(/private(?!\/)|episode/));
+      expect(mockClose).toHaveBeenCalledOnce();
     });
 
     it("propagates a schema mismatch as a validation error", async () => {
@@ -258,25 +254,16 @@ describe("graphiti-client (MCP)", () => {
       expect(mockClose).toHaveBeenCalled();
     });
 
-    // The client migration CHANGED the library's error classes:
-    // `StreamableHTTPError` (name "Error", message prefixed "Streamable HTTP
-    // error: ") became `SdkHttpError` (name "SdkHttpError", unprefixed). That
-    // is deliberate and documented in graphiti-client.ts rather than
-    // normalized, because every consumer of this module reads only
-    // `instanceof Error` and `.message`. These two cases lock exactly that
-    // contract, so a future change that breaks it fails here.
-    it("surfaces a transport error's message regardless of its error class", async () => {
-      class SdkHttpErrorLike extends Error {
-        constructor(message: string) {
-          super(message);
-          this.name = "SdkHttpError";
-        }
-      }
-      mockCallTool.mockRejectedValue(new SdkHttpErrorLike("Error POSTing to endpoint: boom"));
+    it("reports only the HTTP status in getStatus detail", async () => {
+      mockCallTool.mockRejectedValue(new SdkHttpError(
+        SdkErrorCode.ClientHttpNotImplemented, "private episode",
+        { status: 501, statusText: "Not Implemented" },
+      ));
       const { getStatus } = await import("../graphiti-client");
       const result = await getStatus();
       expect(result.status).toBe("not_connected");
-      expect(result.detail).toContain("Error POSTing to endpoint: boom");
+      expect(result.detail).toMatch(/Graphiti get_status: HTTP 501$/);
+      expect(result.detail).not.toContain("private episode");
     });
 
     it("surfaces a non-Error throw via String() rather than losing it", async () => {
@@ -287,21 +274,20 @@ describe("graphiti-client (MCP)", () => {
       expect(result.detail).toContain("bare string failure");
     });
 
-    it("re-throws transport errors to callers untouched (no wrapping, no swallowing)", async () => {
-      class SdkHttpErrorLike extends Error {
-        constructor(message: string) {
-          super(message);
-          this.name = "SdkHttpError";
-        }
-      }
-      const thrown = new SdkHttpErrorLike("upstream 503");
-      mockCallTool.mockRejectedValue(thrown);
+    it("replaces an HTTP failure with a plain error without cause or data", async () => {
+      mockCallTool.mockRejectedValue(new SdkHttpError(
+        SdkErrorCode.ClientHttpNotImplemented, "private episode",
+        { status: 501, statusText: "Not Implemented" },
+      ));
       const { searchNodes } = await import("../graphiti-client");
-      // graphiti-projector / graphiti-rebuild / objects_list all rely on the
-      // original error reaching their catch blocks with its message intact.
-      await expect(
-        searchNodes({ query: "acme", group_ids: ["cinatra-default"] }),
-      ).rejects.toBe(thrown);
+      const call = searchNodes({ query: "acme", group_ids: ["cinatra-default"] });
+      await expect(call).rejects.toMatchObject({
+        name: "Error",
+        message: "Graphiti search_nodes: HTTP 501",
+      });
+      await expect(call).rejects.not.toHaveProperty("cause");
+      await expect(call).rejects.not.toHaveProperty("data");
+      expect(mockClose).toHaveBeenCalledOnce();
     });
 
     it("deleteEpisode and clearGraph resolve void without parsing the payload", async () => {
