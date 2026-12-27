@@ -48,6 +48,7 @@ import {
 } from "./authoring-recursion-ledger";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { canAccessArtifactExtension } from "./artifact-extension-access";
+import { artifactKindLabelFor, derivedKindLabel } from "./artifact-kind-label";
 import {
   declaredJsonContentRefusal,
   isDeclaredJsonAuthoringMime,
@@ -476,14 +477,14 @@ export async function authorArtifact(
 // searchArtifactExtensions — intent → ranked extension list. Used by
 // the `artifact_extension_search` MCP primitive.
 //
-// Naive scoring: token-overlap on (packageName short label,
-// manifest.accepts.file.mimeTypes). Future-extend with manifest-level
+// Naive scoring: token-overlap with the words of the extension's name and of
+// its package without the scope. Future-extend with manifest-level
 // `intentKeywords[]` once extensions declare them.
 // ---------------------------------------------------------------------------
 
 export type ExtensionSearchResult = {
   packageName: string;
-  /** Short label derived from the package slug, e.g. "marketing-icp". */
+  /** The extension's name: declared, else derived (`artifact-kind-label.ts`). */
   label: string;
   /** Manifest's accepted file MIME types (upload/matcher contract). */
   acceptedMimes: string[];
@@ -507,11 +508,16 @@ function tokenize(s: string): string[] {
     .filter((t) => t.length >= 2);
 }
 
-function shortLabelFromPackage(packageName: string): string {
-  // "@cinatra-ai/marketing-icp-artifact" → "marketing-icp"
-  return packageName
-    .replace(/^@cinatra-ai\//, "")
-    .replace(/-artifact$/, "");
+/**
+ * The words a question is compared with: the extension's name, and the package
+ * without its scope, so a package is still found by its own words when it
+ * declares another name. The word "artifact" says the kind, which every result
+ * of this search has, so it tells no extension from another.
+ */
+function searchWords(packageName: string, label: string): string[] {
+  return tokenize(`${label} ${derivedKindLabel(packageName)}`).filter(
+    (word) => word !== "artifact" && word !== "artifacts",
+  );
 }
 
 export async function searchArtifactExtensions(opts: {
@@ -534,16 +540,16 @@ export async function searchArtifactExtensions(opts: {
     const packageName = d.type.slice(0, -ARTIFACT_TYPE_SUFFIX.length);
     const manifest = d.isArtifact;
     if (!manifest) continue;
-    const label = shortLabelFromPackage(packageName);
-    const labelTokens = tokenize(label);
-    // Score = fraction of query tokens that match label tokens.
+    const label = artifactKindLabelFor(packageName);
+    const nameWords = searchWords(packageName, label);
+    // Score = fraction of query tokens that match the words of the name.
     let hits = 0;
     for (const qt of queryTokens) {
-      // Match if any label token equals the query token OR contains it
-      // OR is contained in it (handles "icp" → "marketing-icp").
+      // Match if any word of the name equals the query token OR contains it
+      // OR is contained in it.
       if (
-        labelTokens.some(
-          (lt) => lt === qt || lt.includes(qt) || qt.includes(lt),
+        nameWords.some(
+          (word) => word === qt || word.includes(qt) || qt.includes(word),
         )
       ) {
         hits++;
@@ -687,7 +693,7 @@ export async function getArtifactExtension(
   const acceptedMimes = manifest.accepts?.file?.mimeTypes ?? [];
   return {
     packageName,
-    label: shortLabelFromPackage(packageName),
+    label: artifactKindLabelFor(packageName),
     acceptedMimes,
     // Surface the authoring MIME contract separately from the upload
     // MIME contract.

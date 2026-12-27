@@ -86,8 +86,12 @@ export function artifactKindLabelPackageId(id: string): string {
  * "Thing@1.2.0", and `@acme/support_desk` to "Support Desk" instead of
  * "Support_desk". Both are the inventory copy's long-standing behaviour, and
  * neither renders a version string or a raw underscore at a reader.
+ *
+ * Exported for the extension search, which compares a question with these words
+ * beside the declared name. A surface that names a kind uses
+ * `artifactKindLabelFor`.
  */
-function derivedKindLabel(id: string): string {
+export function derivedKindLabel(id: string): string {
   const trimmed = id.trim();
   const slash = trimmed.indexOf("/");
   const afterScope = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
