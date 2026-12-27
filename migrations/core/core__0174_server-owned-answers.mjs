@@ -11,14 +11,18 @@
 //                                  conversation; empty = it takes none;
 //   lease_expires_at               until when the server that runs the answer has
 //                                  promised to renew;
-//   stop_requested_at / _by        somebody pressed "Stop";
-//   end_reason                     done, stopped, error or lost. `status` keeps
-//                                  its three values.
-// On `assistant_threads`: write_version (0 for every old row), last_writer_id and
-// last_writer_seq: which save of the conversation was the last.
+//   stop_requested_at              somebody pressed "Stop";
+//   end_reason                     done, stopped, error, lost (its server is
+//                                  gone) or left (its page is gone). `status`
+//                                  keeps its three values.
+// On `assistant_threads`: write_version, last_writer_id and last_writer_seq: which
+// save of the conversation was the last. Every old row gets version 1; only a save
+// that makes the conversation starts at 0. So a save from an old copy cannot bring
+// a deleted old conversation back.
 //
 // TWO UNIQUE INDEXES, both partial. The first allows one RUNNING answer per place
-// and conversation, the second one answer per message.
+// and conversation, the second one answer per message. An answer that was lost or
+// left keeps its message, and does not stand in the way of a new one.
 //
 // OLD ROWS CANNOT MAKE THEM FAIL. An ended server can have left several answers
 // of one conversation on `running`. Each index covers only rows with a value in a
@@ -29,11 +33,19 @@
 // and a CHECK on an existing table as such. Nothing is removed or rewritten:
 // `write_version` has a constant default, which Postgres stores in the catalog.
 //
-// LOCK WAIT. As core__0141: `up` runs outside a transaction and sets lock_timeout
-// on its session first and resets it last. A statement that waits behind a long
-// reader fails (55P03) and does not hold up the application behind it. The
-// migration then stops with no ledger row, and the next run does it again: every
-// statement does nothing when its result is already there.
+// LOCKS. As core__0126: `up` runs outside a transaction, one statement at a time.
+// The columns and the CHECK change only the catalog: the CHECK goes in NOT VALID
+// and is then validated, and reads and writes go on during that. Each index is
+// built from no rows; writes to the table wait for the time of one scan, reads do
+// not.
+//
+// LOCK WAIT. `up` sets lock_timeout on its session first and resets it last. The
+// limit is per statement. A statement that waits longer behind a long reader fails
+// (55P03) and does not hold up the application behind it. The migration then stops
+// with no ledger row, and the next run does it again: every statement does nothing
+// when its result is already there. THE START OF THE APPLICATION HAS NO SUCH LIMIT:
+// it runs the bootstrap DDL first, under its own budget of 120 s, and `up` then
+// finds everything done. The limit holds for `cinatra db migrate`.
 //
 // DOWN drops only what `up` added: versions, leases and end reasons. No message
 // and no text of an answer is in these columns.
@@ -51,10 +63,9 @@ export const serverOwnedAnswersUpSql = [
     ADD COLUMN IF NOT EXISTS answer_slot text,
     ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
     ADD COLUMN IF NOT EXISTS stop_requested_at timestamptz,
-    ADD COLUMN IF NOT EXISTS stop_requested_by text,
     ADD COLUMN IF NOT EXISTS end_reason text`,
   `ALTER TABLE assistant_threads
-    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
     ADD COLUMN IF NOT EXISTS last_writer_id text,
     ADD COLUMN IF NOT EXISTS last_writer_seq bigint`,
   `DO $$
@@ -65,15 +76,16 @@ export const serverOwnedAnswersUpSql = [
           AND conrelid = to_regclass('assistant_turns')
       ) THEN
         ALTER TABLE assistant_turns ADD CONSTRAINT assistant_turns_end_reason_check
-          CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost'));
+          CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left')) NOT VALID;
       END IF;
     END $$`,
+  `ALTER TABLE assistant_turns VALIDATE CONSTRAINT assistant_turns_end_reason_check`,
   `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq
     ON assistant_turns (thread_id, answer_slot)
     WHERE status = 'running' AND answer_slot IS NOT NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq
     ON assistant_turns (thread_id, message_id)
-    WHERE run_id IS NOT NULL AND message_id IS NOT NULL`,
+    WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')`,
 ];
 
 /** The statements of `down`: they remove only what `up` added. */
@@ -83,7 +95,6 @@ export const serverOwnedAnswersDownSql = [
   `ALTER TABLE assistant_turns
     DROP CONSTRAINT IF EXISTS assistant_turns_end_reason_check,
     DROP COLUMN IF EXISTS end_reason,
-    DROP COLUMN IF EXISTS stop_requested_by,
     DROP COLUMN IF EXISTS stop_requested_at,
     DROP COLUMN IF EXISTS lease_expires_at,
     DROP COLUMN IF EXISTS answer_slot,

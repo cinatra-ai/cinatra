@@ -247,18 +247,18 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
       ADD COLUMN IF NOT EXISTS answer_slot text,
       ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
       ADD COLUMN IF NOT EXISTS stop_requested_at timestamptz,
-      ADD COLUMN IF NOT EXISTS stop_requested_by text,
       ADD COLUMN IF NOT EXISTS end_reason text` },
     { text: `ALTER TABLE "${s}"."assistant_threads"
-      ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
       ADD COLUMN IF NOT EXISTS last_writer_id text,
       ADD COLUMN IF NOT EXISTS last_writer_seq bigint` },
     { text: `DO $$
       BEGIN
-        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost'))`)}
+        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left')) NOT VALID`)}
       END $$` },
+    { text: `ALTER TABLE "${s}"."assistant_turns" VALIDATE CONSTRAINT assistant_turns_end_reason_check` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')` },
     // `assistant_thread_pause_state` (cinatra#1037 P5.6 PR1 EXPAND, core__0061):
     // structured pause/resume storage — one row per (thread, paused participant),
     // presence == paused, resume deletes the row. Post-cutover this is the

@@ -16,6 +16,8 @@ import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { buildAssistantThreadMirrorDeleteQuery } from "@/lib/project-inheritance";
 
 type Store = typeof import("@/lib/assistant-answer-store");
 
@@ -51,6 +53,8 @@ async function start(threadId: string, over: Partial<Parameters<Store["claimAnsw
   return got;
 }
 
+const stop = (threadId: string, runId: string) => store.requestAnswerStop({ threadId, runId });
+
 /** What a living run does all the time. Ends with the test. */
 function keepAlive(runId: string): () => void {
   let on = true;
@@ -66,35 +70,57 @@ function keepAlive(runId: string): () => void {
 }
 
 const row = async (runId: string) =>
-  (await db.query(`SELECT status, end_reason, content, message_id, stop_requested_by FROM ${TURNS} WHERE run_id = $1`, [runId])).rows[0];
+  (await db.query(`SELECT status, end_reason, content, message_id FROM ${TURNS} WHERE run_id = $1`, [runId])).rows[0];
 
-/** Another server: a process of its own that claims, renews, and can be killed. */
-async function otherServer(threadId: string): Promise<{ child: ChildProcess; runId: string }> {
+/** Another server: a process of its own that claims, renews, and can be killed.
+ *  `blockMs`: once, it stands still that long and then goes on; `after` tells what
+ *  it finds then: its order, and whether it could still write its end. */
+async function otherServer(threadId: string, blockMs = 0): Promise<{ child: ChildProcess; runId: string; after: Promise<string> }> {
   const code = `
     const store = await import(${JSON.stringify(path.join(ROOT, "src/lib/assistant-answer-store.ts"))});
     globalThis.__cinatraPostgresSchemaInitialized = true;
     const got = await store.claimAnswer({ threadId: ${JSON.stringify(threadId)}, assistantUserId: null,
       messageId: "m-other", promptMessageId: "p-1", slot: store.CONVERSATION_SLOT, leaseMs: ${LEASE_MS} });
     console.log("RUN " + got.runId);
-    setInterval(() => void store.checkAnswer(got.runId, { renew: true, leaseMs: ${LEASE_MS} }), 150);`;
+    setInterval(() => void store.checkAnswer(got.runId, { renew: true, leaseMs: ${LEASE_MS} }), 150);
+    if (${blockMs} > 0) setTimeout(async () => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${blockMs});
+      const order = await store.checkAnswer(got.runId, { renew: true, leaseMs: ${LEASE_MS} });
+      const wrote = await store.endAnswer({ runId: got.runId, reason: "done", content: { content: "Too late" } });
+      console.log("AFTER " + order + " " + wrote);
+    }, 300);`;
   const child = spawn(
     process.execPath,
     ["--conditions=react-server", "--import", "tsx", "--input-type=module", "-e", code],
     { cwd: ROOT, env: { ...process.env, SUPABASE_SCHEMA: SCHEMA, SUPABASE_DB_URL: DB_URL, NODE_OPTIONS: "" }, stdio: ["ignore", "pipe", "pipe"] },
   );
   running.push(() => void child.kill("SIGKILL"));
-  const runId = await new Promise<string>((resolve, reject) => {
-    let out = "";
-    let err = "";
-    child.stderr?.on("data", (d) => { err += d; });
-    child.stdout?.on("data", (d) => {
-      out += d;
-      const found = /RUN (\S+)/.exec(out);
-      if (found) resolve(found[1]!);
+  let out = "";
+  let err = "";
+  child.stderr?.on("data", (d) => { err += d; });
+  child.stdout?.on("data", (d) => { out += d; });
+  const says = (line: RegExp) =>
+    new Promise<string>((resolve, reject) => {
+      const look = () => {
+        const found = line.exec(out);
+        if (found) resolve(found[1]!);
+      };
+      child.stdout?.on("data", look);
+      child.once("exit", (exit) => reject(new Error(`the second server ended (${exit}): ${err}`)));
     });
-    child.once("exit", (exit) => reject(new Error(`the second server ended (${exit}): ${err}`)));
+  const after = says(/AFTER (.+)/);
+  after.catch(() => {}); // Only one test asks for it; the others kill the process.
+  return { child, runId: await says(/RUN (\S+)/), after };
+}
+
+/** The delete of a conversation as the application does it: this process stands
+ *  still until the database answers. Returns how long that took. */
+function deleteOnTheSynchronousRoad(threadId: string): number {
+  const from = Date.now();
+  runPostgresQueriesSync({
+    connectionString: DB_URL, transaction: true, queries: [buildAssistantThreadMirrorDeleteQuery(SCHEMA, threadId)],
   });
-  return { child, runId };
+  return Date.now() - from;
 }
 
 describe.skipIf(!RUN)("the running answer of a conversation", () => {
@@ -136,7 +162,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const threadId = await conversation();
     const first = await start(threadId);
     const quiet = keepAlive(first.runId);
-    expect(await store.requestAnswerStop({ threadId, runId: first.runId, requestedBy: "u-1" })).toBe(true);
+    expect(await stop(threadId, first.runId)).toBe(true);
     const next = claim(threadId);
     expect(await store.checkAnswer(first.runId, { renew: false })).toBe("stop");
     // The new message arrives while the old answer still holds the place.
@@ -146,8 +172,27 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await store.endAnswer({ runId: first.runId, reason: "stopped", content: { content: "Half" } })).toBe(true);
     expect((await next).kind).toBe("started");
     expect(await row(first.runId)).toMatchObject({
-      status: "completed", end_reason: "stopped", content: { content: "Half" }, stop_requested_by: "u-1",
+      status: "completed", end_reason: "stopped", content: { content: "Half" },
     });
+  });
+
+  it("does not take a stopped answer for a living one, although it renewed just before the stop", async () => {
+    const threadId = await conversation();
+    const first = await start(threadId);
+    const next = claim(threadId);
+    await delay(100); // The claim has looked once.
+    await store.checkAnswer(first.runId, { renew: true, leaseMs: LEASE_MS });
+    await stop(threadId, first.runId);
+    await delay(400);
+    await store.endAnswer({ runId: first.runId, reason: "stopped", content: null });
+    expect((await next).kind).toBe("started");
+  });
+
+  it("asks only a run of this conversation to stop", async () => {
+    const [mine, other] = [await conversation(), await conversation()];
+    const { runId } = await start(other);
+    expect(await stop(mine, runId)).toBe(false);
+    expect(await store.checkAnswer(runId, { renew: false })).toBe("go-on");
   });
 
   it("closes the answer of a killed server at the next claim, and lets it write nothing more", async () => {
@@ -166,16 +211,59 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     // A late writer of the dead answer changes nothing, not even with a text.
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
     expect(await store.endAnswer({ runId, reason: "done", content: { content: "Too late" } })).toBe(false);
-    expect(await store.requestAnswerStop({ threadId, runId, requestedBy: "u-1" })).toBe(false);
+    expect(await stop(threadId, runId)).toBe(false);
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
     expect(await store.checkAnswer(next.runId, { renew: false })).toBe("go-on");
+  });
+
+  it("lets a server that stood still for longer than its lease write nothing more", async () => {
+    const threadId = await conversation();
+    const { runId, after } = await otherServer(threadId, 2 * LEASE_MS);
+    await delay(500); // It stands still now.
+    const next = await start(threadId);
+    keepAlive(next.runId);
+    expect(await after).toBe("ended false");
+    expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
+    expect(await row(next.runId)).toMatchObject({ status: "running" });
+  });
+
+  it("does not hold up this server when a conversation is deleted during a claim", async () => {
+    for (let turns = 0; turns < 40; turns += 1) {
+      const threadId = await conversation();
+      const claimed = claim(threadId).then((got) => got.kind, (error: Error) => error.message);
+      for (let i = 0; i < turns; i += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(deleteOnTheSynchronousRoad(threadId), `after ${turns} turns`).toBeLessThan(2_000);
+      expect(["started", "gone"]).toContain(await claimed);
+    }
+  });
+
+  it("does not deadlock with the delete of a conversation that has a lost answer", async () => {
+    for (let round = 0; round < 150; round += 1) {
+      const threadId = await conversation();
+      await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id, answer_slot, lease_expires_at)
+        VALUES ($1, $1, $1, $2, now() - interval '1 second')`, [threadId, store.CONVERSATION_SLOT]);
+      const [claimed] = await Promise.all([
+        claim(threadId).then((got) => got.kind, (error: Error) => error.message),
+        db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]),
+      ]);
+      expect(["started", "gone"]).toContain(claimed);
+    }
+  });
+
+  it("says that the conversation is gone when it was deleted while the claim waits", async () => {
+    const threadId = await conversation();
+    await start(threadId, { leaseMs: 60_000 });
+    const waiting = claim(threadId);
+    await delay(100);
+    deleteOnTheSynchronousRoad(threadId);
+    expect(await waiting).toEqual({ kind: "gone" });
   });
 
   it("frees the conversation when a stopped answer never ends", async () => {
     const threadId = await conversation();
     const first = await start(threadId);
     keepAlive(first.runId); // It goes on renewing, and must not get more time.
-    await store.requestAnswerStop({ threadId, runId: first.runId, requestedBy: "u-1" });
+    await stop(threadId, first.runId);
     expect((await claim(threadId)).kind).toBe("started");
     expect(await row(first.runId)).toMatchObject({ status: "error", end_reason: "lost" });
   });
@@ -191,17 +279,45 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await claim(threadId, { messageId: "m-1" })).toEqual(joined);
   });
 
+  it("gives one answer to a message that was asked twenty times at the same moment", async () => {
+    const threadId = await conversation();
+    const got = await Promise.all(Array.from({ length: 20 }, () =>
+      claim(threadId, { messageId: "m-1" }).then((g) => {
+        if (g.kind === "started") keepAlive(g.runId);
+        return g;
+      })));
+    const { runId } = got.find((g) => g.kind === "started") as { runId: string };
+    expect(got.filter((g) => g.kind === "joined" && g.runId === runId)).toHaveLength(19);
+  });
+
+  it("leaves a lost answer with its message when another answer has the place", async () => {
+    const threadId = await conversation();
+    const first = await start(threadId, { messageId: "m-1" });
+    const second = await start(threadId, { messageId: "m-2" });
+    keepAlive(second.runId);
+    expect(await claim(threadId, { messageId: "m-1" })).toEqual({ kind: "taken", runId: second.runId });
+    expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: "m-1" });
+  });
+
+  it("ends an answer also when its text holds what the database cannot store", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId);
+    const content = { content: "a\u0000b \ud83d", parts: [{ text: "\\u0000 stays" }] };
+    expect(await store.endAnswer({ runId, reason: "done", content })).toBe(true);
+    expect((await row(runId)).content).toEqual({ content: "ab \ufffd", parts: [{ text: "\\u0000 stays" }] });
+  });
+
   it("gives a new answer to that message when the first one was lost", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1" });
     // Its server says nothing more.
     const second = await start(threadId, { messageId: "m-1" });
-    expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: null });
+    expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: "m-1" });
     expect(await row(second.runId)).toMatchObject({ status: "running", message_id: "m-1" });
     // Its run ended because the page that waited for it had gone.
-    await store.endAnswer({ runId: second.runId, reason: "lost", content: { content: "Fo" } });
+    await store.endAnswer({ runId: second.runId, reason: "left", content: { content: "Fo" } });
     const third = await start(threadId, { messageId: "m-1" });
-    expect(await row(second.runId)).toMatchObject({ status: "error", content: { content: "Fo" }, message_id: null });
+    expect(await row(second.runId)).toMatchObject({ status: "error", end_reason: "left", content: { content: "Fo" }, message_id: "m-1" });
     expect(await row(third.runId)).toMatchObject({ status: "running", message_id: "m-1" });
   });
 
@@ -236,6 +352,19 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
     expect(await store.endAnswer({ runId, reason: "done", content: { content: "Four" } })).toBe(false);
+  });
+
+  it("claims in one transaction with other statements, all or nothing", async () => {
+    const threadId = await conversation();
+    const request = { threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1", slot: store.CONVERSATION_SLOT };
+    const { queries, read } = store.buildAnswerClaim(request);
+    const rename = { text: `UPDATE ${THREADS} SET title = $2 WHERE id = $1`, values: [threadId, "Sent"] };
+    const both = (last: { text: string; values: unknown[] }) =>
+      runPostgresQueriesSync({ connectionString: DB_URL, transaction: true, queries: [...queries, last] });
+    expect(() => both({ text: "SELECT 1 / 0", values: [] })).toThrow(/zero/);
+    expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rowCount).toBe(0);
+    expect(read(both(rename))).toMatchObject({ kind: "started" });
+    expect(store.buildAnswerClaim(request).read(both(rename))).toMatchObject({ kind: "held", sameMessage: true, running: true });
   });
 
   it("stops waiting when nobody waits for the claim any more", async () => {

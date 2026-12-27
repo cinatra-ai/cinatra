@@ -228,7 +228,7 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
-      // cinatra#7964: close a lost answer, take its message, insert the new one,
+      // cinatra#7964: close a lost answer, insert the new one and its question,
       // renew, end, ask to stop.
       "src/lib/assistant-answer-store.ts": 6,
       "src/lib/thread-write-version.ts": 1,
@@ -349,14 +349,15 @@ describe("newly registered stores — writer-set lockstep", () => {
 
   it("the running answer and the version of a conversation: every DML export stays registered (cinatra#7964)", () => {
     const pinned: Record<string, string[]> = {
-      "src/lib/assistant-answer-store.ts": ["checkAnswer", "claimAnswer", "endAnswer", "requestAnswerStop"],
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "checkAnswer", "endAnswer", "requestAnswerStop"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
       expect(existsSync(file), file).toBe(true);
       const detected = exportedSegments(file).filter((s) => RAW_VERBS.test(s.body)).map((s) => s.name).sort();
       expect(detected).toEqual(writers);
-      expect(registryWriters(file)).toEqual(detected);
+      // `claimAnswer` runs the statements of `buildAnswerClaim`: registered, no SQL of its own.
+      expect(registryWriters(file).filter((name) => name !== "claimAnswer")).toEqual(detected);
     }
   });
 

@@ -597,6 +597,7 @@ async function handleSend(input: unknown) {
     slot: CONVERSATION_SLOT,
     withQuestion: true,
   });
+  if (claim.kind === "gone") return notFound();
   if (claim.kind !== "started") {
     return rejected(
       "ANSWER_RUNNING",

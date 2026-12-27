@@ -180,7 +180,7 @@ export async function startAnswer(
     const failed = logFailure !== null || adapter.outcome === "error";
     await closeAnswer({
       runId,
-      reason: !failed ? "done" : left ? "lost" : "error",
+      reason: !failed ? "done" : left ? "left" : "error",
       content: adapter.durableContent(),
     });
     await expireRunStream(runId).catch(() => {});

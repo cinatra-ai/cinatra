@@ -300,6 +300,10 @@ export async function streamAgUiChatTurn(params: {
     if (request.signal.aborted) return new Response(null, { status: 499 });
     throw err;
   }
+  if (answer.kind === "gone") {
+    // Deleted since the check above, or while the claim waited for its turn.
+    return Response.json({ error: "Not Found" }, { status: 404 });
+  }
   if (answer.kind === "taken") {
     return Response.json(
       { error: "Another answer is still running in this conversation.", code: ANSWER_RUNNING_CODE, runId: answer.runId },

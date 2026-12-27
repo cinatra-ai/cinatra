@@ -99,7 +99,7 @@ describe("the run of an answer", () => {
     await answer.ended;
     expect(types().at(-1)).toBe("RUN_ERROR");
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
-      runId: "r-1", reason: "lost", content: expect.objectContaining({ content: "Half an answer" }),
+      runId: "r-1", reason: "left", content: expect.objectContaining({ content: "Half an answer" }),
     });
   });
 

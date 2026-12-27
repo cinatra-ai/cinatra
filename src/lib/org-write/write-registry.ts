@@ -1525,9 +1525,22 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
 
   {
     // cinatra#7964. The running answer of a conversation: its claim, its lease,
-    // its end and the request to stop it. One module, so that every write to a
-    // running answer registers here and no other writer can hide beside it.
+    // its end and the request to stop it.
     // Each caller is named here when it comes.
+    // The claim is a STATEMENT BUILDER, for a caller with more to write at once,
+    // and the road that waits for its turn.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "buildAnswerClaim",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
     module: "src/lib/assistant-answer-store.ts",
     exportName: "claimAnswer",
     capability: "content.write",

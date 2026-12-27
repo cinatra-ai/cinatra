@@ -28,38 +28,24 @@ import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 
-/** How long an answer counts as running after its last renewal. */
+/** How long an answer counts as running after its last renewal. One call on the
+ *  synchronous database road can stop the whole process for up to 30 s, which is
+ *  longer. That is safe: such a run finds its answer closed only if somebody wrote
+ *  a new message meanwhile, and then it can write nothing more. */
 export const ANSWER_LEASE_MS = 20_000;
-/** How often a run renews. Far below the lease: the synchronous database road can
- *  hold up the whole process for seconds. */
+/** How often a run renews. */
 export const ANSWER_RENEW_MS = 3_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
 const RETRY_MS = 250;
+const FOREIGN_KEY_VIOLATION = "23503";
 const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
 const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
 
-export type AnswerClaim =
-  /** The answer is ours: run it, renew it, end it. */
-  | { kind: "started"; runId: string; turnId: string }
-  /** The same message was asked before: read that answer, do not give a second. */
-  | { kind: "joined"; runId: string; turnId: string }
-  /** Another answer runs in this conversation. */
-  | { kind: "taken"; runId: string };
-
-/**
- * Claim the answer of a conversation.
- *
- * When the slot is taken, the claim waits for what the other answer does. It
- * ends: ours starts (the person pressed "Stop" and wrote at once). It renews its
- * lease: it is alive, and the claim is refused. It does neither: its server is
- * gone, and ours starts when the lease is over. An answer that was told to stop
- * cannot renew, so the wait ends with the lease at the latest.
- */
-export async function claimAnswer(input: {
+export type AnswerRequest = {
   threadId: string;
   /** Who answers; null for the built-in assistant. */
   assistantUserId: string | null;
@@ -71,83 +57,134 @@ export async function claimAnswer(input: {
    *  conversation that is stored as one with several takes no slot either: a page
    *  from before cinatra#7964 does not say it. */
   slot: string | null;
-  /** Also write the turn of the person before the answer, for a caller that keeps
-   *  no transcript. A refused claim writes nothing. */
+  /** Also write the turn of the person, for a caller that keeps no transcript. A
+   *  claim that does not start writes none. */
   withQuestion?: boolean;
-  /** Ends the wait (it throws) when nobody waits for the claim any more. */
-  signal?: AbortSignal;
   leaseMs?: number;
-}): Promise<AnswerClaim> {
-  ensurePostgresSchema();
+};
+
+export type AnswerClaim =
+  /** The answer is ours: run it, renew it, end it. */
+  | { kind: "started"; runId: string; turnId: string }
+  /** The same message was asked before: read that answer, do not give a second. */
+  | { kind: "joined"; runId: string; turnId: string }
+  /** Another answer runs in this conversation. */
+  | { kind: "taken"; runId: string }
+  /** The conversation was deleted. */
+  | { kind: "gone" };
+
+/** What one try finds. `held`: the answer that is in the way, or the one that
+ *  this message already has. Null: nothing is in the way any more, so try again. */
+type AnswerTry =
+  | { kind: "started"; runId: string; turnId: string }
+  | { kind: "held"; runId: string; turnId: string; sameMessage: boolean; running: boolean; stopping: boolean; lease: string }
+  | null;
+
+/**
+ * One try to claim an answer, as statements and the way to read their results. It
+ * does not wait, so a caller can put it into a transaction of its own.
+ *
+ * Each statement is right alone. SUCH A TRANSACTION BELONGS ON THE SYNCHRONOUS
+ * DATABASE ROAD: the INSERT locks the conversation until the commit. If the commit
+ * is still to be sent when another call of this process waits for that lock on the
+ * synchronous road, the process stands still and cannot send it.
+ */
+export function buildAnswerClaim(request: AnswerRequest): {
+  queries: { text: string; values: unknown[] }[];
+  read: (results: ReadonlyArray<{ rows: Array<Record<string, unknown>>; rowCount: number }>) => AnswerTry;
+} {
   const turnId = randomUUID();
   const runId = randomUUID();
+  return {
+    queries: [
+      {
+        text: `UPDATE ${TURNS}
+                  SET status = 'error', end_reason = 'lost', updated_at = now()
+                WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()`,
+        values: [request.threadId],
+      },
+      {
+        text: `INSERT INTO ${TURNS}
+                 (id, thread_id, run_id, assistant_user_id, role, status,
+                  message_id, prompt_message_id, answer_slot, lease_expires_at)
+               VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
+                 CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
+                   THEN NULL ELSE $7 END,
+                 ${inMs("$8")})
+               ON CONFLICT DO NOTHING RETURNING id`,
+        values: [
+          turnId, request.threadId, runId, request.assistantUserId,
+          request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
+        ],
+      },
+      {
+        // An answer that was lost or left does not stand for its message any more.
+        text: `SELECT id, run_id, lease_expires_at::text AS lease,
+                      status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
+                      COALESCE(message_id = $2, false) AS same_message
+                 FROM ${TURNS}
+                WHERE thread_id = $1 AND run_id IS NOT NULL
+                  AND ((message_id = $2 AND COALESCE(end_reason, '') NOT IN ('lost', 'left'))
+                       OR (answer_slot = $3 AND status = 'running'))
+                ORDER BY same_message DESC LIMIT 1`,
+        values: [request.threadId, request.messageId, request.slot],
+      },
+      ...(request.withQuestion
+        ? [{
+            text: `INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
+                   SELECT $1, thread_id, 'user', 'completed', created_at - interval '1 millisecond'
+                     FROM ${TURNS} WHERE id = $2`,
+            values: [randomUUID(), turnId],
+          }]
+        : []),
+    ],
+    read: ([, inserted, found]) => {
+      if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
+      const other = found?.rows[0];
+      if (!other) return null;
+      return {
+        kind: "held", runId: String(other.run_id), turnId: String(other.id), lease: String(other.lease),
+        sameMessage: other.same_message === true, running: other.running === true, stopping: other.stopping === true,
+      };
+    },
+  };
+}
+
+/**
+ * Claim the answer of a conversation.
+ *
+ * When the slot is taken, the claim waits for what the other answer does. It
+ * ends: ours starts (the person pressed "Stop" and wrote at once). It renews its
+ * lease: it is alive, and the claim is refused. It does neither: its server is
+ * gone, and ours starts when the lease is over. An answer that was told to stop
+ * cannot renew, so the wait ends with the lease at the latest.
+ */
+export async function claimAnswer(
+  /** `signal` ends the wait (it throws) when nobody waits for the claim any more. */
+  request: AnswerRequest & { signal?: AbortSignal },
+): Promise<AnswerClaim> {
+  ensurePostgresSchema();
+  const { queries, read } = buildAnswerClaim(request);
   let seen: { runId: string; lease: string } | null = null;
   for (;;) {
-    input.signal?.throwIfAborted();
-    const [, , inserted, found] = await runPostgresQueriesAsync({
-      connectionString: getPostgresConnectionString(),
-      transaction: true,
-      queries: [
-        {
-          text: `UPDATE ${TURNS}
-                    SET status = 'error', end_reason = 'lost', updated_at = now()
-                  WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()`,
-          values: [input.threadId],
-        },
-        {
-          // A lost answer gives its message to the new one.
-          text: `UPDATE ${TURNS} SET message_id = NULL
-                  WHERE thread_id = $1 AND message_id = $2 AND end_reason = 'lost'`,
-          values: [input.threadId, input.messageId],
-        },
-        {
-          text: `INSERT INTO ${TURNS}
-                   (id, thread_id, run_id, assistant_user_id, role, status,
-                    message_id, prompt_message_id, answer_slot, lease_expires_at)
-                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
-                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
-                     THEN NULL ELSE $7 END,
-                   ${inMs("$8")})
-                 ON CONFLICT DO NOTHING RETURNING id`,
-          values: [
-            turnId, input.threadId, runId, input.assistantUserId,
-            input.messageId, input.promptMessageId, input.slot, input.leaseMs ?? ANSWER_LEASE_MS,
-          ],
-        },
-        {
-          text: `SELECT id, run_id, status, lease_expires_at::text AS lease,
-                        COALESCE(message_id = $2, false) AS same_message
-                   FROM ${TURNS}
-                  WHERE thread_id = $1 AND run_id IS NOT NULL
-                    AND (message_id = $2 OR (answer_slot = $3 AND status = 'running'))
-                  ORDER BY same_message DESC LIMIT 1`,
-          values: [input.threadId, input.messageId, input.slot],
-        },
-        ...(input.withQuestion
-          ? [{
-              text: `INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
-                     SELECT $1, thread_id, 'user', 'completed', created_at - interval '1 millisecond'
-                       FROM ${TURNS} WHERE id = $2`,
-              values: [randomUUID(), turnId],
-            }]
-          : []),
-      ],
-    });
-    if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
-
-    const other = found?.rows[0];
-    if (other) {
-      const now = { runId: String(other.run_id), lease: String(other.lease) };
-      const alive = seen !== null && (seen.runId !== now.runId || seen.lease !== now.lease);
-      if (other.same_message === true) {
-        if (alive || other.status !== "running") return { kind: "joined", runId: now.runId, turnId: String(other.id) };
-      } else if (alive) {
-        return { kind: "taken", runId: now.runId };
-      }
-      seen = now;
+    request.signal?.throwIfAborted();
+    let found: AnswerTry;
+    try {
+      // No transaction: see buildAnswerClaim.
+      found = read(await runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries }));
+    } catch (error) {
+      if ((error as { code?: unknown }).code === FOREIGN_KEY_VIOLATION) return { kind: "gone" };
+      throw error;
     }
-    // No row: the other answer ended between the two statements.
-    await delay(RETRY_MS, undefined, { signal: input.signal });
+    if (found?.kind === "started") return found;
+    if (found) {
+      const { runId, turnId, lease } = found;
+      const renewed = seen !== null && !found.stopping && (seen.runId !== runId || seen.lease !== lease);
+      if (found.sameMessage && (renewed || !found.running)) return { kind: "joined", runId, turnId };
+      if (!found.sameMessage && renewed) return { kind: "taken", runId };
+      seen = { runId, lease };
+    }
+    await delay(RETRY_MS, undefined, { signal: request.signal });
   }
 }
 
@@ -186,15 +223,20 @@ export async function checkAnswer(
   return row.stopping === true ? "stop" : "go-on";
 }
 
+/** Postgres stores no zero character and no half of a character pair. */
+const storable = (_key: string, value: unknown) =>
+  typeof value === "string" ? value.replaceAll("\0", "").toWellFormed() : value;
+
 /**
  * Close the answer of a run, with the text it has. False: somebody closed it
  * before, and nothing was written. Without `content` the stored text stays.
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `lost`: the page that waited for it is gone. The same message asked again
-   *  gets a new answer. */
-  reason: "done" | "stopped" | "error" | "lost";
+  /** `left`: the page that waited for it went away. The same message asked again
+   *  gets a new answer. It is written only until an answer goes on without its page
+   *  (a later step of cinatra#7964). `lost` is not here: a claim writes it. */
+  reason: "done" | "stopped" | "error" | "left";
   content: Record<string, unknown> | null;
 }): Promise<boolean> {
   const [closed] = await runPostgresQueriesAsync({
@@ -209,7 +251,7 @@ export async function endAnswer(input: {
           input.runId,
           input.reason === "done" || input.reason === "stopped" ? "completed" : "error",
           input.reason,
-          input.content === null ? null : JSON.stringify(input.content),
+          input.content === null ? null : JSON.stringify(input.content, storable),
         ],
       },
     ],
@@ -219,22 +261,20 @@ export async function endAnswer(input: {
 
 /**
  * Ask the run of an answer to stop; it reads this wherever it runs. False: no
- * such answer runs in this conversation. The first request stays.
+ * such answer runs in this conversation.
  */
 export async function requestAnswerStop(input: {
   threadId: string;
   runId: string;
-  requestedBy: string;
 }): Promise<boolean> {
   const [asked] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
         text: `UPDATE ${TURNS}
-                  SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp()),
-                      stop_requested_by = COALESCE(stop_requested_by, $3)
+                  SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
                 WHERE thread_id = $1 AND run_id = $2 AND status = 'running'`,
-        values: [input.threadId, input.runId, input.requestedBy],
+        values: [input.threadId, input.runId],
       },
     ],
   });

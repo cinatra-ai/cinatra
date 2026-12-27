@@ -31,7 +31,7 @@ const SLUG = /^core__\d{4}_server-owned-answers\.mjs$/;
 
 const NEW_TURN_COLUMNS = [
   "answer_slot", "end_reason", "lease_expires_at", "message_id",
-  "prompt_message_id", "stop_requested_at", "stop_requested_by",
+  "prompt_message_id", "stop_requested_at",
 ];
 const NEW_THREAD_COLUMNS = ["last_writer_id", "last_writer_seq", "write_version"];
 const ONE_RUNNING = "assistant_turns_one_running_answer_uniq";
@@ -140,7 +140,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(await newColumns("assistant_turns")).toEqual(NEW_TURN_COLUMNS);
     expect(await newColumns("assistant_threads")).toEqual(NEW_THREAD_COLUMNS);
     expect(await rowsAsBefore()).toEqual(before);
-    expect((await db.query(`SELECT DISTINCT write_version::int AS v FROM ${threads()}`)).rows).toEqual([{ v: 0 }]);
+    expect((await db.query(`SELECT DISTINCT write_version::int AS v FROM ${threads()}`)).rows).toEqual([{ v: 1 }]);
   });
 
   it("does not fail on three old running answers in one conversation, because an old row has no slot", async () => {
@@ -195,6 +195,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect(upgraded.columns).toHaveLength(NEW_TURN_COLUMNS.length + NEW_THREAD_COLUMNS.length);
     expect(upgraded.indexes).toHaveLength(2);
     expect(upgraded.checks).toHaveLength(1);
+    expect(upgraded.checks[0]).not.toContain("NOT VALID");
     expect(only(await shape(FRESH))).toEqual(upgraded);
   });
 

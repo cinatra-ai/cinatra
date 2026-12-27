@@ -121,6 +121,47 @@ describe.skipIf(!RUN)("the version of a conversation", () => {
     expect((await db.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rowCount).toBe(0);
   });
 
+  it("does not bring back a deleted conversation from before the version existed", async () => {
+    // The migration gave every old conversation the same version, and no writer.
+    const id = randomUUID();
+    await db.query(`INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
+    const old = Number((await db.query(`SELECT write_version FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rows[0].write_version);
+    await db.query(`DELETE FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id]);
+    expect(refused(id, ["one", "two"], from(old, "tab-b"))).toBe(true);
+    expect((await db.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rowCount).toBe(0);
+  });
+
+  it("takes the first save of a new conversation whose question arrived before it", async () => {
+    // The question made the row; the page does not know of it and names no version yet.
+    const id = randomUUID();
+    await db.query(`INSERT INTO "${SCHEMA}"."assistant_threads" (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
+    expect(save(id, ["one"], from(0, "tab-a"))).toBeGreaterThan(0);
+    expect(refused(id, ["other"], from(0, "tab-b"))).toBe(true);
+  });
+
+  it("refuses a save whose conversation is not there", () => {
+    const alone = version.buildThreadWriteVersionQuery({ schemaName: SCHEMA, threadId: randomUUID(), base: from(1, "tab-a") });
+    let failure: unknown;
+    try {
+      runPostgresQueriesSync({ connectionString: DB_URL, queries: [alone] });
+    } catch (error) {
+      failure = error;
+    }
+    expect(version.isThreadSaveOutOfDate(failure)).toBe(true);
+  });
+
+  it("refuses on the asynchronous database road too, and keeps nothing", async () => {
+    const id = randomUUID();
+    save(id, ["one"], from(0, "tab-a"));
+    const { getPostgresAsyncPool, runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+    const failure = await runPostgresQueriesAsync({
+      connectionString: DB_URL, transaction: true, queries: statements(id, ["old"], from(0, "tab-b")),
+    }).then(() => null, (error: unknown) => error);
+    await getPostgresAsyncPool(DB_URL).end();
+    expect(version.isThreadSaveOutOfDate(failure)).toBe(true);
+    expect(await stored(id)).toEqual(["one"]);
+  });
+
   it("lets one of ten saves at the same time in", async () => {
     const id = randomUUID();
     save(id, ["one"], from(0, "tab-0"));

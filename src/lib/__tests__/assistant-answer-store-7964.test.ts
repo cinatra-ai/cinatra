@@ -7,16 +7,16 @@ vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { claimAnswer, ANSWER_LEASE_MS, ANSWER_RENEW_MS } = (await import("@/lib/assistant-answer-store")
+const { claimAnswer } = (await import("@/lib/assistant-answer-store")
   .catch(() => ({}))) as typeof import("@/lib/assistant-answer-store");
 
 const none = { rows: [], rowCount: 0 };
 /** What the database says to one claim: nothing inserted, and who holds the slot. */
 const held = (runId: string, lease: string, over: Record<string, unknown> = {}) => [
-  none, none, none,
-  { rows: [{ id: `turn-${runId}`, run_id: runId, status: "running", lease, same_message: false, ...over }], rowCount: 1 },
+  none, none,
+  { rows: [{ id: `turn-${runId}`, run_id: runId, running: true, stopping: false, lease, same_message: false, ...over }], rowCount: 1 },
 ];
-const inserted = [none, none, { rows: [{ id: "x" }], rowCount: 1 }, none];
+const inserted = [none, { rows: [{ id: "x" }], rowCount: 1 }, none];
 
 const claim = () => {
   expect(claimAnswer, "the claim exists").toBeTypeOf("function");
@@ -38,7 +38,7 @@ describe("the claim of an answer", () => {
   it("starts when the other answer ends while the claim waits", async () => {
     runPostgresQueriesAsync
       .mockResolvedValueOnce(held("r-1", "10:00:20"))
-      .mockResolvedValueOnce([none, none, none, none])
+      .mockResolvedValueOnce([none, none, none])
       .mockResolvedValueOnce(inserted);
     expect(await claim()).toMatchObject({ kind: "started" });
   });
@@ -51,11 +51,18 @@ describe("the claim of an answer", () => {
   });
 
   it("joins an answer to the same message that has already ended, without a wait", async () => {
-    runPostgresQueriesAsync.mockResolvedValueOnce(held("r-1", "null", { same_message: true, status: "completed" }));
+    runPostgresQueriesAsync.mockResolvedValueOnce(held("r-1", "null", { same_message: true, running: false }));
     expect(await claim()).toEqual({ kind: "joined", runId: "r-1", turnId: "turn-r-1" });
   });
 
-  it("lets a run miss several renewals before its answer counts as lost", () => {
-    expect(ANSWER_LEASE_MS / ANSWER_RENEW_MS).toBeGreaterThan(5);
+  it("does not wait in a transaction, which would hold locks", async () => {
+    runPostgresQueriesAsync.mockResolvedValueOnce(inserted);
+    await claim();
+    expect(runPostgresQueriesAsync.mock.calls[0]![0]).not.toHaveProperty("transaction");
+  });
+
+  it("hands on a failure of the database that does not come from a deleted conversation", async () => {
+    runPostgresQueriesAsync.mockRejectedValueOnce(Object.assign(new Error("away"), { code: "57P01" }));
+    await expect(claim()).rejects.toThrow("away");
   });
 });

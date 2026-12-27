@@ -145,7 +145,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const answer = await ask(threadId, back.producer, "m-1");
     expect(await answer.text()).toContain("The whole answer");
     expect(await turns(threadId)).toMatchObject([
-      { status: "error", end_reason: "lost", text: "Half an answer" },
+      { status: "error", end_reason: "left", text: "Half an answer" },
       { status: "completed", end_reason: "done", text: "The whole answer" },
     ]);
   });
