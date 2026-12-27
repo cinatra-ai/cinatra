@@ -57,6 +57,10 @@ import { randomUUID } from "node:crypto";
 
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import { assertDefaultLlmProviderActive } from "@/lib/admin/default-llm-provider-not-active";
+import {
+  DefaultProviderChangeRunningError,
+  withDefaultProviderChangeLock,
+} from "@/lib/default-provider-change-lock";
 
 import {
   compareAndSwapMetadataValueFromDatabase,
@@ -376,6 +380,7 @@ export type CommitSetupProviderClaimResult =
         | "nonce-mismatch"
         | "claim-expired"
         | "fence-lost"
+        | "change-running"
         | "default-write-failed";
       message: string;
     };
@@ -386,7 +391,18 @@ export type CommitSetupProviderClaimResult =
  * single fenced step — the audited mutation is never invoked unfenced from
  * setup. See the module header for the ordering rationale.
  */
-export async function commitSetupProviderClaim(input: {
+export async function commitSetupProviderClaim(
+  input: SetupProviderClaimCommitInput,
+): Promise<CommitSetupProviderClaimResult> {
+  try {
+    return await withDefaultProviderChangeLock(() => commitClaimUnderLock(input));
+  } catch (err) {
+    if (!(err instanceof DefaultProviderChangeRunningError)) throw err;
+    return { ok: false, refusal: "change-running", message: err.message };
+  }
+}
+
+type SetupProviderClaimCommitInput = {
   nonce: string;
   /** Keyed digest of the credential the readiness run just verified. */
   credentialFingerprint: string | null;
@@ -401,7 +417,11 @@ export async function commitSetupProviderClaim(input: {
   now?: Date;
   readStoredDefault?: () => string;
   restoreDefault?: (provider: string) => void;
-}): Promise<CommitSetupProviderClaimResult> {
+};
+
+async function commitClaimUnderLock(
+  input: SetupProviderClaimCommitInput,
+): Promise<CommitSetupProviderClaimResult> {
   const now = input.now ?? new Date();
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
@@ -605,7 +625,22 @@ export type AdministrationProviderTransitionResult =
  * restoring the exact prior bytes, so an unauthorized caller cannot move the
  * record durably.
  */
-export async function transitionDefaultProviderViaAdministration(input: {
+export async function transitionDefaultProviderViaAdministration(
+  input: AdministrationProviderTransitionInput,
+): Promise<AdministrationProviderTransitionResult> {
+  try {
+    // The whole change, with its undo: an unfinished change looks like a
+    // commitment and a stored default that differ, which this repairs.
+    return await withDefaultProviderChangeLock(() => transitionUnderLock(input));
+  } catch (err) {
+    if (err instanceof DefaultProviderChangeRunningError) {
+      throw new SetupProviderCommitConflictError("concurrent-transition");
+    }
+    throw err;
+  }
+}
+
+type AdministrationProviderTransitionInput = {
   provider: LlmProvider;
   actorId: string | null;
   /** The AUDITED platform-admin mutation (authz + strict audit + write). */
@@ -613,7 +648,11 @@ export async function transitionDefaultProviderViaAdministration(input: {
   now?: Date;
   readStoredDefault?: () => string;
   readCredentialFingerprint?: (provider: string) => Promise<LiveCredentialFingerprint>;
-}): Promise<AdministrationProviderTransitionResult> {
+};
+
+async function transitionUnderLock(
+  input: AdministrationProviderTransitionInput,
+): Promise<AdministrationProviderTransitionResult> {
   const now = input.now ?? new Date();
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;

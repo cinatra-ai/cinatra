@@ -60,6 +60,27 @@ vi.mock("@/lib/llm-credential-fingerprint", () => ({
     return { status: "readable", fingerprint: "looked up" };
   },
 }));
+// The lock of the database: one transaction holds it, the next one waits.
+vi.mock("@/lib/db/pooled", () => {
+  let last = Promise.resolve();
+  return {
+    getPooledDb: () => ({
+      connect: async () => {
+        let free = () => {};
+        return {
+          query: async (text: string) => {
+            if (text === "ROLLBACK") free();
+            if (!text.includes("pg_advisory_xact_lock")) return;
+            const before = last;
+            last = new Promise((resolve) => (free = resolve));
+            await before;
+          },
+          release: () => {},
+        };
+      },
+    }),
+  };
+});
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: during.audit }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(),
@@ -184,6 +205,38 @@ describe("the change of the default provider", () => {
       expect(readSetupProviderCommitState()).toEqual(before.commitment);
     }
   });
+});
+
+// The second one must not take the unfinished first one for an old difference.
+it.each([
+  ["both fail", false],
+  ["the second succeeds", true],
+])("two changes to the same provider at a time, %s", async (_, secondWorks) => {
+  prepare("other", "other", "active");
+  const before = { commitment: readSetupProviderCommitState(), stored: readDefaultLlmProviderFromDatabase() };
+  const audits: { fail: (error: Error) => void; pass: () => void }[] = [];
+  during.audit.mockImplementation(() => new Promise<void>((pass, fail) => audits.push({ pass, fail })));
+
+  const first = callers.route();
+  await vi.waitFor(() => expect(audits).toHaveLength(1));
+  const second = callers.form();
+  // Time for the second one to come as far as it can.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  audits[0].fail(new Error("no audit"));
+  expect(await first).toMatch(/^503 /);
+  await vi.waitFor(() => expect(audits).toHaveLength(2));
+  if (secondWorks) audits[1].pass();
+  else audits[1].fail(new Error("no audit"));
+  const end = await second;
+
+  const after = { commitment: readSetupProviderCommitState(), stored: readDefaultLlmProviderFromDatabase() };
+  if (secondWorks) {
+    expect(end).toBe("changed");
+    expect(after).toMatchObject({ stored: chosen, commitment: { commitment: { provider: chosen } } });
+  } else {
+    expect(end).toMatch(/^Audit write failed/);
+    expect(after).toEqual(before);
+  }
 });
 
 describe("the setup at boot", () => {

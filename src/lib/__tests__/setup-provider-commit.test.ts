@@ -29,6 +29,11 @@ const store = new Map<string, string>();
 const readRawOverrides: Array<string | null> = [];
 const defaultProvider = { value: "openai" };
 
+// The lock needs a database.
+vi.mock("@/lib/default-provider-change-lock", () => ({
+  DefaultProviderChangeRunningError: class extends Error {},
+  withDefaultProviderChangeLock: (change: () => Promise<unknown>) => change(),
+}));
 vi.mock("@/lib/database", () => ({
   readRawMetadataStringFromDatabase: (key: string) => {
     if (readRawOverrides.length > 0) return readRawOverrides.shift() ?? null;

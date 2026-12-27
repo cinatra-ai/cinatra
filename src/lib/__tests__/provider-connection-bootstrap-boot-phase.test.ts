@@ -87,6 +87,11 @@ vi.mock("@/lib/database-metadata", async () => {
   };
 });
 
+// The lock needs a database.
+vi.mock("@/lib/default-provider-change-lock", () => ({
+  DefaultProviderChangeRunningError: class extends Error {},
+  withDefaultProviderChangeLock: (change: () => Promise<unknown>) => change(),
+}));
 vi.mock("@/lib/database", () => ({
   readRawMetadataStringFromDatabase: (key: string) => kv.get(key) ?? null,
   writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {

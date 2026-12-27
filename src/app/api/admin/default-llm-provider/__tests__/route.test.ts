@@ -22,6 +22,11 @@ const metadataStore = new Map<string, string>();
 vi.mock("@/lib/auth-session", () => ({
   getActorContext: () => getActorContext(),
 }));
+// The lock needs a database.
+vi.mock("@/lib/default-provider-change-lock", () => ({
+  DefaultProviderChangeRunningError: class extends Error {},
+  withDefaultProviderChangeLock: (change: () => Promise<unknown>) => change(),
+}));
 vi.mock("@/lib/database", () => ({
   writeDefaultLlmProviderToDatabase: (p: unknown) => {
     storedDefault.value = String(p);
