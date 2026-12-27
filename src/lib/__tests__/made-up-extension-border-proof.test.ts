@@ -1265,7 +1265,7 @@ import {
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
-import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
+import { wizardOfferedLlmProviders } from "../offered-llm-providers";
 import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 // The root suite points the bare `@cinatra-ai/llm` barrel at one leaf, so the
 // registry is read by its path (the function every runtime caller mints an

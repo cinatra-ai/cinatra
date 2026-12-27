@@ -43,8 +43,9 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: async () => ({ user: { id: "user-1", role: "admin" } }),
 }));
-import * as offered from "@/lib/offered-llm-providers";
-vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
+vi.mock("@/lib/offered-llm-providers", () => ({
+  wizardOfferedLlmProviders: () => ["openai", "anthropic"],
+}));
 
 const selection = { provider: "openai" as string | null };
 const optInStanding = { value: false };

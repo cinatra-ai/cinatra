@@ -152,8 +152,9 @@ vi.mock("@/lib/admin/default-llm-provider-mutation", () => ({
   updateDefaultLlmProvider: vi.fn(async () => undefined),
 }));
 
-import * as offered from "@/lib/offered-llm-providers";
-vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
+vi.mock("@/lib/offered-llm-providers", () => ({
+  wizardOfferedLlmProviders: () => ["openai", "anthropic"],
+}));
 
 import {
   enableAnthropicNativeSkillDeliveryAction,

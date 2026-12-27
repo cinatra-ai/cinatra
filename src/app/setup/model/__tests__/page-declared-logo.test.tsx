@@ -30,6 +30,9 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: async () => ({ user: { id: "user-1", role: "admin" } }),
 }));
+vi.mock("@/lib/offered-llm-providers", () => ({
+  wizardOfferedLlmProviders: () => ["openai", "anthropic"],
+}));
 
 // Fixture packages: the provider's LIVE registration names the package, the
 // manifest holds what that package declared. Both are per-test state.
@@ -43,8 +46,6 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_MANIFEST: manifest,
 }));
-const offered = await import("@/lib/offered-llm-providers");
-vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
 vi.mock("@/lib/setup-readiness-saga", () => ({
   readAnthropicMcpMode: () => "native",
 }));

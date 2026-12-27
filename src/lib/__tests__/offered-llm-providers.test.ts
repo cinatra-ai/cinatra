@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as policy from "@cinatra-ai/agents/llm-provider-policy";
-import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
+import { wizardOfferedLlmProviders } from "../offered-llm-providers";
 
 const build = vi.hoisted(() => ({} as Record<string, unknown>));
 vi.mock("@/lib/generated/extensions.server", () => ({

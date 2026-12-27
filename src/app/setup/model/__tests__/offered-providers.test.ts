@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import * as policy from "@cinatra-ai/agents/llm-provider-policy";
-import { wizardOfferedLlmProviders } from "@/lib/offered-llm-providers";
+import { wizardOfferedLlmProviders } from "../../../../lib/offered-llm-providers";
 import SetupAiPage from "../page";
 import { continueSetupModelStepAction, selectSetupProviderAction } from "../actions";
 import { readSetupProviderSelection, SETUP_PROVIDER_SELECTION_CONFIG_KEY } from "../readiness-state";

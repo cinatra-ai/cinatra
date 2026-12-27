@@ -24,8 +24,9 @@ vi.mock("next/navigation", () => ({
   },
   useRouter: () => ({ refresh: () => {} }),
 }));
-import * as offered from "@/lib/offered-llm-providers";
-vi.spyOn(offered, "wizardOfferedLlmProviders").mockReturnValue(["openai", "anthropic"]);
+vi.mock("@/lib/offered-llm-providers", () => ({
+  wizardOfferedLlmProviders: () => ["openai", "anthropic"],
+}));
 
 // The session under test. `requireAdminSession` reproduces the real
 // comma-separated role split and the `/not-authorized` redirect from
