@@ -21,13 +21,30 @@ afterEach(() => {
   while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
 });
 
+const PATHS = {
+  "@/*": ["./src/*"],
+  "@cinatra-ai/webhooks": ["./packages/webhooks/src/index.ts"],
+  "@cinatra-ai/webhooks/outbound": ["./packages/webhooks/src/outbound.ts"],
+  "@cinatra-ai/sdk-extensions": ["./packages/sdk-extensions/src/index.ts"],
+  "@cinatra-ai/sdk-extensions/pm-work-store-contract": ["./packages/sdk-extensions/src/pm-work-store-contract.ts"],
+  "@cinatra-ai/sdk-extensions/email-contract": ["./packages/sdk-extensions/src/email-connector-contract.ts"],
+};
+const PROJECT_TYPES = { "pm-work-store-contract.ts": ["PmWorkItem", "PmWorkStore"], "project-template-contract.ts": ["ApprovalGate", "ProjectTemplate"] };
+const PASSES_ON = { file: "packages/webhooks/src/index.ts", imports: ["deliverOutbound"], kind: "agent call", reason: "The package passes its own function on." };
+
 function coreFiles(extra = {}, list = {}) {
-  const files = {};
-  for (const [name, rel] of Object.entries({ ...gate.WRITERS, ...gate.CONTRACTS })) files[rel] = `${files[rel] ?? ""}export const ${name} = 1;\n`;
-  return { ...files, [gate.LIST_REL]: JSON.stringify({ allowed: [], recorded: [], ...list }), ...extra };
+  const files = {
+    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: PATHS } }),
+    "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
+    // The package keeps its capability ids to itself; it passes the types on.
+    "packages/sdk-extensions/src/index.ts": `export type { PmWorkStore } from "./pm-work-store-contract";\nexport { lookupCrmProvider } from "./crm-provider-registry-contract";\n`,
+  };
+  for (const rel of gate.PROJECT_FILES) files[rel] = `${PROJECT_TYPES[rel.split("/").pop()]?.map((name) => `export type ${name} = number;\n`).join("") ?? ""}export const read${rel.length} = 1;\n`;
+  for (const [name, rel] of Object.entries({ ...gate.WRITERS, ...gate.CONTRACTS, ...gate.PROJECT_NAMES })) files[rel] = `${files[rel] ?? ""}export const ${name} = (_: unknown) => 1;\nexport type ${name} = number;\n`;
+  return { ...files, [gate.LIST_REL]: JSON.stringify({ recorded: [], ...list, allowed: [PASSES_ON, ...(list.allowed ?? [])] }), ...extra };
 }
 
-function check(extra, list) {
+function tree(extra, list) {
   const at = mkdtempSync(join(tmpdir(), "core-outward-write-"));
   roots.push(at);
   for (const [rel, text] of Object.entries(coreFiles(extra, list))) {
@@ -35,53 +52,88 @@ function check(extra, list) {
     writeFileSync(join(at, rel), text);
   }
   for (const args of [["init", "-q"], ["add", "-A"]]) execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: at, stdio: "ignore" });
-  return gate.runCheck({ repoRoot: at, env: envWithoutBase() });
+  return at;
 }
+const check = (extra, list) => gate.runCheck({ repoRoot: tree(extra, list), env: envWithoutBase() });
+/** What the check finds in each of these files, beside what the tree holds anyway. */
+const found = (files) => gate.scan(tree(files)).imports.filter((k) => !k.startsWith(PASSES_ON.file));
 const text = (r) => r.lines.join("\n");
 const FILE = "src/lib/example.ts";
-const imports = (source) => gate.watchedImports(FILE, source);
 const HELPER = `import { sendPlatformEmail } from "@/lib/email-system";\nexport const tell = () => sendPlatformEmail({});\n`;
 const KEY = `${FILE} sendPlatformEmail`;
 const ALLOWED = { file: FILE, imports: ["sendPlatformEmail"], kind: "account mail", reason: "The mail of an account." };
 const RECORDED = { file: FILE, imports: ["sendPlatformEmail"], issue: "cinatra#1" };
 
-it("1 a file imports a writer by value, also under another name, or passes it on", () => {
+/** One file per watched name, `src/lib/each/<name>.ts`, and the finding each must give. */
+function oneFileEach(names, source) {
+  const files = {};
+  for (const [name, rel] of Object.entries(names)) files[`src/lib/each/${name}.ts`] = source(name, `../../../${rel.replace(/\.ts$/, "")}`);
+  return [files, Object.keys(names).map((name) => `src/lib/each/${name}.ts ${name}`).sort()];
+}
+
+it("1 a file imports a writer by value, also under another name or over another file, or passes it on", () => {
   const r = check({ [FILE]: HELPER });
   expect(r.ok, text(r)).toBe(false);
   expect(text(r)).toContain(`+ ${KEY}`);
-  for (const name of Object.keys(gate.WRITERS)) expect(imports(`import { ${name} as other } from "./x";`)).toEqual([name]);
-  expect(imports(`export { sendPlatformEmail as mail } from "@/lib/email-system";`)).toEqual(["sendPlatformEmail"]);
+  const [each, all] = oneFileEach(gate.WRITERS, (name, from) => `import { ${name} as other } from "${from}";\nexport const f = () => other(1);\n`);
+  expect(found(each).sort()).toEqual(all);
+  expect(found({
+    "src/lib/a.ts": `export { sendPlatformEmail as mail } from "@/lib/email-system";\n`,
+    "src/lib/b.ts": `import { mail } from "./a";\nexport const f = () => mail(1);\n`,
+    "src/lib/c.ts": `export * from "@cinatra-ai/webhooks";\n`,
+  })).toEqual(["src/lib/a.ts sendPlatformEmail", "src/lib/b.ts sendPlatformEmail", "src/lib/c.ts deliverOutbound"]);
 }, 120_000);
 
-it("2 a file takes the module of a writer as a whole", () => {
-  for (const source of [
-    `export const f = async () => { const { deliverOutbound } = await import("@cinatra-ai/webhooks/outbound"); await deliverOutbound({}); };`,
-    `export const f = () => import("@cinatra-ai/webhooks").then(({ deliverOutbound: send }) => send({}));`,
-    `import * as hooks from "@cinatra-ai/webhooks";\nexport const f = () => hooks["deliverOutbound"]({});`,
-    `export * from "./outbound";`,
-  ]) expect(imports(source), source).toEqual(["deliverOutbound"]);
-  expect(imports(`import * as hooks from "@cinatra-ai/webhooks";\nexport const f = hooks.verifyInbound;`)).toEqual([]);
-});
+it("2 a file takes a module as a whole that holds a writer or a contract", () => {
+  const forms = {
+    a: `import * as hooks from "@cinatra-ai/webhooks";\nexport const f = hooks.verifyInbound;`,
+    b: `export const f = () => import("@cinatra-ai/webhooks").then(({ deliverOutbound: send }) => send({}));`,
+    c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/webhooks"); return rest; };`,
+    d: `export const f = () => require("@cinatra-ai/webhooks");`,
+    e: `import hooks = require("@cinatra-ai/webhooks");\nexport const f = hooks;`,
+    f: `export * as hooks from "@cinatra-ai/webhooks";`,
+  };
+  const files = Object.fromEntries(Object.entries(forms).map(([k, source]) => [`src/lib/${k}.ts`, source]));
+  expect(found(files)).toEqual(Object.keys(forms).map((k) => `src/lib/${k}.ts * from packages/webhooks/src/index.ts`));
+  expect(found({ [FILE]: `import type * as mail from "@cinatra-ai/sdk-extensions/email-contract";\nexport type M = mail.EmailConnector;\n` })).toEqual([`${FILE} * from ${gate.CONTRACTS.EmailConnector}`]);
+}, 120_000);
 
-it("3 a file imports a contract, as a type or a value", () => {
+it("2 a file that names what it takes from such a module is judged by that", () => {
+  expect(found({
+    "src/lib/a.ts": `export const f = async () => { const { deliverOutbound: send } = await import("@cinatra-ai/webhooks/outbound"); await send({}); };`,
+    "src/lib/b.ts": `export const f = () => { const { deliverOutbound } = require("@cinatra-ai/webhooks") as { deliverOutbound: () => void }; deliverOutbound(); };`,
+    "src/lib/c.ts": `const deliverOutbound = () => 1;\nexport const f = async () => { const { verifyInbound } = await import("@cinatra-ai/webhooks"); return [verifyInbound, deliverOutbound()]; };`,
+    "src/lib/d.ts": `import { verifyInbound } from "@cinatra-ai/webhooks";\nconst deliverOutbound = () => 1;\nexport const f = [verifyInbound, deliverOutbound()];`,
+    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/webhooks";\nexport type V = typeof hooks.verifyInbound;`,
+  })).toEqual(["src/lib/a.ts deliverOutbound", "src/lib/b.ts deliverOutbound"]);
+}, 120_000);
+
+it("3 a file imports a contract, as a type or a value, also in a declaration file", () => {
   const r = check({ [FILE]: `import type { PmWorkStore } from "@cinatra-ai/sdk-extensions";\nexport type S = PmWorkStore;\n` });
   expect(r.ok, text(r)).toBe(false);
   expect(text(r)).toContain(`+ ${FILE} PmWorkStore`);
-  for (const name of Object.keys(gate.CONTRACTS)) {
-    expect(imports(`import { ${name} } from "./x";`)).toEqual([name]);
-    expect(imports(`import type { ${name} } from "./x";`)).toEqual([name]);
+  for (const word of ["import", "import type"]) {
+    const [each, all] = oneFileEach(gate.CONTRACTS, (name, from) => `${word} { ${name} as Other } from "${from}";\nexport type T = Other;\n`);
+    expect(found(each).sort()).toEqual(all);
   }
+  expect(found({
+    "src/types/store.d.ts": `import type { PmWorkStore } from "@cinatra-ai/sdk-extensions";\nexport type S = PmWorkStore;\n`,
+    "src/types/mail.ts": `export type M = import("@cinatra-ai/sdk-extensions/email-contract").EmailConnector;\n`,
+  })).toEqual(["src/types/mail.ts EmailConnector", "src/types/store.d.ts PmWorkStore"]);
 }, 120_000);
 
-it("4 a type-only use of a writer, a function of the file's own under its name, and a test pass", () => {
+it("4 a type-only use of a writer, another function of the same name, a test, and what a package keeps to itself pass", () => {
   const r = check({
     "src/lib/a.ts": `import type { sendPlatformEmail } from "@/lib/email-system";\nexport type A = typeof sendPlatformEmail;\n`,
     "src/lib/b.ts": `export type { sendPlatformEmail as Mail } from "@/lib/email-system";\n`,
     "src/lib/c.ts": `export type C = typeof import("@/lib/email-system").sendPlatformEmail;\n`,
     "src/lib/d.ts": `function sendPlatformEmail() {}\nexport const d = () => sendPlatformEmail();\n`,
+    "src/lib/own/mail.ts": `export const sendPlatformEmail = () => 1;\n`,
+    "src/lib/e.ts": `import { sendPlatformEmail } from "./own/mail";\nexport const e = sendPlatformEmail();\n`,
     "src/lib/__tests__/example.test.ts": HELPER,
   });
   expect(r.ok, text(r)).toBe(true);
+  expect(found({ [FILE]: `export * from "@cinatra-ai/sdk-extensions";\n` })).toEqual([`${FILE} PmWorkStore`, `${FILE} lookupCrmProvider`]);
 }, 120_000);
 
 it("5 a listed import passes; one that is gone, and an entry without its issue or reason, fail", () => {
@@ -116,10 +168,80 @@ it("7 a watched name that is no longer in its file fails", () => {
   const r = check({ "packages/webhooks/src/outbound.ts": "export const x = 1;\n" });
   expect(r.ok).toBe(false);
   expect(text(r)).toContain("no longer declares `deliverOutbound`");
+  const template = check({ "packages/sdk-extensions/src/project-template-contract.ts": "const x = 1;\n" });
+  expect(template.ok).toBe(false);
+  expect(text(template)).toContain("no longer declares a contract");
 }, 120_000);
 
 it("8 the check passes over core (the test of record)", () => {
   const r = gate.runCheck({ repoRoot: gate.REPO_ROOT, env: process.env });
   expect(r.ok, text(r)).toBe(true);
-  expect(gate.scan().filesRead).toBeGreaterThan(1000);
+  expect(Number(/files read (\d+)/.exec(text(r))[1])).toBeGreaterThan(1000);
 }, 300_000);
+
+// What the check was built for, written out: a person approves a text, and core
+// puts it into a connected website by itself. An agent's step has to do that.
+const PUBLISHES_ITSELF = {
+  "a connector's client": [
+    "requireWordPressContentClient",
+    `import { requireWordPressContentClient, type WordPressInstanceRow } from "@/lib/connector-client-providers";
+
+export async function publishApprovedText(approved: { site: WordPressInstanceRow; postId: number; title: string; html: string }) {
+  await requireWordPressContentClient().updatePost({
+    instance: approved.site,
+    wordpressPostId: approved.postId,
+    fields: { title: approved.title, content: approved.html, status: "publish" },
+  });
+}
+`,
+  ],
+  "a tool of the website": [
+    "invokeConnectorInstanceTool",
+    `import { invokeConnectorInstanceTool, type ConnectorInstanceInvokerDeps } from "@/lib/connector-instance-invoker";
+
+export async function publishApprovedText(approved: { instanceId: string; postId: number; html: string }, deps: ConnectorInstanceInvokerDeps) {
+  await invokeConnectorInstanceTool(
+    { instanceId: approved.instanceId, toolName: "update-post", args: { id: approved.postId, content: approved.html, status: "publish" } },
+    deps,
+  );
+}
+`,
+  ],
+};
+
+it.each(Object.entries(PUBLISHES_ITSELF))("9 core puts an approved text into a connected website by itself, through %s", (_road, [name, source]) => {
+  const file = "src/lib/artifacts/publish-approved-text.ts";
+  const r = check({ [file]: source });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(`+ ${file} ${name}`);
+}, 120_000);
+
+it("10 a file imports a contract of a project tool or of a project template", () => {
+  expect(found({
+    "src/lib/a.ts": `import type { PmWorkItem } from "@cinatra-ai/sdk-extensions/pm-work-store-contract";\nexport async function closeTask(item: PmWorkItem) { return item; }\n`,
+    "src/lib/b.ts": `import type { PmWorkStore as Store } from "@cinatra-ai/sdk-extensions";\nexport const f = (tasks: Store) => tasks;\n`,
+    "src/lib/c.ts": `import * as template from "../../packages/sdk-extensions/src/project-template-contract";\nexport type T = template.ProjectTemplate;\n`,
+    "src/lib/d.ts": `import { readRunTriggerPmState } from "@/lib/pm-integration-providers";\nexport const f = () => readRunTriggerPmState(1);\n`,
+    // Core's own approval, and another export of the package.
+    "src/lib/own/approval.ts": `export type ApprovalGate = string;\n`,
+    "src/lib/e.ts": `import type { ApprovalGate } from "./own/approval";\nexport type E = ApprovalGate;\n`,
+  })).toEqual([
+    "src/lib/a.ts PmWorkItem",
+    "src/lib/b.ts PmWorkStore",
+    "src/lib/c.ts * from packages/sdk-extensions/src/project-template-contract.ts",
+    "src/lib/d.ts readRunTriggerPmState",
+  ]);
+}, 120_000);
+
+it("11 a contract of a project tool can be recorded with its issue, and is never allowed", () => {
+  for (const [source, name] of [
+    [`import type { PmWorkStore } from "@cinatra-ai/sdk-extensions";\nexport type S = PmWorkStore;\n`, "PmWorkStore"],
+    [`import type * as store from "@cinatra-ai/sdk-extensions/pm-work-store-contract";\nexport type S = store.PmWorkStore;\n`, "* from packages/sdk-extensions/src/pm-work-store-contract.ts"],
+  ]) {
+    const recorded = check({ [FILE]: source }, { recorded: [{ ...RECORDED, imports: [name] }] });
+    expect(recorded.ok, text(recorded)).toBe(true);
+    const allowed = check({ [FILE]: source }, { allowed: [{ ...ALLOWED, imports: [name] }] });
+    expect(allowed.ok).toBe(false);
+    expect(text(allowed)).toContain("can only be recorded");
+  }
+}, 120_000);

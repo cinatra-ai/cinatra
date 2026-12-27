@@ -1,32 +1,48 @@
 # Core puts nothing into an outside system itself
 
-Check: `scripts/audit/core-outward-write-gate.mjs` (cinatra#7962, first stage, part of cinatra#7956).
+Check: `scripts/audit/core-outward-write-gate.mjs` (cinatra#7962 and cinatra#8001, first stage, part of cinatra#7956).
 
 An agent puts something into an outside system: a step of its flow calls the tool of a
 connector. Core asks the person, checks the right and the recorded decision, and carries that
 call. Core does not start such a write itself.
+
+Why it exists: core wrote outside by itself in the places the list records, and a new one must be
+stopped before it lands. Row 9 writes that violation out as code. The same check holds that core
+has no project logic (rows 10 and 11): a project tool is changed and read by its agent.
 
 The check runs in the root suite through `scripts/audit/__tests__/core-outward-write-gate.test.mjs`.
 `node scripts/audit/core-outward-write-gate.mjs --census` prints every import it finds.
 
 ## What it judges
 
-Files, by what they import. It reads the tracked `.ts` and `.tsx` files under `src/` and
-`packages/`, without tests, and without `packages/sdk-extensions`, which declares the contracts.
+Files, by the module they import. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+`src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
+contracts. TypeScript resolves each import with the paths of `tsconfig.json`.
 
-- **Writers** (`WRITERS`): eight functions of core that write outside. A file that imports one by
-  value, or passes it on by value, must be on the list. A type-only import or re-export is no use.
+- **Writers** (`WRITERS`): eight functions of core that write outside. They count by value; a
+  type-only import or re-export is no use.
 - **Contracts** (`CONTRACTS`): the connector contracts that can write, with their types, their
-  capability ids and the functions that hand out a client. A file that imports one, as a type or
-  a value, must be on the list.
-- **A module taken as a whole** (`import * as`, `import(...)`, `export * from`): counts for the
-  watched names of that module. The first two count only when the file also names them.
+  capability ids and the functions that hand out a client. They count as a type and as a value.
+- **Project tools and project templates** (`PROJECT_FILES`, `PROJECT_NAMES`): every export of the
+  SDK's five contract files for them, the two capability ids, and the function that reads a task
+  back. They count like contracts, but an entry can only stand under `recorded`, never `allowed`.
 
-A watched name that its file no longer declares fails the check, so a rename corrects the sets.
+A file must be on the list when it takes one of them in one of these ways:
+
+- **The module as a whole**, when that module exports a writer or a contract: `import * as m`,
+  `import("...")`, `require("...")`, `import m = require("...")`, `export * as m from`. This counts
+  whatever the file then does with it. The list says `* from <file of the module>`.
+- **By name** from such a module: `import { a }`, `export { a } from`, `import("...").A` as a type,
+  and `const { a } = await import("...")` or `require("...")`. What counts is the declaration behind
+  the name. Another name, a subpath or a file in between changes nothing. A harmless function of the
+  same module does not count, and neither does a function of the same name declared elsewhere.
+- **`export * from`** such a module counts for each writer and contract the module exports.
+
+A watched name that its file no longer declares, or a contract file that is gone, fails the check.
 
 ## The list
 
-`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and its watched imports.
+`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and its imports.
 
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
@@ -41,19 +57,27 @@ Each row is one test with the same number.
 
 | Row | Case | Result |
 |---|---|---|
-| 1 | a file imports a writer by value, also under another name, or passes it on | fails |
-| 2 | a file takes the module of a writer as a whole | fails |
-| 3 | a file imports a contract, as a type or a value | fails |
-| 4 | a type-only import or re-export of a writer; a function of the file's own under its name; a test | passes |
+| 1 | a file imports a writer by value, also under another name or over another file, or passes it on | fails |
+| 2 | a file takes a module as a whole that holds a writer or a contract / names a harmless function of it | fails / passes |
+| 3 | a file imports a contract, as a type or a value, also in a declaration file | fails |
+| 4 | a type-only use of a writer; another function of the same name, the file's own or imported; a test; what a package keeps to itself | passes |
 | 5 | a listed import / one that is gone, or an entry without its issue or reason | passes / fails |
 | 6 | against the base branch: a new recorded import / a removed one | fails / passes |
 | 7 | a watched name is no longer in its file | fails |
 | 8 | the real tree | passes |
+| 9 | core puts an approved text into a connected website by itself, through a connector's client or a tool of the website | fails |
+| 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
+| 11 | such an import under `recorded` / under `allowed` | passes / fails |
 
 ## Next stage
 
+- A table or a type of core's own for the tasks of a project is not seen when it uses no contract of
+  the SDK.
 - A listed file can add a further write without a change of the list. The check does not read calls.
-- A client handed to a file that imports none of the watched names is not followed.
-- A capability asked for by a written-out id is not read.
+- A client or a module that a listed file hands to another file is not followed.
+- A capability asked for by a written-out id (core has none today) is not read, and neither is a module path that is put
+  together at run time.
+- The admin client of a connected WordPress or Drupal site is not in the sets. It manages the
+  connection. It can also register a webhook on the site; core passes that on for the connector.
 - Agent-to-agent calls, installs from the marketplace and the traffic to a model provider are not
   read. The skill upload to a model provider is cinatra#5117.
