@@ -76,8 +76,8 @@ describe("detectSpdxLicense - reject", () => {
   });
 });
 
-// cinatra#6986: the `license` entry of package.json. No type of license is
-// excluded, a name nobody knows included.
+// cinatra#6986: package.json can declare any license type, including an unknown
+// name. Without an entry, only a known SPDX-License-Identifier header counts.
 describe("the license entry of package.json", () => {
   const answerFor = async (fields: Record<string, unknown>, files: Files = {}) => {
     const manifest = JSON.stringify({ name: "x", version: "0.0.0", ...fields });

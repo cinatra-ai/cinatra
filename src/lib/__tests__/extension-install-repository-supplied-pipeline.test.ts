@@ -400,8 +400,8 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
   });
 });
 
-describe("supplied package activation on restart", () => {
-  it("still activates a stored snapshot that predates the license requirement", async () => {
+describe("supplied package install on restart", () => {
+  it("finalizes the install of a stored unlicensed snapshot without running the license check", async () => {
     const client = makeClient(fixtureFor("skill", false));
     const tree = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
     const root = await mkdtemp(path.join(tmpdir(), "cinatra-restart-"));

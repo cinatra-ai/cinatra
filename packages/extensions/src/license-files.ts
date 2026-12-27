@@ -66,6 +66,13 @@ export async function readPackageManifest(packageDir: string): Promise<{ name?: 
   }
 }
 
+/** Match top-level license file names for the package's declared license. */
+export function licenseFilePredicate(licenseEntry: unknown): (name: string) => boolean {
+  const verdict = judgeLicenseEntry(licenseEntry);
+  const named = verdict.ok ? verdict.text?.file : undefined;
+  return (name) => name === ".spdx" || TEXT_FILES.includes(name.toLowerCase()) || (name === named && !isReservedName(name));
+}
+
 /**
  * Names of the license files at the top level of `packageDir`: the usual ones,
  * the `.spdx` manifest and the one that `SEE LICENSE IN <file>` names. What is
@@ -73,12 +80,10 @@ export async function readPackageManifest(packageDir: string): Promise<{ name?: 
  * the text its entry points at.
  */
 export async function listLicenseFiles(packageDir: string, licenseEntry: unknown): Promise<string[]> {
-  const verdict = judgeLicenseEntry(licenseEntry);
-  const named = verdict.ok ? verdict.text?.file : undefined;
+  const wanted = licenseFilePredicate(licenseEntry);
   const found: string[] = [];
   for (const name of (await fs.readdir(packageDir).catch(absentOr("The folder", [] as string[]))).sort()) {
-    const wanted = name === ".spdx" || TEXT_FILES.includes(name.toLowerCase()) || (name === named && !isReservedName(name));
-    if (wanted && (await isRegularFile(join(packageDir, name)))) found.push(name);
+    if (wanted(name) && (await isRegularFile(join(packageDir, name)))) found.push(name);
   }
   return found;
 }

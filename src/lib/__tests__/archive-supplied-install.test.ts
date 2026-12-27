@@ -68,6 +68,52 @@ function depsAgreeingWithDigest(digest: string, over: Record<string, unknown> = 
   } as never);
 }
 
+describe("supplied package license files", () => {
+  function check(license: string | undefined, ...names: string[]) {
+    const entries = new Map<string, Uint8Array>();
+    for (const name of names) entries.set(name, Buffer.from("Terms"));
+    entries.set("package.json", Buffer.from(JSON.stringify({ license })));
+    return checkSuppliedPackageLicense(entries);
+  }
+
+  // Before the fix, writing the unrelated file fails with ENAMETOOLONG.
+  it("accepts a licensed package with an unrelated 256-character name", async () => {
+    await expect(check("MIT", "x".repeat(256))).resolves.toBeUndefined();
+  });
+
+  // Before the fix, ENAMETOOLONG masks the missing license.
+  it("reports a missing license despite an unrelated 256-character name", async () => {
+    await expect(check(undefined, "x".repeat(256))).rejects.toMatchObject({ reason: "missing" });
+  });
+
+  // Before the fix, the invalid path error exposes the temporary directory.
+  it("returns only a fixed message when writing a named license file fails", async () => {
+    await expect(check("SEE LICENSE IN a\u0000b", "a\u0000b")).rejects.toMatchObject({
+      message: "The package license could not be checked. Try again.",
+    });
+  });
+
+  // Already passed before the fix because every top-level file was written.
+  it("accepts the file named by SEE LICENSE IN", async () => {
+    await expect(check("SEE LICENSE IN TERMS.txt", "TERMS.txt")).resolves.toBeUndefined();
+  });
+
+  // Before the fix, the second exclusive write fails only on a case-insensitive disk.
+  it("skips unrelated files whose names differ only in case", async () => {
+    await expect(check("MIT", "README", "readme")).resolves.toBeUndefined();
+  });
+
+  // Already passed before the fix because nested files were skipped.
+  it("does not count a LICENSE directory as license text", async () => {
+    await expect(check("UNLICENSED", "LICENSE/x")).rejects.toMatchObject({ reason: "no-text" });
+  });
+
+  // Already passed before the fix because the detector saw an empty directory.
+  it("reports a missing license for an empty entry map", async () => {
+    await expect(checkSuppliedPackageLicense(new Map())).rejects.toMatchObject({ reason: "missing" });
+  });
+});
+
 describe("the File road reads every live kind (criteria 1, 2)", () => {
   it("accepts a licensed package.json with a leading UTF-8 byte order mark", async () => {
     const manifest = "\uFEFF" + JSON.stringify({ name: "@acme/a", version: "1.0.0", license: "MIT" });

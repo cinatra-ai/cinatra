@@ -41,6 +41,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detectSpdxLicense, LicenseDetectionRejectedError } from "@cinatra-ai/extensions/license-detection";
+import { licenseFilePredicate, readPackageManifest } from "@cinatra-ai/extensions/license-files";
 import {
   isSuppliedPackageProvenance,
   suppliedEntryNameRefusal,
@@ -147,13 +148,27 @@ function unwrapGeneratedRootFolder(
   return unwrapped.size > 0 ? { entries: unwrapped, root } : { entries, root: null };
 }
 
-/** Check new deliveries only. Stored snapshots must still activate on restart. */
+/** Check new deliveries only. Restart installs reuse stored snapshots. */
 export async function checkSuppliedPackageLicense(entries: Map<string, Uint8Array>): Promise<void> {
+  try {
+    await checkLicenseInTempDir(entries);
+  } catch (error) {
+    if (error instanceof LicenseDetectionRejectedError) throw error;
+    // A file system message holds server paths and names from the package.
+    throw new Error("The package license could not be checked. Try again.");
+  }
+}
+
+async function checkLicenseInTempDir(entries: Map<string, Uint8Array>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "cinatra-supplied-license-"));
   try {
-    // Intake has validated the paths and removed any wrapper directory.
+    const manifest = entries.get("package.json");
+    if (manifest) await writeFile(join(/* turbopackIgnore: true */ dir, "package.json"), manifest, { flag: "wx" });
+    // A manifest that cannot be read is answered by the detector below.
+    const wanted = licenseFilePredicate((await readPackageManifest(dir).catch(() => null))?.license);
     for (const [name, bytes] of entries) {
-      if (!name.includes("/")) {
+      // package.json is written above; it is never a license file.
+      if (!name.includes("/") && name !== "package.json" && wanted(name)) {
         await writeFile(join(/* turbopackIgnore: true */ dir, name), bytes, { flag: "wx" });
       }
     }
