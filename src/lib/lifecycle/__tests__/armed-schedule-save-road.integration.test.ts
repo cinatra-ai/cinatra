@@ -163,6 +163,7 @@ const BOOTSTRAP = [
       last_fired_at timestamptz,
       stopped_at timestamptz,
       job_scheduler_id text,
+      missed_start jsonb,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
    )`,
