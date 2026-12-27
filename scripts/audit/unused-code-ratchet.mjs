@@ -9,10 +9,9 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
@@ -31,30 +30,15 @@ function runKnip(args) {
 const inScope = (file) => /^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(file);
 const isTestFile = (file) => /(^|\/)__tests__\/|\.(test|spec)\./.test(file);
 
-// Knip reports a module that no product code reaches as an unused file, not as unused
-// exports. These are the names such a file declares and exports itself.
-function declaredExports(path) {
-  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest);
-  return source.statements.flatMap((node) => {
-    if (ts.isExportDeclaration(node)) {
-      if (node.moduleSpecifier || node.isTypeOnly || !node.exportClause || !ts.isNamedExports(node.exportClause)) return [];
-      return node.exportClause.elements.filter((e) => !e.isTypeOnly).map((e) => e.name.text);
-    }
-    if (!node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return [];
-    if (ts.isVariableStatement(node)) return node.declarationList.declarations.map((d) => d.name.getText(source));
-    return ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) ? [node.name?.text ?? ""] : [];
-  });
-}
-
-export function scan(source = runKnip, root = ".") {
+export function scan(source = runKnip) {
   const json = ["--no-exit-code", "--reporter", "json"];
   const keys = new Set();
-  collect(source(json), keys, false, root);
-  collect(source(["--production", "--include-entry-exports", "--include", "files,exports,nsExports", ...json]), keys, true, root);
+  collect(source(json), keys, false);
+  collect(source(["--production", "--include-entry-exports", "--include", "files,exports,nsExports", ...json]), keys, true);
   return keys;
 }
 
-function collect({ status, signal, error, stdout, stderr }, keys, production, root) {
+function collect({ status, signal, error, stdout, stderr }, keys, production) {
   if (error) throw error;
   const diagnostic = stripVTControlCharacters(`${stderr}\n${stdout}`)
     .match(/Error loading [^\r\n]+/i)?.[0];
@@ -68,11 +52,9 @@ function collect({ status, signal, error, stdout, stderr }, keys, production, ro
     if (!production) {
       keys.add(JSON.stringify(["files", file, basename(file)]));
     } else if (inScope(file) && !isTestFile(file)) {
-      for (const name of declaredExports(join(root, file))) addRegistration(file, name);
+      // No product code reaches the module: the finding is the file, and nothing in it is read.
+      keys.add(JSON.stringify(["registrations", file, "only tests import it"]));
     }
-  }
-  function addRegistration(file, name) {
-    if (/^register[A-Z]/.test(name)) keys.add(JSON.stringify(["registrations", file, name]));
   }
   if (Object.hasOwn(report, "files")) {
     if (!Array.isArray(report.files)) throw new Error("Invalid Knip files array");
@@ -91,7 +73,7 @@ function collect({ status, signal, error, stdout, stderr }, keys, production, ro
         }
         if (!nonempty(item?.name)) throw new Error(`Missing ${kind} name in ${row.file}`);
         if (production) {
-          addRegistration(row.file, item.name);
+          if (/^register[A-Z]/.test(item.name)) keys.add(JSON.stringify(["registrations", row.file, item.name]));
           continue;
         }
         const name = item.namespace ? `${item.namespace}.${item.name}` : item.name;
@@ -173,6 +155,8 @@ export function readBase(ref, git = runGit, read = readLocal) {
 }
 
 export function check(doc, current, base, mode, recordChanged = false) {
+  // The reason stays when the last registration goes: its absence marks only a base from before the check.
+  if (!nonempty(doc?.reasons?.registrations)) throw new Error(`Missing reason for registrations in ${path}`);
   const listed = baselineKeys(doc);
   let findings = listed;
   if (mode === "--init") findings = current;
