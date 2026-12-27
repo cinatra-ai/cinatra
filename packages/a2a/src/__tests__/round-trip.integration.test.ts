@@ -12,13 +12,13 @@
  *
  * **REQUIREMENTS TO RUN**
  *   - PostgreSQL reachable via `SUPABASE_DB_URL` (agent_runs, agent_templates).
- *   - Redis reachable via `REDIS_URL` (default redis://127.0.0.1:6379).
+ *   - Redis reachable via `REDIS_URL` (no default).
  *   - At least one published agent template (packageName set, status='published').
  *   - The Cinatra dev server OR another process running the background worker
  *     for `AGENT_BUILDER_EXECUTION` — this test only *enqueues* jobs; the run
  *     will hang in `queued` indefinitely without a worker.
  *
- * If `SUPABASE_DB_URL` is unset, the entire suite is skipped with a
+ * If `SUPABASE_DB_URL` or `REDIS_URL` is unset, the entire suite is skipped with a
  * descriptive message. If no published agents exist, individual tests skip.
  *
  * The BullMQ + poll loop + DB round-trip adds latency (500–5000ms typical),
@@ -48,7 +48,7 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 
 const HAS_DB = Boolean(process.env.SUPABASE_DB_URL);
 const QUEUE_NAME = "cinatra-background-jobs";
-const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
+const REDIS_URL = process.env.REDIS_URL ?? "";
 
 // cinatra#1940 P3: permissive test authority — this suite's real Postgres
 // org row is whatever ambient context resolveFirstPublishedAgent's org ends
@@ -118,7 +118,7 @@ async function pollUntilTerminal(
 // Suite
 // ---------------------------------------------------------------------------
 
-describe.skipIf(!HAS_DB)(
+describe.skipIf(!HAS_DB || !REDIS_URL)(
   "A2A round-trip against a real virtual agent",
   () => {
     it("end-to-end: sendMessage → working → terminal lifecycle", async () => {

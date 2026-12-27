@@ -60,7 +60,7 @@ import { RecommendationHoldCard } from "../run-recommendation-chip-row";
 import { resetDrawnRecommendationReadings } from "../run-recommendation-reading-register";
 
 const RUN_ID = "run-3062-row-start-at-once";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 const SKILL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
 /** The stamp the round read on the run row once the run had started. */
 const STARTED_AT = "2026-09-28T09:24:38.762Z";

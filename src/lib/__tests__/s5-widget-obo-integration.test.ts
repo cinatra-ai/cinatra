@@ -4,13 +4,15 @@
  * The per-module unit suites (widget-mcp-actor-token, delegated-widget-tool-
  * policy, host-content-editor-dispatch-widget, route.widget-broker) each prove
  * ONE seam. THIS suite wires the REAL modules together across the package
- * boundary and walks the full public-site widget OBO path exactly as production
- * composes it:
+ * boundary, in two parts that no route joins (cinatra#4515): the policy denies a
+ * widget the connector's editor, so the dispatch half is called in process here.
  *
  *   issueWidgetMcpActorToken            (src/lib, W1)
  *     → verifyWidgetMcpActorToken       (the MCP-boundary verifier, W1)
  *       → DelegatedMcpActor union        (packages/mcp-server request-context)
- *         → isDelegatedWidgetMcpToolAllowed  (the CLOSED kind-keyed policy, W2)
+ *         → isDelegatedWidgetMcpToolAllowed  (the CLOSED policy, W2: DENIES)
+ *
+ *   a verified actor, dispatch called directly, not through the policy:
  *         → mcpRequestContextStorage frame stamp (the transport ALS)
  *           → resolveWidgetActorFromFrame     (host frame reader, W2/host)
  *             → dispatchContentEditorViaA2A   (the carrier-run binding, host)
@@ -314,10 +316,10 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks());
 
 // ===========================================================================
-// HAPPY PATH — the whole chain, real modules, end to end.
+// THE TWO HALVES — the policy's denial, and the dispatch called directly.
 // ===========================================================================
-describe("S5 widget OBO — full chain (mint → verify → policy → frame → dispatch)", () => {
-  it("a fresh widget token drives the carrier run AS THE END USER against the pinned instance", async () => {
+describe("S5 widget OBO — token to policy (mint → verify → policy)", () => {
+  it("a fresh widget token resolves the end user's actor, and the policy DENIES it the connector's editor", () => {
     // 1. The seam mints the OBO token from the server-verified principal.
     const token = issueWidgetMcpActorToken(WIDGET_INPUT);
 
@@ -337,11 +339,18 @@ describe("S5 widget OBO — full chain (mint → verify → policy → frame →
       platformRole: "member",
     });
 
-    // 3. The CLOSED policy lets ONLY the bound kind's editor primitive register.
-    expect(isDelegatedWidgetMcpToolAllowed(actor!.kind, "wordpress_content_editor_run")).toBe(true);
+    // 3. The CLOSED policy lets no connector tool register, the bound kind's own included.
+    expect(isDelegatedWidgetMcpToolAllowed(actor!.kind, "wordpress_content_editor_run")).toBe(false);
+  });
+});
 
-    // 4/5. Stamp the verified actor on the transport frame; the REAL frame
-    // reader projects it and the REAL dispatch runs the carrier AS THE END USER.
+describe("S5 widget OBO — direct in-process dispatch, NOT through the widget policy (frame → dispatch)", () => {
+  it("called directly, not through the widget policy: the dispatch runs the carrier AS THE END USER against the pinned instance", async () => {
+    const actor = boundaryVerify(issueWidgetMcpActorToken(WIDGET_INPUT));
+    expect(actor).not.toBeNull();
+
+    // Stamp the verified actor on the transport frame; the REAL frame reader
+    // projects it and the REAL dispatch runs the carrier AS THE END USER.
     await withWidgetFrame(actor!, async () => {
       const frame = resolveWidgetActorFromFrame();
       expect(frame).toEqual({
@@ -477,7 +486,7 @@ describe("T2 — instance pin (host half of the G3 origin re-pin)", () => {
 // T3 — blast radius: the verified kind drives the CLOSED policy.
 // ===========================================================================
 describe("T3 — blast radius (CLOSED delegated-widget policy)", () => {
-  it("every non-editor primitive is DENIED for the verified widget actor", () => {
+  it("every primitive off the list is DENIED for the verified widget actor", () => {
     const actor = boundaryVerify(issueWidgetMcpActorToken(WIDGET_INPUT))!;
     for (const tool of [
       "agent_run",
@@ -485,13 +494,14 @@ describe("T3 — blast radius (CLOSED delegated-widget policy)", () => {
       "wordpress_instances_list",
       "wordpress_post_update",
       "wordpress_media_upload",
+      "wordpress_content_editor_run",
       "artifact_authoring_emit",
       "system_screen_lookup",
     ]) {
       expect(isDelegatedWidgetMcpToolAllowed(actor.kind, tool)).toBe(false);
     }
-    // Only the one CMS-edit primitive for the bound kind is allowed.
-    expect(isDelegatedWidgetMcpToolAllowed(actor.kind, "wordpress_content_editor_run")).toBe(true);
+    // POSITIVE CONTROL: a listed host primitive is allowed for the same actor.
+    expect(isDelegatedWidgetMcpToolAllowed(actor.kind, "schedule_proposal_render")).toBe(true);
   });
 });
 
@@ -504,7 +514,9 @@ describe("T4 — kind binding (G9)", () => {
     const dr = boundaryVerify(issueWidgetMcpActorToken({ ...WIDGET_INPUT, kind: "drupal" }))!;
     expect(isDelegatedWidgetMcpToolAllowed(wp.kind, "drupal_content_editor_run")).toBe(false);
     expect(isDelegatedWidgetMcpToolAllowed(dr.kind, "wordpress_content_editor_run")).toBe(false);
-    expect(isDelegatedWidgetMcpToolAllowed(dr.kind, "drupal_content_editor_run")).toBe(true);
+    // Nor its own: the policy lists no connector tool for any kind.
+    expect(isDelegatedWidgetMcpToolAllowed(wp.kind, "wordpress_content_editor_run")).toBe(false);
+    expect(isDelegatedWidgetMcpToolAllowed(dr.kind, "drupal_content_editor_run")).toBe(false);
   });
 });
 

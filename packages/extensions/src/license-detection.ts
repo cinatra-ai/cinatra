@@ -13,9 +13,16 @@
 //   2. LICENSE / LICENSE.md / COPYING with SPDX-License-Identifier header
 //   3. .spdx manifest with SPDX-License-Identifier header
 
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, type LicenseEntryRefusal } from "./license-entry";
+import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, NO_LICENSE_ENTRY, type LicenseEntryRefusal } from "./license-entry";
+import {
+  holdsLicenseText,
+  isRegularFile,
+  isReservedName,
+  LicenseFileUnreadableError,
+  readLicenseFile,
+  readPackageManifest,
+} from "./license-files";
 
 export { licenseEntryText };
 
@@ -23,7 +30,7 @@ export { licenseEntryText };
 // LicenseDetectionResult — discriminated union for the tiers.
 // ---------------------------------------------------------------------------
 
-export type LicenseRejectReason = "unknown" | "missing" | "ambiguous" | "multi-license" | LicenseEntryRefusal;
+export type LicenseRejectReason = "unknown" | "missing" | "ambiguous" | "multi-license" | "no-text" | "unreadable" | LicenseEntryRefusal;
 
 export type LicenseDetectionResult =
   | { tier: "permissive"; spdxId: string }
@@ -92,20 +99,31 @@ function classify(raw: string): LicenseDetectionResult {
   return { tier: "reject", reason: "unknown" };
 }
 
-async function tryReadFile(filePath: string): Promise<string | null> {
-  try {
-    // Read the file; truncate to first 10KB to guard against large LICENSE files.
-    const content = await readFile(filePath, "utf8");
-    return content.length > 10 * 1024 ? content.slice(0, 10 * 1024) : content;
-  } catch {
-    return null;
+async function tryReadFile(packageDir: string, fileName: string): Promise<string | null> {
+  // A link is not read: the publishers ship none.
+  if (!(await isRegularFile(join(/* turbopackIgnore: true */ packageDir, fileName)))) return null;
+  // Truncate to first 10KB to guard against large LICENSE files.
+  return (await readLicenseFile(packageDir, fileName)).toString("utf8").slice(0, 10 * 1024);
+}
+
+function noTextMessage(file: string | null): string {
+  if (file !== null && isReservedName(file)) {
+    return `package.json declares "SEE LICENSE IN ${file}", but a file with that name cannot hold the license text: ` +
+      "publishing or installing the package replaces it or leaves it out. " +
+      "Put the text in another file, for example LICENSE.txt, and name that file.";
   }
+  return file === null
+    ? 'package.json declares "UNLICENSED", but the package holds no license text. ' +
+        "Add a LICENSE, LICENSE.md, LICENSE.txt or COPYING file with the terms to the top level of the package."
+    : `package.json declares "SEE LICENSE IN ${file}", but the top level of the package holds no such file with text in it. ` +
+        "Add the file with the license text (a link does not count), or correct the name.";
 }
 
 function extractSpdxFromContent(content: string): LicenseDetectionResult | null {
   const match = SPDX_HEADER_RE.exec(content);
   if (!match) return null;
-  return classify(match[1]);
+  const result = classify(match[1]);
+  return result.tier === "reject" ? { ...result, message: NO_LICENSE_ENTRY } : result;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,38 +143,43 @@ function extractSpdxFromContent(content: string): LicenseDetectionResult | null 
  *   - copyleft: requires explicit acknowledgement before publish; an expression
  *     only when none of its choices is free of a copyleft license
  *   - other: declared, not open source (source-available, commercial, own text)
- *   - reject: no license, or an entry that `judgeLicenseEntry` refuses
+ *   - reject: no license, an entry that `judgeLicenseEntry` refuses, or a file
+ *     among the sources that is there and cannot be read
  */
 export async function detectSpdxLicense(packageDir: string): Promise<LicenseDetectionResult> {
+  try {
+    return await detectFromSources(packageDir);
+  } catch (error) {
+    if (error instanceof LicenseFileUnreadableError) return { tier: "reject", reason: "unreadable", message: error.message };
+    throw error;
+  }
+}
+
+async function detectFromSources(packageDir: string): Promise<LicenseDetectionResult> {
   // ---------------------------------------------------------------------------
   // Source 1: package.json#license
   // ---------------------------------------------------------------------------
   // Read whole: a cut manifest does not parse, and its entry would go unjudged.
-  const packageJsonContent = await readFile(join(packageDir, "package.json"), "utf8").catch(() => null);
-  if (packageJsonContent) {
-    try {
-      const parsed = JSON.parse(packageJsonContent) as { license?: unknown };
-      const entry = parsed.license;
-      if (entry !== undefined && entry !== null && entry !== "") {
-        const verdict = judgeLicenseEntry(entry);
-        if (!verdict.ok) {
-          return { tier: "reject", reason: verdict.reason, message: LICENSE_ENTRY_REFUSALS[verdict.reason] };
-        }
-        const spdxId = (licenseEntryText(entry) ?? "").trim();
-        if (verdict.copyleft) return { tier: "copyleft", spdxId };
-        return { tier: verdict.class === "open-source" ? "permissive" : "other", spdxId };
-      }
-      // license field absent, null or empty — fall through to file sources.
-    } catch {
-      // Malformed package.json — fall through.
+  const entry = (await readPackageManifest(packageDir))?.license;
+  if (entry !== undefined && entry !== null && entry !== "") {
+    const verdict = judgeLicenseEntry(entry);
+    if (!verdict.ok) {
+      return { tier: "reject", reason: verdict.reason, message: LICENSE_ENTRY_REFUSALS[verdict.reason] };
     }
+    if (verdict.text && !(await holdsLicenseText(packageDir, entry, verdict.text.file))) {
+      return { tier: "reject", reason: "no-text", message: noTextMessage(verdict.text.file) };
+    }
+    const spdxId = (licenseEntryText(entry) ?? "").trim();
+    if (verdict.copyleft) return { tier: "copyleft", spdxId };
+    return { tier: verdict.class === "open-source" ? "permissive" : "other", spdxId };
   }
+  // license field absent, null or empty — fall through to file sources.
 
   // ---------------------------------------------------------------------------
   // Source 2: LICENSE / LICENSE.md / COPYING with SPDX header
   // ---------------------------------------------------------------------------
   for (const fileName of ["LICENSE", "LICENSE.md", "COPYING"]) {
-    const content = await tryReadFile(join(/* turbopackIgnore: true */ packageDir, fileName));
+    const content = await tryReadFile(packageDir, fileName);
     if (content) {
       const result = extractSpdxFromContent(content);
       if (result) return result;
@@ -167,14 +190,14 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
   // ---------------------------------------------------------------------------
   // Source 3: .spdx manifest
   // ---------------------------------------------------------------------------
-  const spdxContent = await tryReadFile(join(packageDir, ".spdx"));
+  const spdxContent = await tryReadFile(packageDir, ".spdx");
   if (spdxContent) {
     const result = extractSpdxFromContent(spdxContent);
     if (result) return result;
   }
 
   // No source found.
-  return { tier: "reject", reason: "missing" };
+  return { tier: "reject", reason: "missing", message: NO_LICENSE_ENTRY };
 }
 
 // ---------------------------------------------------------------------------
@@ -185,11 +208,11 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
 
 export class LicenseDetectionRejectedError extends Error {
   readonly code = "LICENSE_DETECTION_REJECTED";
-  constructor(public readonly reason: LicenseRejectReason) {
+  constructor(public readonly reason: LicenseRejectReason, message?: string) {
     super(
-      reason in LICENSE_ENTRY_REFUSALS
+      message ?? (reason in LICENSE_ENTRY_REFUSALS
         ? LICENSE_ENTRY_REFUSALS[reason as LicenseEntryRefusal]
-        : `License could not be determined (${reason}). Clarify the license upstream or use a different package.`,
+        : `License could not be determined (${reason}). Clarify the license upstream or use a different package.`),
     );
     this.name = "LicenseDetectionRejectedError";
   }

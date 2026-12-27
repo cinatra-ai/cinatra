@@ -113,6 +113,12 @@ export type ArtifactSummary = {
   // `connectorRefSourceUrl` (http/https only). Null for every artifact
   // without a connector-ref pointer — i.e. all blob/dashboard artifacts.
   sourceUrl: string | null;
+  // The row's optimistic-concurrency version (cinatra#6392), on the one-row
+  // read (`getArtifact`, so `artifacts_get` and the run-scoped get) only. A
+  // caller that reads, decides and then writes passes it back as
+  // `objects_update.expectedVersion`, so its write lands only if nobody wrote
+  // the row in between. A listing carries none: it is not a read to write on.
+  version?: number;
   // AFTER these keys, a summary carries the PUBLISHED FIELDS its row's type
   // declares (cinatra#6401, `declaredPublishedFieldsOf`): the record a publish
   // run wrote back onto the row, for example where it was published. Which
@@ -234,6 +240,7 @@ function toSummary(
   },
   semanticIdentity?: ArtifactIdentityEnrichment,
   presentation?: PresentationIdentity,
+  rowVersion?: unknown,
 ): ArtifactSummary {
   const d = (rec.data ?? {}) as Partial<ArtifactObjectData>;
   // Behavior-preserving default: with no presentation resolution (unit tests /
@@ -272,11 +279,18 @@ function toSummary(
     // input and stays off it. The review screen reads the prompt from the
     // authorized frozen revision ledger (`readReviewGateRecordedPrompt`).
   };
+  // The row's version (cinatra#6392), only when the one-row read hands it and
+  // it is a whole number. `version` is reserved in EVERY summary, with or
+  // without it, so a published field never supplies or replaces it: a listing
+  // never carries a `version` key, and a get carries only the row's own.
+  if (typeof rowVersion === "number" && Number.isSafeInteger(rowVersion)) {
+    summary.version = rowVersion;
+  }
   // The published fields the row's TYPE declares (cinatra#6401), after every
   // key above and never in place of one of them.
   return Object.assign(
     summary,
-    declaredPublishedFieldsOf(rec.type, rec.data, new Set(Object.keys(summary))),
+    declaredPublishedFieldsOf(rec.type, rec.data, new Set([...Object.keys(summary), "version"])),
   );
 }
 
@@ -729,7 +743,7 @@ export function getArtifact(input: {
           baseType: rec.type,
         })
       : undefined;
-  return toSummary(rec, enrichment, presentation);
+  return toSummary(rec, enrichment, presentation, rec.version);
 }
 
 /**
