@@ -1,0 +1,132 @@
+// Tests for the check that the agent lifecycle never draws or cuts the content
+// of an item (cinatra#7909), one for each row of what it reads. The fixtures are
+// made-up files and made-up packs (`@example-org/...`); one test runs the check
+// over the real tree (the test of record: this file runs in the root suite).
+// red-first-expect: lifecycle-content-gate
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { RECORDED_REL, REPO_ROOT, isLifecycleFile, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+import { envWithoutBase } from "./floor-base-fixture.mjs";
+
+const roots = [];
+afterEach(() => {
+  while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
+});
+
+function writeFile(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value, null, 2) + "\n");
+}
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+const flow = (publishRows = []) => ({
+  component_type: "Flow",
+  id: "f",
+  $referenced_components: { write: { component_type: "AgentNode", id: "write", metadata: { cinatra: { publishRows } } } },
+});
+const TEXT_ROW = { label: "Title", input: "title" };
+const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label: "Name", field: "name" }] };
+const EMPTY = { note: "fixture", code: [], flows: [] };
+const CARD = "packages/agents/src/publish-decision-card-view.tsx";
+
+function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW] } = {}) {
+  const at = mkdtempSync(join(tmpdir(), "lifecycle-content-"));
+  roots.push(at);
+  for (const [rel, text] of Object.entries(files)) writeFile(join(at, rel), text);
+  writeFile(join(at, RECORDED_REL), recorded);
+  const name = "@example-org/plain-agent";
+  const base = join(at, "extensions", "example-org", "plain-agent");
+  writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
+  writeFile(join(base, "cinatra", "oas.json"), flow(rows));
+  git(base, "init", "-q");
+  git(base, "add", "-A");
+  git(base, "commit", "-qm", "pin");
+  const pins = [{ packageName: name, resolvedSha: git(base, "rev-parse", "HEAD") }];
+  writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins });
+  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: [] });
+  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: { [name]: "https://example.invalid/x.git" } } });
+  return at;
+}
+
+const check = (opts) => runCheck({ repoRoot: makeRoot(opts), env: envWithoutBase() });
+const text = (r) => r.lines.join("\n");
+
+describe("what the check refuses in lifecycle code", () => {
+  for (const tag of ["Table", "PaginatedTable", "table", "pre"]) {
+    it(`a <${tag}> element`, () => {
+      const r = check({ files: { [CARD]: `export const C = () => <${tag}>x</${tag}>;\n` } });
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain(`+ ${CARD} :: <${tag}> (1 found, 0 listed)`);
+    });
+  }
+
+  it("an import of a reader of an item's content, a type import not counted", () => {
+    const file = "src/lib/lifecycle/a.ts";
+    const r = check({ files: { [file]: 'import { readArtifactRepresentationText } from "@/lib/artifacts/artifact-representation-text";\n' } });
+    expect(text(r)).toContain(`+ ${file} :: import of an item content reader (1 found, 0 listed)`);
+    const typed = check({ files: { [file]: 'import type { X } from "@/lib/artifacts/artifact-pinned-text";\n' } });
+    expect(typed.ok, text(typed)).toBe(true);
+  });
+
+  it("an import of a run result drawing", () => {
+    const file = "packages/agents/src/agentic-run-panel.tsx";
+    const r = check({ files: { [file]: 'import { DispatchRenderer } from "./result-renderers";\n' } });
+    expect(text(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
+  });
+
+  it("nothing outside the lifecycle files", () => {
+    for (const file of ["packages/agents/src/version-diff-view.tsx", "src/app/artifacts/[id]/page.tsx", "packages/agents/src/__tests__/review.tsx"]) {
+      expect(isLifecycleFile(file), file).toBe(false);
+    }
+    const r = check({ files: { "packages/agents/src/version-diff-view.tsx": "export const C = () => <pre>x</pre>;\n" } });
+    expect(r.ok, text(r)).toBe(true);
+  });
+});
+
+describe("what the check refuses in a flow file", () => {
+  it("a row of kind list", () => {
+    const r = check({ rows: [TEXT_ROW, LIST_ROW] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ @example-org/plain-agent :: cinatra/oas.json (1 found, 0 listed)");
+  });
+});
+
+describe("the recorded list only shrinks", () => {
+  const entry = { file: CARD, what: "<Table>", count: 1, issue: "cinatra#1" };
+  const flowEntry = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", count: 1, issue: "cinatra#1" };
+
+  it("passes on exactly the listed places", () => {
+    const r = check({ files: { [CARD]: "export const C = () => <Table />;\n" }, rows: [LIST_ROW], recorded: { ...EMPTY, code: [entry], flows: [flowEntry] } });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("fails when a listed place is gone or has fewer", () => {
+    const r = check({ recorded: { ...EMPTY, code: [entry], flows: [flowEntry] } });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`- ${CARD} :: <Table> (0 found, 1 listed)`);
+    expect(text(r)).toContain("- @example-org/plain-agent :: cinatra/oas.json (0 found, 1 listed)");
+  });
+
+  it("counts a new entry or a higher count against the base as growth", () => {
+    const base = { ...EMPTY, code: [entry] };
+    expect(recordedGrowth(base, base)).toEqual([]);
+    expect(recordedGrowth(base, { ...EMPTY, code: [{ ...entry, count: 2 }], flows: [flowEntry] })).toHaveLength(2);
+  });
+});
+
+describe("the real tree", () => {
+  it("passes over core and every pinned agent (the test of record)", () => {
+    const requiredOnly = requiredOnlyTree();
+    const r = runCheck({ repoRoot: REPO_ROOT, env: process.env, requiredOnly });
+    expect(r.ok, text(r)).toBe(true);
+    if (!requiredOnly) expect(r.counts.packsRead, text(r)).toBe(r.counts.pinned);
+  }, 120_000);
+});
