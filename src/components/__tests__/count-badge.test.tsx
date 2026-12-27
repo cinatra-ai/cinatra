@@ -7,7 +7,9 @@
 // jsdom lays nothing out. So this test calculates where the browser paints the
 // digits. It takes the height, the line height and the font size from the
 // compiled stylesheet of the application, for the classes of the real rendered
-// bell, and the metrics of the font from the font file.
+// bell, and the metrics of the font from the font file. The last part reads the
+// source of the components. It knows the two shapes of a count that the
+// application had, not each possible one.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -112,6 +114,24 @@ function declared(css: string, className: string, property: string): string | un
   return rule?.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`))?.[1];
 }
 
+/** Every property that one class sets, with its variants. */
+function propertiesOf(css: string, className: string): string[] {
+  const start = css.indexOf(`.${className.replace(/[^\w-]/g, "\\$&")} {`);
+  if (start < 0) return [];
+  let end = css.indexOf("{", start) + 1;
+  for (let depth = 1; depth > 0; end += 1) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+  return [...css.slice(start, end).matchAll(/[{;}\s]([\w-]+):\s[^;{}]+;/g)].map((m) => m[1]!);
+}
+
+/** What moves the digits in the pill, or gives the pill or the digits a size. */
+const LAYOUT = /^(?:(?:min-|max-)?(?:height|width|block-size|inline-size)|padding.*|font-size|line-height|border(?:-[a-z]+)?-width|align-.*|justify-.*|place-.*|display|transform|translate|scale|rotate|position|inset.*|top|bottom|margin(?:-top|-bottom|-block.*)?)$/;
+
+/** The classes of a list that set one of these properties. */
+function layoutClasses(classes: string[]): string[] {
+  const css = compiled.build(classes);
+  return classes.filter((c) => propertiesOf(css, c).some((property) => LAYOUT.test(property)));
+}
+
 /** A length in px: numbers in px or rem, a unitless factor, var() and calc(). */
 function resolve(css: string, value: string): number {
   let text = value;
@@ -191,9 +211,26 @@ describe("the count on the bell", () => {
     expect(layoutOf(pill).height).toBe(16);
   });
 
-  it("draws bold mono digits with 4px beside them and no border, in a pill that is a circle for one digit", () => {
-    const classes = [...renderBell(2).classList];
-    expect(classes).toEqual(expect.arrayContaining(["font-mono", "font-bold", "px-1", "border-0", "min-w-4"]));
+  it("draws bold mono digits", () => {
+    expect([...renderBell(2).classList]).toEqual(expect.arrayContaining(["font-mono", "font-bold"]));
+  });
+
+  it("has only these classes for its place, its size and the place of the digits", () => {
+    // The calculation below reads the height, the font size and the line
+    // height. So a padding, a border, a shift or another alignment, which
+    // would also move the digits, has to be in this list.
+    // The stock Badge has more of them for an icon, and a count has no icon.
+    const classes = [...renderBell(2).classList].filter((c) => !/svg|data-\[icon=/.test(c));
+    expect(layoutClasses(classes).sort()).toEqual(
+      [
+        // The place of the whole pill on the bell.
+        "absolute", "-top-1",
+        // The pill of 16px, a circle for one digit.
+        "h-4", "min-w-4", "w-fit", "border-0", "px-1", "py-0",
+        // The digits: the line is as high as the pill and stands in its middle.
+        "inline-flex", "items-center", "justify-center", "text-micro", "leading-4",
+      ].sort(),
+    );
   });
 
   it("keeps the line as high as the pill, so that no part of a pixel can lift the digits", () => {
@@ -201,8 +238,11 @@ describe("the count on the bell", () => {
     expect(layout.lineHeight).toBe(layout.height);
   });
 
+  // The calculation takes a digit as high as its cap height. The round top of a
+  // digit can paint one more row: in the retro pack at scale 2 that is 0.25px
+  // above the middle. In the other three cases the painted digits are exact.
   for (const [pack, file] of Object.entries(MONO)) {
-    it.each([1, 2])(`stands exactly in the middle, ${pack} pack, on a screen of scale %i`, (scale) => {
+    it.each([1, 2])(`has the cap height in the middle of the pill, ${pack} pack, on a screen of scale %i`, (scale) => {
       expect(offMiddle(layoutOf(renderBell(2)), metricsOf(file), scale)).toBeCloseTo(0, 5);
     });
   }
@@ -244,7 +284,7 @@ describe("each count of the application", () => {
     return found;
   }
 
-  it("is a CountBadge: no call site builds a pill for a number by hand, or gives one a size", () => {
+  it("is a CountBadge that gets no size and no shift, and not one of the two shapes that were wrong before", () => {
     const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "src/*.tsx", "packages/*.tsx"], {
       cwd: ROOT,
       encoding: "utf8",
@@ -253,7 +293,6 @@ describe("each count of the application", () => {
       .filter((file) => file && !/__tests__|\.test\.tsx$/.test(file) && file !== "src/components/count-badge.tsx");
     expect(files.length).toBeGreaterThan(100);
 
-    const size = /^!?(h|min-h|size|py|pt|pb|leading|text-(micro|badge-xs|badge-2xs|xs|sm)|border)(-|$)/;
     const findings: string[] = [];
     let counts = 0;
     for (const file of files) {
@@ -262,7 +301,9 @@ describe("each count of the application", () => {
         const at = `${file}:${line} <${tag} ${classes.join(" ")}>`;
         if (tag === "CountBadge") {
           counts += 1;
-          if (classes.some((c) => size.test(c))) findings.push(`${at} gives a CountBadge its own size`);
+          // The place of the whole pill is the one thing that a call site gives.
+          const own = layoutClasses(classes).filter((c) => !(classes.includes("absolute") && /^(absolute|-?(top|bottom)-.*)$/.test(c)));
+          if (own.length > 0) findings.push(`${at} gives a CountBadge its own size or moves its digits: ${own.join(" ")}`);
         } else if (tag === "Badge" && classes.some((c) => /^h-/.test(c)) && classes.some((c) => /^min-w-|^font-mono$/.test(c))) {
           findings.push(`${at} builds the pill of a number: use CountBadge`);
         } else if (["rounded-full", "font-mono", "leading-none"].every((c) => classes.includes(c))) {

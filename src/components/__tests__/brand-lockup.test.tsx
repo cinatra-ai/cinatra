@@ -76,7 +76,11 @@ function paintedShares(lockup: { mark: string; markTransform: string; word: stri
   };
 }
 
-/** The painted shares of the decided logo, measured on its master drawing. */
+/**
+ * The painted shares of the decided logo, calculated from its master drawings
+ * (0.4388, 0.7723, 3.7426). The masters are not in this repository, so the
+ * shares stand here as numbers.
+ */
 const DECIDED = { gap: 0.439, c: 0.772, word: 3.743 };
 
 function expectDecidedShares(shares: ReturnType<typeof paintedShares>) {
@@ -146,6 +150,19 @@ describe("BrandMark", () => {
 
   it("draws the decided lockup", () => {
     expectDecidedShares(drawn(<BrandMark />).shares);
+  });
+
+  it.each([
+    ["ink", "text-foreground"],
+    ["paper", "text-background"],
+  ] as const)("draws the tone %s in one colour, %s", (tone, color) => {
+    const { container } = render(<BrandMark tone={tone} />);
+    const svg = container.querySelector("svg")!;
+    expect([...svg.classList].filter((c) => /(^|:)(text|fill|stroke)-/.test(c))).toEqual([color]);
+    expect(svg.getAttribute("fill")).toBe("currentColor");
+    for (const path of svg.querySelectorAll("path")) {
+      expect(["fill", "class", "style"].filter((name) => path.hasAttribute(name))).toEqual([]);
+    }
   });
 
   it("does not cut the last letter, which ends at the edge of the svg", () => {

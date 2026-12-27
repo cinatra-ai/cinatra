@@ -21,7 +21,8 @@ import { cn } from "@/lib/utils";
  * Do not move the number with a margin, a padding or a transform. A call site
  * gives the place, the colours and the weight.
  * `src/components/__tests__/count-badge.test.tsx` calculates the middle from
- * the font files, and finds a count that a call site builds by hand.
+ * the font files, and refuses a call site that gives a CountBadge a size or
+ * moves its digits.
  */
 export function CountBadge({ className, ...props }: React.ComponentProps<typeof Badge>) {
   return (

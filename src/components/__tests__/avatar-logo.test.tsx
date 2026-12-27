@@ -8,8 +8,9 @@
 // The logo of the assistant was too small more than once, because each place
 // typed its own size. The share now has one source, AVATAR_LOGO_CLASS. The
 // first part renders the real message list and calculates the share that it
-// draws. The second part reads the source of all components and finds a place
-// that holds a logo without the class, or that types a size again.
+// draws. The second part reads the source of the components: an avatar with a
+// logo needs the class, and nothing beside the class gives the logo a size. It
+// knows the shapes that the application has or had, not each possible one.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -249,16 +250,11 @@ describe("each component of the application", () => {
   const classesOf = (node: JsxNode) =>
     [...(attribute(node, "className")?.getText().matchAll(/["'`]([^"'`]*)["'`]/g) ?? [])].flatMap((m) => m[1]!.split(/\s+/));
 
-  /** True for an expression that can only be letters: the initials of a name. */
-  function isLetters(expression: ts.Expression): boolean {
-    if (ts.isStringLiteralLike(expression)) return true;
-    if (ts.isIdentifier(expression)) return /initials$/i.test(expression.text);
-    if (ts.isCallExpression(expression)) {
-      const callee = expression.expression;
-      if (ts.isIdentifier(callee)) return /initials$/i.test(callee.text);
-      return ts.isPropertyAccessExpression(callee) && /^(charAt|slice|toUpperCase)$/.test(callee.name.text);
-    }
-    return false;
+  /** True for an expression that names a logo or an icon, or draws an element. */
+  function mayBeLogo(node: ts.Node): boolean {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) return true;
+    if (ts.isIdentifier(node) && /logo|icon|glyph|emblem/i.test(node.text)) return true;
+    return ts.forEachChild(node, (child) => mayBeLogo(child) || undefined) ?? false;
   }
 
   function findingsIn(file: string, text: string): string[] {
@@ -272,7 +268,11 @@ describe("each component of the application", () => {
         const inner = node.children.filter((c): c is JsxNode => ts.isJsxElement(c) || ts.isJsxSelfClosingElement(c));
         if (opening(node).tagName.getText() === "AvatarFallback") {
           const values = node.children.filter(ts.isJsxExpression).flatMap((c) => c.expression ?? []);
-          if (inner.length > 0 || values.some((v) => !isLetters(v))) {
+          const fallbackClasses = classesOf(node);
+          if (fallbackClasses.some((c) => /^!?(\[&[^\]]*svg[^\]]*\]|\*\*?):/.test(c))) {
+            report(node, "AVATAR_LOGO_CLASS alone gives the logo in an avatar its size and its colour");
+          }
+          if (inner.length > 0 || values.some(mayBeLogo)) {
             if (!/\bAVATAR_LOGO_CLASS\b/.test(attribute(node, "className")?.getText() ?? "")) {
               report(node, "a logo in an avatar needs AVATAR_LOGO_CLASS on the AvatarFallback");
             }
@@ -316,7 +316,9 @@ describe("each component of the application", () => {
     expect(check('<AvatarFallback className={AVATAR_LOGO_CLASS}><CinatraLogo className="size-3" /></AvatarFallback>')).toBe(1);
     expect(check('<div className="flex h-10 w-10 rounded-full"><GoogleIcon className="h-5 w-5" /></div>')).toBe(1);
     expect(check("<AvatarFallback className={AVATAR_LOGO_CLASS}><CinatraLogo /></AvatarFallback>")).toBe(0);
+    expect(check('<AvatarFallback className={cn(AVATAR_LOGO_CLASS, "[&>svg]:size-5")}><GoogleIcon /></AvatarFallback>')).toBe(1);
     expect(check("<AvatarFallback>{userInitials(user)}</AvatarFallback>")).toBe(0);
+    expect(check("<AvatarFallback>{letter}</AvatarFallback>")).toBe(0);
     expect(check("<AvatarFallback>AB</AvatarFallback>")).toBe(0);
   });
 });

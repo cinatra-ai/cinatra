@@ -107,6 +107,7 @@ export function avatarAccentProps(accent: ExtensionAccent | null | undefined): {
  * the avatar, so the share follows that size, and the class wins over a size
  * that the logo brings itself. So a call site gives the logo no size. The
  * stock avatar file stays as it is, and initials keep the type it gives them.
- * `src/components/__tests__/avatar-logo.test.tsx` finds a logo without it.
+ * `src/components/__tests__/avatar-logo.test.tsx` holds this for the places
+ * that draw a logo in an avatar.
  */
 export const AVATAR_LOGO_CLASS = "[&>svg]:size-2/3 [&>svg]:text-foreground";
