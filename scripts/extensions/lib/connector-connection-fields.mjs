@@ -16,8 +16,10 @@
 //                                       connections (such as ["exampleMail"]). Core
 //                                       does not read it yet (cinatra#5317, step 4b).
 //   cinatra.category                    which category the connector belongs to:
-//                                       `is` (with `label` and, optionally,
-//                                       `needsProvider`) for the category connector,
+//                                       `is` and `label` for the category connector,
+//                                       with `providers` (the required capability
+//                                       and functions) unless `needsProvider` is
+//                                       false, in which case omit `providers`;
 //                                       `provides` (a list) for a provider. Leaving
 //                                       the field out means no category. The install
 //                                       record keeps it; core does not use it yet

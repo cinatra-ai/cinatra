@@ -96,17 +96,22 @@ export type ConnectorVendorIdentity = {
  * opaque keys; it has no list of them.
  */
 export type ConnectorCategoryDeclaration =
-  | {
+  | ({
       /** The category this connector is the category connector of. */
       is: string;
       /** The name of the category that people read. */
       label: string;
-      /** `false`: the category connector works without a provider. Default `true`. */
-      needsProvider?: boolean;
       /** The other categories this connector is a provider for. */
       provides?: string[];
-    }
+    } & (
+      | { needsProvider?: true; providers: { capability: string; functions: [string, ...string[]] } }
+      | { needsProvider: false; providers?: never }
+    ))
   | {
+      is?: never;
+      label?: never;
+      needsProvider?: never;
+      providers?: never;
       /** The categories this connector is a provider for. */
       provides: string[];
     };

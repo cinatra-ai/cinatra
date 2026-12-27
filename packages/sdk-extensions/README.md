@@ -332,11 +332,31 @@ A connector MAY declare the category it belongs to (cinatra#7137). The host read
 this field, and nothing else, to know it; a connector without the field belongs to
 no category.
 
-- The category connector, the one agents talk to:
-  `"category": { "is": "example", "label": "Example" }`. It needs at least one
-  provider, unless it adds `"needsProvider": false`.
-- A provider, the connector to one real system:
-  `"category": { "provides": ["example"] }`. It can name several categories.
+The category connector, the one agents talk to, declares what each provider must supply.
+
+```json
+{
+  "category": {
+    "is": "example",
+    "label": "Example",
+    "providers": { "capability": "example-provider", "functions": ["findItem", "saveItem"] }
+  }
+}
+```
+
+`providers` is required beside `is` when `needsProvider` is true or omitted.
+If the connector works without a provider, set `"needsProvider": false` and
+omit `providers`. Only two keys belong in `providers`, both required.
+
+- `capability` is the opaque ID under which providers register. Write a non-empty
+  string without whitespace.
+- `functions` lists the functions the category connector needs. Write at least
+  one plain JavaScript function name and list each name once.
+
+A provider declares `"category": { "provides": ["example"] }`. It can name
+several categories. Only a connector declaring `is` can set `label`,
+`needsProvider` or `providers`. The check validates the declaration's form
+without comparing it with a registration.
 
 A category name starts with a lower-case letter and has only lower-case letters and
 digits, with single hyphens between them. A connector cannot be the category connector and a provider of the

@@ -34,10 +34,12 @@ import { discoverStoreRecordsV2 } from "@/lib/extension-store-io";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const NAME = "@made-up/parcel-connector";
-const CATEGORY_CONNECTOR = { is: "parcel", label: "Parcel" };
-const NO_PROVIDER_NEEDED = { is: "parcel", label: "Parcel", needsProvider: false };
+const PARCEL = { is: "parcel", label: "Parcel" };
+const REQUIREMENTS = { capability: "parcel-provider", functions: ["findItem", "saveItem"] };
+const CATEGORY_CONNECTOR = { ...PARCEL, providers: REQUIREMENTS };
+const NO_PROVIDER_NEEDED = { ...PARCEL, needsProvider: false };
 const PROVIDER = { provides: ["parcel", "night-mail"] };
-const BOTH = { is: "parcel", label: "Parcel", provides: ["night-mail"] };
+const BOTH = { ...CATEGORY_CONNECTOR, provides: ["night-mail"] };
 
 const roots: string[] = [];
 afterAll(() => {
@@ -106,6 +108,9 @@ async function install(category: unknown, held?: { category: unknown }) {
 describe("the declared category reaches core", () => {
   for (const [what, category] of [
     ["a category connector", CATEGORY_CONNECTOR],
+    ["an explicit provider requirement", {
+      ...PARCEL, needsProvider: true, providers: { capability: "Parcel:v2/read", functions: ["_save2", "$find"] },
+    }],
     ["a category connector that needs no provider", NO_PROVIDER_NEEDED],
     ["a provider for two categories", PROVIDER],
     ["a category connector that provides another category", BOTH],
@@ -136,13 +141,37 @@ describe("the declared category reaches core", () => {
 describe("a category of the wrong form", () => {
   const NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
   const PROVIDES_FORM = `cinatra.category.provides must be a list of at least one category name (${NAME_FORM}), such as ["example"]; it is`;
+  const PROVIDERS_FORM = 'cinatra.category.providers must be an object, such as { "capability": "example-provider", "functions": ["findItem"] }; it is';
+  const CAPABILITY_FORM = 'cinatra.category.providers.capability must be a non-empty string without whitespace, such as "example-provider"; it is';
+  const FUNCTIONS_FORM = 'cinatra.category.providers.functions must be a list of at least one plain JavaScript function name, such as ["findItem", "saveItem"]; it is';
+  const withFunctions = (functions: unknown) => ({ ...PARCEL, providers: { ...REQUIREMENTS, functions } });
+  const withCapability = (capability: unknown) => ({ ...PARCEL, providers: { ...REQUIREMENTS, capability } });
   const WRONG: [what: string, category: unknown, sentence: string][] = [
-    ["a bare name", "parcel", 'cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is "parcel".'],
+    ["a bare name", "parcel", 'cinatra.category must be an object, such as { "is": "example", "label": "Example", "needsProvider": false } or { "provides": ["example"] }; it is "parcel".'],
     ["an empty object", {}, 'cinatra.category must say "is" (this connector is the category connector) or "provides" (it is a provider); leave the field out for a connector of no category.'],
-    ["a key nobody reads", { ...CATEGORY_CONNECTOR, capability: "x" }, "cinatra.category may only declare is, label, needsProvider, provides; unexpected: capability."],
-    ["a category connector without a label", { is: "parcel" }, 'cinatra.category.label must be the name people read for the category, such as "Example"; it is undefined.'],
-    ["a name with a capital letter", { is: "Parcel", label: "Parcel" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "Parcel".`],
-    ["a name that starts with a digit", { is: "3d-printing", label: "3D printing" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "3d-printing".`],
+    ["a key nobody reads", { ...CATEGORY_CONNECTOR, capability: "x" }, "cinatra.category may only declare is, label, needsProvider, providers, provides; unexpected: capability."],
+    ["a category connector without a label", { is: "parcel", providers: REQUIREMENTS }, 'cinatra.category.label must be the name people read for the category, such as "Example"; it is undefined.'],
+    ["a name with a capital letter", { ...CATEGORY_CONNECTOR, is: "Parcel" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "Parcel".`],
+    ["a name that starts with a digit", { ...CATEGORY_CONNECTOR, is: "3d-printing" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "3d-printing".`],
+    ["missing providers", PARCEL, `${PROVIDERS_FORM} undefined.`],
+    ["missing providers when explicitly required", { ...PARCEL, needsProvider: true }, `${PROVIDERS_FORM} undefined.`],
+    ["null providers", { ...PARCEL, providers: null }, `${PROVIDERS_FORM} null.`],
+    ["a list for providers", { ...PARCEL, providers: [] }, `${PROVIDERS_FORM} [].`],
+    ["a string for providers", { ...PARCEL, providers: "parcel" }, `${PROVIDERS_FORM} "parcel".`],
+    ["providers when none are needed", { ...NO_PROVIDER_NEEDED, providers: REQUIREMENTS }, 'Leave out cinatra.category.providers when "needsProvider" is false.'],
+    ["providers without is", { ...PROVIDER, providers: REQUIREMENTS }, 'cinatra.category.providers belongs to a category connector; write it only beside "is".'],
+    ["an unknown providers key", { ...PARCEL, providers: { ...REQUIREMENTS, extra: true } }, "cinatra.category.providers may only declare capability, functions; unexpected: extra."],
+    ["missing capability", withCapability(undefined), `${CAPABILITY_FORM} undefined.`],
+    ["a numeric capability", withCapability(3), `${CAPABILITY_FORM} 3.`],
+    ["an empty capability", withCapability(""), `${CAPABILITY_FORM} "".`],
+    ["whitespace in a capability", withCapability("parcel provider"), `${CAPABILITY_FORM} "parcel provider".`],
+    ["missing functions", withFunctions(undefined), `${FUNCTIONS_FORM} undefined.`],
+    ["a function outside a list", withFunctions("findItem"), `${FUNCTIONS_FORM} "findItem".`],
+    ["an empty function list", withFunctions([]), `${FUNCTIONS_FORM} [].`],
+    ["a non-string function name", withFunctions([null]), `${FUNCTIONS_FORM} [null].`],
+    ["a function name starting with a digit", withFunctions(["2find"]), `${FUNCTIONS_FORM} ["2find"].`],
+    ["a qualified function name", withFunctions(["saveItem", "parcel.find"]), `${FUNCTIONS_FORM} ["saveItem","parcel.find"].`],
+    ["the same function twice", withFunctions(["findItem", "findItem"]), 'cinatra.category.providers.functions must name each function once; it is ["findItem","findItem"].'],
     ["a provider that names its category outside a list", { provides: "parcel" }, `${PROVIDES_FORM} "parcel".`],
     ["an empty list", { provides: [] }, `${PROVIDES_FORM} [].`],
     ["the same category twice", { provides: ["parcel", "parcel"] }, 'cinatra.category.provides must name each category once; it is ["parcel","parcel"].'],
