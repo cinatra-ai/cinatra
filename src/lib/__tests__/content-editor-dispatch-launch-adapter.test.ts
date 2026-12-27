@@ -93,6 +93,12 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: (...a: unknown[]) => createExternalA2AClient(...(a as [])),
 }));
+// cinatra#7789: the connection of the website stores a person and an organization of its own;
+// an edit never runs for them, and they are never read.
+const readConnectionIdentity = vi.fn(async () => ({ orgId: "org_connection", runBy: "u_connection" }));
+vi.mock("@/lib/content-editor-run-identity", () => ({
+  resolveContentEditorIdentityForInstance: () => readConnectionIdentity(),
+}));
 vi.mock("@/lib/widget-actor-frame", () => ({ resolveWidgetActorFromFrame: vi.fn(() => null) }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: vi.fn(async () => "member") }));
 vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({
@@ -178,6 +184,7 @@ describe("the widget's content-edit run", () => {
       sourceType: "content_editor_dispatch",
     });
     // cinatra#7789: a run's child belongs to the place that run was launched from.
+    expect(readConnectionIdentity).not.toHaveBeenCalled();
     expect(launchAgentRun.mock.calls[0]![0]).toMatchObject({ launchScopeAnchor: callingRun.launchScopeAnchor });
   });
 

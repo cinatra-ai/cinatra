@@ -84,6 +84,13 @@ vi.mock("@cinatra-ai/agents/store",()=>({
  CINATRA_EXPECTED_SOURCE_MESSAGE_KEY:"__cinatra_expected_source__",
 }));
 
+// cinatra#7789: the connection of the website stores a person and an organization of its own;
+// an edit never runs for them, and they are never read.
+const readConnectionIdentity = vi.fn(async () => ({ orgId: "org_connection", runBy: "u_connection" }));
+vi.mock("@/lib/content-editor-run-identity", () => ({
+  resolveContentEditorIdentityForInstance: () => readConnectionIdentity(),
+}));
+
 // --- the trusted widget-frame reader + membership re-check (host seams) -------
 let frameActor: { delegation: "public_site_widget"; runBy: string; orgId: string; instanceId: string } | null =
   null;
@@ -256,6 +263,7 @@ describe("host content-editor dispatch — S5 delegated-widget", () => {
         packageName: "@cinatra-ai/wordpress-agent",
       }),
     ).rejects.toMatchObject({ code: "CONTENT_EDITOR_SIGN_IN_REQUIRED" });
+    expect(readConnectionIdentity).not.toHaveBeenCalled();
     expect(createCarrierRun).not.toHaveBeenCalled();
     expect(sendTask).not.toHaveBeenCalled();
   });

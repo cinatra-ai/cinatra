@@ -102,6 +102,12 @@ vi.mock("@/lib/connector-instance-write-authority", () => ({
 }));
 
 // --- identity seams -----------------------------------------------------------
+// cinatra#7789: the connection of the website stores a person and an organization of its own;
+// an edit never runs for them, and they are never read.
+const readConnectionIdentity = vi.fn(async () => ({ orgId: "org_connection", runBy: "u_connection" }));
+vi.mock("@/lib/content-editor-run-identity", () => ({
+  resolveContentEditorIdentityForInstance: () => readConnectionIdentity(),
+}));
 vi.mock("@/lib/widget-actor-frame", () => ({ resolveWidgetActorFromFrame: () => null }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: vi.fn(async () => "member") }));
 

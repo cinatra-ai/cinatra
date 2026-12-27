@@ -106,6 +106,13 @@ vi.mock("@cinatra-ai/agents/store",()=>({
  CINATRA_EXPECTED_SOURCE_MESSAGE_KEY:"__cinatra_expected_source__",
 }));
 
+// cinatra#7789: the connection of the website stores a person and an organization of its own;
+// an edit never runs for them, and they are never read.
+const readConnectionIdentity = vi.fn(async () => ({ orgId: "org_connection", runBy: "u_connection" }));
+vi.mock("@/lib/content-editor-run-identity", () => ({
+  resolveContentEditorIdentityForInstance: () => readConnectionIdentity(),
+}));
+
 // cinatra#4220 — the carrier run's connector-instance derivation (pinned by
 // host-content-editor-dispatch-binding-4220.test.ts); here it finds no binding,
 // so this suite's dispatch behaves as before.
@@ -177,6 +184,7 @@ describe("dispatchContentEditorViaA2A — without a signed-in person and without
       code: "CONTENT_EDITOR_SIGN_IN_REQUIRED",
       message: expect.stringContaining("Sign in to Cinatra"),
     });
+    expect(readConnectionIdentity).not.toHaveBeenCalled();
     expect(createCarrierRun).not.toHaveBeenCalled();
     expect(buildA2aBearerToken).not.toHaveBeenCalled();
     expect(createExternalA2AClient).not.toHaveBeenCalled();
@@ -201,6 +209,7 @@ describe("dispatchContentEditorViaA2A — an edit called by a run (cinatra#246, 
     expect(runArg.templateId).toBe("tmpl_wp");
     expect(runArg.versionId).toBe("ver_1");
     expect(runArg.sourceType).toBe("content_editor_dispatch");
+    expect(readConnectionIdentity).not.toHaveBeenCalled();
     expect(runArg).toMatchObject({
       projectId: "project_1",
       startedByRunId: "run_caller",
