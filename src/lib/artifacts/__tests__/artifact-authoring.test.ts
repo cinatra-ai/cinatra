@@ -15,6 +15,7 @@ const {
   markAbortedMock,
   tombstoneArtifactMock,
   findFinalizedDeclarativeMock,
+  runScopeQueryMock,
   recordLlmEmitMock,
   restampReusedRevisionMock,
   resolveAuthoringEdgeMock,
@@ -28,6 +29,9 @@ const {
   markAbortedMock: vi.fn(),
   tombstoneArtifactMock: vi.fn(),
   findFinalizedDeclarativeMock: vi.fn(async (): Promise<unknown> => null),
+  runScopeQueryMock: vi.fn(async () => ({
+    rows: [{ template_id: "template-1", owner_level: "organization", owner_id: "org-a", project_id: null as string | null }],
+  })),
   recordLlmEmitMock: vi.fn(async () => undefined),
   restampReusedRevisionMock: vi.fn(async () => undefined),
   resolveAuthoringEdgeMock: vi.fn(
@@ -74,6 +78,11 @@ vi.mock("../artifact-retention", () => ({
 // tests exercise search scoring / manifest shape, not access — allow all.
 vi.mock("../artifact-extension-access", () => ({
   canAccessArtifactExtension: async () => true,
+}));
+// The in-run emits resolve the run and its installed scope before dedupe.
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
+vi.mock("@/lib/db/pooled", () => ({
+  getPooledDb: () => ({ query: runScopeQueryMock }),
 }));
 // WARN-phase declarative dedupe (cinatra#923) — advisory ledger surface.
 vi.mock("../materialization-ledger", () => ({
@@ -717,6 +726,19 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
       ok: true,
       stepId: "aut_root",
       depth: 0,
+    });
+  });
+
+  // red-first-expect: the emit takes the scope of its run
+  it("writes an in-run emit for the scope of its run (cinatra#7632)", async () => {
+    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    const row = { template_id: "template-1", owner_level: "project", owner_id: "project-a", project_id: null };
+    for (let read = 0; read < 5; read += 1) runScopeQueryMock.mockResolvedValueOnce({ rows: [row] });
+    const { resolveRunScopeOwnership } = await import("../run-artifact-materializer");
+    const scope = await resolveRunScopeOwnership({ templateId: "template-1", runId: "run-1", orgId: "org-a" });
+    expect(await authorArtifact(RUN_EMIT)).toMatchObject({ ok: true });
+    expect(createSemanticArtifactMock.mock.calls[0]?.[0], "the emit takes the scope of its run").toMatchObject({
+      ownerLevel: scope.ownerLevel, ownerId: scope.ownerId, visibility: scope.visibility, runScopeProjectId: scope.projectId,
     });
   });
 

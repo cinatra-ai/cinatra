@@ -122,6 +122,7 @@ export async function fileFirstArtifactWrite<S>(input: FirstArtifactFilingInput<
         ownerLevel: ownership.ownerLevel,
         ownerId: ownership.ownerId,
         visibility: ownership.visibility,
+        runScopeProjectId: ownership.projectId,
         title: writer.title,
         declaredMime: input.mime,
         originKind: writer.originKind ?? "agent_generated",

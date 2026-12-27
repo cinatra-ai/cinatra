@@ -42,8 +42,7 @@ import {
 // Artifact rows are objects rows. Artifact creation writes the objects row directly (not via
 // upsertObjectAndEnqueue) so this writer must read the same project frame
 // and apply the same substrate-exclusion rule. SEMANTIC_ARTIFACT_OBJECT_TYPE
-// is NEVER substrate, so the helper will always propagate when a frame
-// is active.
+// is NEVER substrate, so the helper propagates the run or frame project.
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 // Sync archive gate. Reject artifact creation when the resolved projectId points at an archived row.
@@ -125,6 +124,9 @@ export type CreateSemanticArtifactInput = {
   // for the upload route's public path.
   ownerLevel: OwnerLevel;
   ownerId: string;
+  /** The project of the run's scope (cinatra#7632), null for a scope without one.
+   *  Omitted, the row takes the project of the request frame. */
+  runScopeProjectId?: string | null;
   /**
    * Canonical visibility ONLY ('private' | 'team' | 'organization' |
    * 'public'). The composite-string vocabulary ('org', 'workspace',
@@ -407,6 +409,13 @@ export async function createSemanticArtifact(
   // check, so the definition itself is not captured here.)
   // -------------------------------------------------------------------
   await assertWritableArtifactType(input.objectType, input.orgId);
+
+  const projectIdForRow = resolveProjectInheritanceForType(
+    input.runScopeProjectId !== undefined
+      ? input.runScopeProjectId
+      : mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+    input.objectType,
+  );
 
   // -------------------------------------------------------------------
   // Pre-tx: write blob bytes to disk (orphan-safe). New writes land on the
@@ -859,19 +868,12 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     }
   }
 
-  // Archive gate. Resolved projectId is non-NULL iff the frame is active
-  // AND the type is not on the substrate exclusion list (semantic artifacts
-  // are NEVER substrate, so when a frame is set this fires). When
-  // projectIdForRow is set and the target project is archived, reject before
-  // opening the held-lock tx.
-  {
-    const projectIdForRow = resolveProjectInheritanceForType(
-      mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-      input.objectType,
-    );
-    if (projectIdForRow !== null) {
-      assertProjectWritableSync(projectIdForRow);
-    }
+  // Archive gate. Resolved projectId is non-NULL iff the run's scope or the
+  // frame names a project AND the type is not on the substrate exclusion list
+  // (semantic artifacts are NEVER substrate). When projectIdForRow is set and
+  // the target project is archived, reject before opening the held-lock tx.
+  if (projectIdForRow !== null) {
+    assertProjectWritableSync(projectIdForRow);
   }
   // The producer assertion ops (archive + insert-RETURNING per produced
   // extension) are spliced AFTER the artifact_audit INSERT. They run inside the
@@ -1052,14 +1054,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           ownerLevel: ownerLevelNorm,
           ownerId: input.ownerId,
           visibility,
-          // Artifact inherits projectId from the active
-          // mcpRequestContextStorage frame. A semantic-artifact type is never
-          // on the substrate exclusion list, so the helper returns the frame
-          // projectId verbatim (or null when no frame is active).
-          projectId: resolveProjectInheritanceForType(
-            mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-            input.objectType,
-          ),
+          projectId: projectIdForRow,
         }),
         // Representation (revision=1 at creation — the append-only table is
         // empty for this artifactId). `classifier_signals` carries the

@@ -31,6 +31,10 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+import { getPooledDb } from "@/lib/db/pooled";
+import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
+import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import type { ScopeDerivedOwnership } from "./run-artifact-materializer";
 import { registerAllObjectTypes } from "@/lib/register-all-object-types";
 import { createSemanticArtifact, type CreateSemanticArtifactResult } from "./artifact-creation";
 import { assertSemanticType } from "./semantic-assertion-store";
@@ -210,6 +214,26 @@ export async function authorArtifact(
     };
   }
 
+  // Inside a run, the artifact takes the scope of the run, from the one function
+  // that computes it (cinatra#7632). An emit without a run stays organization-owned.
+  let ownership: ScopeDerivedOwnership | undefined;
+  if (input.runId != null) {
+    ensurePostgresSchema();
+    const db = getPooledDb({ name: "artifact-authoring", connectionString: getPostgresConnectionString });
+    const { rows } = await db.query<{ template_id: string }>(
+      `SELECT template_id FROM "${postgresSchema.replaceAll('"', '""')}"."agent_runs"
+       WHERE id = $1 AND org_id = $2`,
+      [input.runId, input.orgId],
+    );
+    const templateId = rows[0]?.template_id;
+    if (!templateId) {
+      return { ok: false, reason: "access-denied", message: "Run unavailable in this organization." };
+    }
+    // The materializer imports the authoring limits above.
+    const { resolveRunScopeOwnership } = await import("./run-artifact-materializer");
+    ownership = await resolveRunScopeOwnership({ templateId, runId: input.runId, orgId: input.orgId });
+  }
+
   // WARN-phase cross-path dedupe (cinatra#923). When this emit runs inside
   // an agent run whose DECLARED EndNode binding already materialized these
   // exact bytes for this same extension (a finalized `end_node_binding`
@@ -374,8 +398,10 @@ export async function authorArtifact(
       // installed artifact type the lookup found in `listArtifacts()`).
       objectType: def.type,
       createdBy: input.actor.principalId ?? null,
-      ownerLevel: "organization",
-      ownerId: input.orgId,
+      ownerLevel: ownership?.ownerLevel ?? "organization",
+      ownerId: ownership?.ownerId ?? input.orgId,
+      visibility: ownership?.visibility,
+      runScopeProjectId: ownership?.projectId,
       title: input.title,
       declaredMime: input.declaredMime,
       originKind: "agent_generated",
