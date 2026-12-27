@@ -3,7 +3,7 @@
 // `AgentAuthPolicySchema` over every stored row, so a legacy SCALAR visibility
 // field coerces to a NON-EMPTY token array on read and a schema-invalid row is
 // dropped (fail-closed → the caller applies the kind's default). The DB layer
-// (runPostgresQueriesSync) is mocked so this stays a pure read-path test.
+// (runPostgresQueriesSync) is mocked for both reads and owner updates.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -16,10 +16,21 @@ vi.mock("@/lib/database", () => ({
   postgresSchema: "public",
 }));
 
-import { readExtensionAccessPolicies } from "../permissions-store";
+import { readExtensionAccessPolicies, setExtensionInstalledBy } from "../permissions-store";
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+it.each([0, 1])("only updates existing agent access for an owner change (%i rows)", async (rowCount) => {
+  runPostgresQueriesSync.mockReturnValueOnce([{ rowCount }]);
+  const stored = await setExtensionInstalledBy("agent_template", "tpl-1", "user-1");
+  expect(runPostgresQueriesSync).toHaveBeenCalledTimes(1);
+  const { queries } = runPostgresQueriesSync.mock.calls[0][0];
+  expect(queries).toHaveLength(1);
+  expect(queries[0].text.trim()).toMatch(/^UPDATE .*"extension_access_policy" SET installed_by_user_id = \$3\s+WHERE resource_kind = \$1 AND resource_id = \$2$/);
+  expect(queries[0].values).toEqual(["agent_template", "tpl-1", "user-1"]);
+  expect(stored).toBe(rowCount === 1);
 });
 
 describe("readExtensionAccessPolicies — read-time normalization (multi-scope)", () => {
