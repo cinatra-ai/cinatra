@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Core repeats no extension model id, skill name or tool prefix (cinatra#7327).
+// Core repeats no extension model id, skill name, tool prefix or persona line (cinatra#7327).
 // See core-declared-value-gate.md for scope and the recorded list.
 
 import { execFileSync } from "node:child_process";
@@ -14,6 +14,7 @@ import {
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
+import { declaredPersonaLines, personaMatcher } from "./lib/declared-personas.mjs";
 import { compareFloorWithBase, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { declaredPrefixes } from "./step-tools-provided-gate.mjs";
 
@@ -72,6 +73,7 @@ function declarations(root, jobs) {
   const models = new Map();
   const skills = new Map();
   const prefixes = new Map();
+  const personas = new Map();
   const notRead = [];
   for (const { name, sha } of pinned) {
     if (!existsSync(join(root, "extensions", name.slice(1)))) {
@@ -110,8 +112,9 @@ function declarations(root, jobs) {
       }
     }
     for (const prefix of declaredPrefixes(name, pkg) ?? []) add(prefixes, prefix, "mcpPrimitivePrefixes");
+    for (const line of declaredPersonaLines(dir, sha, files, rel)) add(personas, line, "assistant.persona");
   }
-  return { models, skills, prefixes, packsRead: pinned.length - notRead.length, notRead, pinned };
+  return { models, skills, prefixes, personas, packsRead: pinned.length - notRead.length, notRead, pinned };
 }
 
 export async function scan(root, entries = []) {
@@ -126,6 +129,7 @@ export async function scan(root, entries = []) {
 }
 
 function scanFiles(root, entries, declared) {
+  const matchingPersonas = personaMatcher(declared.personas, entries);
   const { models, skills, prefixes, packsRead, jobs } = declared;
   const recorded = new Set(entries.map(keyOf));
   const recordedFiles = new Set(entries.map((e) => e.file));
@@ -161,6 +165,7 @@ function scanFiles(root, entries, declared) {
     for (const { value, line } of tokens) {
       add("model id", file, value, line, models.get(value));
       if (!jobs.has(value)) add("skill name", file, value, line, skills.get(value));
+      for (const match of matchingPersonas(value)) add("persona", file, match, line, declared.personas.get(match));
     }
     for (const { value, owners } of tools.get(file) ?? []) {
       add("tool prefix", file, value, tokens.find((t) => t.value === value)?.line ?? 1, owners);
@@ -177,7 +182,7 @@ function scanFiles(root, entries, declared) {
 
 export function dataProblems(doc, base = false) {
   const kinds = ["model id", "tool prefix"];
-  if (doc?.stage === STAGE) kinds.push("skill name");
+  if (doc?.stage === STAGE) kinds.push("skill name", "persona");
   else if (!base || doc?.stage !== 1) return [`stage must be ${base ? "1 or " : ""}${STAGE}`];
   if (!Array.isArray(doc?.entries)) return ["the list has no entries array"];
   const problems = [];
@@ -205,7 +210,7 @@ function parseList(text, base = false) {
 }
 
 function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }) {
-  if (!ref || kind === "tool prefix") return false;
+  if (!ref || kind === "tool prefix" || kind === "persona") return false;
   const r = readFileAtBase(repoRoot, ref, file);
   if (!r.ok) return false;
   try {
