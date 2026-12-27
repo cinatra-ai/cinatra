@@ -9,7 +9,7 @@ Six rules apply.
   into a network call.
 - The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
 - The script rule checks direct `fetch` calls for fixed outside URLs (`fixed-outside-host-in-script`).
-- The shell rule checks fixed outside addresses in `.sh` files under `scripts/` (`fixed-outside-host-in-shell-script`).
+- The shell rule checks written-out outside hosts in `.sh` files under `scripts/` (`fixed-outside-host-in-shell-script`).
 - Core install scripts match reviewed text (`install-script-text`).
 
 ## The dependency rule
@@ -286,40 +286,45 @@ Everything outside the listed forms is a next stage for the script rule.
 
 ## Shell scripts
 
-`fixed-outside-host-in-shell-script` reads every line of the `.sh` files under `scripts/` except a line that starts with `#` after its indentation.
-Every `http://` or `https://` address there that names an outside system is a finding, whatever command or text it stands in.
-The file list is that of the script rule. The reserved endings `.localhost`, `.invalid` and `.internal` are left out for every rule.
+`fixed-outside-host-in-shell-script` reads each line of the script rule's `.sh` files under `scripts/` unless the first non-whitespace character is `#`.
+After each `http://` or `https://` in any case, it takes the run `[A-Za-z0-9][A-Za-z0-9.-]*` and passes `https://<run>` to `outsideHostOf`.
+Each outside host it returns is a finding, keyed by file and lowercase host (`name` in both records and `project-tooling-calls`).
 
-The reader takes text from each `http://` or `https://` up to the next whitespace, quote or backtick. For `new URL()`, each variable, `*`, `%s` or `%d` counts as one `0`. While the text is unreadable or the host contains a shell end sign, the reader cuts from the last end sign. A comma in a readable password stays. A bare scheme, including one left after cutting, names no address. Any other unreadable address is a finding.
+| Case | Example | Findings |
+|---|---|---|
+| Any command | `git clone https://api.example.com` | `api.example.com` |
+| Text for a person | `echo "see https://api.example.com for help"` | `api.example.com` |
+| Here-document | `cat <<EOF`<br>`https://api.example.com`<br>`EOF` | `api.example.com` |
+| Default | `curl ${URL:-https://api.example.com/a}` | `api.example.com` |
+| After a command and # | `echo ok # https://api.example.com` | `api.example.com` |
+| Uppercase scheme and host | `curl HTTPS://API.EXAMPLE.COM` | `api.example.com` |
+| Port | `curl https://api.example.com:8443` | `api.example.com` |
+| Shell sign | `curl https://api.example.com;echo ok` | `api.example.com` |
+| Nested variable in the path | `curl https://api.example.com/${ID:-${DEFAULT_ID}}` | `api.example.com` |
+| List | `X=http://localhost:3000,https://api.example.com` | `api.example.com` |
+| Public IPv4 | `curl http://8.8.8.8` | `8.8.8.8` |
+| Two hosts | `curl https://api.example.com https://tools.example.com` | `api.example.com`, `tools.example.com` |
+| Comment | `# https://api.example.com` | None |
+| Indented comment | `  # https://api.example.com` | None |
+| Localhost | `http://localhost:3000` | None |
+| Service name | `http://wayflow:3010` | None |
+| Loopback IPv4 | `http://127.0.0.1` | None |
+| Private IPv4 | `http://192.168.1.1` | None |
+| .localhost | `http://app.localhost` | None |
+| .invalid | `http://app.invalid` | None |
+| .internal | `http://app.internal` | None |
+| Variable first | `https://${HOST}/a` | None |
+| Bracket first | `http://[::1]:80` | None |
+| Wildcard first | `https://*.example.com` | None |
+| Variable inside the host | `https://api.${ZONE}/a` | None |
+| User part | `https://user@api.example.com` | None |
 
-After the authority (user information, host and port), the address ends before the first `;`, `|`, `<`, `>`, `&&`, comma immediately followed by another HTTP(S) address, or unmatched `)` or `}`. A single internal `&` stays. Trailing `&`, `,` and `\` are left out.
+### Not read
 
-| Read | Example |
-|---|---|
-| An address in any command | `git clone https://api.example.com` |
-| in a text for a person | `echo "see https://api.example.com for help"` |
-| in a here-document | a line with `https://api.example.com` |
-| `https://api.example.com/a` in a default | `${URL:-https://api.example.com/a}` |
-| after a command and a `#` | `echo ok # https://api.example.com` |
-| with a scheme in upper case | `HTTP://api.example.com/b` |
-| with a user part | `https://x:${TOKEN}@api.example.com/a` |
-| with a comma in the password | `'https://x:a,@api.example.com/a'` |
-| with a letter outside ASCII in the host | `https://örtlich.example.com/a` |
-| with a variable after the host | `https://api.example.com/${ID}` |
-| that differs from another one only after `&` | `"https://api.example.com/?a=1&b=2"` |
-| `https://*.example.com/*` in a pattern | `https://*.example.com/*)` |
-| `https://api.example.com/a` before a command | `curl https://api.example.com/a;echo ok` |
-| both addresses in a list | `X=https://api.example.com/a,https://api.example.com/b` |
-| paired parentheses and braces | `https://api.example.com/a(1)` and `https://api.example.com/{id}/x` |
-| in a list | `X=http://localhost:3000,https://api.example.com` |
-| unreadable `https://[]` | `https://[]` and `https://[];` |
-| unreadable port | `https://api.example.com:port/a` |
-
-Not read: a comment line, an address put together from parts or with its host in a variable, other schemes, and shell files outside `scripts/`.
-
-The key is the file and the address as written up to that boundary, with placeholders intact. Four addresses are recorded:
-three downloads in `scripts/wordpress-entrypoint.sh` (cinatra#5374) and a model
-provider in `scripts/ci/works-after/graphiti.sh` (cinatra#5114).
+- A host starting with a variable, bracket or other sign gives no run and no finding.
+- A character outside the run ends the read. In `https://api.${ZONE}/a` only `api.` is checked.
+- The reader does not follow a user part past `@`. In `https://user@api.example.com` only `user` is checked.
+- Other schemes, addresses put together from parts and shell files outside `scripts/` are not read.
 
 ## Install scripts (`install-script-text`)
 

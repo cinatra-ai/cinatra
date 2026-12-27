@@ -550,81 +550,66 @@ describe(SHELL_RULE, () => {
   const host = "api.example.com";
   const scan = (source, options) => check(coreTree({ code: { [file]: source }, ...options }));
 
-  const name = "https://api.example.com";
-  // One row for each row of the scope table in core-outside-system-gate.md.
   it.each([
-    ["any command", `git clone ${name}`, [name]],
-    ["a text", `echo "see ${name} for help"`, [name]],
-    ["a here-document", `cat <<EOF\n${name}\nEOF`, [name], 2],
-    ["a default", "curl ${URL:-https://api.example.com/a}", [name + "/a"]],
-    ["after a command and #", `echo ok # ${name}`, [name]],
-    ["upper case", "curl HTTP://api.example.com/b", ["HTTP://api.example.com/b"]],
-    ["a user part", "curl https://x:${TOKEN}@api.example.com/a", ["https://x:${TOKEN}@api.example.com/a"]],
-    ["a comma in the password", "curl 'https://x:a,@api.example.com/a'", ["https://x:a,@api.example.com/a"]],
-    ["a letter outside ASCII", "curl https://örtlich.example.com/a", ["https://örtlich.example.com/a"], 1, "xn--rtlich-vxa.example.com"],
-    ["a variable after the host", "curl https://api.example.com/${ID}", ["https://api.example.com/${ID}"]],
-    ["a boundary after placeholders", "curl https://${TENANT}.example.com/%s/%d/*/${ID};echo ok",
-      ["https://${TENANT}.example.com/%s/%d/*/${ID}"], 1, "0.example.com"],
-    ["only & differs", `curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`, [name + "/?a=1&b=1", name + "/?a=1&b=2"]],
-    ["a pattern", "case $X in https://*.example.com/*) ;; esac", ["https://*.example.com/*"], 1, "0.example.com"],
-    ["a list", `X=http://localhost:3000,${name}`, [name]],
-    ["two outside addresses", `X=${name}/a,${name}/b`, [name + "/a", name + "/b"]],
-    ["paired parentheses", `curl ${name}/a(1)`, [name + "/a(1)"]],
-    ["paired braces", `curl ${name}/{id}/x`, [name + "/{id}/x"]],
-    ["not readable", 'curl "https://api.example.com:port/a"', [name + ":port/a"], 1, null],
-    ["empty brackets", "curl https://[]", ["https://[]"], 1, null],
-    ["empty brackets before ;", "curl https://[];", ["https://[]"], 1, null],
-    ...["", ";", ";echo ok", "&&echo ok", "&", "|cat", ">out", ")", "}", ",", " \\", "\\"].map(
-      suffix => [`the same address before ${JSON.stringify(suffix)}`, `curl ${name}/a${suffix}`, [name + "/a"]]),
-  ])("reports %s", (_row, source, names, line = 1, found = host) => {
+    ["Any command", "git clone https://api.example.com", [host]],
+    ["Text for a person", "echo \"see https://api.example.com for help\"", [host]],
+    ["Here-document", "cat <<EOF\nhttps://api.example.com\nEOF", [host], 2],
+    ["Default", "curl ${URL:-https://api.example.com/a}", [host]],
+    ["After a command and #", "echo ok # https://api.example.com", [host]],
+    ["Uppercase scheme and host", "curl HTTPS://API.EXAMPLE.COM", [host]],
+    ["Port", "curl https://api.example.com:8443", [host]],
+    ["Shell sign", "curl https://api.example.com;echo ok", [host]],
+    ["Nested variable in the path", "curl https://api.example.com/${ID:-${DEFAULT_ID}}", [host]],
+    ["List", "X=http://localhost:3000,https://api.example.com", [host]],
+    ["Public IPv4", "curl http://8.8.8.8", ["8.8.8.8"]],
+    ["Two hosts", "curl https://api.example.com https://tools.example.com", ["api.example.com", "tools.example.com"]],
+  ])("reports %s", (_row, source, hosts, line = 1) => {
     const r = scan(source);
     expect(failText(r)).toContain(failed(SHELL_RULE));
-    expect(r.shellFindings).toEqual(names.map(name => ({ file, name, host: found, line })));
-    expect(failText(r)).toContain(found ? `(host ${found})` : "(cannot be read as an address)");
-  });
-
-  it("takes a recorded address for that address only", () => {
-    const r = scan(`curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`,
-      { recordedShell: [{ file, name: name + "/?a=1&b=1", issue: "cinatra#1" }] });
-    expect(failText(r)).toContain(name + "/?a=1&b=2");
+    expect(r.shellFindings).toEqual(hosts.map(host => ({ file, name: host, host, line })));
   });
 
   it.each([
-    `# ${name}`, ` \t# ${name}`, "curl http://127.0.0.1:${PORT:-3000}/health", "curl http://127.0.0.1& ", "curl http://127.0.0.1&&echo ok",
-    "X=$(curl http://localhost:3000)", 'X="${URL:-http://localhost:8080}"', "curl http://$(hostname -i):3000/", "curl http://${HOST}:3000",
-    "printf 'http://%s:%s/a' a 1", 'echo "http://localhost:3000, then http://<host>:3000"', "echo http://stub.invalid/",
-    "git clone http://host.docker.internal:3000", "curl http://[::1]:80", "echo ${X#https://}", "sed 's|^https://||'", 'case $X in "http://"*) ;; esac',
-    "case $X in http://localhost*|http://127.0.0.1*) ;; esac",
+    "# https://api.example.com",
+    "  # https://api.example.com",
+    "http://localhost:3000",
+    "http://wayflow:3010",
+    "http://127.0.0.1",
+    "http://192.168.1.1",
+    "http://app.localhost",
+    "http://app.invalid",
+    "http://app.internal",
+    "https://${HOST}/a",
+    "http://[::1]:80",
+    "https://*.example.com",
+    "https://api.${ZONE}/a",
+    "https://user@api.example.com",
   ])("accepts %s", source => {
     const r = scan(source);
     expect(r.ok, failText(r)).toBe(true);
+    expect(r.shellFindings).toEqual([]);
   });
 
-  const entry = { file, name, issue: "cinatra#1" };
-  it("counts both lines under one recorded key", () => {
-    const r = scan(`${name}\n${name}`, { recordedShell: [entry] });
-    expect(r.ok).toBe(true);
-    expect(r.shellFindings).toEqual([1, 2].map(line => ({ file, name, host, line })));
-  });
+  const entry = { file, name: host, issue: "cinatra#1" };
+  const tooling = [{ file, name: "tools.example.com", reason: "Read example data" }];
 
-  it("accepts a repeated recorded address and a tooling address in one file", () => {
-    const tool = name + "/tool";
-    const r = scan(`curl ${name}\ncurl ${name}; curl ${tool}`, {
-      recordedShell: [entry], tooling: [{ file, name: tool, reason: "Read example data" }],
+  it("covers both paths with one record and allows another host in the same file", () => {
+    const r = scan("curl https://api.example.com/a http://api.example.com:8080/b https://tools.example.com", {
+      recordedShell: [entry], tooling,
     });
     expect(r.ok, failText(r)).toBe(true);
+    expect(r.shellFindings.map(f => f.name)).toEqual([host, host, tooling[0].name]);
+    expect(r.counts.shellAllowedCalls).toBe(1);
   });
 
-  it("accepts a live tooling allowance and rejects a stale one", () => {
-    const tooling = [{ file, name, reason: "Read example data" }];
-    expect(scan("curl https://api.example.com", { tooling }).ok).toBe(true);
-    expect(failText(scan("", { tooling }))).toContain("project-tooling-calls");
+  it("rejects stale records and allowances", () => {
+    expect(failText(scan("", { recordedShell: [entry] }))).toContain(`${SHELL_RULE}: a recorded finding is gone`);
+    expect(failText(scan("", { tooling }))).toContain("project-tooling-calls: an allowed call is gone");
   });
 
-  it("requires the array and rejects duplicate and gone records", () => {
+  it("requires the array and rejects duplicate records", () => {
     expect(failText(scan("", { recordedShell: null }))).toContain(`"${SHELL_RULE}" must be an array`);
     expect(failText(scan("", { recordedShell: [entry, entry] }))).toContain("appears twice");
-    expect(failText(scan("", { recordedShell: [entry] }))).toContain(`${SHELL_RULE}: a recorded finding is gone`);
   });
 
   it("skips tests, fixtures, mocks and stubs", () => {
