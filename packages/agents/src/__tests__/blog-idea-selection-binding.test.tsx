@@ -7,6 +7,7 @@ import {
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { hasFieldRendererComponent } from "../field-renderer-components";
 import { hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
+import { KNOWN_FIELD_RENDERER_KINDS } from "../../../../scripts/extensions/agent-binding-kinds.mjs";
 
 const CTX: FieldRendererContext = { connectedApps: [] };
 const BINDING_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
@@ -25,6 +26,8 @@ describe("blog-pipeline idea step: retired binding, declared choice", () => {
       fieldRendererRegistry.resolve("selectedIdeaJson", { "x-renderer": BINDING_ID }, CTX as never),
     ).toBeFalsy();
     expect(hasMidRunHitlBinding(BINDING_ID)).toBe(false);
+    // The idea step is a declared choice; core keeps no renderer kind of its own for it (cinatra#7331).
+    expect(KNOWN_FIELD_RENDERER_KINDS).not.toContain("blog-idea-selection");
   });
 
   it("strict-id: the RETIRED shared reviewer binding resolves to nothing", () => {

@@ -31,6 +31,9 @@ if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === "unde
 // chain imports cleanly. These tests exercise the grouped renderer + the
 // registry — they never invoke the mocked action implementations.
 // ---------------------------------------------------------------------------
+vi.mock("../cta-actions", () => ({
+  fetchAppointmentSchedules: vi.fn(async () => []),
+}));
 vi.mock("../skill-actions", () => ({
   fetchInstalledSkillsForAgent: vi.fn(async () => []),
   fetchSkillsBySlug: vi.fn(async () => []),
@@ -155,7 +158,7 @@ vi.mock("lucide-react", () => {
 
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
-import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 
 // Minimal FieldRendererContext — connectedApps=[] is the default.
 const BASE_CONTEXT = { connectedApps: [] as string[] };
@@ -406,8 +409,7 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
   });
 
   // Sub-renderers must suppress their own submit controls inside grouped mode.
-  it("renders a schema floor sub-renderer in grouped mode without a visible submit button", async () => {
-    registerFieldRendererBindings([{ id: "@example/steps:details", kind: "final-list-review", priority: 90 }]);
+  it("renders cta sub-renderer in grouped mode without a visible submit button", async () => {
     const onChange = vi.fn();
     const schema = {
       type: "object",
@@ -415,7 +417,7 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
         callToAction: {
           type: "string",
           title: "Call to action",
-          "x-renderer": "@example/steps:details",
+          "x-renderer": "@cinatra-ai/email-outreach-agent:cta",
         },
       },
       required: ["callToAction"],
@@ -432,6 +434,7 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
       />,
     );
 
+    // cta renderer has an async fetch-in-useEffect. Wait for it to settle.
     await waitFor(() => {
       expect(screen.getByText(/Call to action/i)).toBeTruthy();
     });

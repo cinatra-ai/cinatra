@@ -1510,7 +1510,7 @@ export function register(ctx) {
 // The made-up agent's gate binds to its own renderer id; the KIND is one core's
 // renderer table defines (packages/agents/src/register-default-renderers.ts).
 const GATE_RENDERER = `${AGENT}:${SLUG}-pick`;
-const GATE_RENDERER_KIND = "context-selector";
+const GATE_RENDERER_KIND = "cta";
 const GATE_FIELD = "choice";
 // The start input's label, declared in the made-up flow file (cinatra#5380).
 const START_LABEL = "Your vellith note";

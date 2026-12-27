@@ -44,7 +44,7 @@ const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
 beforeEach(() => {
   noteFieldRendererBindingKinds([
     { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
-    { id: OTHER_KIND_SUFFIX, kind: "context-selector" },
+    { id: OTHER_KIND_SUFFIX, kind: "cta" },
   ]);
 });
 

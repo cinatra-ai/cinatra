@@ -11,6 +11,7 @@ import {
 import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { KNOWN_FIELD_RENDERER_KINDS } from "../../../../scripts/extensions/agent-binding-kinds.mjs";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { fieldRendererRegistry } from "../field-renderer-registry";
@@ -150,6 +151,8 @@ describe("the run page's idea step, declared as a one-pick choice", () => {
   const ROWS = IDEAS.map((idea, i) => ({ id: `idea-${i}`, title: idea.title, detail: "One line of the idea" }));
 
   it("zero picks: the one Continue is disabled; one press on a row makes it available", async () => {
+    // The idea step is a declared choice; core keeps no renderer kind of its own for it (cinatra#7331).
+    expect(KNOWN_FIELD_RENDERER_KINDS).not.toContain("blog-idea-selection");
     const surfaceId = a2uiGateSurfaceId("run-3035", TASK);
     stream.surfaces = {
       [surfaceId]: translateChoiceStepToA2Ui(surfaceId, { declaration, rows: ROWS }).map((m) => readA2UiFrame(m, "run-3035")),
