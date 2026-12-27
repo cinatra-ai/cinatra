@@ -594,7 +594,9 @@ describe("assistant_send", () => {
     const said = [["Half an answer"], []];
     mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
       for (const content of said.shift() ?? []) args.send("text", { content });
-      await new Promise(() => {}); // It does not obey.
+      // It does not obey, and says more after a while.
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      args.send("text", { content: " and more" });
     });
     expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
       .toMatchObject({ status: "completed", finalMessage: "Half an answer" });
