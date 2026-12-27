@@ -45,8 +45,8 @@ import {
  * (`assertValuesMatchDeclaredObjectTypes`, cinatra#2484 — see its own docblock
  * at the bottom of this file). That is deliberate co-location, not a grab bag:
  * the guard asserts values against the `properties` map THIS module resolves,
- * and its only two callers (`execution.ts` setup loop, `review-task-actions.ts`
- * setup-resume) already import `resolveTemplateInputSchema` from here to obtain
+ * and both paths (`openRunInputs` here and `review-task-actions.ts` on
+ * setup-resume) already use `resolveTemplateInputSchema` to obtain
  * that very map. A separate leaf module would be one more first-party module in
  * the reachable graph of all five LOCKED dev-perf routes for zero new
  * capability — the same route-graph no-new-rot ratchet already called out on
@@ -336,7 +336,7 @@ export const __testOnly = {
 // chokepoints call, so the invariant does not depend on which door the value
 // came through:
 //
-//   - `execution.ts` setup loop — before dispatch, over the whole inputParams.
+//   - `openRunInputs` here — before dispatch, over the whole inputParams.
 //   - `review-task-actions.ts` setup-resume — before the inputParams merge.
 //
 // PURITY CONTRACT: the guard itself is pure — no React, no `"use client"`, no
@@ -608,4 +608,99 @@ function assertUnsatisfiableVisibleInputs(input: {
   if (bad.length === 0) return;
   const agent = input.packageVersion ? `${input.packageName}@${input.packageVersion}` : input.packageName;
   throw new Error(`Run cannot start: ${agent} declares visible input(s) ${bad.map(name => `"${name}"`).join(", ")} with no default, not marked required, and not supplied on this run. Declare these inputs required or give the Flow and StartNode an explicit default and reinstall the package. The application cannot choose a value for them.`);
+}
+
+export function isEmptyDeclaredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/**
+ * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
+ *
+ * The setup loop used to read KEY PRESENCE alone, so a run created with
+ * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
+ * with an empty brief that failed at the agent's first step. Presence is not an
+ * answer — a blank value is the same silence an absent key is, read with the
+ * file's own `isEmptyDeclaredValue`.
+ *
+ * A field that declares a `default` IS answered, by that default: the run
+ * carries it and the loop must not ask (the same ruling the approval road takes
+ * in review-task-actions.ts, cinatra#3452).
+ */
+export function setupFieldIsAlreadyAnswered(
+  fieldSchema: Record<string, unknown>,
+  inputParams: Record<string, unknown>,
+  fieldName: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
+  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
+  return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
+
+/** A start judges its inputs here, throwing the refusal or returning the fields still open. */
+export async function openRunInputs({
+  schema,
+  inputParams,
+  packageName,
+  packageVersion,
+}: {
+  schema: ResolvedInputSchema;
+  inputParams: Record<string, unknown>;
+  packageName: string;
+  packageVersion?: string | null;
+}): Promise<string[]> {
+  const { properties } = schema;
+
+  // cinatra#2484 — DECLARED-TYPE gate on whatever is already in inputParams.
+  //
+  // The Setup form is only ONE door into inputParams. A run can also be created
+  // with inputs pre-supplied (the `agent_run` MCP tool, chat extraction, the
+  // API), and the pending field filter below skips answered fields — so a
+  // pre-supplied `{"idea": "a bare sentence"}` for an object-typed input is
+  // treated as "already answered", skips the gate entirely, and dispatches the
+  // type-violating value. That is the exact failure this issue is about, just
+  // through a different door: the run then dies downstream, far from the cause.
+  //
+  // Assert BEFORE the pending-field computation so a violating value fails loud
+  // here, naming the input, rather than becoming a mystery mid-run failure. The
+  // setup-resume path (review-task-actions) runs the same shared assertion on
+  // the way in, so both chokepoints agree.
+  assertValuesMatchDeclaredObjectTypes(
+    properties,
+    inputParams ?? {},
+    "Run cannot start",
+  );
+  // cinatra#3003 — SATISFIABILITY gate, the sibling of the declared-type gate
+  // above. That one asks "is what we already hold the right shape?"; this one
+  // asks "can the inputs we do NOT hold ever arrive?". A hidden input with no
+  // `default`, absent from the required list and written by no product path,
+  // can not: the setup loop below filters hidden fields out of `pendingFields`,
+  // so the run falls straight through to dispatch and the runtime refuses it
+  // seconds after the tick, naming a field nobody was ever shown. Fail here
+  // instead, naming the agent and the input.
+  await assertUnsatisfiableHiddenInputs({
+    properties,
+    alreadySupplied: inputParams ?? {},
+    packageName,
+    packageVersion,
+  });
+
+  return schema.required.filter((fieldName) => {
+    const fieldSchema = properties[fieldName] ?? {};
+    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
+    if (
+      setupFieldIsAlreadyAnswered(
+        fieldSchema as Record<string, unknown>,
+        inputParams,
+        fieldName,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
 }

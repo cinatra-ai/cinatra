@@ -153,7 +153,7 @@
  *     place, `<node id>[<n>]/<node id>`.
  *   - Start inputs: each input of the compiled `inputSchema` that `required`
  *     names and whose property is not `x-hidden` (the filter of setup's
- *     `pendingFields`, execution.ts). Item `<package>: <flow file> <input name>`.
+ *     `openRunInputs`, input-schema-resolver.ts). Item `<package>: <flow file> <input name>`.
  *     With two or more such inputs and one of them on the grouped setup form
  *     renderer, setup asks them in one grouped form, and the check calls the
  *     adapter once for all of them as setup does.
@@ -441,7 +441,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
     if (!ok) out.steps.push(itemId);
   }
 
-  // Start inputs: what setup asks for (execution.ts, `pendingFields` and the grouped opt-in).
+  // Start inputs: what setup asks for (`openRunInputs` in input-schema-resolver.ts and the grouped opt-in in execution.ts).
   const props = isPlainObject(compiled?.inputSchema?.properties) ? compiled.inputSchema.properties : {};
   const required = Array.isArray(compiled?.inputSchema?.required) ? compiled.inputSchema.required.filter((f) => typeof f === "string") : [];
   const pending = required.filter((f) => !(isPlainObject(props[f]) && props[f]["x-hidden"]));

@@ -177,7 +177,7 @@ function declaredTitle(
 /**
  * TRUTHY, NOT `=== true` (cinatra#3068 convergence).
  *
- * `execution.ts` filters its pending fields on `if (fieldSchema["x-hidden"])` —
+ * `input-schema-resolver.ts` filters its pending fields on `if (fieldSchema["x-hidden"])` —
  * a truthiness test — so a schema that stored the flag as the string `"true"`
  * is hidden from the person by the loop. Reading it as a strict boolean here
  * would draw a rail entry for a form that is never asked, which is the one

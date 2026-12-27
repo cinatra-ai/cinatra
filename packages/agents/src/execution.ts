@@ -47,9 +47,10 @@ import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim"
 // import, no extra first-party module in the locked routes' reachable graph.
 import {
   resolveTemplateInputSchema,
-  assertValuesMatchDeclaredObjectTypes,
-  assertUnsatisfiableHiddenInputs,
+  isEmptyDeclaredValue,
+  openRunInputs,
 } from "./input-schema-resolver";
+export { setupFieldIsAlreadyAnswered } from "./input-schema-resolver";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
@@ -2345,14 +2346,6 @@ function lastAgentResponseText(
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
  */
-function isEmptyDeclaredValue(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim().length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value as object).length === 0;
-  return false;
-}
-
 export function declaredOutputsResponseText(
   endNodeOutputs: Record<string, unknown> | null,
 ): string {
@@ -4245,29 +4238,6 @@ export async function assertOrchestratorReady(
 // ---------------------------------------------------------------------------
 
 /**
- * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
- *
- * The setup loop used to read KEY PRESENCE alone, so a run created with
- * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
- * with an empty brief that failed at the agent's first step. Presence is not an
- * answer — a blank value is the same silence an absent key is, read with the
- * file's own `isEmptyDeclaredValue`.
- *
- * A field that declares a `default` IS answered, by that default: the run
- * carries it and the loop must not ask (the same ruling the approval road takes
- * in review-task-actions.ts, cinatra#3452).
- */
-export function setupFieldIsAlreadyAnswered(
-  fieldSchema: Record<string, unknown>,
-  inputParams: Record<string, unknown>,
-  fieldName: string,
-): boolean {
-  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
-  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
-  return !isEmptyDeclaredValue(inputParams[fieldName]);
-}
-
-/**
  * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
  *
  * A disabled or stopped trigger starts nothing, and neither does a recurring
@@ -4857,21 +4827,8 @@ async function runAgentBuilderExecutionJobInner(
   const properties = inputSchema.properties;
   const requiredFields = inputSchema.required;
 
-  // cinatra#2484 — DECLARED-TYPE gate on whatever is already in inputParams.
-  //
-  // The Setup form is only ONE door into inputParams. A run can also be created
-  // with inputs pre-supplied (the `agent_run` MCP tool, chat extraction, the
-  // API), and the pendingFields filter below tests key PRESENCE only — so a
-  // pre-supplied `{"idea": "a bare sentence"}` for an object-typed input is
-  // treated as "already answered", skips the gate entirely, and dispatches the
-  // type-violating value. That is the exact failure this issue is about, just
-  // through a different door: the run then dies downstream, far from the cause.
-  //
-  // Assert BEFORE the pending-field computation so a violating value fails loud
-  // here, naming the input, rather than becoming a mystery mid-run failure. The
-  // setup-resume path (review-task-actions) runs the same shared assertion on
-  // the way in, so both chokepoints agree.
-  //
+  let pendingFields: string[] = [];
+
   // Land the run FAILED with the message rather than letting the throw escape.
   // A bare throw here is swallowed by the job runner WITHOUT any run-status
   // transition, leaving the run parked at "queued" forever — which is the exact
@@ -4881,22 +4838,9 @@ async function runAgentBuilderExecutionJobInner(
     // cinatra#4264 B1b: a segment run starts the segment, not the template's
     // start node: its inputs are the note and the typed request only.
     if (!segmentPlan) {
-      assertValuesMatchDeclaredObjectTypes(
-        properties,
-        (run.inputParams ?? {}) as Record<string, unknown>,
-        "Run cannot start",
-      );
-      // cinatra#3003 — SATISFIABILITY gate, the sibling of the declared-type gate
-      // above. That one asks "is what we already hold the right shape?"; this one
-      // asks "can the inputs we do NOT hold ever arrive?". A hidden input with no
-      // `default`, absent from the required list and written by no product path,
-      // can not: the setup loop below filters hidden fields out of `pendingFields`,
-      // so the run falls straight through to dispatch and the runtime refuses it
-      // seconds after the tick, naming a field nobody was ever shown. Fail here
-      // instead, naming the agent and the input.
-      await assertUnsatisfiableHiddenInputs({
-        properties,
-        alreadySupplied: (run.inputParams ?? {}) as Record<string, unknown>,
+      pendingFields = await openRunInputs({
+        schema: inputSchema,
+        inputParams: run.inputParams,
         packageName: template.packageName ?? "<unknown agent>",
         packageVersion: template.packageVersion,
       });
@@ -4926,21 +4870,6 @@ async function runAgentBuilderExecutionJobInner(
   // grouped setup from silently changing setup UX for every agent with ≥2 pending
   // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
   // — the single id authority — rather than re-declared locally.)
-
-  const pendingFields = segmentPlan ? [] : requiredFields.filter((fieldName) => {
-    const fieldSchema = properties[fieldName] ?? {};
-    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
-    if (
-      setupFieldIsAlreadyAnswered(
-        fieldSchema as Record<string, unknown>,
-        run.inputParams as Record<string, unknown>,
-        fieldName,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
 
   const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};

@@ -354,7 +354,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * undefined` is the ABSENCE of a declaration, which is not the same claim: the
  * per-field Setup panels render the gate's single field without the prop, and
  * the setup interrupt loop only ever prompts for REQUIRED fields
- * (`pendingFields = requiredFields.filter(...)` in execution.ts). Treating that
+ * (`openRunInputs` in input-schema-resolver.ts). Treating that
  * silence as "optional" would let a blank box submit `undefined` for a genuinely
  * required input, so an undeclared field FAILS CLOSED and keeps the empty-object
  * rejection.

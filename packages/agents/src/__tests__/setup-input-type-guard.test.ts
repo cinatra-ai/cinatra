@@ -157,20 +157,20 @@ describe("assertValuesMatchDeclaredObjectTypes", () => {
   // pinned here against the source so the try/catch cannot be dropped.
   it("execution.ts converts a violation into a FAILED run, never a bare throw", () => {
     const src = readFileSync(join(__dirname, "..", "execution.ts"), "utf8");
-    const call = src.indexOf("assertValuesMatchDeclaredObjectTypes(");
+    const call = src.indexOf("openRunInputs(");
     expect(call, "the setup loop must call the shared guard").toBeGreaterThan(-1);
-    // The call sits inside a try whose catch transitions the run to "failed".
-    // That try now holds TWO pre-dispatch guards — this one and the
-    // satisfiability guard (`assertUnsatisfiableHiddenInputs`, cinatra#3003) —
-    // and BOTH land the run through the same catch, so the window has to reach
-    // past the second call to see it.
-    const window = src.slice(call - 400, call + 1800);
-    // AWAITED, not merely called: an async guard whose promise is dropped would
-    // let dispatch proceed while the rejection escapes the try entirely.
-    expect(window).toMatch(/await\s+assertUnsatisfiableHiddenInputs\(/);
-    expect(window).toMatch(/try\s*\{/);
-    expect(window).toMatch(/transitionRunStatus\(\s*runId,\s*"queued",\s*"failed"/);
-    expect(window).toMatch(/Run cannot start/);
+    const start = src.lastIndexOf("try {", call);
+    const caught = src.indexOf("} catch", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(src.slice(start, caught)).toMatch(/await\s+openRunInputs\(/);
+    expect(src.slice(caught, src.indexOf("\n  }", caught + 1))).toMatch(
+      /transitionRunStatus\(\s*runId,\s*"queued",\s*"failed"/,
+    );
+
+    const resolver = readFileSync(join(__dirname, "..", "input-schema-resolver.ts"), "utf8");
+    const body = resolver.split("export async function openRunInputs(")[1]?.split("\n}\n")[0];
+    expect(body).toMatch(/assertValuesMatchDeclaredObjectTypes\([\s\S]*"Run cannot start"/);
+    expect(body).toMatch(/await\s+assertUnsatisfiableHiddenInputs\(/);
   });
 
   it("describeJsonType names the shapes the message uses", () => {

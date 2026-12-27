@@ -1669,7 +1669,7 @@ function describeAgentForFindings(parsed: Record<string, unknown>): string {
  *       per-(package, input) exemption in that same module.
  *
  * `metadata.cinatra.required` is deliberately NOT a door. Naming a hidden input
- * required does not get it collected — `execution.ts`'s `pendingFields` drops
+ * required does not get it collected — `openRunInputs` in `input-schema-resolver.ts` drops
  * every `x-hidden` field before it checks presence, and neither the `agent_run`
  * tool nor the published agent tools enforce a template's required list — so
  * honouring it here would silence the check without making the run satisfiable.

@@ -81,7 +81,7 @@ const RESERVED_APPROVAL_ENVELOPE_KEYS = new Set<string>([
  * Reject a setup value that violates its input's DECLARED type (cinatra#2484).
  *
  * Thin binding over the shared leaf guard: the SAME assertion runs at run
- * CREATION (execution.ts, before dispatch) so the invariant does not depend on
+ * CREATION (`openRunInputs` in input-schema-resolver.ts, before dispatch) so the invariant does not depend on
  * which door the value came through. See `./input-schema-resolver` for the
  * scoping rationale (object-typed only, recursive over declared sub-shapes,
  * `undefined` = absence).
@@ -434,7 +434,7 @@ export async function approveReviewTaskInternal(
       // Letting that failure escape would turn this type gate into a new way for
       // a previously-working approval to break — a worse regression than the
       // defect it closes. Degrade to "not validated here" instead: the SAME
-      // assertion runs again in execution.ts before dispatch (which resolves the
+      // assertion runs again in `openRunInputs` before dispatch (execution.ts resolves the
       // schema itself), so a violating value is still stopped before the run,
       // just one step later and with the run landed failed rather than a submit
       // error. Only the point of report moves; nothing gets through.
@@ -737,7 +737,7 @@ export async function approveReviewTaskInternal(
         !Array.isArray(run.inputParams)
           ? (run.inputParams as Record<string, unknown>)
           : {};
-      // The SAME reading the setup loop takes (execution.ts): a required field,
+      // The SAME reading the setup loop takes (`openRunInputs` in input-schema-resolver.ts): a required field,
       // not hidden, whose key the run does not already carry.
       const stillWaitingFor = !schema
         ? []
