@@ -724,6 +724,23 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     expect(bgJobs.enqueueBackgroundJob).not.toHaveBeenCalled();
   });
 
+  it("removes a cleared optional answer from a conversation while merging edits", async () => {
+    storeMock.readAgentRunById.mockResolvedValue({
+      id: "run-clear", templateId: "template", status: "pending_approval",
+      launchProducer: "chat_or_widget_dispatch", humanPresent: true,
+      inputParams: { topic: "before", note: "old" },
+    });
+    storeMock.readAgentTemplateById.mockResolvedValue({
+      id: "template", inputSchema: { required: ["topic"], properties: { topic: {}, note: {} } },
+    });
+    await approveReviewTaskInternal("setup-run-clear", "actor-1", { topic: "after", note: "" });
+    const write = dbWrites.find(w => w.set?.inputParams !== undefined);
+    const chunks = (write!.set.inputParams as { queryChunks: unknown[] }).queryChunks;
+    expect(chunks).toContain("note");
+    expect(chunks).toContainEqual(expect.objectContaining({ value: [") - "] }));
+    expect((chunks[1] as { queryChunks: unknown[] }).queryChunks).toContain('{"topic":"after"}');
+  });
+
   it("cinatra#3452: CLEARING an optional field that already carries an answer removes it", async () => {
     storeMock.readAgentRunById.mockResolvedValue({
       id: "run-clear1",

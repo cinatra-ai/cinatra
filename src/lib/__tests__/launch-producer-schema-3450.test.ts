@@ -51,6 +51,15 @@ describe("the fresh-install halves", () => {
   });
 });
 
+it("declares the same nullable schedule in bootstrap, Drizzle and upgrade", () => {
+  const name = "core__0152_run-stated-schedule";
+  expect(read("src/lib/drizzle-store.ts")).toContain('."agent_runs" ADD COLUMN IF NOT EXISTS stated_schedule jsonb');
+  expect(read("packages/agents/src/schema.ts")).toContain('statedSchedule: jsonb("stated_schedule"),');
+  const fragment = JSON.parse(read(`migrations/manifest.d/${name}.json`));
+  expect(fragment).toMatchObject({ seq: "0152", file: `core/${name}.mjs`, tables: ["agent_runs"] });
+  expect(read(`migrations/${fragment.file}`)).toContain("ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS stated_schedule jsonb;");
+});
+
 describe("the operator-upgrade half", () => {
   // Read INSIDE each arm rather than at describe scope: a missing module is
   // then the reading of the arm that needed it, and not a collection failure

@@ -14,6 +14,10 @@
 // This module imports nothing (no DB, no drizzle) — it is a leaf.
 // ---------------------------------------------------------------------------
 
+export function isConversationStart(run: { launchProducer?: string | null; humanPresent?: boolean | null }): boolean {
+  return run.launchProducer === "chat_or_widget_dispatch" && run.humanPresent === true;
+}
+
 export type AgentRunStatus =
   | "queued"
   | "running"

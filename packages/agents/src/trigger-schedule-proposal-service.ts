@@ -97,6 +97,7 @@ import {
 } from "./trigger-store";
 import { scheduleTrigger } from "./trigger-schedule";
 import { setRunTriggerForActor } from "./trigger-service";
+import { resolveTemplateInputSchema } from "./input-schema-resolver";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
@@ -239,6 +240,12 @@ export async function confirmTriggerScheduleProposal(
   let runId: string;
   try {
     const authority = await verifySessionAuthority(actor.userId, actor.orgId);
+    // Standalone proposals can rely on required defaults. Materialize those
+    // answers at Confirm so the normal worker sees them when the trigger fires.
+    const schema = await resolveTemplateInputSchema(template);
+    const defaults = Object.fromEntries(schema.required
+      .filter(name => schema.properties[name]?.default !== undefined)
+      .map(name => [name, schema.properties[name]!.default]));
     // CONFIRM IS LAUNCH, NOT ADVANCE (cinatra#2928). Until this moment there is
     // no run: the carrier is the schedule the person stated, held in its signed
     // reference, and nothing has been written. Confirm consumes that reference
@@ -262,7 +269,7 @@ export async function confirmTriggerScheduleProposal(
         input: {
           templateId: proposal.templateId,
           runBy: actor.userId,
-          inputParams: {},
+          inputParams: defaults,
           orgId: actor.orgId,
           // `scopeActor` is deliberately left to the default, as every other
           // interactive create does: the #2485 C scope guard resolves the run's
@@ -736,17 +743,11 @@ export type ProposalResolution =
    * `absent` was one: the run is there, the person is waiting on it, and the
    * card in their conversation is the surface that asks.
    *
-   * IT CARRIES NO ROWS, deliberately. What the form opens on is the schedule
-   * moment's own default, turned into a row by the one mapping the tier-neutral
-   * card registry states — the mapping both surfaces that draw a schedule
-   * already read, and which the card body on the conversation side applies for
-   * this phase too. Answering rows from HERE would be a second statement of that
-   * decision, free to drift from the one, and this module is deliberately not a
-   * reader of it: §6's own arm holds the set of files that may so much as name
-   * the mapping to the four that state, own or apply it.
+   * The run's wish seeds both surfaces until Confirm writes a trigger.
    */
   | {
       phase: "run_pending";
+      statedSchedule: import("@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view").ProposedSchedule | null;
       runId: string;
       agentName: string;
       /** The estimated-duration line, already rendered — see
@@ -1108,8 +1109,7 @@ const SCHEDULE_MOMENT = "schedule";
  * card the run outbox writes into that turn resolved `absent` and drew nothing,
  * which is the defect cinatra#3044 records. `run_pending` is that reading,
  * stated openly rather than inferred: the run is waiting, the floor is the
- * reader's own, and the rows the form opens on come from the schedule moment's
- * one stated default.
+ * reader's own, and the run's stated schedule seeds the form when present.
  *
  * IT IS THE WAIT THAT IS DRAWN, NOT THE STATUS. The phase is answered only for a
  * run that is BOTH parked at `pending_trigger` AND stating the `schedule`
@@ -1211,6 +1211,7 @@ export async function resolveProposalForRun(
         access?.roles?.platformRole === "platform_admin";
       return {
         phase: "run_pending",
+        statedSchedule: run.statedSchedule ?? null,
         runId,
         agentName: template.name ?? template.packageName ?? "this agent",
         durationCopy: await templateDurationCopy(template),

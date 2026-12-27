@@ -219,6 +219,7 @@ describe("the setup run page draws the run surface, not a single column", () => 
       .map((l) => l.trim())
       .filter(Boolean);
     expect(props).toEqual([
+      "statedSchedule={run?.statedSchedule ?? null}",
       "agentId={agentId}",
       "instanceId={instanceId}",
       "templateId={template.id}",

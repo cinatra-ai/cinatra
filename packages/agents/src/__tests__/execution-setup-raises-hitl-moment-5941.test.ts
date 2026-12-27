@@ -207,6 +207,21 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     expect(edges()).toEqual(["queued->pending_approval"]);
   });
 
+  it.each([false, true])("shows the whole conversation form while a required field is open (resume %s)", async resumedFromSetup => {
+    const inputParams = { note: "given", topic: "editable" };
+    storeMock.readAgentRunById.mockResolvedValue({ ...makeRun(), launchProducer: "chat_or_widget_dispatch", inputParams });
+    const fields = { note: { type: "string" }, topic: { type: "string" }, count: { type: "integer" }, hidden: { "x-hidden": true, default: 1 } };
+    storeMock.readAgentTemplateById.mockResolvedValue({
+      ...makeTemplate(fields), inputSchema: { properties: fields, required: ["topic", "count", "hidden"] },
+    });
+    await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup }, "review");
+    const emitted = onInterruptSpy.mock.calls.at(-1) as unknown[];
+    expect(emitted[1]).toBe(GROUPED_SETUP_FORM);
+    expect(emitted[2]).toEqual(inputParams);
+    expect(emitted[0]).toMatchObject({ required: ["topic", "count"] });
+    expect(Object.keys((emitted[0] as { properties: object }).properties)).toEqual(["topic", "count", "note"]);
+  });
+
   // red-first-pin: the grouped setup form states the hitl moment once the park wins
   it("the grouped setup form states the hitl moment once the park wins", async () => {
     // Two pending fields that opt into the grouped form: the grouped road.

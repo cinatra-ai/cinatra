@@ -195,6 +195,14 @@ describe("every refusal records its stage, and still says only the one sentence"
   });
 });
 
+it("directs a person with missing inputs to the start tool of their conversation", async () => {
+  for (const [store, tool] of [[GRANTED_WIDGET, "agent_named_start"], [{ userId: "person", orgId: "org" }, "agent_run"]] as const) {
+    const { sentence } = await driveHandler({ store, toolInput: GOOD_INPUT, proposeResult: { ok: false, reason: "needs_inputs" } });
+    expect(sentence).toContain(tool);
+    expect(sentence).toContain("schedule");
+  }
+});
+
 describe("the agent argument the widget can actually name", () => {
   it("forwards a package name to the proposal service, untouched", async () => {
     vi.resetModules();

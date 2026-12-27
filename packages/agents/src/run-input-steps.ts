@@ -253,6 +253,8 @@ function answerText(value: unknown, schema: RunInputFieldSchema | undefined): st
  * run is going to ask.
  */
 export function buildRunInputSteps(params: {
+  conversation?: boolean;
+  hidden?: readonly string[];
   required: readonly string[];
   properties: Readonly<Record<string, RunInputFieldSchema>>;
   inputParams: Readonly<Record<string, unknown>>;
@@ -262,8 +264,19 @@ export function buildRunInputSteps(params: {
 
   // The fields a person is ever shown: required, and not hidden. Same two
   // clauses the setup loop filters on, in the same order.
-  const visible = required.filter((fieldName) => !isHidden(properties[fieldName]));
-  if (visible.length === 0) return [];
+  const shown = (name: string) => !isHidden(properties[name]) &&
+    !(params.conversation && params.hidden?.includes(name));
+  const visible = required.filter(shown);
+  const conversationFields = params.conversation
+    ? [...visible, ...Object.keys(properties).filter(name => !required.includes(name) && shown(name))]
+    : [];
+  if (!visible.length && !conversationFields.length) return [];
+  if (conversationFields.length && atInputMoment) {
+    return [{
+      key: "input:0", label: RUN_INPUT_STEP_FALLBACK_LABEL, fields: conversationFields,
+      answered: false, open: true, reached: true, settled: false, answers: [],
+    }];
+  }
 
   const answeredField = (fieldName: string) =>
     Object.prototype.hasOwnProperty.call(inputParams, fieldName);
@@ -292,7 +305,7 @@ export function buildRunInputSteps(params: {
   const groupedOptIn = visible.some(
     (fieldName) => properties[fieldName]?.["x-renderer"] === GROUPED_SETUP_FORM_RENDERER_ID,
   );
-  if (!groupedForm && groupedOptIn && visible.length >= 2 && pending.length === 0) {
+  if (!groupedForm && (params.conversation || (groupedOptIn && visible.length >= 2)) && pending.length === 0) {
     // The fields that form asked: its visible required ones, and the visible
     // optional ones the run carries an answer for -- the same list
     // `execution.ts` composes for the grouped interrupt, minus the optional
@@ -300,10 +313,11 @@ export function buildRunInputSteps(params: {
     const answeredOptional = Object.keys(properties).filter(
       (fieldName) =>
         !required.includes(fieldName) &&
-        !isHidden(properties[fieldName]) &&
+        shown(fieldName) &&
         answeredField(fieldName),
     );
     const fields = [...visible, ...answeredOptional];
+    if (!fields.length) return [];
     const settled = fields.every((fieldName) =>
       recordsADeclaredAnswer(inputParams[fieldName], properties[fieldName]),
     );

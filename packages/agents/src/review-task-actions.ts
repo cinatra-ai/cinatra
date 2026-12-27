@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
-import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
+import { isConversationStart, GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
@@ -647,9 +647,10 @@ export async function approveReviewTaskInternal(
             );
           }
           const template = await setupTemplate();
-          const allowedKeys = template?.inputSchema?.properties
-            ? Object.keys(template.inputSchema.properties as Record<string, unknown>)
-            : null;
+          const conversation = isConversationStart(run);
+          const groupedSchema = await resolvedInputSchema();
+          const allowed = conversation ? groupedSchema?.properties ?? {} : template?.inputSchema?.properties;
+          const allowedKeys = allowed ? Object.keys(allowed) : null;
           if (allowedKeys !== null) {
             const unknownKeys = Object.keys(fieldValues).filter((k) => !allowedKeys.includes(k));
             if (unknownKeys.length > 0) {
@@ -658,22 +659,23 @@ export async function approveReviewTaskInternal(
               );
             }
           }
-          // cinatra#3582 — A BLANK ANSWER IS NOT AN ANSWER, on this road too.
-          // The grouped form submits every field at once, so the single-field
-          // reading above never sees these values. A field the schema declares
-          // required and for which it declares no default cannot be merged
-          // blank; a declared default answers it (cinatra#3452) and a field
-          // declared optional is left exactly as it is.
-          const groupedSchema = await resolvedInputSchema();
+          // A conversation includes editable prefilled answers. A blank
+          // restores the declared default or removes the optional key.
+          const cleared: string[] = [];
           if (groupedSchema) {
             for (const [key, submittedValue] of Object.entries(fieldValues)) {
-              // An `undefined` value is not a field this road MERGES: the
-              // serialization below drops the key, so this submission writes
-              // nothing for it — whatever the run already carries stands, and a
-              // required field the run carries blank or not at all is still the
-              // setup loop's to ask for (cinatra#2484's reading of an untouched
-              // object field). A BLANK value is the opposite — it would be
-              // written.
+              if (conversation && isBlankSetupValue(submittedValue)) {
+                const fallback = groupedSchema.properties[key]?.default;
+                if (fallback !== undefined) {
+                  fieldValues[key] = fallback;
+                  continue;
+                }
+                if (!groupedSchema.required.includes(key)) {
+                  cleared.push(key);
+                  delete fieldValues[key];
+                  continue;
+                }
+              }
               if (submittedValue === undefined) continue;
               if (!groupedSchema.required.includes(key)) continue;
               const declaredGroupedField = Object.prototype.hasOwnProperty.call(
@@ -699,7 +701,8 @@ export async function approveReviewTaskInternal(
             // declared minimum is read here as well as on the screen.
             assertSetupValuesSatisfyDeclaredMinLength(groupedProperties, fieldValues);
           }
-          inputParamsMerge = sql`COALESCE(${agentRuns.inputParams}::jsonb, '{}'::jsonb) || ${serialized}::jsonb`;
+          inputParamsMerge = sql`COALESCE(${agentRuns.inputParams}::jsonb, '{}'::jsonb) || ${JSON.stringify(fieldValues)}::jsonb`;
+          for (const key of cleared) inputParamsMerge = sql`(${inputParamsMerge}) - ${key}::text`;
         }
       }
     }

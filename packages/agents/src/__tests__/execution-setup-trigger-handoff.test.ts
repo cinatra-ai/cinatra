@@ -259,7 +259,41 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     expect(edges()).not.toContain("queued->failed");
   });
 
-  it("leaves every non-setup producer untouched — no flag, no hand-off", async () => {
+  it("takes a conversation with no fields straight to the schedule step", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer: "chat_or_widget_dispatch" }));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ inputSchema: {} }));
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "first");
+    expect(edges()).toEqual(["queued->pending_trigger"]);
+  });
+
+  it.each(["immediate", "scheduled", "recurring"])("skips setup on a confirmed %s run", async triggerType => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer: "chat_or_widget_dispatch" }));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType, enabled: true });
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "fire");
+    expect(edges()).toEqual(["queued->failed"]); // reached dispatch with no URL
+  });
+
+  it("still asks for an open required field when a schedule was set before the form was shown", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer: "chat_or_widget_dispatch", inputParams: {} }));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({
+      sourceType: "external", agentUrl: null,
+      inputSchema: { required: ["topic"], properties: { topic: { type: "string" } } },
+    }));
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "scheduled", enabled: true });
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "early");
+    expect(edges()).toEqual(["queued->pending_approval"]);
+  });
+
+  it.each(["recurring_trigger_tick", "chat_or_widget_dispatch"])("dispatches a headless %s without review", async launchProducer => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer, humanPresent: false }));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "copy");
+    expect(edges()).toEqual(["queued->failed"]);
+    expect(triggerStoreMock.readRunTriggerByRunId).not.toHaveBeenCalled();
+  });
+
+  it("leaves a non-conversation start without a resume flag untouched", async () => {
     storeMock.readAgentRunById.mockResolvedValue(makeRun());
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),

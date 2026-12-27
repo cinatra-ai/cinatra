@@ -473,3 +473,14 @@ describe("cinatra#3585 — the run asks for every required start field", () => {
     expect(H.row!.status).toBe("queued");
   });
 });
+
+it("reviews a complete conversation once and then waits for Confirm", async () => {
+  seed({ label: "inputs", required: ["topic"], properties: { topic: { type: "string" } } });
+  Object.assign(H.row!, { launchProducer: "chat_or_widget_dispatch", inputParams: { topic: "given" } });
+  await runAgentBuilderExecutionJob({ runId: RUN_ID }, "first");
+  expect(H.parks).toEqual(["grouped setup (1 required fields: topic)"]);
+  await approveReviewTaskInternal(`setup-${RUN_ID}`, "user-3585", { topic: "given" });
+  await drainQueue();
+  expect(H.parks).toHaveLength(1);
+  expect(H.row!.status).toBe("pending_trigger");
+});

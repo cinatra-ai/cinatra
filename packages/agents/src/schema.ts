@@ -500,6 +500,8 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // row is the shipped signal for "no schedule chosen yet".
   // Migration: src/lib/drizzle-store.ts entry + core__0107.
   launchProducer: text("launch_producer"),
+  // The proposed selection before Confirm. Only a trigger row arms a run.
+  statedSchedule: jsonb("stated_schedule"),
   // Persisted agent-run OBO scope-ceiling chain (JSON-as-text). Derived at run
   // creation from the LOCKED template owner anchor + org + project launch, and
   // re-derived + containment-checked at MCP-token mint. NULL only for a corrupt

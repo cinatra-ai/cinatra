@@ -47,7 +47,9 @@ import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-prefli
 import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
-import { createAgentRunForLaunchFrame } from "../actions";
+import type { ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
+import { resolveTemplateInputSchema, unknownInputNames } from "../input-schema-resolver";
+import { createAgentRunForLaunchFrame, isChatLaunchFrame } from "../actions";
 import { enqueueBackgroundJob } from "@/lib/background-jobs";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import {
@@ -730,9 +732,13 @@ async function handleAgentBuilderRun(
     timeoutSeconds?: number;
     idempotencyKey?: string;
     startAt?: string;
+    schedule?: ProposedSchedule;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt, schedule } = request.input;
+  const conversation = isChatLaunchFrame(request.actor);
+  if (conversation && startAt !== undefined) return { error: "In a conversation use schedule instead of startAt." };
+  if (!conversation && schedule !== undefined) return { error: "Outside a conversation use startAt instead of schedule." };
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -859,6 +865,19 @@ async function handleAgentBuilderRun(
   if (!start.allowed) {
     auditStart("denied");
     return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
+  }
+  if (conversation) {
+    if (!inputParamsParsed || typeof inputParamsParsed !== "object" || Array.isArray(inputParamsParsed)) {
+      return { error: "inputParams must be a JSON object." };
+    }
+    if (Object.keys(inputParamsParsed).length) {
+      try {
+        const unknown = unknownInputNames(await resolveTemplateInputSchema(template), inputParamsParsed);
+        if (unknown.length) return { error: `Undeclared inputs: ${unknown.join(", ")}.` };
+      } catch {
+        return { error: "Could not check the agent's declared inputs." };
+      }
+    }
   }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
@@ -1031,6 +1050,7 @@ async function handleAgentBuilderRun(
         id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
+        ...(schedule ? { statedSchedule: schedule } : {}),
         inputParams: inputParamsParsed,
         timeoutSeconds: timeoutSeconds ?? null,
         runBy: request.actor?.userId,
@@ -2003,8 +2023,8 @@ async function handleAgentBuilderRunResume(
     // ---------------------------------------------------------------------------
     if (!run.a2aTaskId) {
       // Setup HITL fired before any execution started (lgThreadId / a2aTaskId both null).
-      // The setup gate ONLY fires when required inputSchema fields are MISSING from
-      // inputParams, so resume MUST carry those fields as a JSON object. Passing
+      // Setup may also review prefilled conversation inputs. Resume carries
+      // the person’s answers as a JSON object. Passing
       // `undefined` (the old behavior) skipped the merge in approveReviewTaskInternal,
       // leaving inputParams empty so the re-enqueued run re-hit the same gate forever.
       // The parsed object flows to the grouped-form merge (validated against the

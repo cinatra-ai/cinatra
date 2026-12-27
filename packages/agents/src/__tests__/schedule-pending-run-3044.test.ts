@@ -135,6 +135,7 @@ const RECURRING_SELECTION: RecurringConfig = {
 
 /** The run as the setup hand-off leaves it: parked, waiting, nothing armed. */
 const WAITING_RUN = {
+  statedSchedule: { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" },
   id: RUN_ID,
   runBy: OWNER_ID,
   templateId: TEMPLATE_ID,
@@ -175,6 +176,7 @@ describe("the waiting run's own phase", () => {
     ).toBe("run_pending");
     if (resolution.phase !== "run_pending") return;
     expect(resolution.runId).toBe(RUN_ID);
+    expect(resolution.statedSchedule).toEqual(WAITING_RUN.statedSchedule);
     expect(resolution.agentName).toBe("Weekly cohort sweep");
     expect(resolution.canConfirm).toBe(true);
     expect(resolution.restrictedReason).toBeNull();

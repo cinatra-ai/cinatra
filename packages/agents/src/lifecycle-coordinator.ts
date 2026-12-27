@@ -65,7 +65,7 @@ import {
 import type { GuardedRunCompanionWrite } from "./org-write-run-seam";
 import type { AgentStartPermit } from "./agent-start-access";
 import { maybeHoldRunForRecommendation } from "./recommendation-hold";
-import type { AgentRunStatus, PauseEndMark } from "./run-status";
+import { isConversationStart, type AgentRunStatus, type PauseEndMark } from "./run-status";
 
 import { emitLifecycleMomentOpened } from "./lifecycle-part-outbox";
 
@@ -564,6 +564,7 @@ export type LaunchCreateInput = Omit<
 
 /** The pre-dispatch creator's own inputs, minus the presence claim. */
 export type LaunchPendingInput = {
+  statedSchedule?: CreateAgentRunInput["statedSchedule"];
   templateId: string;
   runBy: string | null;
   orgId: string;
@@ -758,6 +759,11 @@ async function runTheLaunch(
     }
   }
 
+  // Copies and child launches never inherit a proposal from their source.
+  const child = create.kind === "full" && create.input.startedByRunId != null;
+  const statedSchedule = !child && isConversationStart({ launchProducer: input.producer, humanPresent })
+    ? create.input.statedSchedule ?? null
+    : null;
   const run =
     create.kind === "pre_dispatch"
       ? await createAgentRunPendingInput(
@@ -773,6 +779,7 @@ async function runTheLaunch(
             // inventory key is the producer's own, and nothing here derives it
             // from the frame, the dispatch shape or the presence reading.
             launchProducer: input.producer,
+            statedSchedule,
             launchScopeAnchor: input.launchScopeAnchor ?? null,
           },
           authority,
@@ -790,6 +797,7 @@ async function runTheLaunch(
             // inventory key is the producer's own, and nothing here derives it
             // from the frame, the dispatch shape or the presence reading.
             launchProducer: input.producer,
+            statedSchedule,
             launchScopeAnchor: input.launchScopeAnchor ?? null,
           },
           authority,

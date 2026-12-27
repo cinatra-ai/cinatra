@@ -138,6 +138,17 @@ describe("the launch fence hands the creator the key it was given", () => {
     expect(created.launchProducer).toBe("run_page_pending");
   });
 
+  it.each(["recurring_trigger_tick", "agent_as_tool", "registry_run_action"])("drops a copied schedule for %s", async producer => {
+    await launchAgentRun({
+      producer, frame: null,
+      create: { kind: "full", input: {
+        templateId: "template", orgId: ORG_ID, runBy: null, inputParams: {}, statedSchedule: { kind: "immediate" },
+      } },
+      dispatch: { kind: "enqueue", options: { jobId: RUN_ID } }, authority: AUTHORITY,
+    } as never);
+    expect(store.createAgentRun.mock.calls[0]?.[0]).toMatchObject({ statedSchedule: null });
+  });
+
   it("stamps the key the CALLER passed, never one inferred here", async () => {
     // The inventory key is the producer's own; nothing on this path derives it
     // from the frame, the dispatch shape or the presence reading.
@@ -198,6 +209,13 @@ describe("the attestation a reader of a child run gets", () => {
       launchProducer: null,
       ...overrides,
     }) as unknown as Parameters<typeof deserializeRun>[0];
+
+  it("reads a valid wish and ignores absent or malformed schedules", () => {
+    const statedSchedule = { kind: "scheduled", runAt: "2001-01-01T10:00", timezone: "UTC" };
+    expect(deserializeRun(row({ statedSchedule })).statedSchedule).toEqual(statedSchedule);
+    expect(deserializeRun(row({ statedSchedule: { kind: "scheduled" } })).statedSchedule).toBeNull();
+    expect(deserializeRun(row({})).statedSchedule).toBeNull();
+  });
 
   it("names the task, the attempt, the parent AND what started it", () => {
     // The Measured, with the one reading it lacked: task and attempt were

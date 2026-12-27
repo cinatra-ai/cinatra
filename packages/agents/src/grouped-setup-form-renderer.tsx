@@ -15,7 +15,7 @@ import {
   type FieldRendererProps,
 } from "./field-renderer-registry";
 import { jsonSchemaToZod } from "./json-schema-to-zod";
-import { SchemaFieldRenderer } from "./schema-field-renderer";
+import { SchemaFieldRenderer, SchemaOnlyFloorRenderer } from "./schema-field-renderer";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { resolveFieldLabel } from "./humanize-field-name";
 
@@ -58,7 +58,12 @@ export const isGroupedSetupFormField: FieldRendererCondition = (_fieldName, sche
 // grouped form to re-render on every keystroke in any field.
 // ---------------------------------------------------------------------------
 
-export function GroupedSetupFormRenderer(props: FieldRendererProps) {
+/** A credential-only host cannot mount children that use the browser session. */
+export function SchemaOnlyGroupedSetupFormRenderer(props: FieldRendererProps) {
+  return <GroupedSetupFormRenderer {...props} schemaOnly />;
+}
+
+export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnly?: boolean }) {
   const { schema, value, onChange, disabled, context, aiSuggestions, mode } = props;
   // An answered form is read, not sent (cinatra#5988).
   const reading = mode === "view";
@@ -156,7 +161,13 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
         return;
       }
       // 3. Submit
-      const values = form.getValues();
+      const values = { ...form.getValues() };
+      // JSON drops undefined. Preserve an explicit clear of a prefilled control.
+      for (const name of ordered) {
+        if (values[name] === undefined && value && Object.prototype.hasOwnProperty.call(value, name)) {
+          values[name] = null;
+        }
+      }
       await onChange(values);
       succeeded = true;
     } catch (err) {
@@ -198,12 +209,12 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
                 ...context,
                 allFieldValues,   // read once per render via useWatch, not form.watch()
               };
-              const matched = fieldRendererRegistry.resolve(
+              const matched = props.schemaOnly ? null : fieldRendererRegistry.resolve(
                 fieldName,
                 subFieldSchema,
                 subContext,
               );
-              const SubRenderer = matched?.renderer ?? SchemaFieldRenderer;
+              const SubRenderer = props.schemaOnly ? SchemaOnlyFloorRenderer : matched?.renderer ?? SchemaFieldRenderer;
 
               return (
                 <div key={fieldName}>

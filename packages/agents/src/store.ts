@@ -36,6 +36,7 @@ import {
 import { notARunWindowRow } from "./run-window-conversation-store";
 import { TERMINAL_RUN_STATUSES, CannotReassignAfterFirstRun, RunTransitionError, __LEGAL_TRANSITIONS__ } from "./run-status";
 import type { AgentRunStatus } from "./run-status";
+import { proposedScheduleSchema } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import type { AgentRunRecord } from "./agent-run-record";
 // cinatra#1940 P1 (Decision 4): bulkStop* thread a host-minted authority through
 // the canonical transitionRunStatus primitive (killing the direct-UPDATE bypass).
@@ -431,7 +432,7 @@ export type CreateAgentRunInput = {
   // JSON-serializable identity captured at instantiate. The run-worker
   // replays it at re-authz time. Optional — legacy callers (test fixtures,
   // schema-only paths) omit; new MCP handlers populate it from the actor.
-  delegatedActorSnapshot?: string | null; launchScopeAnchor?: unknown; launchProducer?: string | null; // cinatra#3450 — launchProducer is the inventory key of the producer that launched this run, handed down by the launch fence and persisted verbatim; never derived here from the dispatch shape, the actor or the presence reading. cinatra#2809 — the IMMUTABLE vantage this run is LAUNCHED from, MINTED by the launching route through buildLaunchScopeAnchor and persisted verbatim; omitted by every headless / A2A / global writer, which persists none. Never inferred here from orgId/projectId/runBy: those move, and an address derived from a moving column moves with it.
+  delegatedActorSnapshot?: string | null; launchScopeAnchor?: unknown; launchProducer?: string | null; statedSchedule?: AgentRunRecord["statedSchedule"]; // cinatra#3450 — launchProducer is the inventory key of the producer that launched this run, handed down by the launch fence and persisted verbatim; never derived here from the dispatch shape, the actor or the presence reading. cinatra#2809 — the IMMUTABLE vantage this run is LAUNCHED from, MINTED by the launching route through buildLaunchScopeAnchor and persisted verbatim; omitted by every headless / A2A / global writer, which persists none. Never inferred here from orgId/projectId/runBy: those move, and an address derived from a moving column moves with it.
   dependentInstallId?: string | null; // SERVER-ONLY trusted dispatch id (cinatra#1392 Gap 2) — never from client input
   humanPresent?: boolean | null; // cinatra#2067 presence discriminator; true only from interactive UI/chat run-start callers
   // cinatra#2485 C — the REQUESTING actor for the install-scope run gate.
@@ -1567,6 +1568,7 @@ export async function createAgentRun(
     // Derived by the snapshot module's own run-creation seam — see it for
     // why the scopes are decided HERE, at the primitive, and not at each
     // producer, and for why only an explicit human contributes a personal tier.
+    statedSchedule: input.statedSchedule == null ? null : proposedScheduleSchema.parse(input.statedSchedule),
     assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — launchProducer is stamped here ONCE from the key the launch fence received, so the run's record names what started it; never inferred from another column, never backfilled and never updated afterwards (the run-update helpers use explicit column whitelists and this one is on none of them). cinatra#2809 — the IMMUTABLE vantage this run was LAUNCHED from, stamped from the launch route, minted by the launching route and stamped here once, never updated afterwards. Rides this line for the same reason the type fields above do: this module is at its file-size ceiling.
     // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
     // anchor → fails closed at mint).
@@ -3100,7 +3102,7 @@ export async function createAgentRunPendingInput(
     projectId?: string | null;
     humanPresent?: boolean | null; // cinatra#2067 presence discriminator (interactive callers pass true)
     // cinatra#2485 C — see CreateAgentRunInput.scopeActor. Same contract.
-    scopeActor?: ActorContext | null; launchScopeAnchor?: unknown; launchProducer?: string | null; // cinatra#3450 — see CreateAgentRunInput.launchProducer. Same contract: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — see CreateAgentRunInput.launchScopeAnchor. Same contract: a pending-input run is a run, and it must reach dispatch already knowing where it lives.
+    scopeActor?: ActorContext | null; launchScopeAnchor?: unknown; launchProducer?: string | null; statedSchedule?: AgentRunRecord["statedSchedule"]; // cinatra#3450 — see CreateAgentRunInput.launchProducer. Same contract: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — see CreateAgentRunInput.launchScopeAnchor. Same contract: a pending-input run is a run, and it must reach dispatch already knowing where it lives.
     /** Companion writes committed ATOMICALLY WITH THE RUN ROW (cinatra#2569) —
      *  contract + rationale on `GuardedRunCompanionWrite`. */
     withinCreateTx?: GuardedRunCompanionWrite;
@@ -3157,6 +3159,7 @@ export async function createAgentRunPendingInput(
         oboCeiling: oboCeilingJson,
         // Same derivation as createAgentRun — a pending-input run is a run,
         // and it must not reach dispatch with an undecided scope.
+        statedSchedule: input.statedSchedule == null ? null : proposedScheduleSchema.parse(input.statedSchedule),
         assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing where it lives.
         humanPresent: input.humanPresent ?? null, // cinatra#2067 presence discriminator
       });

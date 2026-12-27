@@ -97,10 +97,8 @@
 //     `x-renderer` string (convergence). A wire id does not determine which
 //     component is mounted: a manifest binding maps an arbitrary id onto a host
 //     kind, and an extension binding loads a component this repository has never
-//     read. Absent means unsafe, so a grouped-setup form — which resolves its
-//     own children — and every extension binding are withheld too, without
-//     needing to be named. Giving those renderers the host's credential is
-//     their own work, not this slice's.
+//     read. The grouped setup form has a separate schema-only path that
+//     never resolves child renderers on a credential-only host.
 // ---------------------------------------------------------------------------
 
 import {
@@ -136,6 +134,7 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
+import { GroupedSetupFormRenderer, SchemaOnlyGroupedSetupFormRenderer } from "./grouped-setup-form-renderer";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
@@ -749,6 +748,7 @@ export function AgentHitlScreenFields({
   onSubmitField,
   onSubmitBuffer,
   withholdRenderer,
+  schemaOnlySetup,
   rendererContext,
   hideRendererSubmit,
   registerFlush,
@@ -768,6 +768,7 @@ export function AgentHitlScreenFields({
   /** This renderer talks to the server on its OWN cookie and this host has no
    *  session — see the header. The region is drawn; the renderer is not. */
   withholdRenderer?: boolean;
+  schemaOnlySetup?: boolean;
   /** The reader's connected sending accounts, where the host could ask for
    *  them. Empty on a host that cannot — see `useFieldRendererContext`. */
   rendererContext?: FieldRendererContext;
@@ -808,12 +809,12 @@ export function AgentHitlScreenFields({
     xRenderer: gate.xRenderer,
   };
   const entry =
-    hint || withholdRenderer === true
+    hint || withholdRenderer === true || schemaOnlySetup
       ? null
       : fieldRendererRegistry.resolve(HITL_PLACEHOLDER_FIELD_NAME, fieldSchema, context);
   const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
   void _xr;
-  const Renderer = entry?.renderer ?? null;
+  const Renderer = schemaOnlySetup ? SchemaOnlyGroupedSetupFormRenderer : entry?.renderer ?? null;
   // cinatra#6168 - a paused gate whose declared fields the fallback draws is
   // drawn as the stepper draws it (`fallbackGateFieldsSchema`): from its
   // reading's schema, inside the hold, so one frame holds the declared fields
@@ -1561,7 +1562,11 @@ export function AgentHitlScreenCard({
     // wherever there is no session — see the header. The condition is the
     // ABSENCE of a session rather than the presence of a credential, so a host
     // that declares neither is covered by it too.
-    const withholdRenderer = !cookieSession && !gateRendererIsSessionFree(runId, gate);
+    // Only the host's own setup form has a schema-only variant. Select it
+    // directly so a binding change cannot substitute a cookie-bound child.
+    const schemaOnlySetup = !cookieSession && isGroupedSetup && isSetupGateTaskId(gate.reviewTaskId)
+      && resolveHitlGateEntry(runId, gate)?.renderer === GroupedSetupFormRenderer;
+    const withholdRenderer = !cookieSession && !schemaOnlySetup && !gateRendererIsSessionFree(runId, gate);
     // §I "NO SEND" — see `cardOwnsTheSetupSend` and
     // `gateMountsAnAnsweringRenderer`. On a conversation host the SETUP gate's
     // send is the CARD'S: the card draws its own Continue outside the region and
@@ -1588,6 +1593,7 @@ export function AgentHitlScreenCard({
           onSubmitField={cardOwnsSetupSend ? stageSetupAnswer : submit}
           onSubmitBuffer={onSubmitBuffer}
           withholdRenderer={withholdRenderer}
+          schemaOnlySetup={schemaOnlySetup}
           rendererContext={rendererContext}
           hideRendererSubmit={cardOwnsSetupSend}
           registerFlush={cardOwnsSetupSend ? registerRendererFlush : undefined}

@@ -40,6 +40,7 @@ import {
 } from "./auth-policy";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { AgentAuthPolicy } from "./auth-policy";
+import { proposedScheduleSchema } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import type { AgentRunRecord } from "./store";
 
 /** Trusted create input still has to name a real same-organization starter.
@@ -255,6 +256,7 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // column: a run created before the column records no start, and inventing
     // one would be recording a launch nobody made.
     launchProducer: row.launchProducer ?? null,
+    statedSchedule: proposedScheduleSchema.safeParse(row.statedSchedule).data ?? null,
     // The ASSIGNMENT SCOPES this run FROZE at creation (cinatra#2815 S3,
     // epic #2812), surfaced AS STORED. Not decoded here: an absent,
     // malformed or unknown-version payload has exactly ONE meaning, and the

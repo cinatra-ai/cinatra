@@ -35,6 +35,10 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/renderable-views/chart.ts",
       ),
+      "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view": path.join(
+        root,
+        "packages/agent-ui-protocol/src/renderable-views/trigger-schedule-proposal-view.ts",
+      ),
       // S4 renderable-view schema registry subpath (mirrors tsconfig.json).
       // Vite matches aliases by PREFIX, so the deep lifecycle-cards specifier
       // (cinatra#2568 — imported deeply so the zod view-schema chain stays out

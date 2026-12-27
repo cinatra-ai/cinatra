@@ -129,6 +129,15 @@ beforeEach(() => {
 });
 
 describe("Confirm is LAUNCH, not advance", () => {
+  it("carries a required default into the standalone run", async () => {
+    readAgentTemplateById.mockResolvedValue({
+      id: TEMPLATE, orgId: ORG, name: "Sample",
+      inputSchema: { properties: { count: { type: "integer", default: 0 } }, required: ["count"] },
+    });
+    await confirmTriggerScheduleProposal(actor, "held-token");
+    expect(launchAgentRun.mock.calls[0]?.[0]).toMatchObject({ create: { input: { inputParams: { count: 0 } } } });
+  });
+
   it("creates the run through the coordinator's launch entry", async () => {
     const result = await confirmTriggerScheduleProposal(actor, "held-token");
 

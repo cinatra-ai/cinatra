@@ -57,7 +57,7 @@ import {
   resolveRecommendationHoldStateForActor,
 } from "./run-recommendation-core";
 import { deriveRunHitlContext } from "./hitl-context";
-import { PRE_EXECUTION_RUN_STATUSES } from "./run-status";
+import { isConversationStart, PRE_EXECUTION_RUN_STATUSES } from "./run-status";
 // WHICH MOMENT IS THE RUN STANDING AT (cinatra#3221, fix leg 3)? Asked of the
 // ONE classifier, which is the only module that reads how a moment is spelled
 // -- PLAN (B) section 6: "no screen re-derives a moment".
@@ -2067,6 +2067,8 @@ export async function SetupScreen({
   const runInputSteps = buildRunInputSteps({
     required: resolvedInputSchema.required,
     properties: resolvedInputSchema.properties,
+    conversation: !!run && isConversationStart(run),
+    hidden: resolvedInputSchema.hidden,
     inputParams,
     atInputMoment,
   });
@@ -2909,6 +2911,7 @@ export async function SetupScreen({
               {runDetailPanel === "trigger" ? (
                 <AgentPanelBody role="narrow">
                   <TriggerScreenClient
+                    statedSchedule={run?.statedSchedule ?? null}
                     agentId={agentId}
                     instanceId={instanceId}
                     templateId={template.id}
@@ -4308,6 +4311,7 @@ export async function TriggerScreen({
         schedule they cannot currently see.
       */}
       <TriggerScreenClient
+        statedSchedule={run?.statedSchedule ?? null}
         agentId={agentId}
         instanceId={instanceId}
         templateId={template.id}
@@ -4535,6 +4539,8 @@ export async function TriggerScreen({
     ? buildRunInputSteps({
         required: triggerInputSchema.required,
         properties: triggerInputSchema.properties,
+        conversation: !!run && isConversationStart(run),
+        hidden: triggerInputSchema.hidden,
         inputParams,
         // This screen is never the input moment -- a run reaches it by having
         // answered -- so no form is open here and every answered one is history.

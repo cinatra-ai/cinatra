@@ -60,6 +60,8 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
 
+import { GROUPED_SETUP_FORM_RENDERER_ID, GroupedSetupFormRenderer, isGroupedSetupFormField } from "../grouped-setup-form-renderer";
+
 const RUN_ID = "run-2930";
 
 /** The gate the agent is asking on — the shape the core answers with. */
@@ -616,6 +618,30 @@ describe("the broker submit", () => {
     // rather than on the outcome of one request.
     const reads = requests.filter((r) => r.url === "/api/lifecycle-views/hitl-screen");
     expect(reads.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("shows grouped widget inputs without mounting cookie-bound children", async () => {
+    fieldRendererRegistry.register({
+      id: GROUPED_SETUP_FORM_RENDERER_ID, priority: 50, condition: isGroupedSetupFormField,
+      renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true,
+    });
+    fieldRendererRegistry.register({
+      id: "@sample/form:child", priority: 100, condition: name => name === "topic",
+      renderer: () => <span>{BOUND_MARKER}</span>,
+    });
+    const asking = {
+      ...ASKING,
+      gate: {
+        reviewTaskId: `setup-${RUN_ID}`, xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
+        inputSchema: { type: "object", properties: { topic: { type: "string" } }, required: ["topic"] },
+        currentValues: { topic: "given" },
+      },
+    };
+    globalThis.fetch = async () => new Response(JSON.stringify(asking));
+    const mounted = mountOn("site_widget");
+    expect(await mounted.findByDisplayValue("given")).toBeTruthy();
+    expect(mounted.queryByText(BOUND_MARKER)).toBeNull();
+    expect(approveMock).not.toHaveBeenCalled();
   });
 
   it("a renderer that talks on its OWN cookie is NOT mounted on the widget", async () => {

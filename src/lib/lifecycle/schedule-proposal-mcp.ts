@@ -34,7 +34,8 @@ import "server-only";
 // that denylist or an override entry, both of which would weaken the very
 // backstop that makes "the AI cannot arm a schedule" structural.
 //
-// GENERIC REFUSAL, ALWAYS. Every denial — no principal, a template out of
+// Access denials stay generic. Only an authorized caller can learn that
+// the agent needs inputs. Every other refusal — no principal, a template out of
 // reach, a schedule the form could not have produced, a past date, a missing
 // signing key — returns the ONE fixed `LIFECYCLE_REFUSAL_RESULT` sentence. The
 // result persists in `assistant_turns.content` and is re-fed to the model, so a
@@ -57,6 +58,7 @@ import {
 // everything it can reach lands on five locked dev-perf route graphs. The
 // confirm transaction and the install outbox are unreachable from a proposal
 // and must stay unreachable from here; the route-graph ratchet measures it.
+import { proposedScheduleSchema } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import { proposeTriggerSchedule } from "@cinatra-ai/agents/trigger-schedule-propose";
 
 type McpToolResult = {
@@ -107,54 +109,6 @@ function refusal(stage: ScheduleProposalRefusalStage): McpToolResult {
 }
 
 /**
- * The tool's input — §VI's three option rows, in the builder's vocabulary.
- *
- * There is NO `cronExpression` field, by design: §VI states "There is no raw
- * cron field: the builder's selections are what the reader sees and confirms."
- * Accepting a cron would let the model propose a schedule the reader cannot see
- * expressed the way they would have built it, and would put a second
- * selections→cron translation in the system.
- */
-const scheduleSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("immediate") }).strict(),
-  z
-    .object({
-      kind: z.literal("scheduled"),
-      runAt: z
-        .string()
-        .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/)
-        .describe(
-          "Local wall-clock date/time in `timezone`, e.g. '2026-07-14T09:00'. NOT UTC and NOT an ISO offset.",
-        ),
-      timezone: z.string().min(1).max(64).describe("IANA timezone, e.g. 'Europe/Berlin'."),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("recurring"),
-      timezone: z.string().min(1).max(64).describe("IANA timezone, e.g. 'Europe/Berlin'."),
-      selection: z
-        .object({
-          frequency: z.enum(["daily", "weekly", "monthly", "quarterly", "yearly"]),
-          interval: z.number().int().min(1).max(52).describe("Repeat every N periods."),
-          weekdays: z
-            .array(z.number().int().min(0).max(6))
-            .describe("For weekly: 0=Sunday … 6=Saturday. Weekdays Mon–Fri is [1,2,3,4,5]."),
-          dayOfMonth: z.number().int().min(1).max(31),
-          monthlyMode: z.enum(["date", "weekday"]),
-          nthWeek: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
-          monthlyWeekday: z.number().int().min(0).max(6),
-          quarterAnchor: z.enum(["start", "end"]),
-          yearlyMonth: z.number().int().min(1).max(12),
-          hour: z.number().int().min(0).max(23),
-          minute: z.number().int().min(0).max(59),
-        })
-        .strict(),
-    })
-    .strict(),
-]);
-
-/**
  * THE AGENT ARGUMENT, IN BOTH THE SHAPES A CONVERSATION HAS (cinatra#3052).
  *
  * `templateId` was the only one, and on the surface this defect was found on it
@@ -185,7 +139,7 @@ const inputSchema = z
       .describe(
         "The agent to schedule, by its canonical scoped package name (it looks like '@cinatra-ai/<slug>'). Prefer this — it is the name the person says.",
       ),
-    schedule: scheduleSchema,
+    schedule: proposedScheduleSchema,
   })
   .strict();
 
@@ -215,7 +169,7 @@ export const SCHEDULE_PROPOSAL_TOOL_META = {
   description:
     "PROPOSE a schedule for an agent and show it in the conversation as its scheduling card. " +
     SCHEDULE_PROPOSAL_SAY_NOTHING_OVER_THE_CARD +
-    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it whenever the person asks for an agent to run later or on a repeating schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made.",
+    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it when the person asks for an agent that needs no inputs to run later or on a repeating schedule. For an agent that needs inputs, start the agent instead, with the inputs you have and the schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made.",
   inputSchema,
 } as const;
 
@@ -279,7 +233,15 @@ export async function handleScheduleProposalRender(
       orgId: proposer.orgId,
       schedule: parsed.data.schedule,
     });
-    if (!proposed.ok) return refusal(proposed.reason);
+    if (!proposed.ok) {
+      if (proposed.reason !== "needs_inputs") return refusal(proposed.reason);
+      const widget = mcpRequestContextStorage.getStore()?.delegatedActor?.delegation === "public_site_widget";
+      const result = `Start the agent with ${widget ? "agent_named_start" : "agent_run"}, passing the inputs you have and the schedule there.`;
+      return {
+        content: [{ type: "text", text: result }],
+        structuredContent: { result, reason: proposed.reason },
+      };
+    }
 
     // The ref IS the proposal token — see the module header of
     // `trigger-schedule-proposal-token`. `buildLifecycleViewEnvelope` re-checks

@@ -609,3 +609,92 @@ function assertUnsatisfiableVisibleInputs(input: {
   const agent = input.packageVersion ? `${input.packageName}@${input.packageVersion}` : input.packageName;
   throw new Error(`Run cannot start: ${agent} declares visible input(s) ${bad.map(name => `"${name}"`).join(", ")} with no default, not marked required, and not supplied on this run. Declare these inputs required or give the Flow and StartNode an explicit default and reinstall the package. The application cannot choose a value for them.`);
 }
+
+export function isEmptyDeclaredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/** A supplied blank counts only when the field declares a default. */
+export function setupFieldIsAlreadyAnswered(
+  fieldSchema: Record<string, unknown>,
+  inputParams: Record<string, unknown>,
+  fieldName: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
+  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
+  return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
+
+export function unknownInputNames(
+  schema: ResolvedInputSchema,
+  inputs: Record<string, unknown>,
+): string[] {
+  return Object.keys(inputs).filter(name => !Object.prototype.hasOwnProperty.call(schema.properties, name));
+}
+
+/** A start judges its inputs here, throwing the refusal or returning the fields still open. */
+export async function openRunInputs({
+  schema,
+  inputParams,
+  packageName,
+  packageVersion,
+}: {
+  schema: ResolvedInputSchema;
+  inputParams: Record<string, unknown>;
+  packageName: string;
+  packageVersion?: string | null;
+}): Promise<string[]> {
+  const { properties } = schema;
+
+  assertValuesMatchDeclaredObjectTypes(
+    properties,
+    inputParams ?? {},
+    "Run cannot start",
+  );
+  await assertUnsatisfiableHiddenInputs({
+    properties,
+    alreadySupplied: inputParams ?? {},
+    packageName,
+    packageVersion,
+  });
+
+  return schema.required.filter((fieldName) => {
+    const fieldSchema = properties[fieldName] ?? {};
+    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
+    if (
+      setupFieldIsAlreadyAnswered(
+        fieldSchema as Record<string, unknown>,
+        inputParams,
+        fieldName,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export const REVIEW_COMPLETE_CONVERSATION_INPUTS = true;
+
+export function conversationSetupForm(
+  schema: ResolvedInputSchema,
+  values: Record<string, unknown>,
+  open: readonly string[],
+  resumed: boolean,
+  reviewComplete = REVIEW_COMPLETE_CONVERSATION_INPUTS,
+) {
+  const visible = Object.keys(schema.properties).filter(name =>
+    !schema.hidden?.includes(name) && !schema.properties[name]?.["x-hidden"]);
+  if (!visible.length) return null;
+  const required = schema.required.filter(name => visible.includes(name));
+  if ((resumed || !reviewComplete) && !required.some(name => open.includes(name))) return null;
+  const fields = [...required, ...visible.filter(name => !required.includes(name))];
+  return {
+    schema: { type: "object" as const, required, properties: Object.fromEntries(fields.map(name => [name, schema.properties[name]])) },
+    values,
+  };
+}

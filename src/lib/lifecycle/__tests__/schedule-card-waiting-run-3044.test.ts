@@ -164,6 +164,26 @@ describe("Confirm on the waiting run's card", () => {
     );
   });
 
+  it("shows the stated time and arms those same rows on unedited Confirm", async () => {
+    resolveProposalForRun.mockResolvedValue({ ...WAITING, statedSchedule: SCHEDULED_ROWS });
+    const card = await resolveTriggerScheduleProposalCard({ ref: RUN_REF, ...READER });
+    expect(card.view).toMatchObject({ schedule: SCHEDULED_ROWS });
+    expect(armRunScheduleForActor).not.toHaveBeenCalled();
+    await decideTriggerScheduleProposal({ ref: RUN_REF, op: "confirm", ...READER, ...ROLE });
+    expect(armRunScheduleForActor).toHaveBeenCalledWith(expect.anything(), { runId: RUN_ID, schedule: SCHEDULED_ROWS });
+  });
+
+  it("keeps a past wish visible and relays the refusal on Confirm", async () => {
+    const schedule = { ...SCHEDULED_ROWS, runAt: "2001-01-01T10:00" };
+    resolveProposalForRun.mockResolvedValue({ ...WAITING, statedSchedule: schedule });
+    armRunScheduleForActor.mockResolvedValue({ ok: false, error: "scheduledAt must be in the future" });
+    const card = await resolveTriggerScheduleProposalCard({ ref: RUN_REF, ...READER });
+    expect(card.view).toMatchObject({ schedule });
+    const result = await decideTriggerScheduleProposal({ ref: RUN_REF, op: "confirm", ...READER, ...ROLE });
+    expect(armRunScheduleForActor).toHaveBeenCalledWith(expect.anything(), { runId: RUN_ID, schedule });
+    expect(result).toEqual({ kind: "error", message: "scheduledAt must be in the future" });
+  });
+
   it("falls back to the row the card was drawn on when the press carried none", async () => {
     const outcome = await decideTriggerScheduleProposal({
       ref: RUN_REF,

@@ -328,6 +328,31 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     installRunTable();
   });
 
+  it("refuses the wrong time argument before creation", async () => {
+    const startAt = "2099-01-01T10:00:00Z";
+    expect((await run({ startAt }, { chat: true })).error).toMatch(/schedule/);
+    expect((await run({ schedule: { kind: "immediate" } })).error).toMatch(/startAt/);
+    expect(inserts).toBe(0);
+    const { START_AT_INVALID } = await import("../later-start");
+    expect((await run({ startAt: "invalid" })).error).toBe(START_AT_INVALID);
+  });
+
+  it("names only the undeclared input", async () => {
+    const result = await run({ inputParams: '{"extra":"private"}' }, { chat: true });
+    expect(result.error).toContain("extra");
+    expect(result.error).not.toContain("private");
+    expect(inserts).toBe(0);
+  });
+
+  it("passes the wish to creation without a timed launch", async () => {
+    const schedule = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" };
+    await run({ schedule }, { chat: true });
+    expect(storeMock.createAgentRun.mock.calls[0]?.[0]).toMatchObject({
+      statedSchedule: schedule, humanPresent: true, launchProducer: "chat_or_widget_dispatch",
+    });
+    expect(rows[0]?.status).toBe("pending_input");
+  });
+
   it("the same key twice yields one run; the second answer is the first run", async () => {
     const first = await run({ idempotencyKey: "project-7/task-3" });
     rows[0]!.status = "running";
