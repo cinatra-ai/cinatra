@@ -42,6 +42,7 @@ const HAS_DB = url !== "" && !isPlaceholderDbUrl(url);
 const suffix = randomUUID();
 const orgId = `org-${suffix}`;
 const userId = `user-${suffix}`;
+const coOwnerId = `co-owner-${suffix}`;
 const templateId = `template-${suffix}`;
 const agentId = "@test/made-up-agent-7455";
 const alpha = "@test/notes-skill:alpha";
@@ -100,7 +101,6 @@ async function parkSkills(runId: string) {
     runId, eventId: recommendationHoldEventId(runId),
   });
   if (!park.parked) throw new Error(park.reason);
-  // The offer tells skip which earlier choices it can clear.
   await choices.writeRunRecommendationOfferedSet({
     runId, holdId: park.parkId,
     offered: assigned.map((skillId, index) => ({
@@ -223,7 +223,8 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt")
       VALUES ($1, $1, $1, now())`, [orgId]);
     await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-      VALUES ($1, $1, $2, false, now(), now())`, [userId, `${userId}@example.test`]);
+      VALUES ($1, $1, $2, false, now(), now()), ($3, $3, $4, false, now(), now())`,
+      [userId, `${userId}@example.test`, coOwnerId, `${coOwnerId}@example.test`]);
     await admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
       VALUES ($1, $2, $3, 'member', now())`, [`member-${suffix}`, orgId, userId]);
     await store.createAgentTemplate({
@@ -247,7 +248,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       await db?.agentBuilderPool.end();
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await admin.query(`DELETE FROM public."member" WHERE "userId" = $1`, [userId]);
-      await admin.query(`DELETE FROM public."user" WHERE id = $1`, [userId]);
+      await admin.query(`DELETE FROM public."user" WHERE id IN ($1, $2)`, [userId, coOwnerId]);
       await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [orgId]);
     } finally {
       vi.unstubAllGlobals();
@@ -277,6 +278,54 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     expect(injectedCatalogSkillIds(await step(runId))).toEqual([]);
     expect(result).not.toHaveProperty("kept");
     expect(choices.hasRunRecommendationSkip(runId)).toBe(true);
+  });
+
+  it.each([false, true])("an empty write skips all skills (recorded offer %s)", async (offered) => {
+    const { writeRunSkillSelectionForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+    const runId = await newRun();
+    const holdId = offered ? await parkSkills(runId) : undefined;
+    keep(runId, [alpha]);
+    const result = await writeRunSkillSelectionForActor({
+      runId, holdId, who, confirmedSkillIds: [],
+      keepRecommended: { scope: { scopeKind: "organization", scopeId: orgId } },
+    });
+    const rejected = choices.readRunRejectedRecommendations(runId).map((row) => row.skillId);
+    expect(result).toMatchObject({ ok: true, written: 0, efficacy: { accepted: [] } });
+    expect(result.efficacy.rejected.sort()).toEqual(rejected.sort());
+    expect(result).not.toHaveProperty("kept");
+    expect(pins(runId)).toEqual([]);
+    expect(choices.readRunSkillChoice(runId)).toEqual({ kind: "none" });
+    expect(injectedCatalogSkillIds(await step(runId))).toEqual([]);
+  });
+
+  it("a co-owner can execute but cannot skip the owner's skills", async () => {
+    const { writeRunSkillSelectionForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+    const { RECOMMENDATION_DECISION_REFUSAL } = await import("../../../packages/agents/src/recommendation-hold");
+    const runId = await newRun();
+    await store.addRunCoOwner(runId, coOwnerId, userId);
+    keep(runId, [alpha]);
+    const before = pins(runId);
+    const result = await writeRunSkillSelectionForActor({
+      runId, confirmedSkillIds: [], who: { ...who, actor: { ...who.actor, userId: coOwnerId } },
+    });
+    expect(result).toMatchObject({ ok: false, written: 0, refusal: RECOMMENDATION_DECISION_REFUSAL });
+    expect(pins(runId)).toEqual(before);
+    expect(choices.hasRunRecommendationSkip(runId)).toBe(false);
+    expect(choices.readRunRejectedRecommendations(runId)).toEqual([]);
+  });
+
+  it("an empty write after start leaves the choice alone", async () => {
+    const { writeRunSkillSelectionForActor } = await import("../../../packages/agents/src/run-recommendation-core");
+    const { RECOMMENDATION_RUN_STARTED_CODE } = await import("../../../packages/agents/src/recommendation-hold");
+    const runId = await newRun();
+    keep(runId, [alpha]);
+    const before = pins(runId);
+    await admin.query(`UPDATE "${schema}".agent_runs SET started_at = now() WHERE id = $1`, [runId]);
+    const result = await writeRunSkillSelectionForActor({ runId, who, confirmedSkillIds: [] });
+    expect(result).toMatchObject({ ok: false, written: 0, refusalCode: RECOMMENDATION_RUN_STARTED_CODE });
+    expect(pins(runId)).toEqual(before);
+    expect(choices.hasRunRecommendationSkip(runId)).toBe(false);
+    expect(choices.readRunRejectedRecommendations(runId)).toEqual([]);
   });
 
   it("Only the two checked skills reach the step -7455", async () => {

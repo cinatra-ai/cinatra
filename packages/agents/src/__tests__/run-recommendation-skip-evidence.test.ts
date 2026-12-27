@@ -60,9 +60,6 @@ const triggerAgentRun = vi.fn();
 const writeRunRejectedRecommendations = vi.fn();
 const writeRunRecommendationSkip = vi.fn();
 const publishRecommendationHoldResume = vi.fn();
-const clearRunSelectedSkillRevisionsBeforeStart = vi.fn(
-  (_input: { runId: string; skillIds: readonly string[] }) => 0,
-);
 const readRunRecommendationOfferedSet = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
@@ -70,12 +67,6 @@ vi.mock("@/lib/auth-session", () => ({
   requireActorContext: (...a: unknown[]) => requireActorContext(...a),
 }));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  // The pre-start selection clear (cinatra#3047) — an all-clear Continue is a
-  // skip, and a run whose Skills step was already decided has rows to clear.
-  clearRunSelectedSkillRevisionsBeforeStart: (input: {
-    runId: string;
-    skillIds: readonly string[];
-  }) => clearRunSelectedSkillRevisionsBeforeStart(input),
   readRunRecommendationOfferedSet: (holdId: string) => readRunRecommendationOfferedSet(holdId),
   // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
   // one guarded write. `true` = it applied, which is what a pre-start run gives.
@@ -87,6 +78,7 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   SKIP_RECOMMENDATION_SOURCE: "user_skipped",
 }));
 vi.mock("../store", () => ({
+  readRunCoOwners: async () => [],
   readAgentRunById: (...a: unknown[]) => readAgentRunById(...a),
   readAgentTemplateById: (...a: unknown[]) => readAgentTemplateById(...a),
 }));
@@ -111,9 +103,17 @@ vi.mock("../recommendation-interception", () => ({
 vi.mock("../run-actions", () => ({
   triggerAgentRun: (...a: unknown[]) => triggerAgentRun(...a),
 }));
-vi.mock("../server-actions", () => ({
-  confirmRunSkillSelectionAction: vi.fn(),
+vi.mock("@/lib/register-host-connector-services", () => ({}));
+vi.mock("@/lib/email-sender-identities", () => ({}));
+vi.mock("@/lib/agents-store", () => ({}));
+vi.mock("@/lib/generated/agent-bindings", () => ({}));
+vi.mock("@cinatra-ai/skills", () => ({}));
+vi.mock("../auth-policy", () => ({
+  resolveEffectivePolicy: () => ({}),
+  enforceRunAccess: async () => {},
 }));
+
+import { confirmRunSkillSelectionAction } from "../server-actions";
 
 import { skipRunRecommendationAction } from "../run-recommendation-actions";
 
@@ -146,15 +146,26 @@ beforeEach(() => {
   writeRunRejectedRecommendations.mockReturnValue(undefined);
   // The store VERIFIES the marker and names the outcome of the guarded write.
   writeRunRecommendationSkip.mockReturnValue({ outcome: "recorded" });
-  clearRunSelectedSkillRevisionsBeforeStart.mockReturnValue(0);
   readRunRecommendationOfferedSet.mockResolvedValue([]);
 });
 
 describe("Clearing every box", () => {
+  it("the server action records an empty choice without releasing the hold", async () => {
+    const result = await confirmRunSkillSelectionAction({
+      runId: RUN_ID, agentPackageName: "@test/notes", confirmedSkillIds: [],
+    });
+    expect(result).toEqual({
+      ok: true, written: 0, efficacy: { accepted: [], rejected: ["skill-ranked", "skill-forced"] },
+    });
+    expect(writeRunRecommendationSkip).toHaveBeenCalledWith(expect.objectContaining({
+      runId: RUN_ID, skippedBy: USER, beforeStart: true, candidateCount: 2,
+    }));
+    expect(releaseRecommendationParkForRun).not.toHaveBeenCalled();
+  });
+
   it("clears the run's choice in the guarded skip write", async () => {
     await skipRunRecommendationAction({ runId: RUN_ID });
 
-    expect(clearRunSelectedSkillRevisionsBeforeStart).not.toHaveBeenCalled();
     expect(writeRunRecommendationSkip).toHaveBeenCalledTimes(1);
     expect(writeRunRecommendationSkip.mock.calls[0]![0]).toMatchObject({
       runId: RUN_ID,

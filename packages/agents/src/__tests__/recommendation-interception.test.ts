@@ -15,6 +15,7 @@ const readRunSkillChoice = vi.fn();
 const writeRunRejectedRecommendations = vi.fn();
 const writeRunSelectedSkillRevisions = vi.fn();
 const replaceSelection = vi.fn();
+const readOffer = vi.fn(async () => []);
 
 vi.mock("@cinatra-ai/skills/recommendation-server", () => ({
   recommendSkillsForAgentTask: (...a: unknown[]) => recommendSkillsForAgentTask(...a),
@@ -24,16 +25,13 @@ vi.mock("../lifecycle-policy-store", () => ({
   POLICY_ARTIFACT_TYPE_WILDCARD: "*",
 }));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  // The pre-start selection clear (cinatra#3047) — a no-op for these arms,
-  // which is exactly what it is on a run that has nothing to clear.
-  clearRunSelectedSkillRevisionsBeforeStart: vi.fn(() => 0),
   replaceRunSelectedSkillRevisionsBeforeStart: (...args: unknown[]) => replaceSelection(...args),
   writeRunSelectedSkillRevisions: (...a: unknown[]) => writeRunSelectedSkillRevisions(...a),
   readRunSkillChoice: (runId: string) => readRunSkillChoice(runId),
   writeRunRejectedRecommendations: (...a: unknown[]) => writeRunRejectedRecommendations(...a),
   // cinatra#2906 — with NO recorded offer the confirm keeps its pre-#2906 path,
   // which is what this suite has always exercised.
-  readRunRecommendationOfferedSet: vi.fn(async () => []),
+  readRunRecommendationOfferedSet: () => readOffer(),
 }));
 
 import {
@@ -63,6 +61,7 @@ beforeEach(() => {
   readRunSkillChoice.mockReset().mockReturnValue({ kind: "unanswered" });
   writeRunRejectedRecommendations.mockReset();
   writeRunSelectedSkillRevisions.mockReset();
+  readOffer.mockClear();
   replaceSelection.mockReset().mockReturnValue(true);
 });
 
@@ -189,11 +188,21 @@ describe("confirmRunSkillSelection (AC-6)", () => {
     expect(writeRunSelectedSkillRevisions).not.toHaveBeenCalled();
   });
 
+  it("rejects an empty selection before reading or writing", async () => {
+    await expect(confirmRunSkillSelection({
+      runId: "run1", holdId: "hold1", agentId: "@test/notes", intent: {}, confirmedSkillIds: [],
+    })).rejects.toThrow("Use skip for an empty selection.");
+    expect(readOffer).not.toHaveBeenCalled();
+    expect(recommendSkillsForAgentTask).not.toHaveBeenCalled();
+    expect(replaceSelection).not.toHaveBeenCalled();
+    expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
+  });
+
   it("refuses a late confirm without recording rejections", async () => {
     recommendSkillsForAgentTask.mockResolvedValue([ranked()]);
     replaceSelection.mockReturnValue(false);
     expect(await confirmRunSkillSelection({
-      runId: "run1", agentId: "@x/a", intent: { promptText: "" }, confirmedSkillIds: [],
+      runId: "run1", agentId: "@test/notes", intent: { promptText: "" }, confirmedSkillIds: ["s1"],
     })).toEqual({ ok: false, refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] } });
     expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
   });

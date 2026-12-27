@@ -363,6 +363,9 @@ function persistRejectedHalf(
 export async function confirmRunSkillSelection(
   input: ConfirmRunSkillSelectionInput,
 ): Promise<ConfirmRunSkillSelectionResult> {
+  if (input.confirmedSkillIds.length === 0) {
+    throw new Error("Use skip for an empty selection.");
+  }
   // A FAILED READ IS A FAILURE, NOT AN ANSWER. Swallowing it into an empty
   // result would turn "the database did not answer" into "this hold offered
   // nothing" and walk straight onto the compatibility path — re-scoring live
@@ -430,21 +433,6 @@ export async function confirmRunSkillSelection(
   }
 
   const selection = derived.selection;
-  // THE SELECTION IS THE LATEST ONE, UNTIL THE RUN STARTS (cinatra#3047).
-  //
-  // The Skills step keeps its boxes editable while the run is still at its
-  // setup, its schedule or any other pre-start moment, so a second Continue must
-  // be able to take a skill OUT again — and an INSERT alone cannot, because the
-  // selection set is first-write-wins per (run, skill). So the hold-bound
-  // confirm writes through the REPLACE: one transaction, scoped to THIS hold's
-  // own offer, with both statements testing the run's status, and an answer
-  // rather than silence when the run has already started.
-  //
-  // A FIRST confirm takes exactly this path too, and nothing about it changes:
-  // the run owns no row for those ids yet, so the replace deletes nothing and
-  // inserts what a plain write would have. What it gains is the guard — a
-  // confirm can no longer add rows to a run whose ledger execution has already
-  // materialized, whether it is a re-decision or a stale first press.
   const applied = replaceRunSelectedSkillRevisionsBeforeStart({
     runId: input.runId,
     scopeSkillIds: offered.map((o) => o.skillId),
@@ -481,7 +469,7 @@ async function confirmWithoutOfferedSet(
     forcedRevisions: input.forcedRevisions,
     adjustedSkillIds: input.adjustedSkillIds,
   });
-  if (input.confirmedSkillIds.length > 0 && selection.length === 0) {
+  if (selection.length === 0) {
     return {
       ok: false,
       refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: input.confirmedSkillIds },

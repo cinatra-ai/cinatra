@@ -800,11 +800,6 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — a pre-deploy run paused mid-flight (n
       ],
     });
     expect(applied).toBe(false);
-    const cleared = selectionStore.clearRunSelectedSkillRevisionsBeforeStart({
-      runId,
-      skillIds: ["skill-kept"],
-    });
-    expect(cleared).toBe(0);
     expect(
       selectionStore.readRunSelectedSkillRevisions(runId).map((r) => r.skillId).sort(),
     ).toEqual(["skill-kept"]);
@@ -1051,20 +1046,9 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
     expect(await skipMarkers(runId)).toBe(0);
   }, 120_000);
 
-  // THE INTERLEAVING THE ROW LOCK CLOSES (queued -> pending_approval). The run
-  // sits `queued` with no stamp when the reader presses the all-clear Continue,
-  // and the worker's setup interrupt moves it to `pending_approval` (no stamp,
-  // no wait marker), which IS in the store's pre-start set, while the skip's
-  // transaction runs. A second connection plays that interrupt: it moves the
-  // row and holds its transaction open. The SHARE lock it also takes on the
-  // selection table stands in for the timing: a probe that does not wait for
-  // the row then reaches the clear only after the interrupt has committed. A
-  // probe that locked only a row passing its WHERE answered "run_started" there
-  // while the clear and the marker landed. A probe that locks the row by id
-  // waits for the interrupt, reads `pending_approval` and lands the skip. Either
-  // way the answer has to match what is on record.
-  it("a run the setup interrupt moves to pending_approval during the skip is answered by what was written", async () => {
-    const runId = await queuedAfterContinue();
+  // The interrupt holds the row until commit. The table lock also delays
+  // a delete if the first query misses the row and goes straight on.
+  async function duringInterrupt<T>(runId: string, write: () => T): Promise<T> {
     const tag = `freeze3062-${randomUUID().slice(0, 8)}`;
     const interrupt = new Client({ connectionString: DB_URL, application_name: tag });
     const watch = new Client({ connectionString: DB_URL });
@@ -1078,7 +1062,7 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
        SELECT pg_sleep(3);
        COMMIT;`,
     );
-    let out: unknown;
+    let out: T;
     try {
       // The interrupt has moved the row and holds both locks once it sleeps.
       for (let i = 0; ; i += 1) {
@@ -1091,12 +1075,7 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
         if (i >= 200) throw new Error("the interrupt connection did not reach its sleep within 10 s");
         await new Promise((r) => setTimeout(r, 50));
       }
-      out = selectionStore.writeRunRecommendationSkip({
-        runId,
-        skippedBy: USER_ID,
-        candidateCount: 0,
-        beforeStart: true,
-      });
+      out = write();
     } finally {
       await held.catch(() => {});
       await interrupt.end().catch(() => {});
@@ -1105,6 +1084,35 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
     const row = await readRunRow(runId);
     expect(row.status).toBe("pending_approval");
     expect(row.started_at).toBeNull();
+    return out;
+  }
+
+  it.each([true, false])("replace follows the locked run during setup (scoped %s)", async (scoped) => {
+    const runId = await queuedAfterContinue();
+    const applied = await duringInterrupt(runId, () =>
+      selectionStore.replaceRunSelectedSkillRevisionsBeforeStart({
+        runId,
+        ...(scoped ? { scopeSkillIds: ["skill-kept", "skill-cleared"] } : {}),
+        selections: [{
+          skillId: "skill-cleared",
+          skillRevisionId: "skill-cleared@1",
+          selectionSource: "recommended_confirmed",
+        }],
+      }),
+    );
+    expect({ applied, skills: selectionOf(runId) }).toEqual({ applied: true, skills: ["skill-cleared"] });
+  }, 120_000);
+
+  it("a run the setup interrupt moves to pending_approval during the skip is answered by what was written", async () => {
+    const runId = await queuedAfterContinue();
+    const out = await duringInterrupt(runId, () =>
+      selectionStore.writeRunRecommendationSkip({
+        runId,
+        skippedBy: USER_ID,
+        candidateCount: 0,
+        beforeStart: true,
+      }),
+    );
     // The skip landed whole, and the answer says so.
     expect(selectionOf(runId)).toEqual([]);
     expect(await skipMarkers(runId)).toBe(1);
