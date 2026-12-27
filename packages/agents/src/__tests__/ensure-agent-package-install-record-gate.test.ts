@@ -48,7 +48,7 @@ const PKG_CONTENT = JSON.stringify({
   cinatra: {
     type: "flow",
     dependencies: [{ packageName: "@cinatra-ai/context-selection-agent", kind: "agent" }],
-    produces: [{ extension: "@cinatra-ai/blog-post-artifact" }],
+    produces: [{ extension: "@example/field-note-artifact" }],
   },
 });
 

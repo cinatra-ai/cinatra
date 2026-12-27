@@ -30,7 +30,7 @@
  *
  * A pure static test — no DB, no runtime. The behavioural proof that the ceiling
  * is SERVER-READ (never client input) + composed satisfy-all lives in
- * project-dispatch-primitive.test.ts and agent-run-obo-ceiling-composition.test.ts.
+ * agent-run-obo-ceiling-composition.test.ts.
  */
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -62,10 +62,6 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
       "cinatra#2047 D-1: the lifecycle repair DELIVERY mints a repair run under the " +
       "PRODUCING run — threads that run's server-read persisted oboCeiling.",
   },
-  "src/lib/project-dispatch.ts": {
-    role: "child-dispatch",
-    why: "PM-seat tick dispatches a worker agent under the PM run — threads the parent run's server-read oboCeiling.",
-  },
   "src/lib/a2a-server.ts": {
     role: "child-dispatch",
     why:
@@ -95,7 +91,7 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
     role: "child-dispatch",
     why:
       "the agent_run MCP tool — a chat/API entry with no starter is top-level; a start from a verified " +
-      "starter run threads that run's server-read persisted oboCeiling (cinatra#6285, the rule project dispatch carried).",
+      "starter run threads that run's server-read persisted oboCeiling (cinatra#6285).",
   },
   // cinatra#2928 — the coordinator's launch entry and the surfaces that reach it.
   // `packages/agents/src/trigger-service.ts` was classified here until
@@ -201,8 +197,8 @@ describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
   it("scanned a non-empty set of run-creation call sites (scanner sanity)", () => {
     // Guards against the walker false-greening on an empty tree.
     expect(sites.length).toBeGreaterThanOrEqual(3);
-    // The canonical child-dispatch primitive is reached.
-    expect(sites.some((s) => s.file === "src/lib/project-dispatch.ts")).toBe(true);
+    // A child-dispatch road is reached (an agent run invoking another agent).
+    expect(sites.some((s) => s.file === "packages/agents/src/mcp/agent-tools-registry.ts")).toBe(true);
     // …and so is the one creator every producer now goes through, which is what
     // stops this scanner from measuring a name nothing calls any more.
     expect(

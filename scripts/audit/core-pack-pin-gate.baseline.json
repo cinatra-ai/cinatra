@@ -66,20 +66,12 @@
       "@cinatra-ai/podcast-artifacts": 7
     },
     "packages/agents/src/__tests__/artifact-binding-objecttypeid.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1,
       "@cinatra-ai/email-artifacts": 1,
       "@cinatra-ai/linkedin-artifacts": 1
     },
     "packages/agents/src/__tests__/artifact-binding.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 3,
       "@cinatra-ai/brand-voice-artifact": 1,
       "@cinatra-ai/crm-connector": 1
-    },
-    "packages/agents/src/__tests__/artifact-materialize-node.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
-    },
-    "packages/agents/src/__tests__/artifact-parity-gates.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 3
     },
     "packages/agents/src/__tests__/artifact-review-gate-store.integration.test.ts": {
       "@cinatra-ai/blog-post-artifact": 1,
@@ -143,7 +135,6 @@
     },
     "packages/agents/src/__tests__/enabler-0-16-undeclared-type-saves.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 2,
-      "@cinatra-ai/blog-post-artifact": 4,
       "@cinatra-ai/linkedin-artifacts": 3
     },
     "packages/agents/src/__tests__/ensure-agent-package-declared-tables-activation.test.ts": {
@@ -153,7 +144,6 @@
       "@cinatra-ai/blog-pipeline-agent": 3
     },
     "packages/agents/src/__tests__/ensure-agent-package-install-record-gate.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1,
       "@cinatra-ai/context-selection-agent": 1
     },
     "packages/agents/src/__tests__/ensure-agent-package-lifecycle-carry.test.ts": {
@@ -166,18 +156,12 @@
     "packages/agents/src/__tests__/execution-embedded-review-gate-node-3089.test.ts": {
       "@cinatra-ai/web-research-agent": 1
     },
-    "packages/agents/src/__tests__/execution-review-precedes-terminal.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 6
-    },
     "packages/agents/src/__tests__/extension-handler-assignment-teardown.test.ts": {
       "@cinatra-ai/list-curation-skill": 2,
       "@cinatra-ai/web-scrape-agent": 1
     },
     "packages/agents/src/__tests__/extension-handler-list-active.test.ts": {
       "@cinatra-ai/author-agent": 10
-    },
-    "packages/agents/src/__tests__/external-a2a-materialization-outcome-honesty.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 2
     },
     "packages/agents/src/__tests__/field-renderer-binding-parity.test.tsx": {
       "@cinatra-ai/blog-linkedin-publish-agent": 1,
@@ -291,12 +275,6 @@
     "packages/agents/src/__tests__/new-run-refusal-draws-reason-3961.test.tsx": {
       "@cinatra-ai/apollo-connector": 5
     },
-    "packages/agents/src/__tests__/oas-compiler-artifact-binding.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
-    },
-    "packages/agents/src/__tests__/oas-compiler-artifact-materialize.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
-    },
     "packages/agents/src/__tests__/oas-compiler-artifact-review-marker.test.ts": {
       "@cinatra-ai/web-research-agent": 3
     },
@@ -367,8 +345,7 @@
       "@cinatra-ai/web-research-agent": 2
     },
     "packages/agents/src/__tests__/produces-image-tool-road-3035.test.ts": {
-      "@cinatra-ai/blog-image-artifact": 2,
-      "@cinatra-ai/blog-post-artifact": 1
+      "@cinatra-ai/blog-image-artifact": 2
     },
     "packages/agents/src/__tests__/publish-gate-delivery-road.test.ts": {
       "@cinatra-ai/web-research-agent": 1
@@ -409,7 +386,6 @@
       "@cinatra-ai/slide-deck-artifact": 1
     },
     "packages/agents/src/__tests__/review-state-anchors-3033.test.tsx": {
-      "@cinatra-ai/blog-post-artifact": 1,
       "@cinatra-ai/image-artifact": 1,
       "@cinatra-ai/pdf-artifact": 1,
       "@cinatra-ai/screenshot-artifact": 1,
@@ -418,18 +394,11 @@
     "packages/agents/src/__tests__/run-action-decision-consumption-3745.test.ts": {
       "@cinatra-ai/email-connector": 1
     },
-    "packages/agents/src/__tests__/run-completion-card-record-outputs.test.tsx": {
-      "@cinatra-ai/blog-post-artifact": 3
-    },
     "packages/agents/src/__tests__/run-made-reading.test.ts": {
       "@cinatra-ai/markdown-artifact": 1
     },
     "packages/agents/src/__tests__/run-made-step-drawn.test.tsx": {
-      "@cinatra-ai/blog-idea-artifact": 2,
-      "@cinatra-ai/blog-post-artifact": 2
-    },
-    "packages/agents/src/__tests__/run-output-evidence-scan-window.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
+      "@cinatra-ai/blog-idea-artifact": 2
     },
     "packages/agents/src/__tests__/run-page-chrome-one-window-3487.test.tsx": {
       "@cinatra-ai/email-recipient-selection-agent": 1
@@ -545,7 +514,6 @@
     },
     "packages/agents/src/__tests__/wayflow-materialization-outcome-honesty.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 4,
-      "@cinatra-ai/blog-post-artifact": 5,
       "@cinatra-ai/text-artifact": 1
     },
     "packages/agents/src/__tests__/wayflow-pause-task-id-durable.test.ts": {
@@ -670,7 +638,6 @@
     },
     "packages/extensions/src/__tests__/dependency-declaration-validator.test.ts": {
       "@cinatra-ai/blog-linkedin-publish-agent": 2,
-      "@cinatra-ai/blog-post-artifact": 5,
       "@cinatra-ai/linkedin-connector": 7
     },
     "packages/extensions/src/__tests__/dependency-edge-role-roundtrip.test.ts": {
@@ -804,9 +771,6 @@
     "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2
     },
-    "packages/objects/src/__tests__/handlers-fail-closed-writes.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 7
-    },
     "packages/objects/src/__tests__/register-types-wordpress.test.ts": {
       "@cinatra-ai/wordpress-mcp-connector": 1
     },
@@ -833,7 +797,6 @@
       "@cinatra-ai/sales-playbook-artifact": 2
     },
     "packages/objects/src/__tests__/semantic-manifest.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 4,
       "@cinatra-ai/marketing-icp-artifact": 1
     },
     "packages/objects/src/__tests__/type-disposition-inventory-parity.test.ts": {
@@ -992,9 +955,6 @@
     "src/__tests__/a2a-dev-auto-connect.test.ts": {
       "@cinatra-ai/gemini-connector": 1
     },
-    "src/__tests__/artifact-materialize-shaper.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
-    },
     "src/__tests__/llm-usage-ledger-chokepoint.test.ts": {
       "@cinatra-ai/gemini-connector": 2
     },
@@ -1014,9 +974,6 @@
     "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts": {
       "@cinatra-ai/blog-post-artifact": 2,
       "@cinatra-ai/blog-wordpress-publish-agent": 1
-    },
-    "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/__tests__/review-target-panel.overflow.test.tsx": {
-      "@cinatra-ai/blog-post-artifact": 2
     },
     "src/app/api/agents/[agentSlug]/token/__tests__/route.test.ts": {
       "@cinatra-ai/wordpress-mcp-connector": 1
@@ -1081,9 +1038,6 @@
     },
     "src/app/artifacts/[id]/__tests__/renderer-dispatch.test.ts": {
       "@cinatra-ai/image-artifact": 4
-    },
-    "src/app/artifacts/[id]/__tests__/review-binder-content-channel.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 3
     },
     "src/app/artifacts/[id]/__tests__/review-gate-ports-provenance.test.ts": {
       "@cinatra-ai/markdown-artifact": 1
@@ -1181,7 +1135,6 @@
     },
     "src/app/artifacts/__tests__/upload-typing-actions-meaning-offer-3319.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 2,
-      "@cinatra-ai/blog-post-artifact": 2,
       "@cinatra-ai/markdown-artifact": 1
     },
     "src/app/artifacts/__tests__/upload-typing-actions.test.ts": {
@@ -1243,9 +1196,6 @@
     "src/app/lifecycle/review-island/__tests__/island-dark-palette-3150.test.tsx": {
       "@cinatra-ai/json-artifact": 3
     },
-    "src/app/lifecycle/review-island/__tests__/island-dark-palette.test.tsx": {
-      "@cinatra-ai/blog-post-artifact": 2
-    },
     "src/app/lifecycle/review-island/__tests__/json-value-tree-scroll.test.tsx": {
       "@cinatra-ai/json-artifact": 6
     },
@@ -1261,16 +1211,13 @@
       "@cinatra-ai/website-artifacts": 1
     },
     "src/components/artifacts/__tests__/library-upload-picker-derived-meaning-3319.test.tsx": {
-      "@cinatra-ai/blog-idea-artifact": 3,
-      "@cinatra-ai/blog-post-artifact": 3
+      "@cinatra-ai/blog-idea-artifact": 3
     },
     "src/components/artifacts/__tests__/library-upload-type-picker-command-4265.test.tsx": {
-      "@cinatra-ai/blog-idea-artifact": 3,
-      "@cinatra-ai/blog-post-artifact": 3
+      "@cinatra-ai/blog-idea-artifact": 3
     },
     "src/components/artifacts/__tests__/library-upload-type-picker-roles.test.tsx": {
-      "@cinatra-ai/blog-idea-artifact": 4,
-      "@cinatra-ai/blog-post-artifact": 4
+      "@cinatra-ai/blog-idea-artifact": 4
     },
     "src/components/extensions/__tests__/agent-card-vendor.test.ts": {
       "@cinatra-ai/planner-agent": 1
@@ -1689,9 +1636,6 @@
     "src/lib/__tests__/scope-assignment-recommendation-hold-3627.test.ts": {
       "@cinatra-ai/list-curation-skill": 1
     },
-    "src/lib/__tests__/scope-assignment-writes-2814.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 2
-    },
     "src/lib/__tests__/scoped-settings-shell-crumbs-2809.test.tsx": {
       "@cinatra-ai/author-agent": 2
     },
@@ -1745,8 +1689,7 @@
       "@cinatra-ai/screenshot-artifact": 4
     },
     "src/lib/artifacts/__tests__/artifact-detail-meaning-offer-3319.test.ts": {
-      "@cinatra-ai/blog-idea-artifact": 1,
-      "@cinatra-ai/blog-post-artifact": 1
+      "@cinatra-ai/blog-idea-artifact": 1
     },
     "src/lib/artifacts/__tests__/artifact-kind-label.test.ts": {
       "@cinatra-ai/cms-snapshot-artifact": 1,
@@ -1836,9 +1779,6 @@
       "@cinatra-ai/brand-voice-artifact": 1,
       "@cinatra-ai/text-artifact": 1
     },
-    "src/lib/artifacts/__tests__/enabler-0-16-unowned-type-refusal.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 10
-    },
     "src/lib/artifacts/__tests__/enabler-0-20-markdown-editor-save-road.test.ts": {
       "@cinatra-ai/markdown-artifact": 2
     },
@@ -1854,7 +1794,6 @@
     "src/lib/artifacts/__tests__/extension-artifact-admission.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 14,
       "@cinatra-ai/blog-pipeline-agent": 1,
-      "@cinatra-ai/blog-post-artifact": 4,
       "@cinatra-ai/email-connector": 3
     },
     "src/lib/artifacts/__tests__/installed-type-picker.test.ts": {
@@ -1879,9 +1818,6 @@
     "src/lib/artifacts/__tests__/matcher-candidate-source.integration.test.ts": {
       "@cinatra-ai/marketing-strategy-artifact": 1
     },
-    "src/lib/artifacts/__tests__/materialize-tool-artifact.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
-    },
     "src/lib/artifacts/__tests__/materializer-cold-claim-registration.regression.test.ts": {
       "@cinatra-ai/email-artifacts": 1
     },
@@ -1903,8 +1839,7 @@
       "@cinatra-ai/screenshot-artifact": 2
     },
     "src/lib/artifacts/__tests__/picker-meaning-offer-3319.test.ts": {
-      "@cinatra-ai/blog-idea-artifact": 2,
-      "@cinatra-ai/blog-post-artifact": 2
+      "@cinatra-ai/blog-idea-artifact": 2
     },
     "src/lib/artifacts/__tests__/publication-ledger.integration.test.ts": {
       "@cinatra-ai/linkedin-connector": 1
@@ -1925,14 +1860,12 @@
       "@cinatra-ai/blog-post-artifact": 1
     },
     "src/lib/artifacts/__tests__/resolve-bound-artifact-type.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 3,
       "@cinatra-ai/email-artifacts": 2
     },
     "src/lib/artifacts/__tests__/review-content-channel-wiring-3150.test.ts": {
       "@cinatra-ai/markdown-artifact": 5
     },
     "src/lib/artifacts/__tests__/review-content-channel-wiring.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 4,
       "@cinatra-ai/markdown-artifact": 2
     },
     "src/lib/artifacts/__tests__/run-artifact-executed-declaration.test.ts": {
@@ -1947,9 +1880,6 @@
     },
     "src/lib/artifacts/__tests__/run-artifact-materializer-fanout.test.ts": {
       "@cinatra-ai/podcast-artifacts": 4
-    },
-    "src/lib/artifacts/__tests__/run-artifact-materializer.test.ts": {
-      "@cinatra-ai/blog-post-artifact": 1
     },
     "src/lib/artifacts/__tests__/run-materialized-binding-1868.integration.test.ts": {
       "@cinatra-ai/pdf-artifact": 2
@@ -2066,8 +1996,7 @@
       "@cinatra-ai/nango-connector": 2
     },
     "src/lib/lifecycle/__tests__/enabler-0-15-suggestion-projector-by-kind.test.ts": {
-      "@cinatra-ai/blog-image-artifact": 2,
-      "@cinatra-ai/blog-post-artifact": 8
+      "@cinatra-ai/blog-image-artifact": 2
     },
     "src/lib/lifecycle/__tests__/lifecycle-target-headers.test.ts": {
       "@cinatra-ai/image-artifact": 1,
@@ -2105,7 +2034,6 @@
     },
     "src/lib/objects/__tests__/presentation-identity-meaning-offer-3319.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 1,
-      "@cinatra-ai/blog-post-artifact": 1,
       "@cinatra-ai/markdown-artifact": 1
     },
     "src/lib/test-support/__tests__/lifecycle-seed-changeset.integration.test.ts": {
