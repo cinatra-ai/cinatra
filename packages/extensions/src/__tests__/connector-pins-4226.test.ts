@@ -22,10 +22,11 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 // cinatra#5317: it moves again to the commit that declares the connector tool prefixes and connection.
 // cinatra#5317: it moves again to the commit that declares its connection keys and its setup page.
 // cinatra#6747: it moves again to the commit whose small rows keep their own corner.
+// cinatra#7458: it moves again to the commit that takes a protected draft's earlier values as JSON text.
 describe("the Drupal connector pin for the development-site leg (cinatra#4226)", () => {
   it("pins drupal-mcp-connector in the dev lock to a merged commit that contains its development-site leg", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/drupal-mcp-connector")).toBe(
-      "677ce0a66daa99853fc067fc485e015f1a831968",
+      "be8bc264e09069170f4a0467afbe36653932ab4f",
     );
   });
 
