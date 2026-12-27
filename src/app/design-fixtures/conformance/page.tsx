@@ -1,3 +1,4 @@
+import { ScopePageFixtures, WorkspaceFixture } from "./scope-page-fixtures";
 import { AgentRunEligibilityFixtures } from "./agent-run-eligibility-fixtures";
 import type { Metadata } from "next";
 import { RunWindowOwnershipFixture } from "./run-window-ownership-fixtures";
@@ -118,9 +119,14 @@ export const metadata: Metadata = {
  * design specs at https://docs.cinatra.ai/references/design/.
  */
 export default async function ConformanceHarnessPage({ searchParams }: {
-  searchParams?: Promise<{ runWindowHost?: string | string[] }>;
+  searchParams?: Promise<{ runWindowHost?: string | string[]; workspace?: string | string[] }>;
 } = {}) {
-  const host = runWindowOwnershipHost((await searchParams)?.runWindowHost);
+  const { workspace, runWindowHost } = (await searchParams) ?? {};
+  if (workspace === "populated" || workspace === "assistants" || workspace === "empty" ||
+      workspace === "error" || workspace === "loading") {
+    return <WorkspaceFixture variant={workspace} />;
+  }
+  const host = runWindowOwnershipHost(runWindowHost);
   if (host !== null) return <Main className="min-h-screen">
     <PageHeader label="Design system" title="Run window ownership" />
     <PageContent><RunWindowOwnershipFixture host={host} /></PageContent>
@@ -270,6 +276,7 @@ export default async function ConformanceHarnessPage({ searchParams }: {
             sidebar-assistants-entry (conformance/app.json) and
             breadcrumb-entity-resolution (conformance/app-components.json). */}
         <SidebarAssistantsConformanceFixture />
+        <ScopePageFixtures />
         <BreadcrumbEntityResolutionFixture />
 
         {/* /notifications unified-surface surfaces (conformance/app-notifications.json,

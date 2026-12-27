@@ -1,6 +1,70 @@
 {
   "$comment": "The stable data-testid / stable-attribute contract for design-conformance surfaces (cinatra#985, extended by the seeded data-contract wave cinatra#986). Each covered manifest surface maps to the REAL component file(s) that implement it and the attribute literals that MUST be present in that source (scripts/design/check-conformance-testids.mjs turns a missing id into a CI red). Renaming any of these attributes is a BREAKING change to the functional-acceptance suite by design — update the contract, the drivers (contract.ts), and the harness in the same PR. Selector notes document how the suite locates each surface at runtime; harness instrumentation attributes (data-surface-id, data-variant, data-tab, data-installed-version) live on the conformance fixture routes, everything else on real component code.",
   "surfaces": {
+    "sidebar-workspace-entry": {
+      "manifest": "app",
+      "selector": "Management links in order, ending in /workspace.",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/scope-page-fixtures.tsx",
+          "literals": ["sidebar-workspace-entry", "visibleNavGroups()", "<NavGroup"]
+        },
+        {
+          "file": "src/components/app-sidebar.tsx",
+          "literals": ["title: \"Workspace\", url: \"/workspace\""]
+        }
+      ]
+    },
+    "workspace-scope-page": {
+      "manifest": "app",
+      "selector": "Workspace h1 and selected Dashboards tab.",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/scope-page-fixtures.tsx",
+          "literals": ["workspace-scope-page", "data-identity-display-name=\"Workspace\"", "<ScopeSurfacePage"]
+        },
+        {
+          "file": "src/components/scope-surface-page.tsx",
+          "literals": ["<PageHeader", "<EntityScopeTabs"]
+        }
+      ]
+    },
+    "workspace-scope-empty-tab": {
+      "manifest": "app",
+      "selector": "Assistants tab with one action inside Empty.",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/scope-page-fixtures.tsx",
+          "literals": ["workspace-scope-empty-tab", "<ScopeSurfaceTabEmpty tab=\"assistants\" read"]
+        },
+        {
+          "file": "src/components/scope-surface-page.tsx",
+          "literals": ["<Empty data-testid=", "<EmptyContent>"]
+        }
+      ]
+    },
+    "scope-dashboards-tab": {
+      "manifest": "app-artifacts",
+      "selector": "Entity tabs and the collection rows, actions and load states.",
+      "requires": [
+        {
+          "file": "src/app/design-fixtures/conformance/scope-page-fixtures.tsx",
+          "literals": ["scope-dashboards-tab", "data-scope-has-settings", "<EntityScopeTabs", "<ScopeAddDashboardButton"]
+        },
+        {
+          "file": "src/components/dashboards/scope-dashboards-tab.tsx",
+          "literals": ["data-conformance-id=\"scope-dashboards-tab\"", "data-testid=\"scope-dashboards-caption\"", "data-action=\"open-dashboard -> dashboard-canonical\"", "data-action=\"remove-listing -> listing-removed\"", "data-state=\"error\"", "data-state=\"loading\""]
+        },
+        {
+          "file": "src/components/dashboards/scope-dashboards-empty.tsx",
+          "literals": ["data-state=\"empty\""]
+        },
+        {
+          "file": "src/components/dashboards/scope-add-dashboard-button.tsx",
+          "literals": ["data-action=\"open-add-picker -> add-picker-open\""]
+        }
+      ]
+    },
     "agent-assignment-skills": {
       "manifest": "app-extensions",
       "selector": "[data-surface-id=\"agent-assignment-skills\"] mounts the real ScopeAssignmentPage and Skills chooser/rows. Only the data action provider is substituted; source scope, matching options and removal results are read from the product DOM.",

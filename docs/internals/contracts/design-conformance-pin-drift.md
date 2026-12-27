@@ -873,7 +873,7 @@ the file's bytes, the spec-content hash read back out of the adopted body's own
 The four surfaces bind the six `data-field` names of the shared recurrence
 selectors, which the in-flow scheduling step and the schedule card both draw.
 That component is not on the default branch yet: it arrives with cinatra#4280.
-So, as with the Workspace surfaces of the `app` pin, each driver is written in
+Each recurrence driver was written in
 full against the adopted manifest's own field sources
 (`tests/e2e/design/conformance/scheduling-recurrence-driver.ts`) and registered
 in `tests/e2e/design/conformance/contract.ts` behind `awaitingMount`: while the
@@ -889,6 +889,9 @@ the stable-id contract rows land with the component. Every new surface is driven
 by a literal entry of the driver table, so
 `tests/e2e/design/conformance/allowlist.json` is untouched, and no body is
 frozen under the checker's fixtures.
+
+The four scope drivers now use `scope-page-fixtures.tsx` directly. Each
+Workspace shell has its own harness URL so it owns the only main landmark.
 
 ## Reconciliation record — 2026-10-23
 

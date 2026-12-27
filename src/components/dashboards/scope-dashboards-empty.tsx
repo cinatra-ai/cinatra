@@ -4,7 +4,7 @@
  *
  * The drawing gives this state its own words rather than the shared Empty
  * pattern: a centred dashed panel reading "No dashboards in this scope yet" at
- * 12.5px/600 over one helper line at 11px/1.5. The helper names the recourse a
+ * 14px/500 over one helper line at 12px/1.5. The helper names the recourse a
  * MANAGER has - "A manager can Add an existing dashboard, or create one that
  * homes here."
  *
@@ -42,16 +42,17 @@ export function ScopeDashboardsEmptyState({
 } & React.ComponentProps<"div">) {
   return (
     <div
+      data-slot="scope-empty"
       data-state="empty"
-      className="rounded-lg border border-dashed border-line px-3 py-[18px] text-center"
+      className="rounded-2xl border border-dashed border-border px-3 py-[18px] text-center"
       {...rest}
     >
-      <p className="text-scope-empty-title font-semibold text-foreground">
+      <p className="text-scope-empty-title font-medium text-foreground">
         No dashboards in this scope yet
       </p>
       {scopeOffersAddToScope(scopeKind) ? (
-        <p className="mx-auto mt-1.5 max-w-sm text-scope-empty-help text-muted-foreground">
-          A manager can <b className="font-semibold text-foreground">Add</b> an
+        <p className="mx-auto mt-1.25 max-w-sm text-scope-empty-help text-muted-foreground">
+          A manager can <b className="font-medium text-foreground">Add</b> an
           existing dashboard, or create one that homes here.
         </p>
       ) : null}

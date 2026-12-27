@@ -2636,47 +2636,6 @@ const BREADCRUMB_ENTITY_RESOLUTION_DRIVER: SurfaceDriver = {
 };
 
 // ---------------------------------------------------------------------------
-// The §X Workspace surfaces of the application drawing, adopted with the
-// ratification that made the entity-page tablist a five-entry strip
-// (epic cinatra#2806, part of cinatra#3144).
-//
-// The mechanisms these three surfaces name — the Workspace nav entry, the
-// Workspace scope page and its empty tab — are NOT on the default branch. They
-// arrive with the per-scope surfaces change (cinatra#3152, open at the time of
-// writing), and until that lands there is nothing on the conformance harness to
-// assert against.
-//
-// Two things follow, and both are deliberate:
-//
-//   - The app pin IS advanced to the published manifest, so all three surfaces
-//     are declared and generate their batteries. A pin advance is a claim that
-//     this branch answers for the drawing at the new revision, and it does:
-//     these three answer with a named SKIP, never with a pass. The guard, the
-//     allowlist and the testid-contract holdbacks that keep that honest are
-//     checked in scripts/design/__tests__/awaiting-mount-guard.test.mjs.
-//   - The drivers below are nonetheless written in full, against the ratified
-//     manifest's own field sources, action outcomes and state variants. They are
-//     what the advance is waiting for. Nothing here stands in for the surface: a
-//     driver whose surface the harness does not mount SKIPS with the reason, and
-//     the same assertions run for real — unchanged — the moment the mount exists.
-// ---------------------------------------------------------------------------
-
-/** Why an awaiting-mount driver skips, named on every skipped test. */
-const AWAITING_PER_SCOPE_SURFACES =
-  "the real component is not on the default branch yet — it arrives with the " +
-  "per-scope surfaces change (cinatra#3152) — so the conformance harness mounts " +
-  "no such surface. Every assertion in this driver is written and runs unchanged " +
-  "the moment the mount exists.";
-
-/**
- * Wrap a fully written driver whose SURFACE is not on the default branch yet.
- *
- * The guard is the harness mount itself, never a branch name or a revision: while
- * nothing on the harness carries the surface id the whole battery SKIPS with the
- * reason above; the moment a mount does, every assertion runs for real. That is
- * why this is not a stub — it asserts nothing it cannot see, and it hides nothing
- * it can.
- */
 /**
  * A surface the conformance harness has mounted since long before this change.
  * It is the proof that the harness itself rendered, and it is what makes the
@@ -2711,13 +2670,7 @@ const DRAWN_SURFACES = drawnSurfaces(
 function awaitingMount(
   surfaceId: string,
   driver: SurfaceDriver,
-  /**
-   * Why this surface is not on the harness yet. Defaults to the per-scope
-   * reason this helper was introduced for; a later wave whose surfaces await a
-   * DIFFERENT landing (cinatra#3165, epic #3155 W9) passes its own, so the
-   * reason a skipped test prints always names what that surface is waiting on.
-   */
-  reason: string = AWAITING_PER_SCOPE_SURFACES,
+  reason: string,
 ): SurfaceDriver {
   const awaitedOn = async (page: Page): Promise<AwaitedSurface> => {
     const cookies = await page.context().cookies();
@@ -2789,105 +2742,100 @@ function awaitingMount(
   };
 }
 
-/**
- * sidebar-workspace-entry — the Workspace nav entry the amended §IX strip adds.
- * The manifest binds its title to `nav.title` and its one action to
- * `open-workspace -> workspace`; both literals are the conformance contract the
- * real entry must carry, exactly as the Assistants entry above carries its own.
- */
-const SIDEBAR_WORKSPACE_ENTRY_DRIVER: SurfaceDriver = awaitingMount("sidebar-workspace-entry", {
+const SCOPE_TAB_STRIP = ["Dashboards", "Assistants", "Agents", "Artifacts", "Skills"];
+
+function scopeLink(outcome: string, href: string, name: string) {
+  return {
+    outcome,
+    run: async (_page: Page, root: Locator) => {
+      await expect(root).toHaveAttribute("data-ready", "true", { timeout: HYDRATION_TIMEOUT_MS });
+      const link = root.getByRole("link", { name, exact: true }).first();
+      await expect(link).toHaveAttribute("href", href);
+      await clickUntil(link, async () => {
+        await expect(root).toHaveAttribute("data-outcome", outcome, { timeout: 2_000 });
+      });
+    },
+  };
+}
+
+const SIDEBAR_WORKSPACE_ENTRY_DRIVER: SurfaceDriver = {
   path: HARNESS_PATH,
   root: harnessRoot("sidebar-workspace-entry"),
   present: async (_page, root) => {
-    await expect(root.locator('[data-conformance-id="sidebar-workspace-entry"]')).toBeVisible();
-    await expect(root.locator('[data-action="open-workspace -> workspace"]')).toBeVisible();
-    await expect(root.getByRole("button", { name: "Workspace", exact: true })).toBeVisible();
+    await expect(root.getByRole("link")).toHaveText(["Personal", "Projects", "Teams", "Organizations", "Workspace"]);
+    await expect(root.getByRole("button")).toHaveCount(0);
+    await expect(root.locator('a[href="/workspace"]')).toHaveCount(1);
   },
   fields: {
-    // title = nav.title — the entry renders the navigation title, not a scope
-    // name and not a route segment.
     title: {
       source: "nav.title",
       assert: async (_page, root) => {
-        await expect(
-          root.locator('[data-conformance-id="sidebar-workspace-entry"]'),
-        ).toHaveText("Workspace");
+        await expect(root.getByRole("link").last()).toHaveText("Workspace");
       },
     },
   },
-  actions: {
-    "open-workspace": outcomeAction("workspace", "Workspace"),
-  },
+  actions: { "open-workspace": scopeLink("workspace", "/workspace", "Workspace") },
   states: {},
-});
+};
 
-/**
- * workspace-scope-page — the Workspace scope page the amended drawing adds to
- * the scopes. Its one field binds the page's name to the scope identity's
- * DISPLAY NAME; the three state variants are the drawing's own.
- */
-const WORKSPACE_SCOPE_PAGE_DRIVER: SurfaceDriver = awaitingMount("workspace-scope-page", {
-  path: HARNESS_PATH,
+async function workspaceStrip(root: Locator, selected: string) {
+  await expect(root.getByRole("tab")).toHaveText(SCOPE_TAB_STRIP);
+  await expect(root.getByRole("tab", { selected: true })).toHaveText(selected);
+}
+
+function dashboardState(state: "empty" | "error" | "loading", workspace = false): StateAssert {
+  return async (page) => {
+    if (workspace) await page.goto(`${HARNESS_PATH}?workspace=${state}`, { waitUntil: "domcontentloaded" });
+    const id = workspace ? "workspace-scope-page" : "scope-dashboards-tab";
+    const mount = page.locator(`[data-surface-id="${id}"][data-variant="${state}"]`);
+    const box = mount.locator(`[data-slot="scope-${state}"][data-state="${state}"]`);
+    await expect(box).toBeVisible();
+    if (state === "loading") await expect(box.locator('[data-slot="skeleton"]')).toHaveCount(3);
+    if (workspace) await workspaceStrip(mount, "Dashboards");
+    await dashboardValues(mount, state);
+  };
+}
+
+const WORKSPACE_SCOPE_PAGE_DRIVER: SurfaceDriver = {
+  path: `${HARNESS_PATH}?workspace=populated`,
   root: harnessRoot("workspace-scope-page"),
   present: async (_page, root) => {
-    await expect(root.locator('[data-conformance-id="workspace-scope-page"]')).toBeVisible();
-    await expect(root.locator('[data-testid="workspace-scope-name"]')).toBeVisible();
+    await expect(root.locator("h1")).toBeVisible();
+    await workspaceStrip(root, "Dashboards");
+    await expect(root.locator('[data-state="kind:artifact"] li').first()).toBeVisible();
   },
   fields: {
-    // name = identity.displayName — the page names the scope by its display
-    // name and NEVER by the id it was resolved from (the same floor rule the
-    // breadcrumb driver above holds). The mount publishes both on the surface
-    // root, so asserting the wrong source cannot accidentally pass.
     name: {
       source: "identity.displayName",
       assert: async (_page, root) => {
-        const displayName = await root.getAttribute("data-identity-display-name");
-        expect(
-          displayName,
-          'the harness mount for "workspace-scope-page" must publish the seeded identity display name as data-identity-display-name, so this assertion names a source of truth rather than whatever the page rendered',
-        ).toBeTruthy();
-        const name = root.locator('[data-testid="workspace-scope-name"]');
-        await expect(name).toHaveText(displayName!);
-        const identityId = await root.getAttribute("data-identity-id");
-        if (identityId) await expect(name).not.toContainText(identityId);
+        await expect(root).toHaveAttribute("data-identity-display-name", "Workspace");
+        await expect(root.locator("h1")).toHaveText((await root.getAttribute("data-identity-display-name"))!);
       },
     },
   },
   actions: {},
   states: {
-    empty: variantSlotState("workspace-scope-page", "empty", "empty"),
-    error: variantSlotState("workspace-scope-page", "error", "alert"),
-    loading: variantSlotState("workspace-scope-page", "loading", "skeleton"),
+    empty: dashboardState("empty", true),
+    error: dashboardState("error", true),
+    loading: dashboardState("loading", true),
   },
-});
+};
 
-/**
- * workspace-scope-empty-tab — a tab of the five-entry strip that the Workspace
- * scope has nothing to show in. The drawing gives it exactly one state, and the
- * whole point of the surface is that the empty state is a real, drawn treatment
- * rather than a blank panel.
- */
-const WORKSPACE_SCOPE_EMPTY_TAB_DRIVER: SurfaceDriver = awaitingMount("workspace-scope-empty-tab", {
-  path: HARNESS_PATH,
+const WORKSPACE_SCOPE_EMPTY_TAB_DRIVER: SurfaceDriver = {
+  path: `${HARNESS_PATH}?workspace=assistants`,
   root: (page) => page.locator('[data-surface-id="workspace-scope-empty-tab"][data-variant="empty"]'),
   present: async (_page, root) => {
-    await expect(root.locator('[data-slot="empty"]')).toBeVisible();
+    await workspaceStrip(root, "Assistants");
+    const actions = root.locator('[data-slot="empty"] :is(button, a)');
+    await expect(actions).toHaveCount(1);
+    await expect(actions).toBeVisible();
   },
   fields: {},
   actions: {},
   states: {
     empty: variantSlotState("workspace-scope-empty-tab", "empty", "empty"),
   },
-});
-
-
-/**
- * The ratified entity-page tab strip: five entries, in this order, on EVERY
- * scope. Settings is not a member of it — where a scope has one it is appended
- * AFTER these five, which is exactly what the amendment changed (Settings used
- * to be the second entry, and a personal scope used to carry Dashboards alone).
- */
-const SCOPE_TAB_STRIP = ["Dashboards", "Assistants", "Agents", "Artifacts", "Skills"];
+};
 
 /**
  * Action driver for a surface whose control declares its own manifest action.
@@ -2912,92 +2860,163 @@ function declaredAction(
   };
 }
 
-/**
- * scope-dashboards-tab — the entity-page tab the same ratification amended, in
- * section IX of the artifacts drawing.
- *
- * Measured against the two published artifacts, the amendment moved the drawing
- * bytes and moved NO declared aspect of this surface: its one field, its three
- * actions and its four states are identical before and after. So the strip
- * itself needs an assertion the manifest cannot ask for, and `present` makes it
- * — the five entries in the ratified order, with Settings appended LAST where a
- * scope has one and absent where it has none. The declared aspects are driven on
- * the harness instrumentation this file already uses everywhere else: the field
- * element names its own binding (`data-field="name=identity.displayName"`, the
- * convention the shipped dashboard row carries), and each action is the control
- * that declares that action and outcome.
- *
- * Like the three surfaces above, none of this is on the default branch: the
- * scope surfaces arrive with cinatra#3152, so the whole battery SKIPS with the
- * reason until the harness mounts the surface, and runs unchanged afterwards.
- */
-const SCOPE_DASHBOARDS_TAB_DRIVER: SurfaceDriver = awaitingMount("scope-dashboards-tab", {
+// Resolve expected colours in the same document, including dark mode.
+async function dashboardValues(root: Locator, state: string) {
+  const differences = await root.evaluate((mount, variant) => {
+    const retro = document.documentElement.dataset.theme === "retro";
+    const probe = document.createElement("div");
+    document.body.append(probe);
+    const errors: string[] = [];
+    // One colour has several notations, so colours are compared as painted.
+    const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    function painted(color: string) {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+      return [...canvas.getImageData(0, 0, 1, 1).data];
+    }
+    function sameColour(a: string, b: string) {
+      const other = painted(b);
+      return painted(a).every((part, i) => Math.abs(part - other[i]) <= 1);
+    }
+    function check(selector: string, values: Record<string, string>) {
+      const node = mount.querySelector<HTMLElement>(selector);
+      if (!node) throw new Error(`Missing ${selector}`);
+      const css = getComputedStyle(node);
+      for (const [key, value] of Object.entries(values)) {
+        const actual = css.getPropertyValue(key);
+        const isColour = key.endsWith("color");
+        probe.style.setProperty("color", isColour ? value : "");
+        const expected = isColour ? getComputedStyle(probe).color : value;
+        if (isColour ? !sameColour(actual, expected) : actual !== expected) errors.push(`${selector} ${key}: ${actual}, expected ${expected}`);
+      }
+    }
+    const ink = "var(--foreground)";
+    const muted = "var(--muted-foreground)";
+    const weight = retro ? "600" : "500";
+    const radius = retro ? "8px" : "18px";
+    const line = retro ? "var(--line)" : "var(--border)";
+    const frame = { "border-width": "1px", "border-color": line, "border-radius": radius };
+    const title = { "font-size": "14px", "font-weight": weight, color: ink };
+    const tint = (color: string, percent: number) => `color-mix(in oklab, ${color} ${percent}%, transparent)`;
+    if (variant === "populated") {
+      check('[data-state="kind:artifact"]', { gap: "12px" });
+      check('[data-slot="scope-caption"]', {
+        "font-size": retro ? "13px" : "14px", "line-height": retro ? "19.5px" : "21px", color: retro ? muted : ink,
+      });
+      check('[data-slot="scope-caption"] b', { "font-weight": weight, color: ink });
+      check("ul", { ...frame, "border-style": "solid", overflow: "hidden", "background-color": retro ? "var(--card)" : "var(--surface-strong)" });
+      check("li", { padding: "12px 14px", gap: "12px", "border-bottom-width": "1px", "border-bottom-color": line });
+      const icon = retro ? "var(--primary)" : "oklch(0.556 0 0)";
+      check('[data-slot="scope-icon"]', {
+        width: "34px", height: "34px", "border-radius": retro ? "8px" : "10px",
+        color: icon, "background-color": tint(icon, retro ? 10 : 14),
+      });
+      check('[data-slot="scope-icon"] svg', { color: icon });
+      check('[data-slot="scope-name"]', title);
+      check('[data-slot="scope-meta"]', { "font-size": "12px", color: muted, "margin-top": retro ? "2px" : "3px" });
+      for (const tag of ["a", "button"]) {
+        check(`li:nth-child(2) ${tag}[data-variant="outline"][data-size="sm"]`, {
+          height: "28px", "font-size": retro ? "12.8px" : "14px", "font-weight": "500",
+          "border-radius": retro ? "6px" : radius, padding: retro ? "0px 10px" : "0px 12px",
+        });
+      }
+    } else if (variant === "empty") {
+      const box = '[data-slot="scope-empty"]';
+      check(box, { ...frame, "border-style": "dashed", padding: "18px 12px", "text-align": "center" });
+      check(box + " p", { ...title, "font-size": retro ? "12.5px" : "14px" });
+      check(box + " p + p", {
+        "font-size": retro ? "11px" : "12px", "line-height": retro ? "16.5px" : "18px",
+        "margin-top": retro ? "6px" : "5px", color: muted,
+      });
+      check(box + " b", { color: ink, "font-weight": weight });
+    } else if (variant === "error") {
+      check('[data-state="error"]', {
+        ...frame, "border-style": "solid", "border-color": tint("var(--destructive)", retro ? 40 : 34),
+        "background-color": tint("var(--destructive)", retro ? 5 : 6), padding: "14px 12px", "text-align": "center",
+      });
+      check('[data-state="error"] p', { ...title, "font-size": retro ? "12px" : "14px" });
+    } else {
+      check('[data-state="loading"]', { gap: "8px" });
+      // Read the resting opacity between pulses.
+      mount.querySelectorAll('[data-slot="skeleton"]').forEach((bar, i) => {
+        bar.getAnimations().forEach((animation) => animation.cancel());
+        check(`[data-slot="skeleton"]:nth-child(${i + 1})`, {
+          height: "38px", "border-radius": radius, opacity: ["1", "0.7", "0.45"][i],
+          "background-color": retro ? "var(--muted)" : "var(--surface-muted)",
+        });
+      });
+    }
+    probe.remove();
+    return errors;
+  }, state);
+  expect(differences).toEqual([]);
+}
+
+const SCOPE_DASHBOARDS_TAB_DRIVER: SurfaceDriver = {
   path: HARNESS_PATH,
   root: harnessRoot("scope-dashboards-tab"),
-  present: async (page) => {
-    // "on every scope, Settings appended last only where a scope has one" is a
-    // statement about a SET of scopes, so it is graded over every mount of the
-    // surface, and each mount has to declare which half of the rule it stands
-    // for. `data-scope-has-settings` is that declaration, in the same shape as
-    // the `data-field` / `data-action` instrumentation this file already reads;
-    // an undeclared mount FAILS rather than being read charitably.
-    const mounts = page.locator(`[data-surface-id="scope-dashboards-tab"]`);
-    const mountCount = await mounts.count();
-    expect(mountCount, "no scope-dashboards-tab mount on the harness").toBeGreaterThan(0);
-
+  present: async (page, root) => {
+    await expect(root.locator('[data-slot="scope-list"] li')).toHaveCount(3);
+    const mounts = page.locator('[data-surface-id="scope-dashboards-tab"]');
+    await expect(root).toHaveAttribute("data-scope-has-settings", "true");
+    const personal = mounts.and(page.locator('[data-variant="personal"]'));
+    await expect(personal).toHaveAttribute("data-scope-has-settings", "false");
+    await expect(personal.getByTestId("scope-dashboards-caption")).toHaveText("The dashboards you own.");
+    await expect(personal.getByRole("button")).toHaveCount(0);
     const withSettings: boolean[] = [];
-    for (let index = 0; index < mountCount; index += 1) {
-      const mount = mounts.nth(index);
+    for (const mount of await mounts.all()) {
       const declared = await mount.getAttribute("data-scope-has-settings");
-      expect(
-        declared,
-        `every scope-dashboards-tab mount declares data-scope-has-settings="true" or "false" — the tested scope's own answer to the conditional half of the ratified strip. Mount ${index} declares ${JSON.stringify(declared)}.`,
-      ).toMatch(/^(true|false)$/);
+      expect(declared).toMatch(/^(true|false)$/);
       const hasSettings = declared === "true";
-      const entries = (await mount.locator('[role="tablist"] [role="tab"]').allInnerTexts()).map(
-        (entry) => entry.trim(),
-      );
-      expect(
-        entries,
-        `the entity-page tablist is the five-entry strip in the ratified order — Dashboards, Assistants, Agents, Artifacts, Skills — with Settings appended LAST where the scope has one and absent where it has none (mount ${index}, data-scope-has-settings=${declared})`,
-      ).toEqual(hasSettings ? [...SCOPE_TAB_STRIP, "Settings"] : [...SCOPE_TAB_STRIP]);
+      await expect(mount.getByRole("tab")).toHaveText(hasSettings ? [...SCOPE_TAB_STRIP, "Settings"] : SCOPE_TAB_STRIP);
+      await expect(mount.getByRole("tab", { selected: true })).toHaveText("Dashboards");
       withSettings.push(hasSettings);
     }
-
-    expect(
-      withSettings.includes(true) && withSettings.includes(false),
-      `the ratified strip is conditional, so both halves must be mounted: a scope that HAS Settings and a scope that has none. The harness mounts ${JSON.stringify(withSettings)}.`,
-    ).toBe(true);
+    expect(withSettings.includes(true) && withSettings.includes(false)).toBe(true);
+    await expect(root.getByTestId("scope-dashboards-caption").locator("b")).toHaveText("Team: Growth");
+    await expect(root.locator("li").first().getByRole("button", { name: "Remove" })).toHaveCount(0);
+    await expect(root.getByRole("button", { name: "Remove" })).toHaveCount(2);
+    await expect(root.getByRole("link", { name: "Open" })).toHaveCount(3);
+    await dashboardValues(root, "populated");
   },
   fields: {
-    // name = identity.displayName — the listing row names the entity by its
-    // display name. The element declares its own binding, so a mount that bound
-    // the wrong source cannot satisfy this locator by accident.
     name: {
       source: "identity.displayName",
       assert: async (_page, root) => {
-        await expect(
-          root.locator('[data-field="name=identity.displayName"]').first(),
-        ).toBeVisible();
+        await expect(root.locator('[data-field="name=identity.displayName"] [data-slot="scope-name"]'))
+          .toHaveText(["Overview", "Sales", "Retention"]);
       },
     },
   },
   actions: {
-    "open-add-picker": declaredAction("open-add-picker", "add-picker-open"),
-    "open-dashboard": declaredAction("open-dashboard", "dashboard-canonical"),
-    "remove-listing": declaredAction("remove-listing", "listing-removed"),
-  },
-  states: {
-    empty: variantSlotState("scope-dashboards-tab", "empty", "empty"),
-    error: variantSlotState("scope-dashboards-tab", "error", "alert"),
-    loading: variantSlotState("scope-dashboards-tab", "loading", "skeleton"),
-    // kind:artifact — the listing row's own kind declaration, the same
-    // `kind:` state shape the extension-detail and connector drivers assert.
-    "kind:artifact": async (_page, root) => {
-      await expect(root.locator('[data-kind="artifact"]').first()).toBeVisible();
+    "open-add-picker": {
+      outcome: "add-picker-open",
+      run: async (page, root) => {
+        await clickUntil(root.locator('[data-action="open-add-picker -> add-picker-open"]'), async () => {
+          await expect(page.getByRole("dialog", { name: "Add a dashboard to Team: Growth" })).toBeVisible({ timeout: 2_000 });
+        });
+      },
+    },
+    "open-dashboard": scopeLink("dashboard-canonical", "/teams/growth/dashboards/overview", "Open"),
+    "remove-listing": {
+      outcome: "listing-removed",
+      run: async (_page, root) => {
+        await clickUntil(root.locator('[data-action="remove-listing -> listing-removed"]').first(), async () => {
+          await expect(root).toHaveAttribute("data-outcome", "listing-removed", { timeout: 2_000 });
+        });
+      },
     },
   },
-});
+  states: {
+    empty: dashboardState("empty"),
+    error: dashboardState("error"),
+    loading: dashboardState("loading"),
+    "kind:artifact": async (_page, root) => {
+      await expect(root.locator('[data-state="kind:artifact"]')).toBeVisible();
+    },
+  },
+};
 
 // ---------------------------------------------------------------------------
 // /notifications unified-surface drivers (cinatra#1549 E11-AC2) — the nine
@@ -8307,17 +8326,9 @@ export const SURFACE_DRIVERS: Record<string, SurfaceDriver> = {
   "combobox": COMBOBOX_SURFACE_DRIVER,
   "scroll-area": SCROLL_AREA_SURFACE_DRIVER,
   "input-otp": INPUT_OTP_SURFACE_DRIVER,
-  // The Workspace surfaces the ratified drawing adds (epic cinatra#2806). Their
-  // manifest is not pinned yet, so these generate no test today; they are what
-  // the recorded pin advance is waiting for, and they SKIP with a reason until
-  // the harness mounts the real surface (cinatra#3152).
   "sidebar-workspace-entry": SIDEBAR_WORKSPACE_ENTRY_DRIVER,
   "workspace-scope-page": WORKSPACE_SCOPE_PAGE_DRIVER,
   "workspace-scope-empty-tab": WORKSPACE_SCOPE_EMPTY_TAB_DRIVER,
-  // The entity-page tab the same ratification amended (section IX of the
-  // artifacts drawing). Its manifest is STAGED, not pinned, so only the
-  // aspects driven here generate a test; each SKIPS with a reason until the
-  // harness mounts the surface (cinatra#3152).
   "scope-dashboards-tab": SCOPE_DASHBOARDS_TAB_DRIVER,
   ...Object.fromEntries(
     CONFORMANCE_CARD_FIXTURES.map((fixture) => [fixture.surfaceId, cardDriver(fixture)]),

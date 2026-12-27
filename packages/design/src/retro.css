@@ -2523,6 +2523,60 @@
   font-size: 15px;
 }
 
+/* The Dashboards tab of a scope page keeps the sizes and colours of the retro
+   drawing. The sizes stand here and not in the PACK rule: the theme writes its
+   own `--text-scope-*` values later in the same layer, so they would win. */
+[data-theme="retro"] [data-slot="scope-caption"] {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+[data-theme="retro"] [data-slot="scope-caption"] b,
+[data-theme="retro"] [data-slot="scope-name"],
+[data-theme="retro"] [data-slot="scope-empty"] b,
+[data-theme="retro"] [data-slot="scope-empty"] p:first-child,
+[data-theme="retro"] [data-slot="scope-error"] p {
+  font-weight: 600;
+}
+[data-theme="retro"] [data-slot="scope-list"],
+[data-theme="retro"] [data-slot="scope-empty"],
+[data-theme="retro"] [data-slot="scope-error"],
+[data-theme="retro"] [data-slot="scope-loading"] [data-slot="skeleton"] {
+  border-radius: var(--radius-lg);
+}
+[data-theme="retro"] [data-slot="scope-list"],
+[data-theme="retro"] [data-slot="scope-list"] > li,
+[data-theme="retro"] [data-slot="scope-empty"] {
+  border-color: var(--line);
+}
+[data-theme="retro"] [data-slot="scope-list"] {
+  background-color: var(--card);
+}
+[data-theme="retro"] [data-slot="scope-icon"] {
+  color: var(--primary);
+  background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+}
+[data-theme="retro"] [data-slot="scope-meta"] {
+  margin-top: 2px;
+}
+[data-theme="retro"] [data-slot="scope-empty"] p:first-child {
+  font-size: 12.5px;
+}
+[data-theme="retro"] [data-slot="scope-empty"] p + p {
+  font-size: 11px;
+  margin-top: 6px;
+}
+[data-theme="retro"] [data-slot="scope-error"] {
+  border-color: color-mix(in oklab, var(--destructive) 40%, transparent);
+  background-color: color-mix(in oklab, var(--destructive) 5%, transparent);
+}
+[data-theme="retro"] [data-slot="scope-error"] p {
+  font-size: 12px;
+  line-height: calc(16 / 12);
+}
+[data-theme="retro"] [data-slot="scope-loading"] [data-slot="skeleton"] {
+  background-color: var(--muted);
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */

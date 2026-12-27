@@ -1,24 +1,4 @@
-// The surfaces the conformance harness DRIVES but cannot yet MOUNT.
-//
-// Three surfaces of the application drawing (the Workspace sidebar entry, the
-// Workspace scope page and its empty tab) and one surface of the staged
-// artifacts drawing (the entity-page tablist) are declared by their manifests
-// and fully driven in contract.ts, while their components are not on the
-// default branch — they arrive with the per-scope surfaces change
-// (cinatra#3152). Each driver is therefore wrapped in `awaitingMount()`, which
-// SKIPS the battery with a named reason instead of passing on an assertion it
-// never made. The four recurrence readings of the components drawing left this
-// list when their harness mount landed (scheduling-recurrence-mount.test.mjs).
-//
-// This file is what holds that arrangement honest. It is the successor of the
-// pending-advance record retired when the application pin advanced: the
-// advance-specific assertions went with the advance, and everything that
-// guards the awaiting-mount arrangement itself lives on here, because none of
-// it was ever about the pin.
-//
-// It reds if a driver for one of those surfaces disappears, if one is quietly
-// absorbed by the shrink-only allowlist, if a testid-contract entry is added
-// before the component file exists, or if the guard stops being fail-closed.
+// The four scope rows now mount real components. Other rows still use the guard.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -33,103 +13,32 @@ const CONTRACT_TS = path.join(CONF_DIR, "contract.ts");
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 const contractSource = readFileSync(CONTRACT_TS, "utf8");
 
-/**
- * Every surface driven behind the guard, with the manifest that declares it and
- * the change that brings its component.
- */
-const AWAITING_SURFACES = [
-  { id: "sidebar-workspace-entry", manifest: "app.json", awaits: "cinatra#3152" },
-  { id: "workspace-scope-page", manifest: "app.json", awaits: "cinatra#3152" },
-  { id: "workspace-scope-empty-tab", manifest: "app.json", awaits: "cinatra#3152" },
-  { id: "scope-dashboards-tab", manifest: "app-artifacts.json", awaits: "cinatra#3152" },
+const scopes = [
+  ["sidebar-workspace-entry", "app"],
+  ["workspace-scope-page", "app"],
+  ["workspace-scope-empty-tab", "app"],
+  ["scope-dashboards-tab", "app-artifacts"],
 ];
 
-describe("every awaiting-mount surface is declared and driven", () => {
-  it.each(AWAITING_SURFACES)(
-    "$id is declared by $manifest",
-    ({ id, manifest }) => {
-      const declared = readJson(path.join(CONF_DIR, "manifests", manifest)).surfaces.map(
-        (surface) => surface.id,
-      );
-      expect(
-        declared,
-        `manifests/${manifest} no longer declares "${id}" — this record names a surface that does not exist.`,
-      ).toContain(id);
-    },
-  );
+describe("mounted scope surfaces", () => {
+  const contract = readJson(path.join(CONF_DIR, "testid-contract.json"));
+  const allow = readJson(path.join(CONF_DIR, "allowlist.json")).allow;
 
-  it.each(AWAITING_SURFACES)("$id has a driver registered in contract.ts", ({ id }) => {
-    expect(
-      contractSource.includes(`"${id}": `),
-      `tests/e2e/design/conformance/contract.ts registers no driver for "${id}". A manifest surface with no driver and no allowlist entry is a red, and allowlist.json is shrink-only.`,
-    ).toBe(true);
-  });
-
-  it.each(AWAITING_SURFACES)(
-    "$id is driven behind the awaiting-mount guard, not stubbed",
-    ({ id }) => {
-      expect(
-        contractSource.includes(`awaitingMount("${id}"`),
-        `the driver for "${id}" is not wrapped in awaitingMount(). Its surface is not on the default branch, so its battery has to SKIP with a reason when the harness mounts nothing — never pass on an assertion it did not make.`,
-      ).toBe(true);
-    },
-  );
-
-  it.each([...new Set(AWAITING_SURFACES.map((surface) => surface.awaits))])(
-    "names the change %s the guard is waiting for",
-    (change) => {
-      expect(contractSource).toContain(change);
-    },
-  );
-});
-
-describe("no awaiting-mount surface is absorbed instead of driven", () => {
-  it("adds no allowlist entry for any of them", () => {
-    const allowlist = readJson(path.join(CONF_DIR, "allowlist.json")).allow;
-    const ids = AWAITING_SURFACES.map((surface) => surface.id);
-    const absorbed = allowlist
-      .map((entry) => entry.surface)
-      .filter((surface) => ids.includes(surface));
-    expect(
-      absorbed,
-      `allowlist.json exempts ${absorbed.join(", ")}, a surface driven behind the awaiting-mount guard. The coverage ratchet is shrink-only: an adopted surface is driven or it is not adopted.`,
-    ).toEqual([]);
-  });
-
-  it("holds the testid contract back until the component files exist", () => {
-    // check-conformance-testids.mjs reds on a `requires[].file` that is not in
-    // the tree, so the contract entries for these surfaces land WITH the
-    // components (cinatra#3152) and not before. Asserted rather than noted, so
-    // an entry added early is caught here with the reason rather than as a bare
-    // missing-file error from the checker.
-    const contract = readJson(path.join(CONF_DIR, "testid-contract.json"));
-    const early = AWAITING_SURFACES.map((surface) => surface.id).filter(
-      (id) => contract.surfaces[id] !== undefined,
-    );
-    expect(
-      early,
-      `testid-contract.json covers ${early.join(", ")}, whose component files are not on this branch. Add the entry in the change that brings the component (cinatra#3152).`,
-    ).toEqual([]);
+  it.each(scopes)("%s runs without the guard", (id, manifest) => {
+    const { surfaces } = readJson(path.join(CONF_DIR, "manifests", `${manifest}.json`));
+    expect(surfaces.map((surface) => surface.id)).toContain(id);
+    expect(contractSource).toContain(`"${id}": `);
+    expect(contractSource).not.toContain(`awaitingMount("${id}"`);
+    expect(allow.map((entry) => entry.surface)).not.toContain(id);
+    expect(contract.surfaces[id].manifest).toBe(manifest);
   });
 });
-
-// ---------------------------------------------------------------------------
-// The guard has to be fail-CLOSED.
-//
-// Everything above rests on one property: a driver whose surface is not on this
-// branch SKIPS, and nothing else skips. A guard that reads absence from an
-// instantaneous DOM count breaks that property twice over — it races a surface
-// that mounts a tick after `domcontentloaded`, and it reports a harness that did
-// not render at all as a surface awaiting the per-scope surfaces change. Either
-// way a real failure would be reported as a skip, which is exactly the outcome
-// this arrangement exists to prevent. These assertions hold the guard to it.
-// ---------------------------------------------------------------------------
 
 describe("the awaiting-mount guard is fail-closed", () => {
   it("proves the harness rendered before it is allowed to skip anything", () => {
     expect(
       /HARNESS_ANCHOR_SURFACE_ID[\s\S]{0,600}?toBeAttached/.test(contractSource),
-      "awaitingMount() must first assert a surface the harness has mounted all along, so a blank page or a boot error FAILS instead of masquerading as a surface awaiting cinatra#3152.",
+      "awaitingMount() must first assert a surface the harness has mounted all along, so a blank page or a boot error FAILS instead of masquerading as a missing mount.",
     ).toBe(true);
   });
 

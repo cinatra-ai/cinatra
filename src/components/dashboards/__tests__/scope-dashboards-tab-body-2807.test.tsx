@@ -6,9 +6,7 @@
 // The third proof round graded the body absent or replaced on four of the five
 // scopes. Every assertion below quotes the sentence it locks:
 //
-//   - "The dashboards in <b>Team: Growth</b>." — a muted 13px line naming the
-//     ENTITY, drawn as `font-size:13px; color:var(--muted)` with the entity in
-//     ink inside it. NOT a bold heading naming the scope kind.
+//   - The caption names the entity in body text.
 //   - "On a personal scope the tab shows the acting user's own dashboards" —
 //     drawn with the caption "The dashboards you own."
 //   - "a personal user scope and the whole-workspace scope are not add-to-scope
@@ -57,7 +55,7 @@ function data(over: Partial<ScopeDashboardsTabData> = {}): ScopeDashboardsTabDat
 }
 
 describe("the drawn caption", () => {
-  it("names the ENTITY in a muted, non-bold 13px line — not a kind-named heading", () => {
+  it("names the entity in a 14px foreground caption", () => {
     render(
       <ScopeDashboardsTab
         data={data()}
@@ -65,16 +63,14 @@ describe("the drawn caption", () => {
       />,
     );
     const caption = screen.getByTestId("scope-dashboards-caption");
-    // The drawn treatment: 13px, the muted ink token, and NOT a heading.
     expect(caption.className).toContain("text-scope-caption");
-    expect(caption.className).toContain("text-muted-foreground");
+    expect(caption.className).toContain("text-foreground");
     expect(caption.className).not.toContain("font-semibold");
     expect(caption.tagName).toBe("P");
     expect(caption.textContent).toBe("The dashboards in Team: Growth.");
-    // The entity itself is the ink half of that line.
     const entity = caption.querySelector("b");
     expect(entity?.textContent).toBe("Team: Growth");
-    expect(entity?.className).toContain("text-foreground");
+    expect(entity?.className).toContain("font-medium text-foreground");
     // The kind-named heading the third round graded is gone.
     expect(document.querySelector("h2")).toBeNull();
     expect(caption.textContent).not.toContain("Dashboards in this team");
@@ -169,9 +165,6 @@ describe("the ORGANIZATION scope draws the whole drawn body (fix leg 5)", () => 
 });
 
 describe("the empty block, at the drawn type step and under the drawing's own suppression rule (fix leg 5)", () => {
-  // The load-states drawing gives the empty panel two lines at two different
-  // steps: the headline at `font-weight:600; font-size:12.5px; color:var(--ink)`
-  // over the helper at `font-size:11px; color:var(--muted); line-height:1.5`.
   it("draws the headline one step over the helper, at the drawn sizes", () => {
     render(
       <ScopeDashboardsTab
@@ -181,12 +174,14 @@ describe("the empty block, at the drawn type step and under the drawing's own su
     );
     const headline = screen.getByText("No dashboards in this scope yet");
     expect(headline.className).toContain("text-scope-empty-title");
-    expect(headline.className).toContain("font-semibold");
+    expect(headline.className).toContain("font-medium");
     expect(headline.className).toContain("text-foreground");
     const helper = screen.getByText(/an existing dashboard, or create one/);
     expect(helper.className).toContain("text-scope-empty-help");
     expect(helper.className).not.toContain("font-semibold");
     expect(helper.className).toContain("text-muted-foreground");
+    expect(helper.className).toContain("mt-1.25");
+    expect(helper.querySelector("b")?.className).toContain("font-medium text-foreground");
     // The two steps are distinct — the round graded them equal.
     expect(headline.className).not.toContain("text-scope-empty-help");
     expect(helper.className).not.toContain("text-scope-empty-title");

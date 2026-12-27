@@ -562,11 +562,6 @@
     ],
     [
       "exports",
-      "src/components/dashboards/scope-dashboards-tab.tsx",
-      "ScopeDashboardsTabLoading"
-    ],
-    [
-      "exports",
       "src/components/data-safety/retention-badge.tsx",
       "RetentionBadge"
     ],
