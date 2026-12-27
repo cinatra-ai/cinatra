@@ -1,5 +1,5 @@
 // DDL parity for `artifact_review_audit.note` (cinatra#7513): the fresh-install bootstrap leaf
-// (src/lib/artifacts/artifact-review-gate-schema.ts), the operator-upgrade migration (migrations/core/core__0167) and the
+// (src/lib/artifacts/artifact-review-gate-schema.ts), the operator-upgrade migration (migrations/core/core__0168) and the
 // Drizzle table name the same column. What is written into it is proven against Postgres in
 // packages/agents/src/__tests__/artifact-review-gate-store.integration.test.ts.
 import { readFileSync } from "node:fs";
@@ -12,14 +12,14 @@ import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 
 type Pgm = { sql: (s: string) => void; noTransaction: () => void };
 type Mod = { reviewAuditNoteDdlSql: string; up: (pgm: Pgm) => void; down: (pgm: Pgm) => void };
-const load = async () => (await import("../../../migrations/core/core__0167_review-audit-note.mjs")) as unknown as Mod;
+const load = async () => (await import("../../../migrations/core/core__0168_review-audit-note.mjs")) as unknown as Mod;
 const record = (fn: (pgm: Pgm) => void) => {
   const out: string[] = [];
   fn({ sql: (s) => out.push(s), noTransaction: () => out.push("no transaction") });
   return out;
 };
 
-describe("artifact_review_audit.note — DDL parity (core__0167)", () => {
+describe("artifact_review_audit.note — DDL parity (core__0168)", () => {
   it("the bootstrap adds it once, after the table, with the migration's statement and the schema name quoted", async () => {
     const texts = buildCreateStoreSchemaQueries('we"ird').map((q) => q.text);
     const table = texts.findIndex((t) => t.includes('CREATE TABLE IF NOT EXISTS "we""ird"."artifact_review_audit"'));
@@ -46,11 +46,11 @@ describe("artifact_review_audit.note — DDL parity (core__0167)", () => {
     const { note } = getTableColumns(agentsSchema.artifactReviewAudit);
     expect(note).toMatchObject({ name: "note", notNull: false });
     const fragment = JSON.parse(
-      readFileSync(path.join(process.cwd(), "migrations/manifest.d/core__0167_review-audit-note.json"), "utf8"),
+      readFileSync(path.join(process.cwd(), "migrations/manifest.d/core__0168_review-audit-note.json"), "utf8"),
     );
     expect(fragment).toMatchObject({
-      seq: "0167",
-      file: "core/core__0167_review-audit-note.mjs",
+      seq: "0168",
+      file: "core/core__0168_review-audit-note.mjs",
       destructive: false,
       tables: ["artifact_review_audit"],
     });

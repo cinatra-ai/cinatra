@@ -650,7 +650,7 @@ afterAll(async () => {
   it("NOTE: the upgrade adds the column beside existing entries, which read null; a replay changes nothing", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const target: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" };
-    const migration = (await import("../../../../migrations/core/core__0167_review-audit-note.mjs")) as unknown as Record<
+    const migration = (await import("../../../../migrations/core/core__0168_review-audit-note.mjs")) as unknown as Record<
       "up" | "down",
       (pgm: { sql: (s: string) => void; noTransaction: () => void }) => void
     >;

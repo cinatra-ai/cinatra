@@ -428,7 +428,7 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS reopen_count integer NOT NULL DEFAULT 0` },
     // cinatra#4762 (core__0135): the run's reset_generation at the gate's raise; nullable, no backfill.
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS run_generation integer` },
-    // cinatra#7513 (core__0167): the reviewer's note on the decision's audit entry; nullable, no backfill.
+    // cinatra#7513 (core__0168): the reviewer's note on the decision's audit entry; nullable, no backfill.
     { text: `ALTER TABLE "${q}"."artifact_review_audit" ADD COLUMN IF NOT EXISTS note text` },
     // cinatra#4762 (core__0135): the producing attempt's reset_generation, stamped when the event is written.
     { text: `ALTER TABLE "${q}"."artifact_produced_outbox" ADD COLUMN IF NOT EXISTS producer_run_generation integer` },
