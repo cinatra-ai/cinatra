@@ -49,7 +49,7 @@
 //                                   provider rows the routing page (/connectors/email) draws, beside a
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
-//   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
+//   family.blog-system / social-media-system / email-system   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
@@ -318,7 +318,6 @@ import {
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
@@ -1277,7 +1276,6 @@ import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvide
 import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
-import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
@@ -1388,7 +1386,6 @@ const ALL_CAPABILITIES = [
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
@@ -1485,9 +1482,6 @@ export function register(ctx) {
   });
   ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SYSTEM_CAPABILITY)}, {
     impl: { marker: "made-up", sendEmail: async () => ({ providerId: "made-up" }) },
-  });
-  ctx.capabilities.registerProvider(${JSON.stringify(CRM_LIST_READER_CAPABILITY_ID)}, {
-    impl: { marker: "made-up", searchLists: async () => [{ id: "made-up" }] },
   });
 }
 `;
@@ -1912,10 +1906,6 @@ beforeAll(async () => {
   registerCapabilityProvider(EMAIL_SYSTEM_CAPABILITY, {
     ...incumbent,
     impl: { marker: "incumbent", sendEmail: async () => ({ providerId: "incumbent" }) },
-  });
-  registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-    ...incumbent,
-    impl: { marker: "incumbent", searchLists: async () => [{ id: "incumbent" }] },
   });
   registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
     ...incumbent,
@@ -3479,9 +3469,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     const receipt = await chosen!.publishPost({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
   },
-  // The email-system capability and the CRM list reader (cinatra#5118): the same
-  // rule. Core has no reader of its own for the first one, so the generic chooser
-  // is asked for it.
+  // Core has no email-system reader of its own, so use the generic chooser (cinatra#5118).
   "family.email-system": async () => {
     const resolveEmailSystemFacade = () =>
       chooseCapabilityProvider(
@@ -3495,14 +3483,6 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(returnedProvider(EMAIL_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
     const receipt = await chosen!.sendEmail({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerId: "made-up" });
-  },
-  "family.crm-list-reader": async () => {
-    expect(resolveCrmListReader(), "two CRM list readers and no choice: none is returned").toBeNull();
-    setCapabilityProviderChoice(CRM_LIST_READER_CAPABILITY_ID, CONNECTOR);
-    const chosen = resolveCrmListReader();
-    expectObserved(returnedProvider(CRM_LIST_READER_CAPABILITY_ID, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
-    const lists = await chosen!.searchLists({} as never);
-    expect(lists, "the call reaches the made-up implementation").toEqual([{ id: "made-up" }]);
   },
 
   // The flow step's skill lookup finds the made-up skill (cinatra#5302). The
@@ -4494,6 +4474,11 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+it("core exports no CRM list reader for extensions", async () => {
+  const providers = await import("@/lib/crm-integration-providers");
+  expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
