@@ -89,7 +89,6 @@ beforeEach(() => {
 });
 
 describe("the start time agent_run takes", () => {
-  // red-first-expect: to include 'startAt'
   it("the tool's input takes startAt, and keeps the start key", () => {
     const schema = AGENT_BUILDER_TOOL_META.agent_run!.inputSchema as unknown as { shape: Record<string, unknown> };
     expect(Object.keys(schema.shape)).toContain("startAt");
