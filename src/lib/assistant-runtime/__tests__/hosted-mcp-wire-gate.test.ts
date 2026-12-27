@@ -856,6 +856,126 @@ describe("Gemini — conversation-only, with NO tools block on the wire", () => 
   });
 });
 
+describe("a tool call the provider runs itself is reported to the host (cinatra#7642)", () => {
+  const id = "mcp_7642";
+  const name = "agent_run";
+  const args = JSON.stringify({ agentId: "agent-7642" });
+  const result = '{"runId":"run-7642"}';
+  const event = (type: string, data = {}) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+
+  const cases = [
+    {
+      provider: "openai",
+      model: "gpt-5.5",
+      createAdapter: async () => createOpenAIProviderAdapter({ apiKey: "sk-wire-gate-test" }),
+      answer: () => sse([
+        event("response.created", {
+          response: { id: "resp_7642", object: "response", status: "in_progress", output: [] },
+        }),
+        event("response.completed", {
+          response: {
+            id: "resp_7642", object: "response", status: "completed", model: "gpt-5.5",
+            output: [
+              { type: "mcp_call", id, name, server_label: "cinatra", arguments: args, output: result },
+              {
+                type: "message", role: "assistant", phase: "final_answer",
+                content: [{ type: "output_text", text: "ok", annotations: [] }],
+              },
+            ],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          },
+        }),
+      ]),
+    },
+    {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      createAdapter: async () =>
+        createAnthropicProviderAdapter({ apiKey: "sk-ant-wire-gate", mcpMode: "native" } as never),
+      answer: () => sse([
+        event("message_start", {
+          message: {
+            id: "msg_7642", type: "message", role: "assistant", model: "claude-sonnet-4-6",
+            content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        }),
+        event("content_block_start", {
+          index: 0, content_block: { type: "mcp_tool_use", id, name, server_name: "cinatra", input: {} },
+        }),
+        event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: args } }),
+        event("content_block_stop", { index: 0 }),
+        event("content_block_start", {
+          index: 1,
+          content_block: {
+            type: "mcp_tool_result", tool_use_id: id, is_error: false,
+            content: [{ type: "text", text: result }],
+          },
+        }),
+        event("content_block_stop", { index: 1 }),
+        event("content_block_start", { index: 2, content_block: { type: "text", text: "" } }),
+        event("content_block_delta", { index: 2, delta: { type: "text_delta", text: "ok" } }),
+        event("content_block_stop", { index: 2 }),
+        event("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }),
+        event("message_stop"),
+      ]),
+    },
+    {
+      provider: "gemini",
+      model: "gemini-3.5-flash",
+      createAdapter: async () => createGeminiProviderAdapter("gemini-wire-gate"),
+      limit: "Native MCP is unsupported, so Gemini receives no reference and runs no self-MCP tool (cinatra#1717).",
+    },
+  ] as const;
+
+  // red-first-pin: every declared provider has a recorded answer or an unsupported native MCP limit
+  it("every declared provider has a recorded answer or an unsupported native MCP limit", () => {
+    expect(cases.map((c) => c.provider).sort()).toEqual(Object.keys(CONNECTOR_DECLARATIONS).sort());
+    for (const c of cases) {
+      if ("limit" in c) {
+        expect(CONNECTOR_DECLARATIONS[c.provider].capabilities.native_mcp.status, c.limit).toBe("unsupported");
+      }
+    }
+  });
+
+  for (const c of cases) {
+    const install = (answer: () => Response) => {
+      state.provider = c.provider;
+      state.defaultModel = c.model;
+      registerAdapterSurface(c.provider, c.createAdapter);
+      responder = answer;
+    };
+
+    if ("limit" in c) {
+      // red-first-pin: gemini receives no MCP tool
+      it(`${c.provider} receives no MCP tool`, async () => {
+        install(geminiSse);
+        const llm = await import("@cinatra-ai/llm");
+        await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(vi.fn(), surfaces()[0]));
+        expect(vi.mocked(llm.stream).mock.calls[0][0]).toMatchObject({ tools: [] });
+      });
+      continue;
+    }
+
+    // red-first-pin: openai reports the self-MCP call and result on chat and widget
+    it(`${c.provider} reports the self-MCP call and result on chat and widget`, async () => {
+      install(c.answer);
+      for (const surface of surfaces().slice(0, 2)) {
+        const send = vi.fn();
+        await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(send, surface));
+        const frames = send.mock.calls.filter(([type]) =>
+          type === "tool_call" || type === "tool_result" || type === "error",
+        );
+        const call = { id, name, serverLabel: "cinatra" };
+        expect.soft(frames, surface.id).toEqual([
+          ["tool_call", expect.objectContaining(call)],
+          ["tool_result", expect.objectContaining({ ...call, result })],
+        ]);
+      }
+    });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // PREFIX STABILITY — now a GATED assertion (cinatra#2771 lever 2).
 //
