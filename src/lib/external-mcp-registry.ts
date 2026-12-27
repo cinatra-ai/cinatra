@@ -3,6 +3,7 @@ import "server-only";
 import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { createHash } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { getPooledDb } from "@/lib/db/pooled";
 import {
   getPostgresConnectionString,
   ensurePostgresSchema,
@@ -413,6 +414,16 @@ export function getExternalMcpServerById(id: string): ExternalMcpServerRecord | 
   return listExternalMcpServers().find((row) => row.id === id) ?? null;
 }
 
+function selectExternalMcpServerById() {
+  return `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1 LIMIT 1`;
+}
+
+async function readExternalMcpServerById(id: string): Promise<ExternalMcpServerRecord | null> {
+  const pool = getPooledDb({ name: "external-mcp-registry", connectionString: getPostgresConnectionString });
+  const { rows } = await pool.query<RawRow>(selectExternalMcpServerById(), [id]);
+  return rows.length > 0 ? toRecord(rows[0]) : null;
+}
+
 /**
  * TOCTOU-safe authorization read (Refs cinatra#658). `getExternalMcpServerById`
  * serves from the in-process 30s TTL cache (`listExternalMcpServers`), which is
@@ -434,7 +445,7 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" WHERE id = $1 LIMIT 1`,
+        text: selectExternalMcpServerById(),
         values: [id],
       },
     ],
@@ -548,24 +559,32 @@ export async function decideExternalMcpServerUse(
   serverId: string,
   call?: ConnectionCall,
 ): Promise<{ server: ExternalMcpServerRecord; readKey: () => Promise<string | null> }> {
-  const server = getExternalMcpServerByIdFresh(serverId);
+  const server = await readExternalMcpServerById(serverId);
+  const registrationId = server?.id ?? serverId.slice(0, 200);
   const keyId = server?.nangoConnectionId;
-  const connectionId = keyId ?? externalMcpKeylessConnectionId(server?.id ?? serverId);
+  const connectionId = keyId ?? externalMcpKeylessConnectionId(registrationId);
   const source = "external-mcp-registry";
   const { enforceConnectionUseForCall, refuseConnectionForCall, requireConnectionCall } =
     await import("@/lib/connection-use-gate");
 
-  async function refuse(message: string): Promise<never> {
-    const asked = { connectorKey: "externalMcp", connectionId, source };
+  async function refuse(
+    reason: Parameters<typeof refuseConnectionForCall>[0]["reason"],
+    message: string,
+  ): Promise<never> {
+    const asked = { connectorKey: "externalMcp", registrationId, connectionId, source };
     return refuseConnectionForCall({
       ...asked,
+      reason,
       call: call?.userId && call.organizationId ? call : await requireConnectionCall(asked),
       message,
     });
   }
 
   if (!server?.enabled) {
-    return refuse("This server is not registered or is switched off. An administrator can register it or switch it on.");
+    return refuse(
+      server ? "switched_off" : "not_registered",
+      "This server is not registered or is switched off. An administrator can register it or switch it on.",
+    );
   }
   const { readNangoConnectionByNaturalKey, hasRetiredConnection } =
     await import("@cinatra-ai/extensions/connection-identity-store");
@@ -573,7 +592,10 @@ export async function decideExternalMcpServerUse(
   if (identity) {
     await enforceConnectionUseForCall({ identity, call, source });
   } else if (keyId != null || await hasRetiredConnection("externalMcp", connectionId)) {
-    return refuse("This server's saved connection has no recorded owner. An administrator must save it again.");
+    return refuse(
+      "no_recorded_owner",
+      "This server's saved connection has no recorded owner. An administrator must save it again.",
+    );
   }
 
   async function readKey(): Promise<string | null> {

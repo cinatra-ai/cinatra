@@ -8,7 +8,7 @@ import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-acces
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
 import type { ActorContext } from "@/lib/authz/actor-context";
-import * as postgres from "@/lib/postgres-sync";
+import { getPooledDb } from "@/lib/db/pooled";
 import { writeConnectorConfigToDatabase } from "@/lib/database";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
@@ -119,14 +119,13 @@ async function newServer(id: string, keyed: boolean, sharing: Sharing, ownerUser
 
 async function registrationDenials(principalId: string) {
   const result = await db.query(
-    `SELECT 1 FROM "${SCHEMA}".audit_events
+    `SELECT metadata FROM "${SCHEMA}".audit_events
      WHERE operation = 'use' AND resource_type = 'connection' AND decision = 'denied'
        AND actor_principal_id = $1 AND organization_id = $2
-       AND metadata->>'connectorKey' = 'externalMcp' AND metadata->>'source' = 'external-mcp-registry'
-       AND (resource_id <> 'connector:externalMcp' OR metadata->>'reason' = 'no_candidate')`,
+       AND metadata->>'connectorKey' = 'externalMcp' AND metadata->>'source' = 'external-mcp-registry'`,
     [principalId, OWN],
   );
-  return result.rows.length;
+  return result.rows.map((row) => row.metadata);
 }
 
 // The list cache is the registry's only worker-local registration state.
@@ -232,14 +231,12 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     });
     onTestFinished(() => spy.mockRestore());
     const cached = listExternalMcpServers().find((row) => row.id === unavailable)!;
-    const query = postgres.runPostgresQueriesSync;
-    const fault = vi.spyOn(postgres, "runPostgresQueriesSync").mockImplementation((input) => {
-      if (input.queries.some((q) =>
-        q.text.startsWith("SELECT") && q.text.includes('"external_mcp_servers"') && q.values?.[0] === unavailable
-      )) {
-        throw new Error("Registration unavailable");
-      }
-      return query(input);
+    const pool: { query(sql: string, values: string[]): Promise<unknown> } =
+      getPooledDb({ name: "external-mcp-registry" });
+    const query = pool.query.bind(pool);
+    const fault = vi.spyOn(pool, "query").mockImplementation(async (sql, values) => {
+      if (values[0] === unavailable) throw new Error("Registration unavailable");
+      return query(sql, values);
     });
     onTestFinished(() => fault.mockRestore());
     const tools = await buildRegisteredExternalMcpServerTools();
@@ -247,6 +244,51 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
       .toEqual([ids[0], ids[3]].map((id) => `external-${id}`).sort());
     await expect(decideExternalMcpServerUse(cached.id, { userId: OWNER, organizationId: OWN }),
       "Expected only readable registrations").rejects.toThrow("Registration unavailable");
+  });
+
+  it("keeps the process responsive while a locked registration uses its five seconds", async () => {
+    // red-first-expect: Expected the registration deadline
+    const server = await newServer(randomUUID(), false, "unowned");
+    const locker = new Client({ connectionString: DB_URL });
+    await locker.connect();
+    const registry = await import("@/lib/external-mcp-registry");
+    const decisions = vi.spyOn(registry, "decideExternalMcpServerUse");
+    onTestFinished(async () => {
+      try {
+        await locker.query("ROLLBACK");
+      } finally {
+        await locker.end();
+        await Promise.allSettled(decisions.mock.results.map((result) => result.value));
+        decisions.mockRestore();
+        deleteExternalMcpServer(server.id);
+      }
+    });
+    upsertExternalMcpServer({ ...server, scope: "global" });
+    expect(registry.listEnabledGlobalExternalMcpServers().map(({ id }) => id)).toEqual([server.id]);
+    await locker.query("BEGIN");
+    await locker.query(`LOCK TABLE "${SCHEMA}".external_mcp_servers IN ACCESS EXCLUSIVE MODE`);
+    h.agents.length = 0;
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 100);
+    const start = performance.now();
+    try {
+      const names = await fetchExternalMcpToolNames();
+      const elapsed = performance.now() - start;
+      expect(elapsed, "Expected the registration deadline").toBeLessThan(12_000);
+      expect(elapsed).toBeGreaterThanOrEqual(4_500);
+      expect(ticks).toBeGreaterThan(20);
+      expect(decisions).toHaveBeenCalledWith(server.id);
+      const waiting = await db.query(
+        `SELECT 1 FROM pg_locks WHERE relation = $1::regclass
+           AND mode = 'AccessShareLock' AND NOT granted`,
+        [`"${SCHEMA}".external_mcp_servers`],
+      );
+      expect(waiting.rows).toHaveLength(1);
+      expect(names).toEqual([]);
+      expect(h.agents).toEqual([]);
+    } finally {
+      clearInterval(timer);
+    }
   });
 
   it("uses a newly enabled server by label and drops the label after a rename", async () => {
@@ -268,6 +310,35 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
       await second(() => upsertExternalMcpServer({ ...server, scope: "workspace" }));
       expect(await first(() => buildSingleExternalMcpTool(label))).toBeNull();
     });
+  });
+
+  it("records the registration and exact refusal while keeping the caller's error", async () => {
+    // red-first-expect: Expected the registration and refusal reason
+    const server = await newServer(randomUUID(), true, "missing");
+    const call = { userId: MEMBER, organizationId: OWN };
+    const unavailable = "This server is not registered or is switched off. An administrator can register it or switch it on.";
+    const missingOwner = "This server's saved connection has no recorded owner. An administrator must save it again.";
+    const unknown = randomUUID() + "x".repeat(200);
+    const before = (await registrationDenials(MEMBER)).length;
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const denied = { statusCode: 403, reason: "forbidden" };
+    await expect(decideExternalMcpServerUse(unknown, call)).rejects.toMatchObject({ ...denied, message: unavailable });
+    upsertExternalMcpServer({ ...server, enabled: false, scope: "global" });
+    await expect(decideExternalMcpServerUse(server.id, call)).rejects.toMatchObject({ ...denied, message: unavailable });
+    upsertExternalMcpServer({ ...server, scope: "global" });
+    await expect(decideExternalMcpServerUse(server.id, call)).rejects.toMatchObject({ ...denied, message: missingOwner });
+
+    const known = { registrationId: server.id, connectionId: server.nangoConnectionId };
+    const registrationId = unknown.slice(0, 200);
+    const records = await registrationDenials(MEMBER);
+    expect(records, "Expected the registration and refusal reason").toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        registrationId, connectionId: externalMcpKeylessConnectionId(registrationId), reason: "not_registered",
+      }),
+      expect.objectContaining({ ...known, reason: "switched_off" }),
+      expect.objectContaining({ ...known, reason: "no_recorded_owner" }),
+    ]));
+    expect(records).toHaveLength(before + 3);
   });
 
   type Event = "none" | "deleted" | "registered again" | "private replacement"
@@ -385,7 +456,8 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
             serverUrl: proxy ? proxyUrl : current.serverUrl,
             headers: proxy || !authorization ? undefined : { Authorization: authorization },
           };
-          const before = allowed ? 0 : await registrationDenials(principalId);
+          const before = allowed ? 0 : (await registrationDenials(principalId)).length;
+          // Both workers run in this process and share its memory for repeated refusals.
           for (const [worker, cached] of [[first, held], [second, latest]] as const) {
             await worker(async () => {
               h.agents.length = h.proxy.length = 0;
@@ -416,13 +488,47 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
               expect(h.agents, message).toEqual(path === "compile" ? contacts : []);
               expect(reads.mock.calls, message).toEqual(allowed && keyed && !proxy ? [[current.nangoConnectionId]] : []);
             });
-            // Repeated denials share the gate's cooldown.
-            if (!allowed) expect(await registrationDenials(principalId), message).toBe(before + 1);
+            if (!allowed) expect(await registrationDenials(principalId), message).toHaveLength(before + 1);
           }
         } finally {
           deleteExternalMcpServer(id);
         }
       }
     });
+  });
+
+  // red-first-pin: each process records the same refusal once within a minute
+  it("each process records the same refusal once within a minute", async () => {
+    const id = randomUUID();
+    const call = { userId: MEMBER, organizationId: OWN };
+    const before = (await registrationDenials(MEMBER)).length;
+    const pools = globalThis.__cinatraPooledDb;
+    const auditPool = globalThis.__cinatraAuditPool;
+    let firstAudit: typeof import("@/lib/authz/audit") | undefined;
+    for (const count of [1, 2]) {
+      vi.resetModules();
+      globalThis.__cinatraPooledDb = new Map();
+      globalThis.__cinatraAuditPool = undefined;
+      try {
+        await registryWorker()(async () => {
+          const instance = await import("@/lib/external-mcp-registry");
+          const audit = await import("@/lib/authz/audit");
+          if (firstAudit) expect(audit).not.toBe(firstAudit);
+          else firstAudit = audit;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            await expect(instance.decideExternalMcpServerUse(id, call)).rejects.toMatchObject({
+              statusCode: 403, reason: "forbidden",
+            });
+          }
+          expect(await registrationDenials(MEMBER)).toHaveLength(before + count);
+        });
+      } finally {
+        const isolated = [...globalThis.__cinatraPooledDb.values(), globalThis.__cinatraAuditPool];
+        globalThis.__cinatraPooledDb = pools;
+        globalThis.__cinatraAuditPool = auditPool;
+        vi.resetModules();
+        await Promise.all(isolated.map((pool) => pool?.end()));
+      }
+    }
   });
 });

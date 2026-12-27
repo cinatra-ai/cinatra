@@ -338,7 +338,7 @@ function getAuditDb(): ReturnType<typeof createAuditDb> {
 //   2. NEVER blocks the caller's main code path. The await is on a single
 //      Postgres INSERT (fast); any failure is silently ignored.
 //   3. Sanitizes metadata via the SENSITIVE_KEYS blocklist before insert.
-//   4. Denied events are cooldown-suppressed within a 60s window per
+//   4. This process suppresses repeated denials for 60s per
 //      (actorPrincipalId, resourceType, operation) key — unless the producer
 //      opted out or supplied a finer key via `deniedCooldown`, which exists
 //      for producers that pin those three to constants (cinatra#2266 AC1).

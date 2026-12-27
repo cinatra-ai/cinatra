@@ -566,7 +566,7 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
     }
   });
 
-  it("records a refusal per connection, and a repeat within the minute once", async () => {
+  it("records the same refusal at most once per connection per process and minute", async () => {
     h.session = { principalId: OUTSIDER, organizationId: OTHER };
     const [first, second] = [await connection(), await connection()];
     for (const identity of [first, second, first]) await decide(identity)();
@@ -577,19 +577,23 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
   it("records the refusal of a connection that has no identity row", async () => {
     const [noCall, noRow] = [randomUUID(), randomUUID()];
     lastRun = randomUUID();
-    const asked = { connectorKey: CONNECTOR, connectionId: "instance-1", statedRunId: STATED_RUN };
+    const asked = {
+      connectorKey: CONNECTOR, registrationId: randomUUID(), connectionId: "instance-1", statedRunId: STATED_RUN,
+    };
     await expect(gate.requireConnectionCall({ ...asked, source: noCall })).rejects.toMatchObject({
       connectionUseDenied: true,
     });
     await mcpRequestContextStorage.run({ userId: MEMBER, orgId: OWN, runId: lastRun } as never, async () => {
       const call = await gate.requireConnectionCall({ ...asked, source: noRow });
       await expect(
-        gate.refuseConnectionForCall({ ...asked, call, source: noRow, message: "Save it again." }),
+        gate.refuseConnectionForCall({
+          ...asked, call, source: noRow, reason: "no_recorded_owner", message: "Save it again.",
+        }),
       ).rejects.toThrow("Save it again.");
     });
     const row = { resource_id: `connector:${CONNECTOR}`, decision: "denied" };
     expect(await records("metadata->>'source'", noCall)).toMatchObject([
-      { ...row, run_id: null, metadata: { reason: "no_actor", statedRunId: STATED_RUN } },
+      { ...row, run_id: null, metadata: { ...asked, reason: "no_actor" } },
     ]);
     expect(await records("metadata->>'source'", noRow)).toMatchObject([
       {
@@ -597,7 +601,7 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
         organization_id: OWN,
         actor_principal_id: MEMBER,
         run_id: lastRun,
-        metadata: { reason: "no_candidate", statedRunId: STATED_RUN },
+        metadata: { ...asked, reason: "no_recorded_owner" },
       },
     ]);
   });
