@@ -2643,6 +2643,10 @@
 }
 
 /* Numbered pages and arrows. */
+[data-theme="retro"] [data-conformance-id="notifications-empty"] [data-slot="empty-icon"] {
+  margin-bottom: calc(var(--spacing) * 2);
+  color: var(--foreground);
+}
 [data-theme="retro"] [data-conformance-id="notifications-list-pager"] {
   gap: 8px;
 }

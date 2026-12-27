@@ -100,6 +100,15 @@ it("draws the degraded line", () => {
   expect(container.querySelector("[aria-current=page]")).toBeNull();
 });
 
+it("draws the empty state with the bell", () => {
+  const { container } = render(
+    <NotificationsFeed initialWindow={{ ...feed, pageItems: [], pageCount: 1, feedIsEmpty: true }} />,
+  );
+  check(container.querySelector("[data-slot=empty-icon]"), "size-10 rounded-xl bg-muted text-muted-foreground mb-1");
+  expect(container.querySelector("[data-slot=empty-icon] svg.lucide-bell")).not.toBeNull();
+  check(screen.getByText("No notifications"), "text-sm font-medium");
+});
+
 it("keeps the loading shapes aligned", () => {
   const { container } = render(<NotificationsListSkeleton />);
   check(container.querySelector("[data-state=loading]"), "rounded-2xl bg-muted");

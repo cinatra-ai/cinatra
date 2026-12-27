@@ -44,10 +44,10 @@ import {
   useTransition,
 } from "react";
 import {
+  Bell,
   CheckCheck,
   CircleCheck,
   Clock,
-  Info,
   Mail,
   MailOpen,
   MessageSquare,
@@ -900,10 +900,10 @@ function FeedEmptyState({
     return (
       <Empty data-conformance-id="notifications-empty">
         <EmptyHeader>
-          <EmptyMedia variant="icon" aria-hidden>
-            <Info />
+          <EmptyMedia variant="icon" aria-hidden className="mb-1 text-muted-foreground">
+            <Bell />
           </EmptyMedia>
-          <EmptyTitle>No notifications</EmptyTitle>
+          <EmptyTitle className="text-sm">No notifications</EmptyTitle>
         </EmptyHeader>
       </Empty>
     );
