@@ -126,7 +126,7 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | build-image.yml | auth-schema-drift | name%3ASchema%20parity%20test%20(runtime%20%E2%86%94%20migration) | 554 | CI_RUNNER_POOL | vitest | governed | 3 |
 | build-image.yml | auth-schema-drift | name%3AMCP%20auth-plugins%20pure%20builder%20test | 557 | CI_RUNNER_POOL | vitest | governed | 3 |
 | build-image.yml | schema-migration-gate | name%3AGate%20classifier%20tests%20(labelled%20fixture%20corpus%20%2B%20unit%20edges) | 656 | CI_RUNNER_GATE | node:test | node:test | 3 |
-| build-image.yml | extension-lifecycle-db-tests | name%3ALifecycle%20DB%20tests%20(demotion%20migration%20%2B%20fresh-prod%20seeding) | 718 | CI_RUNNER_E2E | vitest | governed | 3 |
+| build-image.yml | extension-lifecycle-db-tests | name%3ALifecycle%20DB%20tests%20(demotion%20ledger%20entry%20%2B%20fresh-prod%20seeding) | 793 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3ASkill-injection%20drop-ledger%20DB%20test%20(cinatra%232091) | 728 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3ABatch-compensation%20scope%20DB%20test%20(cinatra%232415) | 742 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | extension-lifecycle-db-tests | name%3ABlog-pipeline%20install-record%20heal%20DB%20test%20(cinatra%232536) | 759 | CI_RUNNER_E2E | vitest | governed | 3 |
