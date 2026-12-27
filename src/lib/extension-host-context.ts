@@ -2030,8 +2030,8 @@ import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunAction
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
-  type PlannedPassthroughStep }
+import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, OUTWARD_BELONGS_TO_ARGUMENT,
+  type PlannedOutwardDeclaration, type PlannedPassthroughStep }
   from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
@@ -2227,7 +2227,9 @@ function readBoundCall(outward: PlannedOutwardDeclaration, args: ActionJson): Bo
  *      carries the run's write authority, else `action_write_authority_missing`;
  *   2. the run store reads that decision with the consumption's own checks and takes each `bind.fromRow` value from a
  *      row the card draws (`readBoundRunActionValues`: its refusals pass on with their codes, any other failure is
- *      `action_person_decision_unavailable`); each value must be text, else `action_bound_value_not_text`;
+ *      `action_person_decision_unavailable`). Only the fixed `belongsTo` argument may take an undrawn reference.
+ *      Connector review must check that it changes neither what is sent nor who receives it.
+ *      Each value must be text, else `action_bound_value_not_text`;
  *   3. for `bind.revisionText`, the item's pinned revision is read through the one text reader of a representation:
  *      `action_bound_revision_not_text` (not a text form), `action_bound_revision_cut_off` (longer than the cap),
  *      `action_bound_revision_unreadable` (any other failure, or an answer for another item or revision);
@@ -2247,10 +2249,12 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   const orgId = ownString(frame, "orgId");
   const runId = ownString(frame, "runId");
   if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
+  const belongsTo = Object.hasOwn(bound.bind, OUTWARD_BELONGS_TO_ARGUMENT) ? bound.bind.belongsTo : undefined;
   let values: unknown;
   try {
     const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
-      proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow };
+      proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow,
+      ...(belongsTo && { belongsTo }) };
     // Without pinned text, an external item needs both a release on the run's own review and current approval.
     values = bound.bind.revisionText !== null
       ? await readBoundRunActionValues(read, { contentFromRevision: true })
@@ -2260,7 +2264,10 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
   const names = Object.keys(bound.bind.fromRow);
-  if (!values || typeof values !== "object" || Object.keys(values).length !== names.length ||
+  if (belongsTo && values && typeof values === "object" && Object.hasOwn(values, OUTWARD_BELONGS_TO_ARGUMENT)) {
+    names.push(OUTWARD_BELONGS_TO_ARGUMENT);
+  }
+  if (!values || typeof values !== "object" || Reflect.ownKeys(values).length !== names.length ||
       names.some((name) => typeof Object.getOwnPropertyDescriptor(values, name)?.value !== "string")) {
     throw new OutwardActionRefusal("action_bound_value_not_text");
   }
