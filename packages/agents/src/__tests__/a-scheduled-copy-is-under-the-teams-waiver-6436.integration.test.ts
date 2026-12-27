@@ -91,7 +91,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("cinatra#6436 scheduled reviews
     }
   });
 
-  async function tick(anchor: typeof team, leaveTeam = false) {
+  async function tick(anchor: typeof team, leaveTeam?: "before" | "while waiting") {
     const { createOrUpdateRunTrigger } = await import("../trigger-store");
     const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
     const { readReviewWaiverDecision } = await import("../review-waiver-store");
@@ -101,10 +101,32 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("cinatra#6436 scheduled reviews
       runId, triggerType: "recurring", cronExpression: "0 9 * * MON",
       timezone: "UTC", enabled: true, jobSchedulerId,
     });
-    if (leaveTeam) {
-      await admin.query(`DELETE FROM public."teamMember" WHERE "teamId" = $1 AND "userId" = $2`, [teamId, userId]);
+    const leave = () =>
+      admin.query(`DELETE FROM public."teamMember" WHERE "teamId" = $1 AND "userId" = $2`, [teamId, userId]);
+    const fire = () => runAgentRunTriggerReleaseJob({ runId }, `repeat:${jobSchedulerId}:1000`);
+    if (leaveTeam === "while waiting") {
+      const { withTriggerClaim, TRIGGER_CLAIM_NAMESPACE } = await import("../trigger-claim");
+      let pending: Promise<void> | undefined;
+      try {
+        await withTriggerClaim(runId, async () => {
+          pending = fire();
+          await vi.waitFor(async () => {
+            const waiters = await admin.query(
+              `SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                 AND classid = hashtext($1)::oid AND objid = hashtext($2)::oid AND objsubid = 2`,
+              [TRIGGER_CLAIM_NAMESPACE, runId],
+            );
+            expect(waiters.rowCount).toBe(1);
+          }, { timeout: 5_000 });
+          await leave();
+        });
+      } finally {
+        await pending;
+      }
+    } else {
+      if (leaveTeam === "before") await leave();
+      await fire();
     }
-    await runAgentRunTriggerReleaseJob({ runId }, `repeat:${jobSchedulerId}:1000`);
     const jobs = enqueue.mock.calls.filter(([name]) => name === "agent-builder-execution");
     expect(jobs).toHaveLength(1);
     const copyId = jobs[0][1].runId;
@@ -125,8 +147,12 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("cinatra#6436 scheduled reviews
   });
 
   it("review is asked when the owner leaves the team before the tick -6436", async () => {
-    expect(await tick(team, true)).toBeNull();
+    expect(await tick(team, "before")).toBeNull();
   });
+
+  it("the copy drops the team anchor when the owner leaves while the tick waits for the claim -6436", async () => {
+    expect(await tick(team, "while waiting")).toBeNull();
+  }, 15_000);
 
   it("review is asked for the same owner's personal copy -6436", async () => {
     expect(await tick(personal)).toBeNull();

@@ -141,9 +141,7 @@ export async function runAgentRunTriggerReleaseJob(
   }
   // pmAction === "fire" → fall through to the normal release logic below.
 
-  // Read the run ONCE, reused by BOTH the fire gate below AND the recurring
-  // clone (avoids a second readAgentRunById round-trip). Null for a scheduled/
-  // immediate run whose row is absent is tolerated by the armed→queued CAS.
+  // Read the run for preflight. Recurring ticks reread it under the claim.
   const runForFire = await readAgentRunById(data.runId);
 
   // ---------- Dispatch-freeze pre-check (cinatra#1940 P3, Decision 1) ----------
@@ -231,9 +229,7 @@ export async function runAgentRunTriggerReleaseJob(
     // tick's copy, stopping everything from there on. There is no longer an
     // interval in which a stop commits and a copy is launched anyway.
     //
-    // Everything the claim does not need is hoisted ABOVE it, so the section
-    // held is only the decision and the act: the source-run checks and the
-    // authority mint below take no locks and read nothing a stop can change.
+    // Validate the organization and mint release authority before waiting.
     const sourceRun = runForFire;
     if (!sourceRun) {
       console.warn(
@@ -278,11 +274,12 @@ export async function runAgentRunTriggerReleaseJob(
     // the transition below). The clone shares sourceRun.orgId (non-null,
     // checked above == newRun.orgId).
     const releaseAuthority = mintTriggerReleaseAuthority(sourceRun.orgId);
-    const launchScopeAnchor = await recurringLaunchScopeAnchor(sourceRun);
     try {
       await withTriggerClaim(data.runId, async (stillLive) => {
         const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId);
         if (!source) return;
+        // The owner may have left the scope while the tick waited for the claim.
+        const launchScopeAnchor = await recurringLaunchScopeAnchor(source);
         // A RECURRING TICK IS A LAUNCH, not a release (cinatra#2928): each tick is a
         // FRESH copy of the run, so it goes through the coordinator's launch entry
         // like every other way of starting an agent. It stays headless — nobody is
