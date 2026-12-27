@@ -282,6 +282,8 @@
 //
 // MODULE CONSTANTS (cinatra#7326): read top-level constant names and plain string values.
 //
+// LOCAL FUNCTIONS (cinatra#7326): read the names of functions that a file does not export.
+//
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
@@ -5743,6 +5745,7 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5798,12 +5801,54 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
+/** Is this the value of a variable that holds a function? A function as written, one inside
+ *  `useCallback(…)`, and one that stands in after `??`, `||` or in a condition. */
+function holdsFunction(node) {
+  const n = unwrap(node);
+  if (!n) return false;
+  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) return true;
+  if (ts.isConditionalExpression(n)) return holdsFunction(n.whenTrue) || holdsFunction(n.whenFalse);
+  if (ts.isBinaryExpression(n)) {
+    const fallback = [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind);
+    return fallback && (holdsFunction(n.left) || holdsFunction(n.right));
+  }
+  if (!ts.isCallExpression(n)) return false;
+  const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression;
+  return ts.isIdentifier(callee) && callee.text === "useCallback" && holdsFunction(n.arguments[0]);
+}
+
+/** One finding per name of a function that the file declares at any depth and does not export under
+ *  that name. The export rule reads an exported name. */
+function localFunctionFindings(file, text, sf, combined, baselineKeys) {
+  const out = [];
+  const exported = new Set(exportedNamesOf({ file, text }).map((x) => x.name));
+  const seen = new Set();
+  const visit = (n) => {
+    let statement = null;
+    if (ts.isFunctionDeclaration(n)) statement = n;
+    else if (ts.isVariableDeclaration(n) && holdsFunction(n.initializer)) statement = n.parent.parent;
+    const id = statement && n.name;
+    if (id && ts.isIdentifier(id) && !seen.has(id.text) && !(statement.parent === sf && exported.has(id.text))) {
+      seen.add(id.text);
+      const names = positionMatches(id.text, combined);
+      if (names.length) out.push(positionFinding({
+        rule: VENDOR_LOCAL_FUNCTION_RULE, file, line: sf.getLineAndCharacterOfPosition(id.getStart(sf)).line + 1,
+        label: `function ${id.text}`, message: "core names a function after an outside vendor",
+      }, names, baselineKeys));
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
+  out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -6170,6 +6215,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
   "vendor-name-in-module-constant",
+  "vendor-name-in-local-function",
   // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
