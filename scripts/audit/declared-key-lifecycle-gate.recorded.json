@@ -225,9 +225,24 @@
         },
         {
           "function": "stop",
-          "item": "stop-while-it-runs",
-          "open": "cinatra#6415",
-          "note": "A person's Stop while an optional step runs: no test proves that the step's tolerance does not carry the run on."
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the optional step fails after the Stop: the failure is not tolerated, no next step may call, and the run stays stopped"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the Stop lands while the failure is being recorded: the failure is not tolerated"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the Stop lands after the failure was recorded: the next step may not call, and its own failure is not tolerated"
+            },
+            {
+              "file": "docker/wayflow/tests/test_optional_step_runtime.py",
+              "name": "test_a_failure_the_host_does_not_record_stops_the_run"
+            }
+          ]
         }
       ]
     },
@@ -345,6 +360,15 @@
     "riskClass": {
       "remark": "not read by stage 1",
       "crosses": [
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/oas-compiler-publishing-steps.test.ts",
+              "name": "no other setting of a publishing step takes it off the list"
+            }
+          ]
+        },
         {
           "function": "schedule",
           "tests": [
