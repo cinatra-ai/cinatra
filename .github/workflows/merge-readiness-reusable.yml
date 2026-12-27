@@ -68,7 +68,7 @@ jobs:
         continue-on-error: true
         with:
           repository: cinatra-ai/ci
-          ref: b04160fe6696b25c7229b39a26afd321c92b5dba
+          ref: 8f5b5cd906800b6d575a7841b9c4e71f6616a3cc
           path: .merge-readiness-engine
           persist-credentials: false
       - name: Check out again (the first try did not finish)
@@ -77,7 +77,7 @@ jobs:
         timeout-minutes: 4
         with:
           repository: cinatra-ai/ci
-          ref: b04160fe6696b25c7229b39a26afd321c92b5dba
+          ref: 8f5b5cd906800b6d575a7841b9c4e71f6616a3cc
           path: .merge-readiness-engine
           persist-credentials: false
 
