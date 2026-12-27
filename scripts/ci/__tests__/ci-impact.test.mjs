@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { spawnSync } from "node:child_process";
 import { groupTestResult, selectCiImpact } from "../ci-impact.mjs";
@@ -393,12 +395,78 @@ test("queue evidence counts only when the queue compared with the base this push
     const result = await groupTestResult({ ...mainPush, before, request: listing(run) });
     assert.equal(result.tested_in_group, false, String(before));
   }
-  // The base of every diff-reading step comes from these two event fields only.
+  // Every diff-reading step takes its base from these names only; on a push and
+  // in a merge group these are the two event fields above.
   const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
   assert.match(buildJob("detect"), /^          CI_PUSH_BEFORE: \$\{\{ github\.event\.before \}\}$/m);
   const assigned = [...workflow.matchAll(/^ +base="(.*)"$/gm)].map((match) => match[1]);
   assert.deepEqual([...new Set(assigned)].sort(), ["$head", "${{ github.event.before }}",
     "${{ github.event.merge_group.base_sha }}", "origin/${{ github.event.pull_request.base.ref }}", "origin/main"]);
+});
+
+test("a merge group run compares with its base or is red, so a green queue run always compared", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
+  const scripts = [...workflow.matchAll(/^      - name: Compute diff base\n(?:        .*\n)*?        run: \|\n((?:(?: {10}.*)?\n)+)/gm)]
+    .map((match) => match[1].replace(/^ {10}/gm, ""));
+  assert.equal(scripts.length, 2);
+  assert.equal(scripts.length, [...workflow.matchAll(/^        id: base$/gm)].length, "every base step is run here");
+  const directory = mkdtempSync(join(tmpdir(), "ci-base-"));
+  try {
+    const git = (...args) => {
+      const done = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+        ...args], { cwd: directory, encoding: "utf8", timeout: 5000 });
+      assert.equal(done.status, 0, done.stderr);
+      return done.stdout.trim();
+    };
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    const present = git("rev-parse", "HEAD");
+    git("commit", "-q", "--allow-empty", "-m", "head");
+    const head = git("rev-parse", "HEAD");
+    const output = join(directory, "output");
+    const step = (script, event) => {
+      const values = { "github.event_name": event.name, "github.event.pull_request.base.ref": event.ref ?? "",
+        "github.event.merge_group.base_sha": event.base ?? "", "github.event.before": event.before ?? "" };
+      const rendered = script.replace(/\$\{\{ ([\w.]+) \}\}/g, (all, name) => values[name] ?? all);
+      assert.ok(!rendered.includes("${{"), "an expression this test does not know");
+      writeFileSync(output, "");
+      const done = spawnSync("bash", ["-e", "-c", rendered], { cwd: directory, encoding: "utf8", timeout: 5000,
+        env: { ...process.env, GITHUB_OUTPUT: output } });
+      return { status: done.status, output: readFileSync(output, "utf8") };
+    };
+    const missing = "e".repeat(40);
+    for (const script of scripts) {
+      assert.deepEqual(step(script, { name: "merge_group", base: present }), { status: 0, output: `base=${present}\n` });
+      for (const base of ["", missing]) {
+        const refused = step(script, { name: "merge_group", base, before: present });
+        assert.notEqual(refused.status, 0, `merge group base '${base}'`);
+        assert.equal(refused.output, "");
+      }
+      // A push is as before: its base, or this commit when it cannot be found.
+      assert.deepEqual(step(script, { name: "push", before: present }), { status: 0, output: `base=${present}\n` });
+      assert.deepEqual(step(script, { name: "push", before: missing }), { status: 0, output: `base=${head}\n` });
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the inventory reads the queue guard with any spacing; any other form leaves the job mandatory", async () => {
+  const { isConditional } = await import("../merge-readiness-inventory.mjs");
+  const guard = "needs.detect.outputs.tested_in_group != 'true'";
+  const selection = "needs.detect.outputs.skip != 'true'";
+  for (const spaced of [(text) => text, (text) => text.replace(/ /g, ""), (text) => text.replace(/ /g, "  \t ")]) {
+    assert.equal(isConditional(spaced(`\${{ !cancelled() && ${guard} }}`)), false);
+    assert.equal(isConditional(spaced(`\${{ ${selection} && ${guard} }}`)), true);
+    assert.equal(isConditional(spaced(`\${{ !cancelled() && (${selection} || ${selection}) && ${guard} }}`)), true);
+  }
+  for (const other of [`${guard} && !cancelled()`, guard, `!cancelled() && (${guard})`, `!cancelled() || ${guard}`,
+    `${selection} || !cancelled() && ${guard}`, `always() && ${guard}`, `!cancelled() && ${guard} && ${guard}`,
+    "!cancelled() && needs.detect.outputs.tested_in_group == 'false'",
+    "!cancelled() && needs.detect.outputs.tested_in_group != 'TRUE '",
+    "!cancelled() && needs.other.outputs.tested_in_group != 'true'"]) {
+    assert.equal(isConditional(`\${{ ${other} }}`), false, other);
+  }
 });
 
 test("every build-image test and gathering job honors queue evidence, with no exceptions for new jobs", () => {

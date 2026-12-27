@@ -245,11 +245,31 @@ export const isConditional = (ifExpr) => {
   // A sole status guard still runs on every uncancelled candidate. A queued
   // job may become skipped after cancellation, but that is not an intentional
   // path/draft skip. Compound selection guards retain the existing policy.
-  // Only a main push can reuse queue tests. On PRs and merge groups this
-  // extra conjunct leaves cancellation-only checks mandatory.
-  const candidate = inner.trim().replace(/ && needs\.detect\.outputs\.tested_in_group != 'true'$/, "");
-  return candidate.replace(/\s/g, "") !== "!cancelled()";
+  // Spaces outside quoted text carry no meaning.
+  let candidate = inner.replace(/'(?:''|[^'])*'|\s+/g, (part) => (part.startsWith("'") ? part : ""));
+  if (candidate.includes("tested_in_group")) {
+    // Only a main push can reuse queue tests, so on a candidate this last
+    // conjunct is always true. Written any other way, the job counts as
+    // mandatory.
+    if (!candidate.endsWith(QUEUE_GUARD)) return false;
+    candidate = candidate.slice(0, -QUEUE_GUARD.length);
+    if (candidate.includes("tested_in_group") || hasTopLevelOr(candidate) || candidate === "always()") return false;
+  }
+  return candidate !== "!cancelled()";
 };
+
+const QUEUE_GUARD = "&&needs.detect.outputs.tested_in_group!='true'";
+
+/** Whether `||` stands outside every parenthesis and quoted text. */
+function hasTopLevelOr(expression) {
+  let depth = 0;
+  for (const [token] of expression.matchAll(/'(?:''|[^'])*'|\(|\)|\|\|/g)) {
+    if (token === "(") depth += 1;
+    else if (token === ")") depth -= 1;
+    else if (token === "||" && depth === 0) return true;
+  }
+  return false;
+}
 
 /** A `${{ ... }}` job name (a matrix leg) has no statically knowable context. */
 export const isDynamicName = (name) => typeof name === "string" && name.includes("${{");
