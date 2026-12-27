@@ -2,8 +2,8 @@
 // `connector-readiness` (ConnectorReadinessProvider, SDK ABI 2.13.0). Core reads
 // the provider the connector registered under its own package name; a connector
 // without one keeps its built-in probe, else "not connected". A provider that
-// throws or answers a malformed value reads "not connected" and is logged
-// without the error message. Core names no extension: the connectors here are
+// throws or answers a malformed value reads "not connected" with `unknown` (a
+// failed check blocks no start) and is logged without the error message. Core names no extension: the connectors here are
 // made up.
 //
 // The provider of the version INSTALLED for the actor answers: a non-default
@@ -30,6 +30,7 @@ vi.mock("@/lib/extension-install-resolution", async (importOriginal) => ({
   resolveActiveInstallForActor: vi.fn(async () => installForActor.current),
 }));
 
+import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution";
 import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
@@ -118,6 +119,25 @@ describe("core reads the connector-readiness capability", () => {
     });
   });
 
+  it("a provider that answers not connected is really not connected, not unknown", async () => {
+    registerReadiness(WITH_PROVIDER, { read: async () => ({ connected: false }) });
+
+    expect(await resolveConnectorBadgeState(WITH_PROVIDER, { userId: "u-1" })).toStrictEqual({
+      connected: false,
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("reads an install that cannot be read as a failed check", async () => {
+    registerReadiness(WITH_PROVIDER, { read: async () => ({ connected: true }) });
+    vi.mocked(resolveActiveInstallForActor).mockRejectedValueOnce(new Error("store down"));
+
+    expect(
+      await resolveConnectorBadgeState(WITH_PROVIDER, { userId: "u-1", actor: ACTOR }),
+    ).toEqual({ connected: false, unknown: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("reads a throwing provider as not connected and logs no error message", async () => {
     const packageId = "@example-vendor/throwing-connector";
     registerConnectorReadinessProbe(packageId, async () => ({ connected: true }));
@@ -128,6 +148,7 @@ describe("core reads the connector-readiness capability", () => {
 
     expect(await resolveConnectorBadgeState(packageId, { userId: "u-1" })).toEqual({
       connected: false,
+      unknown: true,
     });
     expect(read).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -149,6 +170,7 @@ describe("core reads the connector-readiness capability", () => {
 
     expect(await getConnectorReadinessProbe(packageId)({ userId: "u-1" })).toEqual({
       connected: false,
+      unknown: true,
     });
     expect(read).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -161,6 +183,7 @@ describe("core reads the connector-readiness capability", () => {
 
     expect(await getConnectorReadinessProbe(packageId)({ userId: "u-1" })).toEqual({
       connected: false,
+      unknown: true,
     });
     expect(warn).toHaveBeenCalledTimes(1);
   });
@@ -261,6 +284,7 @@ describe("core reads the connector-readiness capability", () => {
 
     expect(await resolveConnectorBadgeState(packageId, { userId: "u-1" })).toEqual({
       connected: false,
+      unknown: true,
     });
     expect(warn).toHaveBeenCalledTimes(1);
     const logged = JSON.stringify(warn.mock.calls);
@@ -281,6 +305,7 @@ describe("core reads the connector-readiness capability", () => {
 
     expect(await resolveConnectorBadgeState(packageId, { userId: "u-1" })).toEqual({
       connected: false,
+      unknown: true,
     });
     expect(warn).toHaveBeenCalledTimes(1);
     const logged = JSON.stringify(warn.mock.calls);

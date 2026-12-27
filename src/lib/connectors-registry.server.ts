@@ -310,7 +310,7 @@ function errorName(err: unknown): string {
  *   - `provider`: the provider record of the version that answers;
  *   - `none`: that version registered no provider (the built-in probe, if
  *     any, answers);
- *   - `unreadable`: the install could not be read (reads "not connected").
+ *   - `unreadable`: the install could not be read (a failed check).
  */
 type ReadinessProviderLookup =
   | { kind: "provider"; provider: unknown }
@@ -362,7 +362,8 @@ async function lookupReadinessProvider(
  * provider and of its answer happens here, inside one guard. A provider
  * without a `read` function, a `read` accessor or call that throws or
  * rejects, a getter on the answer that throws, and a malformed answer all
- * read "not connected". The log names the package and the error NAME only,
+ * read "not connected" with `unknown`: the check failed, so it cannot block a
+ * start. The log names the package and the error NAME only,
  * never the error message or the answer (a provider may put a secret there).
  */
 async function readReadinessProvider(
@@ -380,7 +381,7 @@ async function readReadinessProvider(
           "(reading not connected)",
         packageId,
       );
-      return { connected: false };
+      return { connected: false, unknown: true };
     }
     const answer: unknown = await (read as ConnectorReadinessProvider["read"]).call(impl, {
       userId: ctx.userId,
@@ -392,7 +393,7 @@ async function readReadinessProvider(
           "value (reading not connected)",
         packageId,
       );
-      return { connected: false };
+      return { connected: false, unknown: true };
     }
     return readiness;
   } catch (err) {
@@ -402,7 +403,7 @@ async function readReadinessProvider(
       packageId,
       errorName(err),
     );
-    return { connected: false };
+    return { connected: false, unknown: true };
   }
 }
 
@@ -418,7 +419,7 @@ export function getConnectorReadinessProbe(
   return async (ctx) => {
     const lookup = await lookupReadinessProvider(packageId, ctx.actor);
     if (lookup.kind === "provider") return readReadinessProvider(packageId, lookup.provider, ctx);
-    if (lookup.kind === "unreadable") return { connected: false };
+    if (lookup.kind === "unreadable") return { connected: false, unknown: true };
     return (builtInReadinessProbe(packageId) ?? DEFAULT_PROBE)(ctx);
   };
 }
