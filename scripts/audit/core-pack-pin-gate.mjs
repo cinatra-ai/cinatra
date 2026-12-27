@@ -343,7 +343,7 @@ export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
     );
   }
   if (stale.length) lines.push(`${TAG} FAIL — ${stale.length} count(s) fell below the list; run --write-baseline to lower it:`, ...stale.map((k) => `  - ${k}`));
-  const unlisted = Object.values(head.reasons).flat().filter((file) => !Object.hasOwn(head.files, file));
+  const unlisted = Object.values(head.reasons).flat().filter((file) => !Object.keys(head.files[file] ?? {}).length);
   for (const file of unlisted) lines.push(`${TAG} FAIL — a reason names ${file}, which the list does not hold.`);
   const ok = guard.ok && !added.length && !stale.length && !unlisted.length;
   const total = Object.values(live).reduce((a, b) => a + b, 0);

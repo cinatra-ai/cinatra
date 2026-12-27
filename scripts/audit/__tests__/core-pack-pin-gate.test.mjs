@@ -264,11 +264,14 @@ describe("the list: per file, a count per pinned package", () => {
   it("fails a reason for a file the committed list does not hold", () => {
     const other = `${T}other.test.ts`;
     const reasons = { "It reads the pack.": [other] };
-    const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { ...held, reasons } });
-    const r = runGate({ root, env: {} });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toContain(other);
-    expect(r.unlisted).toEqual([other]);
+    // An entry without a count holds nothing either.
+    for (const files of [held.files, { ...held.files, [other]: {} }]) {
+      const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { ...held, files, reasons } });
+      const r = runGate({ root, env: {} });
+      expect(r.ok).toBe(false);
+      expect(r.lines.join("\n")).toContain(other);
+      expect(r.unlisted).toEqual([other]);
+    }
   });
 
   it("refuses malformed reasons on the check and the write, leaving the list alone", () => {
