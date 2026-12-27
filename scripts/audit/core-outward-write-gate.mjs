@@ -48,6 +48,7 @@ export const WRITERS = Object.freeze({
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
   deliverOutbound: "packages/webhooks/src/outbound.ts",
+  googleApiFetch: "packages/google-oauth-connection/src/index.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
@@ -79,6 +80,9 @@ export const CONTRACTS = Object.freeze({
   GitHubConnectionClient: "src/lib/connector-client-providers.ts",
   resolveGitHubConnectionClient: "src/lib/connector-client-providers.ts",
   requireGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  getGitHubOctokit: "packages/skills/src/github.ts",
+  HostConnectorInstanceInvokerService: `${SDK}/connector-instance-invoker-contract.ts`,
+  HostGoogleOAuthService: `${SDK}/host-connector-services-contract.ts`,
 });
 /**
  * The SDK's contracts of project tools and project templates (cinatra#8001): every export of these files,
@@ -110,7 +114,7 @@ function namesTaken(call) {
   return names.every((n) => typeof n === "string") ? names : null;
 }
 
-/** Core as TypeScript reads it: each import leads to the file it means, by the paths of tsconfig.json. Only core's own files are followed. */
+/** Core as TypeScript reads it: each import leads to the file it means, by the paths of tsconfig.json and the installed workspace packages. Only core's own files are followed. */
 function readCore(repoRoot) {
   const out = execFileSync("git", ["ls-files", "-z", "--", "src", "packages"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   const files = out.split("\0").filter((f) => f && isCoreFile(f) && existsSync(join(repoRoot, f))).sort();
@@ -171,7 +175,11 @@ export function scan(repoRoot = REPO_ROOT) {
     /** A module taken as a whole counts by itself, whatever the file then does with it. */
     const takeWhole = (literal, typeOnly) => {
       const module = moduleOf(literal, rel);
-      if (holds(module).some((name) => !typeOnly || isContract(name))) found.add(`* from ${fileOf(module)}`);
+      const held = holds(module).filter((name) => !typeOnly || isContract(name));
+      if (!held.length) return;
+      const whole = `* from ${fileOf(module)}`;
+      found.add(whole);
+      if (held.some((name) => project.has(name))) project.add(whole);
     };
     walk(sf, (n) => {
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), n.isTypeOnly || n.parent.parent.isTypeOnly);
@@ -244,7 +252,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   if (guard.ok || !guardOk) lines.push(...guard.lines);
   else lines.push(`${TAG} the base "${guard.ref}" does not hold this check yet (the change that introduces it); the list is not compared on this run.`);
 
-  fail("a contract of a project tool can only be recorded, with the issue that removes it (cinatra#8001)", keysOf(list.allowed).filter((k) => found.project.has(k.split(" ")[1]) || PROJECT_FILES.some((f) => k.endsWith(` * from ${f}`))));
+  fail("a contract of a project tool can only be recorded, with the issue that removes it (cinatra#8001)", keysOf(list.allowed).filter((k) => found.project.has(k.slice(k.indexOf(" ") + 1))));
   const listed = new Set(keysOf([...list.allowed, ...list.recorded]));
   const held = new Set(found.imports);
   fail("a file of core imports what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", found.imports.filter((k) => !listed.has(k)).map((k) => `+ ${k}`));

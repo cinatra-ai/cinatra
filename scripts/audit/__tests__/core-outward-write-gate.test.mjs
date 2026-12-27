@@ -23,6 +23,8 @@ afterEach(() => {
 
 const PATHS = {
   "@/*": ["./src/*"],
+  "@cinatra-ai/skills": ["./packages/skills/src/github.ts"],
+  "@cinatra-ai/google-oauth-connection": ["./packages/google-oauth-connection/src/index.ts"],
   "@cinatra-ai/webhooks": ["./packages/webhooks/src/index.ts"],
   "@cinatra-ai/webhooks/outbound": ["./packages/webhooks/src/outbound.ts"],
   "@cinatra-ai/sdk-extensions": ["./packages/sdk-extensions/src/index.ts"],
@@ -37,7 +39,7 @@ function coreFiles(extra = {}, list = {}) {
     "tsconfig.json": JSON.stringify({ compilerOptions: { paths: PATHS } }),
     "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
     // The package keeps its capability ids to itself; it passes the types on.
-    "packages/sdk-extensions/src/index.ts": `export type { PmWorkStore } from "./pm-work-store-contract";\nexport { lookupCrmProvider } from "./crm-provider-registry-contract";\n`,
+    "packages/sdk-extensions/src/index.ts": `export type { PmWorkStore } from "./pm-work-store-contract";\nexport type { HostConnectorInstanceInvokerService } from "./connector-instance-invoker-contract";\nexport { lookupCrmProvider } from "./crm-provider-registry-contract";\n`,
   };
   for (const rel of gate.PROJECT_FILES) files[rel] = `${PROJECT_TYPES[rel.split("/").pop()]?.map((name) => `export type ${name} = number;\n`).join("") ?? ""}export const read${rel.length} = 1;\n`;
   for (const [name, rel] of Object.entries({ ...gate.WRITERS, ...gate.CONTRACTS, ...gate.PROJECT_NAMES })) files[rel] = `${files[rel] ?? ""}export const ${name} = (_: unknown) => 1;\nexport type ${name} = number;\n`;
@@ -133,7 +135,7 @@ it("4 a type-only use of a writer, another function of the same name, a test, an
     "src/lib/__tests__/example.test.ts": HELPER,
   });
   expect(r.ok, text(r)).toBe(true);
-  expect(found({ [FILE]: `export * from "@cinatra-ai/sdk-extensions";\n` })).toEqual([`${FILE} PmWorkStore`, `${FILE} lookupCrmProvider`]);
+  expect(found({ [FILE]: `export * from "@cinatra-ai/sdk-extensions";\n` })).toEqual([`${FILE} HostConnectorInstanceInvokerService`, `${FILE} PmWorkStore`, `${FILE} lookupCrmProvider`]);
 }, 120_000);
 
 it("5 a listed import passes; one that is gone, and an entry without its issue or reason, fail", () => {
@@ -180,7 +182,7 @@ it("8 the check passes over core (the test of record)", () => {
 }, 300_000);
 
 // What the check was built for, written out: a person approves a text, and core
-// puts it into a connected website by itself. An agent's step has to do that.
+// puts it into an outside system by itself. An agent's step has to do that.
 const PUBLISHES_ITSELF = {
   "a connector's client": [
     "requireWordPressContentClient",
@@ -207,9 +209,37 @@ export async function publishApprovedText(approved: { instanceId: string; postId
 }
 `,
   ],
+  "the service core offers to connectors": [
+    "HostConnectorInstanceInvokerService",
+    `import type { HostConnectorInstanceInvokerService } from "@cinatra-ai/sdk-extensions";
+
+export async function publishApprovedText(site: HostConnectorInstanceInvokerService, approved: { instanceId: string; postId: number; html: string }) {
+  await site.invokeSiteTool({ instanceId: approved.instanceId, toolName: "update-post", args: { id: approved.postId, content: approved.html, status: "publish" } });
+}
+`,
+  ],
+  "the client of a repository": [
+    "getGitHubOctokit",
+    `import { getGitHubOctokit } from "@cinatra-ai/skills";
+
+export async function publishApprovedText(approved: { owner: string; repo: string; text: string }) {
+  const { client } = await getGitHubOctokit();
+  await client.rest.git.createBlob({ owner: approved.owner, repo: approved.repo, content: approved.text, encoding: "utf-8" });
+}
+`,
+  ],
+  "a request to Google": [
+    "googleApiFetch",
+    `import { googleApiFetch } from "@cinatra-ai/google-oauth-connection";
+
+export async function publishApprovedText(approved: { url: string; title: string; html: string }) {
+  await googleApiFetch({ url: approved.url, method: "POST", body: { title: approved.title, content: approved.html } });
+}
+`,
+  ],
 };
 
-it.each(Object.entries(PUBLISHES_ITSELF))("9 core puts an approved text into a connected website by itself, through %s", (_road, [name, source]) => {
+it.each(Object.entries(PUBLISHES_ITSELF))("9 core puts an approved text into an outside system by itself, through %s", (_road, [name, source]) => {
   const file = "src/lib/artifacts/publish-approved-text.ts";
   const r = check({ [file]: source });
   expect(r.ok, text(r)).toBe(false);
@@ -237,6 +267,7 @@ it("11 a contract of a project tool can be recorded with its issue, and is never
   for (const [source, name] of [
     [`import type { PmWorkStore } from "@cinatra-ai/sdk-extensions";\nexport type S = PmWorkStore;\n`, "PmWorkStore"],
     [`import type * as store from "@cinatra-ai/sdk-extensions/pm-work-store-contract";\nexport type S = store.PmWorkStore;\n`, "* from packages/sdk-extensions/src/pm-work-store-contract.ts"],
+    [`import type * as sdk from "@cinatra-ai/sdk-extensions";\nexport type S = sdk.PmWorkStore;\n`, "* from packages/sdk-extensions/src/index.ts"],
   ]) {
     const recorded = check({ [FILE]: source }, { recorded: [{ ...RECORDED, imports: [name] }] });
     expect(recorded.ok, text(recorded)).toBe(true);
