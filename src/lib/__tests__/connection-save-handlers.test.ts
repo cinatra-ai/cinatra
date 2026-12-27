@@ -245,7 +245,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   it("writes the connection into the key's row on a shared save, and in no other attempt", () => {
     const shared = handled().filter((save) => save.scope === "app");
     expect(shared.map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
-    for (const { save, attempt, name } of each(handled())) {
+    for (const { save, attempt, name } of each(accepted())) {
       const target = SHARED_BINDING[save.key];
       if (save.scope !== "app" || !succeeded(attempt) || !target) {
         expect.soft(attempt.row, name).toBeUndefined();
