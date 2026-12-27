@@ -199,9 +199,12 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
   });
 
+  // red-first-expect: the run-skill module
   it("resolves base skills for the run organization", async () => {
-    const { withRunSkillOrganization } = await import("./run-skill");
-    await withRunSkillOrganization("run-org", () => createOrUpdatePersonalSkillForAgent({
+    const specifier = "./run-skill";
+    const runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+    expect(runSkill?.withRunSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    await runSkill!.withRunSkillOrganization("run-org", () => createOrUpdatePersonalSkillForAgent({
       agentId: "agent-x",
       promptEntries: [{ id: "p1", kind: "initial", prompt: "be concise", savedAt: new Date().toISOString() }],
       skillName: "Test",

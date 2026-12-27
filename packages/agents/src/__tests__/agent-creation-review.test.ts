@@ -10,8 +10,7 @@
  *   - placeholder substitution in user templates
  */
 
-import { runSkillOrganization } from "@cinatra-ai/skills/run-skill";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
 
 // Mock @cinatra-ai/llm so tests don't need a live LLM connection.
 // vi.hoisted is the canonical way to share a mock fn between the (hoisted)
@@ -72,12 +71,18 @@ vi.mock("@cinatra-ai/llm", () => ({
 // transitively pulls in `@cinatra-ai/mcp-client-connector`; those
 // failed lookups are slow enough to break the "dispatches in PARALLEL" timing
 // assertion.
+// Loaded in a hook so that a tree without the module fails by an assertion.
+let runSkill: typeof import("@cinatra-ai/skills/run-skill") | null = null;
+beforeAll(async () => {
+  const specifier = "@cinatra-ai/skills/run-skill";
+  runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+});
 const recordResolutionOrg = vi.fn();
 vi.mock("@cinatra-ai/skills", () => ({
   createDeterministicSkillsClient: () => ({
     installed: {
       resolveForAgent: async () => {
-        recordResolutionOrg(runSkillOrganization());
+        recordResolutionOrg(runSkill?.runSkillOrganization() as string | null);
         return { skillIds: [] };
       },
     },
@@ -541,7 +546,9 @@ describe("reviewer-agent OAS shape contract", () => {
 // ---------------------------------------------------------------------------
 
 describe("agent_creation_review — dispatch contract", () => {
+  // red-first-expect: the run-skill module
   it("resolves reviewer skill IDs in the request actor's organization", async () => {
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
     await handleAgentCreationReview({
       actor: { actorType: "human", source: "ui", orgId: "review-org" } as never,
       input: { oasJson: JSON.stringify(NON_TRIVIAL_OAS_WITH_HITL_GATE) },
@@ -549,10 +556,12 @@ describe("agent_creation_review — dispatch contract", () => {
     expect(new Set(recordResolutionOrg.mock.calls.map(([orgId]) => orgId))).toEqual(new Set(["review-org"]));
   });
 
+  // red-first-expect: the run-skill module
   it("runs each reviewer in the actor's skill organization", async () => {
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
     const seen: Array<string | null> = [];
     mockLlmTask.mockImplementation(async () => {
-      seen.push(runSkillOrganization());
+      seen.push(runSkill?.runSkillOrganization() as string | null);
       return { content: "[]" };
     });
     await handleAgentCreationReview({

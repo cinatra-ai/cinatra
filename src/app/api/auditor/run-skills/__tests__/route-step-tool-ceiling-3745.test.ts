@@ -14,8 +14,13 @@
  * Drives the real route; the run store, the auth checks, the skill-set
  * resolver and the model call are test doubles.
  */
-import { runSkillOrganization } from "@cinatra-ai/skills/run-skill";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// Loaded in a hook so that a tree without the module fails by an assertion.
+let runSkill: typeof import("@cinatra-ai/skills/run-skill") | null = null;
+beforeAll(async () => {
+  const specifier = "@cinatra-ai/skills/run-skill";
+  runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+});
+import { beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 
 const h = vi.hoisted(() => ({
   isBridge: false,
@@ -45,7 +50,7 @@ vi.mock("@cinatra-ai/agents/auditor-apply", async () => {
 });
 vi.mock("@cinatra-ai/llm", () => ({
   runSkillAwareDeterministicLlmTask: vi.fn(async (input: Record<string, unknown>) => {
-    h.llmCalls.push({ ...input, skillOrg: runSkillOrganization() });
+    h.llmCalls.push({ ...input, skillOrg: runSkill?.runSkillOrganization() });
     return {
       text: JSON.stringify({ suggestions: [], preview: { name: "", description: "", content: "" } }),
     };
@@ -102,7 +107,9 @@ beforeEach(() => {
 
 describe("the auditor's run-bound model call gets a fixed skill-only tool ceiling", () => {
   for (const road of ["bridge", "session"] as const) {
+    // red-first-expect: the run-skill module
     it(`the ${road} road passes the skill-delivery ceiling, never an absent one`, async () => {
+      expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
       h.isBridge = road === "bridge";
       const res = await POST(runPhaseRequest());
       expect(res.status).toBe(200);

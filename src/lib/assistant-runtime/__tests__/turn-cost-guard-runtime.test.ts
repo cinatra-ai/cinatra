@@ -28,8 +28,7 @@
 // then RESOLVING (what the OpenAI adapter does), and breaking the loop
 // silently.
 
-import { runSkillOrganization } from "@cinatra-ai/skills/run-skill";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, beforeAll } from "vitest";
 
 import type { RunWindowMessage } from "@cinatra-ai/agents/run-window-conversation-store";
 
@@ -112,12 +111,18 @@ vi.mock("@/app/api/chat/chat-user-context", () => ({
 vi.mock("@/app/api/chat/extension-confirmation", () => ({
   buildExtensionImplementationConfirmationPolicy: () => CONFIRMATION_POLICY,
 }));
+// Loaded in a hook so that a tree without the module fails by an assertion.
+let runSkill: typeof import("@cinatra-ai/skills/run-skill") | null = null;
+beforeAll(async () => {
+  const specifier = "@cinatra-ai/skills/run-skill";
+  runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+});
 const skillScopes: Array<string | null> = [];
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({
     installed: {
       get: async () => {
-        skillScopes.push(runSkillOrganization());
+        skillScopes.push(runSkill?.runSkillOrganization() as string | null);
         return { body: SYSTEM_BODY };
       },
     },
@@ -149,7 +154,7 @@ vi.mock("@cinatra-ai/llm", () => ({
   selectSkillDeliveryAdapter: vi.fn(() => ({
     provider: "openai",
     deliver: vi.fn(async () => {
-      skillScopes.push(runSkillOrganization());
+      skillScopes.push(runSkill?.runSkillOrganization() as string | null);
       return {
         tools: [{ type: "function", name: "shell" }],
         systemContext: "",
@@ -456,7 +461,9 @@ describe("cinatra#2580 — the pre-existing failure paths still behave", () => {
 });
 
 describe("cinatra#2580 — the request envelope is unchanged", () => {
+  // red-first-expect: the run-skill module
   it("uses the session organization for delivery and the system skill", async () => {
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
     stepScript = () => ({ text: "Hello" });
     skillScopes.length = 0;
     await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(vi.fn(), { sessionOrgId: "session-org" }));

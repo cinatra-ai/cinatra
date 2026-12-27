@@ -1622,11 +1622,14 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     return (call.mock.calls[0]![0] as { system: string }).system;
   }
 
+  // red-first-expect: the run-skill module
   it.each(ROADS)("$road: an assigned skill reaches the model, resolved for the run's own actor and scopes", async ({ url, call }) => {
-    const { runSkillOrganization } = await import("@cinatra-ai/skills/run-skill");
+    const specifier = "@cinatra-ai/skills/run-skill";
+    const runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
     const seen: Array<string | null> = [];
     skillReads.installed.mockImplementationOnce(async id => {
-      seen.push(runSkillOrganization());
+      seen.push(runSkill?.runSkillOrganization() as string | null);
       return { id, body: `SKILL-TEXT(${id}@live)` };
     });
     const res = await post(url, { system: "CALLER-SYSTEM", skill_source_path: SKILL_FIXTURE_PATH });
