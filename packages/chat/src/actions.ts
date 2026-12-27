@@ -8,14 +8,12 @@ import {
 import {
   requireActorContext,
   requireAuthSession,
-  resolveOrgRoleForSession,
   resolveOrgRoleForUser,
   isPlatformAdmin,
 } from "@/lib/auth-session";
-import { canDo } from "@/lib/authz/enforce";
+import { mayActorUseThread } from "@/lib/assistant-thread-read";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import {
-  getAssistantThread,
   getAssistantThreadByTeamId,
   setAssistantThreadPauseParticipant,
   listAssistantThreadSummariesForOwnerInOrg,
@@ -55,19 +53,10 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
-type Thread = {
-  id: string;
-  title: string;
-  messages: unknown[];
-  createdAt: string;
-  updatedAt: string;
-};
-
 export type TeamSummary = { id: string; name: string; orgName: string };
 
-export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]> {
+export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   const session = await requireAuthSession();
-  const effectiveUserId = userId ?? session.user.id;
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
@@ -81,7 +70,7 @@ export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, effectiveUserId).map((t) => ({
+  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id).map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,
@@ -161,83 +150,48 @@ export async function ensureTeamThread(teamId: string, teamName: string): Promis
   return id;
 }
 
-export async function fetchChatThread(threadId: string): Promise<Thread | null> {
-  // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct from the structured store
-  // (assistant_threads + durable assistant_turns.content), NOT the legacy
-  // chat_threads.payload. A pre-cutover / content-less thread reconstructs to
-  // null → treated as absent (same as the HTTP single-read seam).
-  return (reconstructThreadPayload(threadId) as Thread | null) ?? null;
+/** The one check every action on a chat asks. A chat with an owner is that
+ *  person's alone; a role does not replace it. A refused chat and one that does
+ *  not exist get the same answer. */
+function sessionMayUseThread(
+  session: Awaited<ReturnType<typeof requireAuthSession>>,
+  threadId: string,
+): boolean {
+  return mayActorUseThread({
+    threadId,
+    actorUserId: session.user.id,
+    isPlatformAdmin: isPlatformAdmin(session),
+  });
 }
 
-export async function saveChatThread(thread: Thread): Promise<void> {
-  // Pass the auth-derived orgId so `upsertChatThreadInDatabase` can sync the
-  // artifact_refs pin table for this thread's current attachment set. Without
-  // orgId the ref-sync is skipped for callers that don't have a session
-  // context.
-  const session = await requireAuthSession();
-  const orgId =
-    (session.session as { activeOrganizationId?: string | null } | undefined)
-      ?.activeOrganizationId ?? null;
-  // assistantMirrorOrgId: org tenancy anchor for the structured
-  // assistant_threads mirror (cinatra#1037 P2b) — distinct from the pin-sync
-  // orgId option; team threads resolve to NULL centrally from the payload.
-  upsertChatThreadInDatabase(thread, { orgId, assistantMirrorOrgId: orgId });
+/** A team's chat is deleted by an admin or owner of the organization the TEAM
+ *  belongs to. The mirror org of a team chat is NULL by policy, so the team's
+ *  own organization is what decides; a plain member may not delete it. */
+async function mayDeleteTeamThread(teamId: string, callerId: string): Promise<boolean> {
+  const teamOrgRows = await betterAuthDb.execute(sql`
+    SELECT "organizationId" FROM public.team WHERE id = ${teamId} LIMIT 1
+  `);
+  const teamOrgId =
+    (teamOrgRows.rows?.[0] as { organizationId?: string } | undefined)?.organizationId ?? null;
+  if (!teamOrgId) return false;
+  const roleInTeamOrg = await resolveOrgRoleForUser(teamOrgId, callerId);
+  return roleInTeamOrg === "org_admin" || roleInTeamOrg === "org_owner";
 }
 
 export async function deleteChatThread(threadId: string): Promise<void> {
   const session = await requireAuthSession();
-  const callerId = session.user.id;
   const orgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
 
-  // Permission gate (cinatra#1037 P5.6 PR2 CUTOVER) — OWNER-or-ORG-ADMIN,
-  // FAIL-CLOSED. The prior form let ANY authenticated user delete ANY thread by
-  // id (codex flagged this as a cross-tenant delete vuln). Ownership is read
-  // from the PERSISTED row (never caller input); admin power is mapped through
-  // the REAL permission catalog — `object.delete` is granted to org_admin /
-  // org_owner + platform_admin, NOT to a plain member.
+  // Ownership is read from the PERSISTED row, never from caller input.
   const ownership = readChatThreadOwnershipById(threadId);
-  if (!ownership) return; // absent → idempotent no-op (nothing to delete; no cross-tenant probe signal)
-
-  const isOwner = !!ownership.ownerUserId && ownership.ownerUserId === callerId;
-  if (!isOwner) {
-    let adminAllowed = isPlatformAdmin(session);
-    if (!adminAllowed && ownership.ownerUserId) {
-      // Personal thread owned by ANOTHER user → an org_admin/org_owner of the
-      // thread's OWN org (the structured mirror anchor). A non-null org lets the
-      // kernel's cross-org guard deny a foreign-org admin; a NULL/legacy anchor
-      // is fail-closed (only the owner or a platform admin can delete it).
-      const threadOrgId = getAssistantThread(threadId)?.orgId ?? undefined;
-      const orgRole = await resolveOrgRoleForSession(session);
-      adminAllowed =
-        threadOrgId !== undefined &&
-        canDo(
-          session,
-          "object.delete",
-          { resourceType: "object", resourceId: threadId, organizationId: threadOrgId },
-          orgRole ? { orgRole } : {},
-        );
-    } else if (!adminAllowed && ownership.teamId) {
-      // Team thread — the mirror org is NULL by policy, so canDo's org guard
-      // cannot scope it (codex convergence). Authorize an org_admin/org_owner of
-      // the TEAM'S OWN org: resolve the team's org, then the caller's role IN
-      // that org. A plain member (even of the team's org) is NOT authorized to
-      // delete — "owner-or-org-admin" per the ruling.
-      const teamOrgRows = await betterAuthDb.execute(sql`
-        SELECT "organizationId" FROM public.team WHERE id = ${ownership.teamId} LIMIT 1
-      `);
-      const teamOrgId =
-        (teamOrgRows.rows?.[0] as { organizationId?: string } | undefined)?.organizationId ?? null;
-      if (teamOrgId) {
-        const roleInTeamOrg = await resolveOrgRoleForUser(teamOrgId, callerId);
-        adminAllowed = roleInTeamOrg === "org_admin" || roleInTeamOrg === "org_owner";
-      }
-    }
-    if (!adminAllowed) {
-      throw new Error("Forbidden: not authorized to delete this chat thread.");
-    }
-  }
+  if (!ownership) return;
+  const allowed = ownership.ownerUserId
+    ? sessionMayUseThread(session, threadId)
+    : isPlatformAdmin(session) ||
+      (ownership.teamId !== null && (await mayDeleteTeamThread(ownership.teamId, session.user.id)));
+  if (!allowed) return;
 
   deleteChatThreadFromDatabase(threadId, { orgId });
 }
@@ -254,6 +208,7 @@ export async function deleteAllChatThreads(): Promise<void> {
 }
 
 export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
+  if (!sessionMayUseThread(await requireAuthSession(), threadId)) return;
   // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct the thread from the structured
   // store, re-title, and re-persist through the promoted structured writer
   // (chat_threads is no longer read or written).
@@ -339,8 +294,8 @@ export async function setAssistantPauseState(
   // PR2 CUTOVER (cinatra#1037 P5.6): write the pause DIRECTLY to the structured
   // assistant_thread_pause_state table (atomic INSERT-or-DELETE) instead of the
   // read-chat_threads + whole-payload re-upsert (which last-writer-wins under
-  // concurrency). Guard on structured existence first (idempotent no-op for an
-  // absent thread). The store op deliberately does not bump updated_at (#283).
-  if (!getAssistantThread(threadId)) return;
+  // concurrency). A thread that is absent or not this person's is a no-op. The
+  // store op deliberately does not bump updated_at (#283).
+  if (!sessionMayUseThread(await requireAuthSession(), threadId)) return;
   setAssistantThreadPauseParticipant(threadId, assistantId, paused);
 }

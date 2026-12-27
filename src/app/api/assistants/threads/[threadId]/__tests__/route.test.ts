@@ -118,13 +118,13 @@ describe("GET /api/assistants/threads/[threadId]", () => {
     expect(res.status).toBe(200);
   });
 
-  it("lets a platform admin read another user's thread (200)", async () => {
+  it("404s another user's personal thread for a platform admin", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "admin-1" } });
     isPlatformAdmin.mockReturnValue(true);
     loadChatThreadForActorAccess.mockReturnValue({
       payload: { id: "t1" }, ownerUserId: "user-other", teamId: null, isActorTeamMember: false,
     });
     const res = await GET(req(), ctx("t1"));
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(404);
   });
 });

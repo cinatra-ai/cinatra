@@ -284,6 +284,15 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
+  it("403s another user's personal thread for a platform admin and never binds a turn", async () => {
+    isPlatformAdmin.mockReturnValue(true);
+    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
+    const res = await POST(chatReq({ threadId: "th1", messages: [] }));
+    expect(res.status).toBe(403);
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
   it("403s a team thread for a non-member", async () => {
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
     isActorTeamMemberForChat.mockReturnValue(false);

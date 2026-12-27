@@ -60,7 +60,7 @@ import { randomUUID } from "node:crypto";
 //   1. COOKIE SESSION (default, byte-identical to before): same posture as
 //      POST /api/chat; the caller-supplied threadId is authorized against the
 //      PERSISTED ownership axes — never against request-body claims (the exact
-//      POST /api/chat/save matrix): personal → owner-or-admin; team →
+//      POST /api/chat/save matrix): personal → owner; team →
 //      member-of-owning-org-or-admin; legacy unowned → allowed; absent →
 //      claimed for the caller.
 //

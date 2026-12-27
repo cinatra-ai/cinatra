@@ -40,7 +40,7 @@ import type { ProjectGrant } from "@/lib/authz/actor-context";
 // handlers and the legacy subroutes are then deletable (a later stage — they
 // stay in place, untouched, until then). The authorization primitives are the
 // SAME lib helpers the legacy routes import, so the ownership/tenant matrix is
-// byte-identical (personal → owner-or-admin; team → member-of-owning-org-or-
+// byte-identical (personal → owner; team → member-of-owning-org-or-
 // admin; legacy unowned → public; missing/denied read → 404, existence not
 // disclosed across tenants).
 // ---------------------------------------------------------------------------
@@ -134,8 +134,8 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
 
   if (existing) {
     if (existing.ownerUserId) {
-      // Personal thread — only the owner (or a platform admin) may overwrite it.
-      if (existing.ownerUserId !== callerId && !isAdmin) {
+      // Personal thread — only its owner may overwrite it.
+      if (existing.ownerUserId !== callerId) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
       }
       ownerUserId = existing.ownerUserId;

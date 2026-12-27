@@ -35,7 +35,7 @@ import {
 //      rows are public — HTTP-route parity), else the structured
 //      assistant_threads row (the POST endpoint creates it BEFORE the run
 //      starts, so a reconnect can never race the client's unawaited legacy
-//      save): owner-or-admin. Denials return 404 (existence not disclosed).
+//      save): its owner, or a platform admin when it has none. Denials return 404 (existence not disclosed).
 //
 //   2. BROKER RESUME TOKEN (S5 public-site widget, cinatra#1221; OWNER RULING
 //      2026-07-19 — OPTION A). A cross-origin widget has no Cinatra cookie, so
@@ -138,7 +138,7 @@ export async function GET(request: Request, context: RouteContext) {
       const structured = getAssistantThread(turn.threadId);
       allowed =
         structured !== null &&
-        (isAdmin || (structured.ownerUserId !== null && structured.ownerUserId === actorUserId));
+        (structured.ownerUserId ? structured.ownerUserId === actorUserId : isAdmin);
     }
     if (!allowed) {
       return new Response("Not Found", { status: 404 });

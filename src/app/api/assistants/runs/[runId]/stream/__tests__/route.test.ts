@@ -89,6 +89,21 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
     expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();
   });
 
+  it("404s another user's personal thread for a platform admin, with and without the legacy row", async () => {
+    isPlatformAdmin.mockReturnValue(true);
+    loadChatThreadForActorAccess.mockReturnValue({
+      payload: {},
+      ownerUserId: "someone-else",
+      teamId: null,
+      isActorTeamMember: false,
+    });
+    expect((await GET(...req("r1"))).status).toBe(404);
+    loadChatThreadForActorAccess.mockReturnValue(null);
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "someone-else", orgId: null });
+    expect((await GET(...req("r1"))).status).toBe(404);
+    expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();
+  });
+
   it("allows a team member on a team thread", async () => {
     loadChatThreadForActorAccess.mockReturnValue({
       payload: {},

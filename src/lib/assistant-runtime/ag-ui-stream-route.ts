@@ -69,6 +69,15 @@ export type ThreadAuthorization =
   | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
   | { ok: false; status: number; error: string };
 
+/** A thread with an owner is the owner's alone; one without is a platform admin's. */
+function ownsThreadOrAdministersUnowned(
+  ownerUserId: string | null,
+  callerId: string,
+  isAdmin: boolean,
+): boolean {
+  return ownerUserId ? ownerUserId === callerId : isAdmin;
+}
+
 /** Authorize the caller against the thread's PERSISTED ownership axes (the
  *  POST /api/chat/save matrix), never against request-body claims. Shared by
  *  every AG-UI chat producer so the authorization posture cannot drift between
@@ -84,7 +93,7 @@ export function authorizeThreadForTurn(params: {
   const legacy = readChatThreadOwnershipById(threadId);
   if (legacy) {
     if (legacy.ownerUserId) {
-      if (legacy.ownerUserId !== callerId && !isAdmin) {
+      if (legacy.ownerUserId !== callerId) {
         return { ok: false, status: 403, error: "Forbidden" };
       }
       return {
@@ -117,12 +126,12 @@ export function authorizeThreadForTurn(params: {
   // No legacy row. A structured row may exist (created by a previous turn on
   // this wire before the client's unawaited legacy save landed, or a
   // post-cutover thread): authorize against ITS owner axis. FAIL-CLOSED for
-  // an ownerless structured row (owner-or-admin only) — this route always
+  // an ownerless structured row (platform admin only) — this route always
   // claims new rows with an owner, and the resume route denies ownerless
   // structured rows to non-admins too (POST/GET policy symmetry).
   const structured = getAssistantThread(threadId);
   if (structured) {
-    if (!isAdmin && structured.ownerUserId !== callerId) {
+    if (!ownsThreadOrAdministersUnowned(structured.ownerUserId, callerId, isAdmin)) {
       return { ok: false, status: 403, error: "Forbidden" };
     }
     return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
@@ -267,7 +276,7 @@ export async function streamAgUiChatTurn(params: {
         // letting appendAssistantTurn hit the FK with no thread row.
         return Response.json({ error: "Could not bind the chat thread." }, { status: 500 });
       }
-      if (!isAdmin && winner.ownerUserId !== userId) {
+      if (!ownsThreadOrAdministersUnowned(winner.ownerUserId, userId, isAdmin)) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
       }
     }
@@ -278,8 +287,8 @@ export async function streamAgUiChatTurn(params: {
     // SET-ONCE bind, owner-scoped with NO admin bypass, re-asserting the whole
     // predicate in its own WHERE clause.
     //
-    // EVERY outcome PROCEEDS, deliberately. A refusal (another owner's unbound
-    // row under an admin, a foreign org, a team thread, a slug already taken in
+    // EVERY outcome PROCEEDS, deliberately. A refusal (an unbound row with no
+    // owner under an admin, a foreign org, a team thread, a slug already taken in
     // the target container) leaves the row EXACTLY as unbound as it is without
     // this change — the state #2649's read-side alias and best-effort repair
     // already address — while failing the turn would break a working chat
@@ -293,7 +302,7 @@ export async function streamAgUiChatTurn(params: {
     // cinatra#2815 S3: a row created before this change still carries no
     // scopes, and the seam records them from the ROW'S OWN creation-time
     // columns. This turn's session is deliberately NOT passed: its participant
-    // may be an administrator continuing somebody else's conversation, or the
+    // may be a member of the team the conversation belongs to, or the
     // owner working in a different organization, and either would write a
     // provenance the conversation never had. A row the mirror creates from here
     // on already froze its scopes in its own insert, so this call finds nothing

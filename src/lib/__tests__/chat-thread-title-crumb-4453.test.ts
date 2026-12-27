@@ -60,17 +60,15 @@ describe("readChatThreadNameForCurrentActor", () => {
     expect(mocks.reconstructThreadPayload).toHaveBeenCalledWith(THREAD_ID);
   });
 
-  it("names the thread for a platform admin on a thread another user owns", async () => {
+  it("tells a platform admin nothing of a personal thread another user owns", async () => {
     mocks.isPlatformAdmin.mockReturnValue(true);
     mocks.loadChatThreadForActorAccess.mockReturnValue({
       ownerUserId: "someone-else",
       teamId: null,
       isActorTeamMember: false,
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual({
-      state: "named",
-      name: "Quarterly plan",
-    });
+    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(mocks.reconstructThreadPayload).not.toHaveBeenCalled();
     expect(mocks.loadChatThreadForActorAccess).toHaveBeenCalledWith({
       threadId: THREAD_ID,
       actorUserId: "u1",

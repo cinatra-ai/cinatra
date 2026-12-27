@@ -14,8 +14,9 @@ import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 // read route would return it; one function is how the two cannot drift.
 //
 // THE RULE, in order:
-//   1. ACCESS: the shared owner / team / admin / legacy-ownerless matrix
-//      (`evaluateChatThreadAccess`) over the row's access axes.
+//   1. ACCESS: `mayActorUseThread`, the shared owner / team / admin /
+//      legacy-ownerless matrix (`evaluateChatThreadAccess`) over the row's
+//      access axes. The chat's server actions ask the same function.
 //   2. DURABLE CONTENT (the PR2 cutover, cinatra#1037 P5.6): the payload is
 //      reconstructed from the structured store. A thread with no durable turn
 //      content (a content-less mirror shadow minted before PR1 EXPAND, or an
@@ -26,21 +27,28 @@ import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 // `null`, so a caller cannot tell them apart and a thread's existence is never
 // disclosed across tenants.
 // ---------------------------------------------------------------------------
-export function readAssistantThreadPayloadForActor(input: {
+type ThreadActor = {
   threadId: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
-}): Record<string, unknown> | null {
+};
+
+/** May this person read and write in the thread? A missing thread answers no. */
+export function mayActorUseThread(input: ThreadActor): boolean {
   const { threadId, actorUserId, isPlatformAdmin: admin } = input;
   const info = loadChatThreadForActorAccess({ threadId, actorUserId, isPlatformAdmin: admin });
-  if (!info) return null;
-  const allowed = evaluateChatThreadAccess({
+  if (!info) return false;
+  return evaluateChatThreadAccess({
     ownerUserId: info.ownerUserId,
     teamId: info.teamId,
     actorUserId,
     isPlatformAdmin: admin,
     isActorTeamMember: info.isActorTeamMember,
   });
-  if (!allowed) return null;
-  return reconstructThreadPayload(threadId);
+}
+
+export function readAssistantThreadPayloadForActor(
+  input: ThreadActor,
+): Record<string, unknown> | null {
+  return mayActorUseThread(input) ? reconstructThreadPayload(input.threadId) : null;
 }

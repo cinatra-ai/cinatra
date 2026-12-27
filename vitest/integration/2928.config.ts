@@ -56,6 +56,8 @@ export default defineConfig({
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
+      // cinatra#7807 — a personal chat is its owner's alone.
+      "src/lib/__tests__/personal-chat-is-its-owners-7807.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

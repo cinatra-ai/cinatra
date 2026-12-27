@@ -151,13 +151,13 @@ describe("POST /api/assistants/threads (save)", () => {
     expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
-  it("lets a platform admin save another user's thread (owner preserved)", async () => {
+  it("DENIES a platform admin overwriting another user's personal thread (403, no write)", async () => {
     getAuthSession.mockResolvedValue(sessionFor("admin-1", "org-1"));
     isPlatformAdmin.mockReturnValue(true);
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-other", teamId: null });
     const res = await POST(saveReq({ id: "t1", title: "edit" }));
-    expect(res.status).toBe(200);
-    expect(persistedThread().ownerUserId).toBe("user-other");
+    expect(res.status).toBe(403);
+    expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
   it("passes the auth-derived org as both pin-sync and assistant-mirror anchor", async () => {
