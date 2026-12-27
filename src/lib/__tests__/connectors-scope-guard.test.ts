@@ -64,6 +64,23 @@ describe("guardConnectorAccess", () => {
       ownerId: "user-1",
       visibility: "org",
     });
+    vi.mocked(enforceRunAccess).mockResolvedValue(undefined);
+
+    await withActorContext(actor(), async () => {
+      await expect(guardConnectorAccess("c1", actor())).resolves.toBeUndefined();
+    });
+    expect(enforceRunAccess).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-pin: allows a member of the connector's organization without a membership read
+  it("allows a member of the connector's organization without a membership read", async () => {
+    vi.mocked(readConnectorOwnershipById).mockResolvedValue({
+      connectorId: "c1",
+      organizationId: "org-1",
+      ownerType: "user",
+      ownerId: "user-1",
+      visibility: "org",
+    });
     const policy = await vi.importActual<typeof import("@cinatra-ai/agents/auth-policy")>(
       "@cinatra-ai/agents/auth-policy",
     );
