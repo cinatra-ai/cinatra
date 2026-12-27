@@ -409,14 +409,16 @@ export async function saveExtensionAccessPolicy(
       throw err;
     }
   } else {
-    await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    try {
+      await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    } catch (err) {
+      if (kind !== "agent_template") throw err;
+      console.warn("[extensions/permissions-actions] Could not save agent access", resourceId);
+      return { ok: false, error: "access_not_saved" };
+    }
   }
 
-  // Per-kind post-write side effects (e.g. skill's compatibility projection
-  // back into (level, scope)). Never throws — wrapped to keep the canonical
-  // write durable. Hook failures are logged but not surfaced via this
-  // action's return; install-time callers carry their own warnings[] via
-  // the import action shape.
+  // Remaining projections (such as skill level and scope) are best-effort.
   try {
     await hooks.afterPolicyWrite?.(resourceId, validatedPolicy);
   } catch (err) {

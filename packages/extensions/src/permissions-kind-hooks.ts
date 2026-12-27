@@ -197,13 +197,7 @@ export type ExtensionKindHooks = {
    * payload column so matching/visibility readers continue to work until
    * those callers migrate to the canonical accessPolicy.
    *
-   * Must not throw — the polymorphic write has already succeeded; failures
-   * here are logged via console.warn. Edit-flow actions
-   * (saveExtensionAccessPolicy / addExtensionCoOwner / removeExtensionCoOwner)
-   * do NOT surface hook failures in their return value — the polymorphic
-   * write is canonical and the legacy mirror is best-effort. Install-time
-   * callers (importAgentTemplate / installGitHubSkillExtension) wrap their
-   * own warnings[] separately for the operator-facing toast pipeline.
+   * These projections are best-effort. Callers log failures after commit.
    */
   afterPolicyWrite?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
 
@@ -305,7 +299,7 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
 }
 
 async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentTemplateById, updateAgentTemplateAuthPolicy } = await import(
+  const { readAgentTemplateById } = await import(
     "@cinatra-ai/agents/store"
   );
   return {
@@ -319,17 +313,6 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
       // first granting themselves a co-owner row.
       const template = await readAgentTemplateById(id);
       return template?.creatorId ? [template.creatorId] : [];
-    },
-    // Dual-write so the run enforcement path sees a generic-surface policy edit
-    // (admin-parity P4, cinatra#1129). The polymorphic write lands the canonical
-    // policy in extension_access_policy, but enforceRunAccess resolves a run's
-    // effective policy from run.authPolicy ?? agent_templates.agent_auth_policy
-    // ?? DEFAULT — the legacy template column. Without this mirror an
-    // agent_template access-policy edit made through the generic Permissions
-    // surface never reached enforceRunAccess. Must not throw (best-effort
-    // mirror; the polymorphic write is canonical).
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentTemplateAuthPolicy(id, policy);
     },
     selfRemoveRedirect: "/configuration/extensions",
   };
