@@ -26,8 +26,7 @@ import {
   type AgentRunStatus,
   updateAgentTemplate,
   resolveDefaultOrgId,
-  readAgentTemplateVersions,
-  readAgentTemplateVersionById,
+  resolveDefaultOrgIdStrict,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
@@ -392,7 +391,15 @@ export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promis
 // (agent_run) hard-fail before the insert in that case. The handler-level
 // guard narrows organizationId to `string` for the createAgentRun call.
 // ---------------------------------------------------------------------------
-async function resolveOrgIdFromSession(
+async function resolveOrgIdFromSession(actor: { orgId?: string | null } | null | undefined) {
+  try {
+    return await resolveOrgIdFromSessionStrict(actor, () => resolveDefaultOrgId());
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveOrgIdFromSessionStrict(
   /**
    * the in-process primitive actor envelope. For delegated /
    * cookieless hosted MCP (chat → OpenAI relay → /api/mcp under the chat
@@ -404,33 +411,30 @@ async function resolveOrgIdFromSession(
    * The envelope is server-only and unforgeable.
    */
   actor: { orgId?: string | null } | null | undefined,
+  defaultOrg = () => resolveDefaultOrgIdStrict(),
 ): Promise<string | undefined> {
-  try {
-    const actorOrgId = actor?.orgId;
-    if (typeof actorOrgId === "string" && actorOrgId.length > 0) {
-      return actorOrgId;
-    }
-    const session = await getAuthSession();
-    if (session) {
-      // Only the caller's OWN session names its organization. Beside the session of
-      // another person the caller has none, also with the dev-bypass below.
-      const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
-      return callerId && session.user?.id === callerId
-        ? session.session?.activeOrganizationId ?? undefined
-        : undefined;
-    }
-    // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
-    // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
-    // — resolve to the first org in DB so handler-level org guards don't fire on
-    // sessionless localhost requests. Admin status is intentionally NOT elevated here;
-    // only resolveIsPlatformAdminFromSession() can grant admin.
-    if (process.env.A2A_DEV_BYPASS === "true") {
-      return (await resolveDefaultOrgId()) ?? undefined;
-    }
-    return undefined;
-  } catch {
-    return undefined;
+  const actorOrgId = actor?.orgId;
+  if (typeof actorOrgId === "string" && actorOrgId.length > 0) {
+    return actorOrgId;
   }
+  const session = await getAuthSession();
+  if (session) {
+    // Only the caller's OWN session names its organization. Beside the session of
+    // another person the caller has none, also with the dev-bypass below.
+    const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
+    return callerId && session.user?.id === callerId
+      ? session.session?.activeOrganizationId ?? undefined
+      : undefined;
+  }
+  // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
+  // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
+  // — resolve to the first org in DB so handler-level org guards don't fire on
+  // sessionless localhost requests. Admin status is intentionally NOT elevated here;
+  // only resolveIsPlatformAdminFromSession() can grant admin.
+  if (process.env.A2A_DEV_BYPASS === "true") {
+    return (await defaultOrg()) ?? undefined;
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -2393,11 +2397,20 @@ async function handleAgentBuilderImport(
 // agent_version_list
 // ---------------------------------------------------------------------------
 
+async function readRequestedVersions(
+  actor: PrimitiveRequest["actor"], query: import("../store-template-versions").VersionQuery,
+) {
+  const { readVersions } = await import("../agent-version-access");
+  const caller = actor as import("@cinatra-ai/mcp-client").PrimitiveActorContext;
+  const orgId = await resolveOrgIdFromSessionStrict(caller);
+  return readVersions(caller, orgId, query);
+}
+
 async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
-  const { templateId, limit, cursor } = req.input;
-  const page = await readAgentTemplateVersions(templateId, { limit, cursor });
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "list" });
+  if ("error" in page) return page;
   return {
     items: page.items.map(summarizeVersion),
     total: page.total,
@@ -2427,10 +2440,9 @@ function summarizeVersion(v: AgentTemplateVersionRecord) {
 async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
-  const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
-  }
+  const page = await readRequestedVersions(req.actor, { kind: "get", versionId: req.input.versionId });
+  if ("error" in page) throw new Error(page.error);
+  const [version] = page.items;
   return {
     ...summarizeVersion(version),
     snapshot: version.snapshot, // full parsed snapshot
@@ -2473,16 +2485,9 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
-  const [from, to] = await Promise.all([
-    readAgentTemplateVersionById(req.input.fromVersionId),
-    readAgentTemplateVersionById(req.input.toVersionId),
-  ]);
-  if (!from || from.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: from version not found for template ${req.input.templateId}`);
-  }
-  if (!to || to.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: to version not found for template ${req.input.templateId}`);
-  }
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "diff" });
+  if ("error" in page) return page;
+  const [from, to] = page.items;
   const diff = diffSnapshots(from.snapshot, to.snapshot);
   return {
     from: summarizeVersion(from),

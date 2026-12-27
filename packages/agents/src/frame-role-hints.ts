@@ -103,6 +103,18 @@ function actsOnBehalf(actor: CallerEnvelope): boolean {
 export async function resolveCallerPlatformRole(
   actor?: CallerEnvelope | null,
 ): Promise<"platform_admin" | "member" | undefined> {
+  try {
+    return await resolveCallerPlatformRoleStrict(actor, async (id) =>
+      (await import("@/lib/better-auth-db")).readUserIsPlatformAdmin(id));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function resolveCallerPlatformRoleStrict(
+  actor?: CallerEnvelope | null,
+  storedRole = async (id: string) => (await import("@/lib/better-auth-db")).readUserIsPlatformAdminStrict(id),
+): Promise<"platform_admin" | "member" | undefined> {
   if (actor?.platformRole) {
     return actor.platformRole === "platform_admin" ? "platform_admin" : "member";
   }
@@ -116,12 +128,7 @@ export async function resolveCallerPlatformRole(
   } catch {
     // No request, or a failed session read: the stored role decides.
   }
-  try {
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    return (await readUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
-  } catch {
-    return undefined;
-  }
+  return (await storedRole(userId)) ? "platform_admin" : "member";
 }
 
 /**

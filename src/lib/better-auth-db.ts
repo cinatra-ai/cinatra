@@ -1325,19 +1325,23 @@ export async function readUsersByIds(
  */
 export async function readUserIsPlatformAdmin(userId: string): Promise<boolean> {
   try {
-    const rows = await betterAuthDb
-      .select({ role: betterAuthUsers.role })
-      .from(betterAuthUsers)
-      .where(eq(betterAuthUsers.id, userId))
-      .limit(1);
-    return String(rows[0]?.role ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean)
-      .includes("admin");
+    return await readUserIsPlatformAdminStrict(userId);
   } catch {
     return false;
   }
+}
+
+export async function readUserIsPlatformAdminStrict(userId: string): Promise<boolean> {
+  const rows = await betterAuthDb
+    .select({ role: betterAuthUsers.role })
+    .from(betterAuthUsers)
+    .where(eq(betterAuthUsers.id, userId))
+    .limit(1);
+  return String(rows[0]?.role ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .includes("admin");
 }
 
 /**
