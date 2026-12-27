@@ -1,4 +1,4 @@
-// red-first-expect: agent.json not found
+// red-first-expect: to be called 1 times, but got 2 times
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 /**
  * cinatra#2044 GAP 2, hop 2 of 2 — `importAgentTemplateCore` must compile the
