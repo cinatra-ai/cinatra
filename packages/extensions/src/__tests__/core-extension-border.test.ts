@@ -2511,15 +2511,18 @@ describe("host service members with a free name", () => {
     ["default argument with the same parameter name", `${generic} ${host("run<T>(arg: R): T")}`],
     ["nested property", host(`run(arg: { inner: ${fields} }): void`)],
     ["split union", host("run(arg: { name: string } | { input: unknown }): void")],
-    ["library properties", host("run(arg: Map<string, unknown>): void")],
+    ["library properties", host("run(arg: Error & { input: unknown }): void")],
     ["array", host(`run(arg: ${fields}[]): void`)],
     ["second return", host(`open(): { next(): { ${method} } }`)],
     ["returned class", `class Ink { ${method} {} } ${host(open)}`],
+    ["returned generic class", `class Ink<T> { ${method} {} } ${host("open(): Ink<number>")}`],
   ];
   it.each(cases)("%s", (_, text, detail, extra, file = other) => {
     const files = { [contract]: body(""), [other]: text, ...extra };
     const name = text.includes(setter) ? "QuillStore" : "HostQuillService";
-    expect(read(files)).toEqual(detail ? [`${objectRule}::${src}/${file}::${name}: ${detail}`] : []);
+    // A returned member's record names the file of the returning member too.
+    const from = detail?.includes(" => ") ? `${src}/${other}::` : "";
+    expect(read(files)).toEqual(detail ? [`${objectRule}::${src}/${file}::${from}${name}: ${detail}`] : []);
     if (detail) {
       const typed = Object.fromEntries(Object.entries(files).map(([path, source]) =>
         [path, source.replace(/: (unknown|T)\b/, ": number")]));
@@ -2530,7 +2533,14 @@ describe("host service members with a free name", () => {
   it("keys each overload that returns the same service", () => {
     const text = `interface Ink { ${method} } ${host("open(): Ink; open(id: number): Ink")}`;
     expect(scan(other, text)).toEqual([open, "open ( id : number ) : Ink"].map((signature) =>
-      `${objectRule}::${src}/${other}::HostQuillService: ${signature} => ${run}`));
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${signature} => ${run}`));
+  });
+
+  it("keys two files that return the same imported interface apart", () => {
+    const text = `import type { Ink } from "./ink"; ${host(open)}`;
+    const files = { [contract]: body(""), [other]: text, "nib.ts": text, "ink.ts": `export interface Ink { ${method} }` };
+    expect(read(files).sort()).toEqual(["nib.ts", other].map((file) =>
+      `${objectRule}::${src}/ink.ts::${src}/${file}::HostQuillService: ${open} => ${run}`).sort());
   });
 
   it.each([

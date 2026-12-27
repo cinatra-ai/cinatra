@@ -1856,23 +1856,23 @@
     },
     {
       "rule": "unbounded-host-service-object-member",
-      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostInstanceWriteAuthorityService: selectForConnector ( kind : InstanceWriteConnectorKind ) : { requireWrite ( input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; } ) : Promise < void > ; requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void > ; } => requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void >",
-      "reason": "The write authority returns a use check whose first object holds free IDs and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
-    },
-    {
-      "rule": "unbounded-host-service-object-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::LlmProviderSurface: writeLogFile ? ( input : { label : string ; kind : \"request\" | \"response\" ; body : unknown } ) : Promise < void >",
       "reason": "The model provider surface writes a log file from one object that holds a free label and an untyped body. It stood in the SDK when cinatra#7627 started to read object parameters."
     },
     {
       "rule": "unbounded-host-service-object-member",
-      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::HostObjectsIntegrationService: getObjectsProvider ( ) : ObjectsProvider | null => saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
-      "reason": "The objects integration service returns the objects provider, whose save takes one object with a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::packages/sdk-extensions/src/host-connector-services-contract.ts::HostInstanceWriteAuthorityService: selectForConnector ( kind : InstanceWriteConnectorKind ) : { requireWrite ( input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; } ) : Promise < void > ; requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void > ; } => requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void >",
+      "reason": "The write authority returns a use check whose first object holds free IDs and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
     },
     {
       "rule": "unbounded-host-service-object-member",
       "key": "packages/sdk-extensions/src/objects-provider-contract.ts::ObjectsProvider: saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
       "reason": "The objects provider saves from one object that holds a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::packages/sdk-extensions/src/host-connector-services-contract.ts::HostObjectsIntegrationService: getObjectsProvider ( ) : ObjectsProvider | null => saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
+      "reason": "The objects integration service returns the objects provider, whose save takes one object with a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
     },
     {
       "rule": "unbounded-injected-service-member",

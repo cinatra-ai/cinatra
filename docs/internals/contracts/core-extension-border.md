@@ -817,9 +817,10 @@ different ordinary parameters. The returning signature's own unconstrained
 type parameters count here too.
 
 The primary key uses the written member as above. A returned key uses
-`<name>: <returning member> => <returned declaration>` with both sides
-written token by token. Each returning overload has its own key. The file
-and line point to the returned property, method or bare call signature.
+`<file of the returning member>::<name>: <returning member> => <returned declaration>`
+with both members written token by token. Each returning overload and each
+file has its own key. The finding's file and line point to the returned
+property, method or bare call signature.
 
 #### Limits
 

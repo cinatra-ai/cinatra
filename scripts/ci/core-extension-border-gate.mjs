@@ -4178,7 +4178,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
       const node = returned ?? member;
       const sf = node.getSourceFile();
       const f = finding(objectRule, rel(sf.fileName), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
-        returned ? `${detail} => ${tokens(returned)}` : detail,
+        returned ? `${rel(member.getSourceFile().fileName)}::${detail} => ${tokens(returned)}` : detail,
         "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)");
       out.set(keyOf(f), f);
     }
@@ -4195,7 +4195,8 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
     for (const result of alternatives(primary.getReturnType())) {
       const promised = result.getSymbol()?.name === "Promise" ? checker.getTypeArguments(result)[0] : undefined;
       for (const service of alternatives(promised ?? result)) {
-        if (service.isClass()) continue;
+        // A generic class arrives as a reference to it.
+        if ((service.target ?? service).isClass()) continue;
         calls(service);
         for (const prop of properties(service)) {
           for (const type of alternatives(typeOf(prop))) calls(type, prop);
