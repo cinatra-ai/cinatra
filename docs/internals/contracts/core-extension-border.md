@@ -1119,18 +1119,17 @@ The gate collects `properties` keys and `inputs` and `outputs` entry titles at a
 in pinned flows. It skips names containing `{{` and keeps names declared by exactly one
 family under the step-kind rule's dependency test.
 
-One TypeScript program checks seven files. Under `packages/agents/src/` these are
+One TypeScript program over the project as `tsconfig.json` defines it checks seven files. Under `packages/agents/src/` these are
 `hitl-gate-submit.ts`, `review-task-actions.ts`, `run-resume-under-claim.ts`,
 `wayflow-user-response-envelope.ts` and `mcp/resume-message.ts`. Under `src/app/api/`
 they are `agents/passthrough/route.ts` and `lifecycle-views/decide/route.ts`.
 A malformed flow, an agent without a flow, a missing checked file or an unresolved
 import in a checked file fails the check.
 
-The gate reads dotted and optional property access except the left side of plain `=`
-and the operand of `delete`. It also reads identifier keys in top-level object bindings
+The gate reads dotted and optional property access except an access that the compiler
+classifies as a write only, and the operand of `delete`. It also reads identifier keys in top-level object bindings
 of variables (also `for of` variables) and parameters, including renamed bindings and
-excluding rest elements. Parentheses around a written or deleted property do not make
-it a read.
+excluding rest elements.
 It asks TypeScript for the symbol at the property name or, for bindings, the property
 on the non-nullable type of the pattern. The symbol needs at least one declaration.
 Only members of type literals inside the receiver, the binding initializer or the list
@@ -1157,12 +1156,20 @@ a nullable `Note`.
 | Parenthesized write | None | `(bag.ink) = 1` |
 | Parenthesized delete | None | `delete (bag.ink)` |
 | Inline method type | `(raw as { ink(): number }).ink()` | `(raw as Writer).ink()` |
+| `for of` target | None | `for (bag.ink of rows) {}` |
+| `for in` target | None | `for (bag.ink in x) {}` |
+| Array pattern target | None | `[bag.ink] = rows` |
+| Object pattern target | None | `({ key: bag.ink } = x)` |
+| Pattern target with default | None | `[bag.ink = 1] = rows` |
+| Type wrapped write | `(bag.ink as any) = 1` | None |
+| Non-null write | `bag.ink! = 1` | None |
+| Rest target | `[...bag.ink] = rows` | None |
 
 Stated limits.
 
-- The gate skips strings, computed keys, element access, and assignment and nested patterns.
-- Next stage: a property written inside an assignment pattern (`[bag.ink] = pair`) or behind a
-  type wrapper (`bag.ink! = 1`) is read, although it is only written.
+- The gate skips strings, computed keys, element access, and the names inside assignment and
+  nested patterns.
+- A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
 - It refuses even valid properties without declarations, such as those created by mapped types.
 - An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
 - A name declared by two unrelated families passes.

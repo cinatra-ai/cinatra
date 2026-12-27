@@ -2381,7 +2381,7 @@ describe("core/extension border — unbounded-port-member", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
-    }, 60_000);
+    }, 120_000);
     it("the real tree: the four members on main, whole list, each recorded", () => {
       const file = "packages/sdk-extensions/src/host-context.ts";
       const real = (gate as unknown as Ports).unboundedPortMemberFindings?.({ repoRoot: REPO_ROOT }) ?? [];
@@ -2389,7 +2389,7 @@ describe("core/extension border — unbounded-port-member", () => {
       expect(list).toEqual(["jobs.enqueue", "mcp.callPrimitive", "objects.write", "settings.set"].map((d) => `${file}::${d}`));
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -2799,14 +2799,14 @@ describe("core/extension border — port-shape", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
-    }, 60_000);
+    }, 120_000);
     it("the real tree: no finding, no recorded entry, and the ledger ratchets the rule", () => {
       const run = (gate as unknown as Shapes).portShapeFindings;
       expect(run ? run({ repoRoot: REPO_ROOT }) : "not a function").toEqual([]);
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE)).toEqual([]);
       expect(doc.rules).toContain(RULE);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3047,7 +3047,7 @@ describe("core/extension border — pack-slug-in-core", () => {
       expect(found.length).toBeGreaterThan(0);
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3279,7 +3279,7 @@ describe("core/extension border — single-package-declaration-reader", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
       expect(doc.rules).toContain(RULE);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3404,7 +3404,7 @@ describe("core/extension border — pack-slug-in-core-template-span", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3544,7 +3544,7 @@ describe("core/extension border — pack-slug-in-core-regex", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3682,7 +3682,7 @@ describe("core/extension border — pack-slug-in-core-json", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3833,7 +3833,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -3958,7 +3958,7 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       expect(doc.rules).toContain(RULE);
       expect(found.every((k) => k.startsWith("config/") && !k.startsWith(`${MANIFEST}::`))).toBe(true);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -4205,7 +4205,7 @@ describe("core/extension border — pack-short-name-set-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -4625,7 +4625,7 @@ describe("core/extension border — pack-named-core-tool", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 
   it("is a rule of its own: seeded once against a base that does not list it, then a new entry is refused", () => {
     const e = (key: string) => ({ rule: RULE, key: `${FILE}::${key}`, reason: "a standing crossing recorded in a fixture ledger" });
@@ -4643,7 +4643,7 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(doc.rules).toContain(RULE);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 
   it("the real tree: every finding of the tool-name set rule is recorded with the issue that removes it, and nothing else is", () => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -4658,7 +4658,7 @@ describe("core/extension border — pack-named-core-tool", () => {
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 // cinatra#5364: a set named `*TOOL_NAMES` or `*ToolNames` is read as the passthrough sets are, by the
@@ -4796,6 +4796,7 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       );
       if (fields) {
         put("tsconfig.json", JSON.stringify({ compilerOptions: { strict: true } }));
+        put("src/types/paper.d.ts", "interface Paper { ink: number }\n");
         for (const file of Object.keys(decisionFiles)) if (file !== missing) put(file, file === submitFile ? core : "");
       } else put(CORE, core);
       const baselinePath = path.join(root, "ledger.json");
@@ -4841,6 +4842,14 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["for-of list type", "for (const { ink } of raw as { ink: number }[]) {}", "for (const { ink } of raw as Note[]) {}"],
       ["parenthesized write", "", "(bag.ink) = 1;"],
       ["parenthesized delete", "", "delete (bag.ink);"],
+      ["for-of target", "", "for (bag.ink of rows) {}"],
+      ["for-in target", "", "for (bag.ink in x) {}"],
+      ["array pattern target", "", "[bag.ink] = rows;"],
+      ["object pattern target", "", "({ key: bag.ink } = x);"],
+      ["pattern target with default", "", "[bag.ink = 1] = rows;"],
+      ["type wrapped write", "(bag.ink as any) = 1;", ""],
+      ["non-null write", "bag.ink! = 1;", ""],
+      ["rest target", "[...bag.ink] = rows;", ""],
       ["inline method type", "(raw as { ink(): number }).ink();", "(raw as Writer).ink();"],
     ])("%s", (_, refused, accepted) => {
       expect(read([
@@ -4853,6 +4862,10 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
 
     it("accepts a quoted key in a named interface", () => {
       expect(read('interface Note { "ink": number } declare const note: Note; note.ink;')).toEqual([]);
+    });
+
+    it("accepts a property of a global declaration file that nothing imports", () => {
+      expect(read("declare const sheet: Paper; sheet.ink;")).toEqual([]);
     });
 
     it("accepts a class property", () => {
@@ -5818,7 +5831,7 @@ describe("core/extension border — vendor-short-name-decision-in-core", () => {
     expect(found.length).toBeGreaterThan(0);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5356")).map((x) => x.key)).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 });
 
 // cinatra#5481, stage 1: `vendor-short-name-decision-in-core-screen`. In a core `.tsx` file, a vendor
@@ -5911,7 +5924,7 @@ describe("core/extension border — vendor-short-name-decision-in-core-screen", 
       expect(found.length).toBeGreaterThan(0);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6054,7 +6067,7 @@ describe("core/extension border — vendor-short-name-decision-in-core-code", ()
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
       // No install source kind is recorded: no finding compares with a tag operand.
       expect(found.filter((k) => /vs [\w.?]*(?:\.type|\.kind|Type|Kind) \(/.test(k))).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6240,7 +6253,7 @@ describe("core/extension border — vendor-short-name-lookup-in-core", () => {
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
       const otherKinds = r.findings.filter((f) => (f.rule === CODE_RULE || f.rule === SCREEN_RULE) && !/\.tsx?$/.test(f.file));
       expect(otherKinds.map(key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6375,7 +6388,7 @@ describe("core/extension border — vendor-short-name-includes-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6587,7 +6600,7 @@ describe("core/extension border — vendor-short-name-call-in-core", () => {
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -6772,7 +6785,7 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+ removes it\.$/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7011,7 +7024,7 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
       expect(doc.rules).toContain(RULE);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+ removes it\.$/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7161,7 +7174,7 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7357,7 +7370,7 @@ describe("core/extension border — pack-slug-in-core-manifest-json", () => {
       expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#(5367|5318) removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7543,7 +7556,7 @@ describe("core/extension border — pack-slug-in-core-yaml", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7743,7 +7756,7 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
       expect(found.length).toBeGreaterThan(0);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+ removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   });
 });
 
@@ -7883,7 +7896,7 @@ describe("core/extension border — reversed connector slugs and hand catalog re
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 // cinatra#5357, stage 2: the tables and background jobs core declares, read with the vendor set of
@@ -8728,7 +8741,7 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
       expect(found).toContain(`packages/chat/src/chat-messages-view.tsx::gemini vs h (includes argument) [${INCLUDES}]`);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason)).map((x) => x.key)).toEqual([]);
-    }, 60_000);
+    }, 120_000);
 
     it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
       const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
@@ -8977,7 +8990,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     for (const entry of entries) expect(entry.reason).toMatch(/cinatra#\d+ removes it\.$/);
-  }, 60_000);
+  }, 120_000);
 
   it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
     const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
@@ -9185,7 +9198,7 @@ describe("core/extension border — three more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       for (const row of entries) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
     }
-  }, 60_000);
+  }, 120_000);
 
   it.each(rules)("seeds %s once and refuses a new row", (rule) => {
     const row = { rule, key: "src/lib/x.ts::fixture carries quill", reason: "a standing test recorded in a fixture ledger" };
@@ -9352,5 +9365,5 @@ describe("vendor names in stack files", () => {
     expect(doc.rules).toContain(rule);
     expect(doc.entries.filter((e) => e.rule === rule).map((e) => e.key).sort())
       .toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
-  }, 60_000);
+  }, 120_000);
 });

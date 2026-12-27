@@ -1483,8 +1483,12 @@ function singleFamilyFields(repoRoot) {
 
 function fieldNameFindings(repoRoot) {
   const fields = singleFamilyFields(repoRoot);
-  const options = { ...productCompilerOptions(repoRoot), types: [] };
-  const program = ts.createProgram(DECISION_FILES.map((file) => join(repoRoot, file)), options);
+  // The program is the project as tsc sees it, so that global declarations are known.
+  // Only the checked files are read.
+  const options = productCompilerOptions(repoRoot);
+  const { fileNames } = ts.getParsedCommandLineOfConfigFile(join(repoRoot, "tsconfig.json"), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => { throw flowRuleFailure(FIELD_RULE, "tsconfig.json cannot be read"); } });
+  const program = ts.createProgram([...new Set([...fileNames, ...DECISION_FILES.map((file) => join(repoRoot, file))])], options);
   const checker = program.getTypeChecker();
   const out = [];
   for (const file of DECISION_FILES) {
@@ -1503,10 +1507,8 @@ function fieldNameFindings(repoRoot) {
       const p = node.parent;
       let symbol, source;
       if (ts.isPropertyAccessExpression(p) && p.name === node) {
-        // Parentheses around the target keep it a plain write or delete.
-        const parent = ts.walkUpParenthesizedExpressions(p.parent);
-        if (ts.isDeleteExpression(parent) ||
-            (ts.isBinaryExpression(parent) && ts.skipParentheses(parent.left) === p && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)) return;
+        // The compiler says which access only writes; it has no write for `delete`.
+        if (ts.isWriteOnlyAccess(node) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
         symbol = checker.getSymbolAtLocation(node);
         source = p.expression;
       } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
