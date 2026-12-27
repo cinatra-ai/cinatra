@@ -2145,8 +2145,11 @@ export function checkMoreRoleRules(pkg, files, readText) {
 //   - A capability id is found as a text of the code, whatever is done with it:
 //     in a call, a constant, a table, a sum of texts, or as the constant of the
 //     SDK that holds it. Reading it is refused too: only core's chat reads it.
-// WHICH FILES: every code file but `*.test.*`, `*.spec.*` and what lies under
-// `__tests__/`, `tests/` or `test/`, and every file the server entry loads. `node_modules` is left out.
+// WHICH FILES: every code file of the package, whoever loads it. Only a test the
+// package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
+// under `__tests__/`, `tests/` or `test/`, when `files` does not list it or
+// takes it out by a plain `!` entry. A `!` entry with a pattern takes nothing
+// out. `node_modules` is left out.
 // Limits: a role that needs the jobs or objects port (a CRM, say) is refused
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
@@ -2200,11 +2203,24 @@ function refusedProviderUses(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const bindings = localBindings(ts);
+  // The names of this file under which an import that is not type-only brings the SDK's constant.
+  const imported = new Map();
   const collect = (node) => {
     bindings.collect(node);
+    if (ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly) {
+      const id = SDK_ID_CONSTANTS.get((node.propertyName ?? node.name).text);
+      if (id) imported.set(node.name.text, id);
+    }
     ts.forEachChild(node, collect);
   };
   collect(sf);
+  /** The id an identifier stands for: the SDK's constant under its own name, or under the name an import gives it. */
+  const idOfName = (node) => {
+    if (ts.isTypeOfExpression(node.parent)) return null;
+    if (SDK_ID_CONSTANTS.has(node.text)) return SDK_ID_CONSTANTS.get(node.text);
+    const isUse = node.parent.name !== node || ts.isShorthandPropertyAssignment(node.parent);
+    return isUse && bindings.lookup(node) === undefined ? imported.get(node.text) ?? null : null;
+  };
   // Each node is read once, so constants that double each other end; a constant
   // that names itself holds null.
   const known = new Map();
@@ -2231,9 +2247,11 @@ function refusedProviderUses(rel, text) {
   };
   const found = [];
   const visit = (node) => {
+    // An import brings a name; only its use as a value counts.
+    if (ts.isImportDeclaration(node) || ((ts.isExportDeclaration(node) || ts.isExportSpecifier(node)) && node.isTypeOnly)) return;
     if (ts.isInterfaceDeclaration(node) || (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node))) return;
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isBinaryExpression(node)) {
-      const id = ts.isIdentifier(node) ? SDK_ID_CONSTANTS.get(node.text) ?? null : textOf(node);
+      const id = ts.isIdentifier(node) ? idOfName(node) : textOf(node);
       if (id !== null && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
         found.push({ id, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
       }
@@ -2242,6 +2260,17 @@ function refusedProviderUses(rel, text) {
   };
   visit(sf);
   return found;
+}
+
+/** Does the package publish `rel`? As `filesFieldReader`; a `!` entry without a pattern takes out its file or folder. */
+function publishedReader(pkg) {
+  const taken = (Array.isArray(pkg.files) ? pkg.files : [])
+    .filter((e) => typeof e === "string" && e.startsWith("!"))
+    .map((e) => e.slice(1).replace(/\/\*{1,2}$/, ""))
+    .filter((e) => /[^./]/.test(e) && !/\.\.|[*?[\]{}()|\\]/.test(e));
+  const listed = filesFieldReader(pkg);
+  const takenOut = taken.length ? filesFieldReader({ files: taken }) : () => false;
+  return (rel) => listed(rel) && !takenOut(rel);
 }
 
 /** RULE: an assistant declares, requests and registers nothing that can carry a chat function. */
@@ -2258,9 +2287,10 @@ export function assistantChatFindings(pkg, files, readText) {
   for (const port of new Set(Array.isArray(ports) ? ports : [])) {
     if (hasOwn(ASSISTANT_REFUSED_PORTS, port)) found.push(refused(ASSISTANT_RULES.port, "package.json", `requests the host port ${port}`, ASSISTANT_REFUSED_PORTS[port], port));
   }
-  const loaded = filesOfServerEntry(pkg, files, readText).filter((rel) => CODE_FILE_RE.test(rel));
-  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:tests?|__tests__)\//.test(rel));
-  for (const rel of [...new Set([...read, ...loaded])].sort()) {
+  const published = publishedReader(pkg);
+  const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
+  const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && (!isTest(rel) || published(rel)));
+  for (const rel of [...new Set(read)].sort()) {
     const uses = new Map(refusedProviderUses(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
     for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `uses the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
   }
@@ -2694,31 +2724,23 @@ function packageFileOf(pkg, files, from, spec) {
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
-/** The server entry and the package's own files it loads at run time; `onSpecifier(rel, spec)` hears each specifier. */
-function filesOfServerEntry(pkg, files, readText, onSpecifier = () => {}) {
+/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
+export function hostPeerValueImportFindings(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
   const all = new Set(files);
   if (!entry?.rel || !all.has(entry.rel)) return [];
   const queue = [entry.rel];
+  const found = [];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
-      onSpecifier(rel, spec);
+      if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
+        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
+      }
       const next = packageFileOf(pkg, all, rel, spec);
       if (next !== null && !queue.includes(next)) queue.push(next);
     }
   }
-  return queue;
-}
-
-/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
-export function hostPeerValueImportFindings(pkg, files, readText) {
-  const found = [];
-  filesOfServerEntry(pkg, files, readText, (rel, spec) => {
-    if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
-      found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
-    }
-  });
   return found;
 }
 

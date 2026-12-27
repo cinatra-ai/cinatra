@@ -3040,15 +3040,18 @@ const POINTS: Record<string, () => Promise<void>> = {
   "connector.jobs-worker": async () => {
     // The first connector is an assistant, so the installation refuses the jobs
     // port in it (cinatra#8000); the second connector holds the worker.
-    const { manifest, files } = connectorFiles(CONNECTOR, [...CONNECTOR_PORTS, "jobs"], CONNECTOR_REGISTER, { llmProvider: LLM_PROVIDER_DECLARATION });
-    const store = await mkdtemp(path.join(workDir, "assistant-jobs-"));
-    for (const f of [{ name: "package.json", content: JSON.stringify(manifest) }, ...files]) {
-      await mkdir(path.dirname(path.join(store, f.name)), { recursive: true });
-      await writeFile(path.join(store, f.name), f.content);
-    }
-    const { readKindRoleFindingsFromStore } = await import("@/lib/extension-kind-role-install-gate");
-    const refused = (await readKindRoleFindingsFromStore(store, "connector")).filter((f) => f.rule.startsWith("assistant."));
-    expect(refused.map((f) => [f.rule, f.item])).toEqual([["assistant.chat-port", "jobs"]]);
+    const { enforceKindRoleRulesInertly } = await import("@/lib/extension-kind-role-install-gate");
+    const enforced = async (ports: string[]) => {
+      const { manifest, files } = connectorFiles(CONNECTOR, ports, CONNECTOR_REGISTER, { llmProvider: LLM_PROVIDER_DECLARATION });
+      const storeDir = await mkdtemp(path.join(workDir, "assistant-jobs-"));
+      for (const f of [{ name: "package.json", content: JSON.stringify(manifest) }, ...files]) {
+        await mkdir(path.dirname(path.join(storeDir, f.name)), { recursive: true });
+        await writeFile(path.join(storeDir, f.name), f.content);
+      }
+      await enforceKindRoleRulesInertly({}, { storeDir, packageName: CONNECTOR, isLiveDigest: () => false, expectedKind: "connector" });
+    };
+    await expect(enforced([...CONNECTOR_PORTS, "jobs"])).rejects.toThrow(/refusing to install [^]*\[assistant\.chat-port\] package\.json/);
+    await enforced(CONNECTOR_PORTS);
 
     // Read here, not at the top, so this file still loads on a tree without
     // the two boot modules (the red-first gate runs it there).

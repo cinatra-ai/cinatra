@@ -19,8 +19,8 @@ const WIDGET = { widgetStream: { agentSlug: "site-editor" } };
 const ACCESS = { formatVersion: 1, access: { scope: { default: "workspace" } } };
 
 /** The findings of the rule over a made-up connector, through the function all callers run. */
-function findings(cinatra, files = {}, config = ACCESS) {
-  const pkg = { name: "@example-org/helper-connector", cinatra: { kind: "connector", ...cinatra } };
+function findings(cinatra, files = {}, config = ACCESS, fields = {}) {
+  const pkg = { name: "@example-org/helper-connector", ...fields, cinatra: { kind: "connector", ...cinatra } };
   const all = { "package.json": JSON.stringify(pkg), "cinatra/config.json": typeof config === "string" ? config : JSON.stringify(config), ...files };
   return rules.checkMoreRoleRules(pkg, Object.keys(all), (rel) => all[rel]).filter((f) => f.rule.startsWith("assistant."));
 }
@@ -136,6 +136,32 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([[PROVIDER, "src/a.ts"]]);
   });
 
+  const SDK = '"@cinatra-ai/sdk-extensions/internal"';
+  const NAME = "CHAT_USER_CONTEXT_CAPABILITY_ID";
+  it.each([
+    `import type { ${NAME} } from ${SDK};\nexport type Id = typeof ${NAME};`,
+    `import { type ${NAME} } from ${SDK};\nexport type Id = typeof ${NAME};`,
+    `import { ${NAME} } from ${SDK};\nexport type Id = typeof ${NAME};`,
+    `import type { ${NAME} as ID } from ${SDK};\nexport interface Map { [ID]: string }`,
+    `import type { ${NAME} as ID } from ${SDK};\nexport declare class Texts { [ID]: string }`,
+    `import { ${NAME} as ID } from ${SDK};\nexport const kind = typeof ID;`,
+    `import { ${NAME} } from ${SDK};\nexport const kind = typeof ${NAME};`,
+    `export type { ${NAME} } from ${SDK};`,
+    `export { type ${NAME} } from ${SDK};`,
+    `import { ${NAME} as ID } from ${SDK};\nexport const of = (row) => row.ID;\nexport const same = (ID) => ID;`,
+  ])("passes the SDK's constant where it is no value: %s", (text) => {
+    expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
+    expect(judge(MODEL, { "src/a.ts": `${text}\nuse("chat-user-context");` })).toEqual([[PROVIDER, "src/a.ts"]]);
+  });
+  it.each([
+    `import { ${NAME} } from ${SDK};\nuse(${NAME});`,
+    `import { ${NAME} as ID } from ${SDK};\nuse({ ID });`,
+    `import * as sdk from ${SDK};\nuse(sdk.${NAME});`,
+    `export { ${NAME} } from ${SDK};`,
+  ])("reads the SDK's constant used as a value: %s", (text) => {
+    expect(judge(MODEL, { "src/a.ts": text })).toEqual([[PROVIDER, "src/a.ts"]]);
+  });
+
   it("names the first line", () => {
     const [f] = findings(MODEL, { "src/a.ts": 'const a = 1;\nuse("chat-user-context");\nuse("chat-user-context");\n' });
     expect(f?.detail).toContain("chat-user-context (line 2): it carries text into every conversation.");
@@ -143,16 +169,28 @@ describe("the capability ids in the code", () => {
 });
 
 describe("the files", () => {
-  const at = (path, more = {}) => judge({ ...MODEL, serverEntry: "./src/register.ts" }, { "src/register.ts": "export {};", [path]: OWN_TEXT, ...more });
-  it.each(["src/chat/text.ts", "register.mjs", "lib/index.cjs", "src/page.tsx", "dist/a.js"])("reads %s", (path) => {
+  const at = (path, fields = {}) => findings(MODEL, { [path]: OWN_TEXT }, ACCESS, fields).map((f) => [f.rule, f.file]);
+  it.each(["src/chat/text.ts", "register.mjs", "lib/index.cjs", "src/page.tsx", "dist/a.js"])("reads %s, published or not", (path) => {
     expect(at(path)).toEqual([[PROVIDER, path]]);
+    expect(at(path, { files: ["other"] })).toEqual([[PROVIDER, path]]);
   });
-  it.each(["src/__tests__/text.ts", "src/text.test.ts", "src/tests/text.ts", "src/test/text.ts"])("leaves out the test file %s, and reads it when the server entry loads it", (path) => {
-    expect(at(path, { "src/register.ts": `export * from "./${path.slice(4)}";` })).toEqual([[PROVIDER, path]]);
-    expect(at(path)).toEqual([]);
+  const TESTS = ["src/__tests__/text.ts", "src/text.test.ts", "src/tests/text.ts", "src/test/text.ts", "src/text.spec.mjs"];
+  it.each(TESTS)("reads the published test %s, and leaves it out when the package does not publish it", (path) => {
+    const fold = path.slice(0, path.lastIndexOf("/"));
+    for (const files of [undefined, ["src"], ["./src/"], ["src/**"], ["src", "!src/other"], ["src", "!**/*.map"], ["src", "!"]]) expect(at(path, { files }), JSON.stringify(files)).toEqual([[PROVIDER, path]]);
+    for (const files of [["lib"], ["src", `!${path}`], ...(fold === "src" ? [] : [["src", `!${fold}`], ["src", `!${fold}/`], ["src", `!${fold}/**`]])]) expect(at(path, { files }), JSON.stringify(files)).toEqual([]);
+  });
+  it("leaves out a declaration file, which holds no program", () => {
+    const text = 'export declare const ids: ["chat-user-context"];\nexport { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./ids";';
+    expect(judge(MODEL, { "src/ids.d.ts": text })).toEqual([]);
+    expect(judge(MODEL, { "src/ids.ts": text })).toEqual([[PROVIDER, "src/ids.ts"]]);
+  });
+  it("reads a published helper that the server entry loads through a variable", () => {
+    const files = { "src/register.mjs": 'const helper = "./tests/x.mjs";\nexport const register = async (ctx) => (await import(helper)).default(ctx);', "src/tests/x.mjs": OWN_TEXT };
+    expect(findings({ ...MODEL, serverEntry: "./src/register.mjs" }, files, ACCESS, { files: ["src"] }).map((f) => [f.rule, f.file])).toEqual([[PROVIDER, "src/tests/x.mjs"]]);
   });
   it("a code file that does not parse is an error, never a pass", () => {
-    expect(() => at("src/broken.ts", { "src/broken.ts": "const = ;" })).toThrow(rules.ScannerError);
+    expect(() => findings(MODEL, { "src/broken.ts": "const = ;" })).toThrow(rules.ScannerError);
   });
 });
 
