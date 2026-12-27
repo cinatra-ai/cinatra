@@ -267,6 +267,7 @@ function baseClaims(overrides: Record<string, unknown> = {}) {
     jti: "turn-nonce-1",
     pjti: "cwu-row-1",
     run: "run-of-this-turn",
+    asst: "assistant-1",
     scope: "mcp:connect",
     aud: PUBLIC_MCP_URL,
     iss: PUBLIC_AUTH_URL,

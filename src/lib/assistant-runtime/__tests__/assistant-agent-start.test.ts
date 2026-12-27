@@ -41,8 +41,16 @@ vi.mock("@/lib/assistant-registry-reader", async (importOriginal) => ({
   },
 }));
 
-import { AGENT_START_TOOLS, mayAssistantStartAgent, refuseAssistantAgentStart } from "../assistant-agent-start";
 import { NAMED_AGENT_START_PRIMITIVE } from "@/lib/lifecycle/named-agent-start-mcp";
+
+// Loaded in each test: before the check exists, every test fails by its name.
+// red-first-expect: Cannot find module
+const load = () => import("../assistant-agent-start");
+type Check = Awaited<ReturnType<typeof load>>;
+const mayAssistantStartAgent = async (...args: Parameters<Check["mayAssistantStartAgent"]>) =>
+  (await load()).mayAssistantStartAgent(...args);
+const refuseAssistantAgentStart = async (...args: Parameters<Check["refuseAssistantAgentStart"]>) =>
+  (await load()).refuseAssistantAgentStart(...args);
 
 const AGENT = { name: "Report", packageName: "@example/report-agent" };
 const OTHER = "@example/other-agent";
@@ -97,7 +105,7 @@ describe.each([
   it("row 4: otherwise yes, with lists that name the tool and the agent and without lists", async () => {
     assistant({ modelPrefs: prefs });
     expect(await ask()).toBe("yes");
-    for (const tool of AGENT_START_TOOLS) {
+    for (const tool of (await load()).AGENT_START_TOOLS) {
       assistant({ modelPrefs: prefs, allowedTools: [tool], allowedAgents: [OTHER, AGENT.packageName] });
       expect(await ask()).toBe("yes");
     }
@@ -152,8 +160,8 @@ describe("the assistant that is asked", () => {
 describe("a start from a tool call", () => {
   const frame = (delegation: string, name?: string) => ({ delegatedActor: { delegation, assistant: name } });
 
-  it("the tools that start an agent are the ones of the two chats", () => {
-    expect(AGENT_START_TOOLS).toEqual(["agent_run", NAMED_AGENT_START_PRIMITIVE]);
+  it("the tools that start an agent are the ones of the two chats", async () => {
+    expect((await load()).AGENT_START_TOOLS).toEqual(["agent_run", NAMED_AGENT_START_PRIMITIVE]);
   });
 
   it.each(["chat", "public_site_widget"])("%s: the refusal names the assistant and the agent", async (delegation) => {
