@@ -14,6 +14,7 @@ import {
   resolveEdgeBoundObjectType,
   planEdgeBoundObjectTypeListing,
   getPublishedObjectTypeServePort,
+  wrapExtensionToolResult,
   type ResolveEdgeBoundExtensionDeps,
   type RunRowForEdgeBoundServing,
 } from "@/lib/extension-edge-bound-serving";
@@ -1213,5 +1214,37 @@ describe("object-type serve port — globalThis publish", () => {
     // un-namespaced type is `none`, and the listing carries no substitutions.
     await expect(port!.resolveObjectType("plain-type")).resolves.toEqual({ kind: "none" });
     await expect(port!.planListing()).resolves.toMatchObject({ substitutions: [] });
+  });
+});
+
+describe("wrapExtensionToolResult", () => {
+  const content = [{ type: "text", text: "The mail service refused the message." }];
+
+  it("keeps the mark and the words of a tool error", () => {
+    expect(wrapExtensionToolResult({ isError: true, content })).toEqual({ isError: true, content });
+  });
+
+  it("keeps the data of a tool error and nothing else", () => {
+    const structuredContent = { error: { code: "refused" } };
+    expect(wrapExtensionToolResult({ isError: true, content, structuredContent, other: 1 })).toEqual({
+      isError: true, content, structuredContent,
+    });
+  });
+
+  it.each([
+    ["an object", { sent: true }, { sent: true }],
+    ["a list", [1, 2], { items: [1, 2] }],
+    ["a word", "sent", { result: "sent" }],
+    ["nothing", undefined, { result: null }],
+    ["an answer without the mark", { content }, { content }],
+    ["a mark that is not true", { isError: "true", content }, { isError: "true", content }],
+    ["a mark without words", { isError: true }, { isError: true }],
+    ["a mark with an empty list", { isError: true, content: [] }, { isError: true, content: [] }],
+    ["a mark with unreadable words", { isError: true, content: [null] }, { isError: true, content: [null] }],
+  ])("wraps %s as data, as before", (_name, raw, structuredContent) => {
+    expect(wrapExtensionToolResult(raw)).toEqual({
+      content: [{ type: "text", text: JSON.stringify(raw ?? null) }],
+      structuredContent,
+    });
   });
 });

@@ -415,8 +415,12 @@ export async function callHostPrimitive(
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
-      | { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
+      | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
+    // A failure told in words only is no value: its words are the error, as when the tool throws them.
+    if (result?.isError === true && result.structuredContent === undefined) {
+      throw new Error(result.content?.find((c) => c.type === "text")?.text ?? "the tool answered with an error");
+    }
     return unwrapCallToolResult(result);
   };
 

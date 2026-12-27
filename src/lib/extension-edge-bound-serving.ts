@@ -606,9 +606,27 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
  * memoised map applies no schema validation, so the dispatch-time decision is
  * authoritative there and the S7 chokepoints remain correct.
  */
+type ExtensionToolEnvelope = {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: true;
+};
+
+/** An answer that is itself an MCP tool error: the error mark and its words. */
+function isToolErrorAnswer(raw: unknown): raw is ExtensionToolEnvelope {
+  if (typeof raw !== "object" || raw === null) return false;
+  const { isError, content, structuredContent } = raw as Record<string, unknown>;
+  return isError === true &&
+    Array.isArray(content) && content.length > 0 &&
+    content.every((part) => part?.type === "text" && typeof part.text === "string") &&
+    (structuredContent === undefined ||
+      (typeof structuredContent === "object" && structuredContent !== null && !Array.isArray(structuredContent)));
+}
+
 /** The MCP result envelope for a plain extension-handler value (mirrors the
  * connector modules): arrays → { items }, objects → as-is, scalars/undefined →
- * { result }. Shared by the live-transport replay (`src/lib/mcp-server.ts`) and
+ * { result }. A tool error (`isError: true` with its text) keeps its mark, so a
+ * refusal never reads as a success. Shared by the live-transport replay (`src/lib/mcp-server.ts`) and
  * the pinned self-invoker dispatch (`extension-authorized-dispatch.ts`) so the
  * two surfaces stay byte-identical.
  *
@@ -617,7 +635,14 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
  * graph, and the live transport needs the envelope WITHOUT it
  * (`src/lib/mcp-server.ts` used to reach the pinned dispatcher statically
  * for this one pure function). */
-export function wrapExtensionToolResult(raw: unknown) {
+export function wrapExtensionToolResult(raw: unknown): ExtensionToolEnvelope {
+  if (isToolErrorAnswer(raw)) {
+    return {
+      isError: true,
+      content: raw.content,
+      ...(raw.structuredContent === undefined ? {} : { structuredContent: raw.structuredContent }),
+    };
+  }
   const resolved = raw === undefined ? null : raw;
   return {
     content: [{ type: "text", text: JSON.stringify(resolved) }],

@@ -1,4 +1,3 @@
-// red-first-expect: expected 403 to be 200
 /**
  * cinatra#3745 — the passthrough route serves a tool by its registration's own `passthroughStep` declaration.
  * Real: the route, the signed proofs, the declaration reader, the MCP boundary and the outward checks. Doubles: the run
@@ -63,15 +62,19 @@ vi.mock("@/lib/primitive-handlers", () => ({ collectAllPrimitiveHandlers: async 
 vi.mock("@/lib/mcp-server", () => ({
   buildHostSelfPrimitiveHandlers: async () => {
     const { createSelfPrimitiveRecordingServer } = await import("@/lib/extension-mcp-registry");
+    const { wrapExtensionToolResult } = await import("@/lib/extension-edge-bound-serving");
     const handlers = new Map() as Parameters<typeof createSelfPrimitiveRecordingServer>[0];
     const server = createSelfPrimitiveRecordingServer(handlers);
     const unreadable = Object.defineProperty({ passthroughStep: "read" }, "inputSchema", { get: () => { throw new Error("no"); } });
     for (const [name, config] of Object.entries({ example_read: { passthroughStep: "read" }, example_write: { passthroughStep: "publishing" },
       example_silent: {}, example_malformed: { passthroughStep: "Publishing" }, example_shape: { passthroughStep: "read", inputSchema: { a: 1 } },
-      example_unreadable: unreadable, example_failing: { passthroughStep: "read" } })) {
+      example_unreadable: unreadable, example_failing: { passthroughStep: "read" }, example_refusing: { passthroughStep: "publishing" } })) {
       (server.registerTool as (...a: unknown[]) => unknown)(name, config, async (input: unknown) => {
         h.calls.push({ tool: name, input });
-        return name === "example_failing" ? { isError: true, content: [{ type: "text", text: "secret detail" }] } : { structuredContent: { ok: true } };
+        const failure = { isError: true, content: [{ type: "text", text: "secret detail" }] };
+        // A connector's own answer goes through the wrapper every extension tool has on this road.
+        if (name === "example_refusing") return wrapExtensionToolResult(failure);
+        return name === "example_failing" ? failure : { structuredContent: { ok: true } };
       });
     }
     return handlers;
@@ -105,7 +108,7 @@ beforeEach(() => {
   h.claim = null;
   h.used.clear();
   h.calls.length = 0;
-  h.source = JSON.stringify(Object.fromEntries(["read", "write", "silent", "malformed", "shape", "unreadable", "failing"].map((n) => [n, `example_${n}`])));
+  h.source = JSON.stringify(Object.fromEntries(["read", "write", "silent", "malformed", "shape", "unreadable", "failing", "refusing"].map((n) => [n, `example_${n}`])));
 });
 
 describe("a connector's tool declared for a flow step", () => {
@@ -136,6 +139,14 @@ describe("a connector's tool declared for a flow step", () => {
     const failed = await call("failing", "example_failing");
     expect(failed.status).toBe(500);
     expect(JSON.stringify(failed.body)).not.toContain("secret detail");
+  });
+
+  it("fails a publishing step whose connector tool answers with an error, and the release stays used", async () => {
+    h.claim = "decision-1";
+    const refused = await call("refusing", "example_refusing", "decision-1");
+    expect(refused.status).toBe(500);
+    expect(JSON.stringify(refused.body)).not.toContain("secret detail");
+    expect([...h.used]).toEqual(["decision-1"]);
   });
 
   // red-first-pin: a tool that declares nothing, or a malformed value, keeps the allowlist answer
