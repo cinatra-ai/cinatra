@@ -44,6 +44,7 @@ import {
   normalizeWidgetAuthSessionId,
   readWidgetAuthSessionLiveness,
   widgetAuthSessionIsLive,
+  widgetMembershipIsLive,
   WIDGET_AUTH_SESSION_COLUMN,
 } from "@/lib/widget-session-binding";
 
@@ -57,20 +58,20 @@ import {
 //   1. AUTH TRANSACTION (widget_auth_transactions) — created by the
 //      site-token-authenticated POST /api/widget-auth/init. The CMS BACKEND
 //      (holding the per-site `cnx_` credential) calls init; init PINS the
-//      server-verified context {siteId, orgId, siteOrigin, client, agentSlug,
+//      server-verified context {siteId, siteOrigin, client, agentSlug,
 //      instanceId, codeChallenge, state} so the hosted page can never be driven
 //      by a query string alone. The widget's PKCE code_challenge + a single-use
 //      `state` are carried in (standard PKCE: the verifier stays widget-side).
 //
 //   2. AUTH CODE (widget_auth_codes) — issued by the hosted /widget-auth page
-//      after the logged-in user (a verified MEMBER of the transaction's org)
+//      after the logged-in user (a verified MEMBER of the active organization)
 //      explicitly consents. It carries the FULL user binding {userId, orgId,
 //      siteOrigin, agentSlug, instanceId, client, codeChallenge}. The plaintext
 //      code is postMessage'd to ONLY the verified opener origin.
 //
 //   3. USER TOKEN (widget_user_tokens) — minted by the site-token-authenticated
 //      POST /api/widget-auth/token when the CMS BACKEND redeems the code (PKCE
-//      verifier + the same `cnx_` whose site/org the code is bound to). It is
+//      verifier + the same `cnx_` whose site the code is bound to). It is
 //      an OPAQUE `cwu_` bearer bound to {userId, orgId, siteOrigin, agentSlug,
 //      instanceId, aud, scope, exp, jti, siteId}. NO refresh token. The
 //      frame-owned flow RENEWS the bearer it holds (cinatra#4217,
@@ -86,7 +87,7 @@ import {
 //
 // SECURITY BOUNDARIES this module enforces (acceptance for #407):
 //   • A code minted for site A cannot be redeemed via site B's `cnx_`: redeem
-//     cross-checks the code's {siteId, orgId, siteOrigin, client} against the
+//     cross-checks the code's {siteId, siteOrigin, client} against the
 //     site resolved from the presented `cnx_`.
 //   • The write-target instanceId is SERVER-DERIVED from the verified origin at
 //     init (strict canonical resolver; zero/multiple matches → deny). The
@@ -277,7 +278,6 @@ export function isValidState(value: unknown): value is string {
 export type VerifiedSiteContext = {
   siteId: string;
   client: string;
-  orgId: string;
   siteOrigin: string;
   /**
    * The `connect_sites` credential generation. Pinned into the minted user
@@ -292,24 +292,21 @@ export type VerifiedSiteContext = {
  * Build the fully-bound, strictly-validated site context from a connect-site
  * binding. Shared by the consume-time live re-read (`ConnectSiteRow`) and the
  * mint-time single-read credential validation (`ValidatedConnectCredential`).
- * A site with no bound org, no resolvable origin, or a non-finite credential
+ * A site with no resolvable origin or a non-finite credential
  * generation cannot anchor a per-user authz transaction → null.
  */
 function siteContextFromBinding(binding: {
   siteId: string;
   client: string;
-  orgId: string | null;
   widgetOrigin: string;
   credentialVersion: number;
 } | null): VerifiedSiteContext | null {
   if (!binding) return null;
-  const orgId = typeof binding.orgId === "string" ? binding.orgId.trim() : "";
   const siteOrigin = normalizeOriginStrict(binding.widgetOrigin);
-  // A site with no bound org cannot anchor a per-user authz transaction.
-  if (!orgId || !siteOrigin) return null;
+  if (!siteOrigin) return null;
   const credentialVersion = Number(binding.credentialVersion);
   if (!Number.isFinite(credentialVersion)) return null;
-  return { siteId: binding.siteId, client: binding.client, orgId, siteOrigin, credentialVersion };
+  return { siteId: binding.siteId, client: binding.client, siteOrigin, credentialVersion };
 }
 
 function siteContextFromRow(row: ConnectSiteRow | null): VerifiedSiteContext | null {
@@ -423,14 +420,13 @@ export function createAuthTransaction(input: CreateTransactionInput): CreateTran
       {
         text:
           `INSERT INTO ${qTable(TXN_TABLE)} (` +
-          `txn_id, site_id, client, org_id, site_origin, agent_slug, instance_id, ` +
+          `txn_id, site_id, client, site_origin, agent_slug, instance_id, ` +
           `code_challenge, state, displayed_scopes, expires_at, created_at` +
-          `) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now() + make_interval(secs => $11), now())`,
+          `) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, now() + make_interval(secs => $10), now())`,
         values: [
           txnId,
           input.site.siteId,
           input.site.client,
-          input.site.orgId,
           input.site.siteOrigin,
           input.agentSlug,
           instanceId,
@@ -457,7 +453,6 @@ export type LoadedTransaction = {
   txnId: string;
   siteId: string;
   client: string;
-  orgId: string;
   siteOrigin: string;
   agentSlug: string;
   instanceId: string;
@@ -495,7 +490,7 @@ export function loadActiveTransaction(txnId: string): LoadedTransaction | null {
     queries: [
       {
         text:
-          `SELECT txn_id, site_id, client, org_id, site_origin, agent_slug, instance_id, ` +
+          `SELECT txn_id, site_id, client, site_origin, agent_slug, instance_id, ` +
           `code_challenge, state, displayed_scopes, screen_nonce_hash ` +
           `FROM ${qTable(TXN_TABLE)} ` +
           `WHERE txn_id = $1 AND consumed_at IS NULL AND expires_at > now() LIMIT 1`,
@@ -510,7 +505,6 @@ export function loadActiveTransaction(txnId: string): LoadedTransaction | null {
     txnId: String(row.txn_id ?? ""),
     siteId: String(row.site_id ?? ""),
     client: String(row.client ?? ""),
-    orgId: String(row.org_id ?? ""),
     siteOrigin: String(row.site_origin ?? ""),
     agentSlug: String(row.agent_slug ?? ""),
     instanceId: String(row.instance_id ?? ""),
@@ -742,13 +736,13 @@ export function sessionRowPredatesTransaction(
 
 export type IssueCodeResult =
   | { ok: true; code: string; state: string; siteOrigin: string }
-  | { ok: false; reason: "txn_not_found" | "no_auth_session" };
+  | { ok: false; reason: "txn_not_found" | "no_auth_session" | "not_org_member" };
 
 /**
  * Atomically CONSUME the transaction (single-use) and issue a user auth code
  * bound to the now-known userId + the transaction's verified context. The
  * caller MUST have already verified there is a session and that the user is a
- * member of `txn.orgId`. Only the sha256 hash of the code is stored; the
+ * member of the active organization. Only the sha256 hash of the code is stored; the
  * plaintext is returned once (to be postMessage'd to the opener origin).
  *
  * The transaction consume is the single-use gate: a second concurrent issue for
@@ -770,12 +764,15 @@ export type IssueCodeResult =
  * can be trusted at every later read.
  */
 export function issueUserAuthCode(input: {
+  orgId: string;
   txnId: string;
   userId: string;
   /** The Better Auth session id of the sign-in that authorized this code. */
   authSessionId: string;
   grantedScopes?: readonly WidgetExtensionScope[];
 }): IssueCodeResult {
+  const orgId = input.orgId;
+  if (!orgId?.trim()) return { ok: false, reason: "not_org_member" };
   const authSessionId = normalizeWidgetAuthSessionId(input.authSessionId);
   // Refuse BEFORE consuming the transaction: an unnameable session must not
   // also burn the single-use transaction the person would need to try again.
@@ -790,7 +787,7 @@ export function issueUserAuthCode(input: {
         text:
           `UPDATE ${qTable(TXN_TABLE)} SET consumed_at = now() ` +
           `WHERE txn_id = $1 AND consumed_at IS NULL AND expires_at > now() ` +
-          `RETURNING site_id, client, org_id, site_origin, agent_slug, instance_id, ` +
+          `RETURNING site_id, client, site_origin, agent_slug, instance_id, ` +
           `code_challenge, state`,
         values: [input.txnId],
       },
@@ -821,7 +818,7 @@ export function issueUserAuthCode(input: {
           input.userId,
           String(txn.site_id ?? ""),
           String(txn.client ?? ""),
-          String(txn.org_id ?? ""),
+          orgId,
           siteOrigin,
           String(txn.agent_slug ?? ""),
           String(txn.instance_id ?? ""),
@@ -846,6 +843,7 @@ export type RedeemUserTokenResult =
   | {
       ok: true;
       token: string;
+      orgId: string;
       tokenType: "Bearer";
       expiresIn: number;
       /** cinatra#4217 — the seconds to the new session's cap. The token row's
@@ -908,14 +906,14 @@ export function redeemUserAuthCode(input: {
 
   // Cross-site binding: the code's site MUST be the credential's site. This is
   // the "code minted for site A cannot be redeemed by site B" gate. We compare
-  // siteId (primary) AND the bound org/origin/client (defense in depth).
+  // siteId (primary) AND the bound origin/client (defense in depth).
   const codeSiteId = String(row.site_id ?? "");
   const codeOrgId = String(row.org_id ?? "");
   const codeOrigin = normalizeOriginStrict(String(row.site_origin ?? ""));
   const codeClient = String(row.client ?? "");
   if (
     codeSiteId !== input.site.siteId ||
-    codeOrgId !== input.site.orgId ||
+    !codeOrgId.trim() ||
     codeOrigin !== input.site.siteOrigin ||
     codeClient !== input.site.client
   ) {
@@ -934,7 +932,12 @@ export function redeemUserAuthCode(input: {
   // refused for the same reason. Generic `invalid_grant` like every other redeem
   // failure — the presenter learns nothing about which check said no.
   const authSessionId = normalizeWidgetAuthSessionId(row[WIDGET_AUTH_SESSION_COLUMN]);
-  if (!authSessionId || !widgetAuthSessionIsLive(authSessionId)) {
+  // Membership can also end between consent and redemption.
+  if (
+    !authSessionId ||
+    !widgetAuthSessionIsLive(authSessionId) ||
+    !widgetMembershipIsLive(codeOrgId, userId)
+  ) {
     return { ok: false, reason: "invalid_grant" };
   }
 
@@ -988,7 +991,7 @@ export function redeemUserAuthCode(input: {
           instanceId,
           // Pin the credential generation that authenticated this redeem; a later
           // `cnx_` rotation (reconnect) makes this token's version stale → dead at
-          // consume even though the site row stays active with the same org/origin.
+          // consume even though the site row stays active with the same origin.
           input.site.credentialVersion,
           aud,
           input.issuerBaseUrl,
@@ -1007,6 +1010,7 @@ export function redeemUserAuthCode(input: {
     ok: true,
     token: rawToken,
     tokenType: "Bearer",
+    orgId: codeOrgId,
     expiresIn: USER_TOKEN_TTL_SECONDS,
     sessionExpiresIn: USER_TOKEN_MAX_SESSION_SECONDS,
     scope,
@@ -1058,8 +1062,8 @@ export type ConsumeUserTokenReason =
  * request Origin == bound siteOrigin, that the PARENT BETTER AUTH SESSION is
  * still signed in (cinatra#2684 — sign-out, an admin revoke or session expiry
  * kills the token at this turn), and that the bound connect-site is STILL
- * ACTIVE with the SAME org/origin (instant revoke: revoking/rotating the site,
- * or its org/origin re-binding, kills the token immediately).
+ * ACTIVE with the SAME origin (instant revoke: revoking/rotating the site,
+ * or its origin re-binding, kills the token immediately).
  *
  * cinatra#2574 — `aud` and `scope` are SETS and both are checked by exact
  * MEMBERSHIP, never by equality: the presented `routePath` must be in the
@@ -1186,10 +1190,10 @@ export function consumeUserWidgetToken(input: {
   }
 
   // Live site re-check: the bound connect-site must still be active AND still
-  // carry the SAME org + origin + credential GENERATION the token was minted
+  // carry the SAME origin + credential GENERATION the token was minted
   // against. A revoked / rotated / re-bound site kills outstanding user tokens
   // immediately. The credential_version comparison is the rotation gate: a
-  // reconnect bumps the version on the still-active row (same org/origin), so
+  // reconnect bumps the version on the still-active row (same origin), so
   // without this check an outstanding `cwu_` would survive the rotation for its
   // full TTL — this mirrors the site-scoped broker's token_key_fingerprint
   // re-check (widget-token-broker.ts:384).
@@ -1199,7 +1203,7 @@ export function consumeUserWidgetToken(input: {
   const tokenCredentialVersion = Number(row.credential_version);
   if (
     !liveCtx ||
-    liveCtx.orgId !== String(row.org_id ?? "") ||
+    !String(row.org_id ?? "").trim() ||
     liveCtx.siteOrigin !== storedOrigin ||
     liveCtx.client !== String(row.client ?? "") ||
     !Number.isFinite(tokenCredentialVersion) ||
@@ -1276,6 +1280,7 @@ export type RenewUserTokenReason =
   | ConsumeUserTokenReason
   /** The token is bound to a different site row than the frame's binding. */
   | "site_mismatch"
+  | "not_org_member"
   /** Nothing was claimed: the chain reached its maximum lifetime, the token
    *  has no more than the grace window left, it was already renewed, or a
    *  concurrent renewal of the same bearer claimed it first. */
@@ -1285,6 +1290,7 @@ export type RenewUserTokenResult =
   | {
       ok: true;
       token: string;
+      orgId: string;
       tokenType: "Bearer";
       expiresIn: number;
       /** cinatra#4217 — whole seconds left to the session cap, floored. */
@@ -1364,6 +1370,10 @@ export function renewUserWidgetToken(input: {
     return { ok: false, reason: "site_mismatch" };
   }
 
+  if (!widgetMembershipIsLive(verdict.claims.orgId, verdict.claims.userId)) {
+    return { ok: false, reason: "not_org_member" };
+  }
+
   const rawToken = USER_TOKEN_PREFIX + randomBytes(TOKEN_RANDOM_BYTES).toString("base64url");
   const [claimed] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -1393,6 +1403,7 @@ export function renewUserWidgetToken(input: {
       Number.isFinite(sessionExpiresIn) && sessionExpiresIn > 0 ? sessionExpiresIn : 0,
     scope: String(row.scope ?? ""),
     userId: verdict.claims.userId,
+    orgId: verdict.claims.orgId,
   };
 }
 

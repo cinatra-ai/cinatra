@@ -1,7 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
-import { getAuthSession } from "@/lib/auth-session";
+import { getAuthSession, resolveOrgRoleForUser } from "@/lib/auth-session";
 import {
   ASSISTANT_STREAM_AUTH_MODES,
   buildAssistantStreamCapabilities,
@@ -135,7 +135,7 @@ export async function GET(request: Request) {
 // AUTHENTICATE the caller as a legitimate broker principal — the SAME dual-token
 // FAIL-CLOSED sequence the turn endpoint runs — then serve the static
 // advertisement. This is deliberately AUTHENTICATION only: it does NOT run the
-// turn endpoint's RUN-gating rungs (live org-membership, audience closure, grant
+// turn endpoint's RUN-gating rungs (audience closure, grant
 // re-assert, the OBO mint) — those gate dispatching a RUN, not reading static
 // contract metadata, and importing them here would turn the advertisement into
 // an authorization oracle it must not be. The tokens are NOT consumed/burned
@@ -194,7 +194,7 @@ async function serveBrokerAdvertisement(request: Request, citToken: string): Pro
 
   // cwu_ per-user token — the authenticated end user, re-checked live (not
   // expired, agent/aud/scope/origin, connect-site still active + same
-  // org/origin/credential generation).
+  // origin/credential generation).
   const consumedUser = consumeUserWidgetToken({
     token: userToken,
     agentSlug: binding.agentSlug,
@@ -214,6 +214,10 @@ async function serveBrokerAdvertisement(request: Request, citToken: string): Pro
     normalizeOriginStrict(consumedUser.claims.siteOrigin)
   ) {
     return unauthorized("origin_disagreement", binding.agentSlug);
+  }
+
+  if (!(await resolveOrgRoleForUser(consumedUser.claims.orgId, consumedUser.claims.userId))) {
+    return unauthorized("not_org_member", binding.agentSlug);
   }
 
   emitWidgetAuthAudit("assistant_chat_capabilities_broker_advertised", {

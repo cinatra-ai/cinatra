@@ -76,7 +76,6 @@ describe("consumeAuthorizationCode — atomic single-use SQL", () => {
             callback_origin: null,
             code_challenge: null,
             admin_user_id: "u1",
-            org_id: "o1",
             scope: "connector:provision",
             created_at: "t0",
             expires_at: "t1",
@@ -93,7 +92,6 @@ describe("consumeAuthorizationCode — atomic single-use SQL", () => {
         grantType: "install_code",
         client: "drupal",
         widgetOrigin: "https://news.example.com",
-        orgId: "o1",
       }),
     );
   });
@@ -111,7 +109,6 @@ describe("insertAuthorizationCode", () => {
       callbackOrigin: "https://shop.example.com",
       codeChallenge: "c".repeat(43),
       adminUserId: "u1",
-      orgId: "o1",
       scope: "connector:provision",
       expiresAtIso: "2026-01-01T00:00:00.000Z",
     });
@@ -130,7 +127,6 @@ describe("insertAuthorizationCode", () => {
       callbackOrigin: null,
       codeChallenge: null,
       adminUserId: null,
-      orgId: null,
       scope: null,
       expiresAtIso: "2026-01-01T00:00:00.000Z",
     });
@@ -152,7 +148,6 @@ describe("upsertConnectSiteCredential — active-row uniqueness + in-SQL hash", 
             credential_version: 1,
             webhook_secret_hash: "wsh",
             admin_user_id: "u1",
-            org_id: "o1",
             created_at: "t0",
             last_exchanged_at: "t0",
             last_used_at: null,
@@ -171,13 +166,13 @@ describe("upsertConnectSiteCredential — active-row uniqueness + in-SQL hash", 
       credentialSecret: "secret-bytes",
       webhookSecretHash: "wsh",
       adminUserId: "u1",
-      orgId: "o1",
     });
     expect(site.siteId).toBe("11111111-1111-4111-8111-111111111111");
     expect(site.credentialVersion).toBe(1);
     const sql = lastQuery().queries[0].text;
     // Active-row uniqueness: conflict target is the partial unique index pred.
-    expect(sql).toMatch(/ON CONFLICT \(org_id, client, widget_origin\) WHERE revoked_at IS NULL/i);
+    expect(sql).toMatch(/ON CONFLICT \(client, widget_origin\) WHERE revoked_at IS NULL/i);
+    expect(sql).toContain("admin_user_id = EXCLUDED.admin_user_id");
     // Reconnect rotates the same row (version + 1).
     expect(sql).toMatch(/credential_version = "cinatra"\.connect_sites\.credential_version \+ 1/i);
     // Hash bound to the FINAL site_id, computed in SQL (insert + update arms).
@@ -204,14 +199,14 @@ describe("getActiveConnectSiteById / listActiveConnectSiteOrigins / revoke", () 
     expect(lastQuery().queries[0].text).toMatch(/SELECT DISTINCT widget_origin/i);
   });
 
-  it("revoke is org-scoped and only affects active rows", () => {
+  it("revoke is site-scoped and only affects active rows", () => {
     runQueries.mockReturnValueOnce([{ rows: [], rowCount: 1 }]);
-    expect(revokeConnectSiteRow({ siteId: "s", orgId: "o", actor: "a" })).toBe(true);
+    expect(revokeConnectSiteRow({ siteId: "s", actor: "a" })).toBe(true);
     const sql = lastQuery().queries[0].text;
-    expect(sql).toMatch(/SET revoked_at = now\(\), revoked_by = \$3/i);
-    expect(sql).toMatch(/site_id = \$1 AND org_id = \$2 AND revoked_at IS NULL/i);
+    expect(sql).toMatch(/SET revoked_at = now\(\), revoked_by = \$2/i);
+    expect(sql).toMatch(/site_id = \$1 AND revoked_at IS NULL/i);
 
     runQueries.mockReturnValueOnce([{ rows: [], rowCount: 0 }]);
-    expect(revokeConnectSiteRow({ siteId: "s", orgId: "other", actor: "a" })).toBe(false);
+    expect(revokeConnectSiteRow({ siteId: "s", actor: "a" })).toBe(false);
   });
 });

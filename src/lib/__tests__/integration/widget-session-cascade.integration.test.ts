@@ -32,7 +32,6 @@ const d = HAVE_DB ? describe : describe.skip;
 const site = {
   siteId: "",
   client: "wordpress",
-  orgId: "org-1",
   widgetOrigin: "https://wp.integration.test",
   credentialVersion: 1,
 };
@@ -85,7 +84,6 @@ async function mintTokenUnder(authSessionId: string): Promise<{ token: string; j
     site: {
       siteId: site.siteId,
       client: site.client,
-      orgId: site.orgId,
       siteOrigin: site.widgetOrigin,
       credentialVersion: site.credentialVersion,
     },
@@ -95,7 +93,7 @@ async function mintTokenUnder(authSessionId: string): Promise<{ token: string; j
     state: "state-" + randomUUID().slice(0, 12),
   });
   if (!txn.ok) throw new Error(`txn: ${txn.reason}`);
-  const issued = issueUserAuthCode({ txnId: txn.txnId, userId: "user-1", authSessionId });
+  const issued = issueUserAuthCode({ orgId: "org-1", txnId: txn.txnId, userId: "user-1", authSessionId });
   if (!issued.ok) throw new Error(`issue: ${issued.reason}`);
   const redeemed = redeemUserAuthCode({
     code: issued.code,
@@ -103,7 +101,6 @@ async function mintTokenUnder(authSessionId: string): Promise<{ token: string; j
     site: {
       siteId: site.siteId,
       client: site.client,
-      orgId: site.orgId,
       siteOrigin: site.widgetOrigin,
       credentialVersion: site.credentialVersion,
     },
@@ -142,6 +139,12 @@ beforeAll(async () => {
      VALUES ('user-1', 'Widget Person', 'widget-person@integration.test', true)
      ON CONFLICT (id) DO NOTHING`,
   );
+  await client.query(`
+    INSERT INTO public."organization" (id, name, slug, "createdAt")
+      VALUES ('org-1', 'Test organization', 'widget-test', now()) ON CONFLICT DO NOTHING;
+    INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+      VALUES ('test-membership', 'org-1', 'user-1', 'member', now()) ON CONFLICT DO NOTHING;
+  `);
   // The core store, through the SSOT — including the #2684 ALTERs, so this run
   // also proves they apply to a database that already has the tables.
   for (const q of buildCreateStoreSchemaQueries(SCHEMA)) {
@@ -308,6 +311,7 @@ d("AC-6 — a code revoked before redemption mints nothing", () => {
     });
     if (!txn.ok) throw new Error("txn");
     const issued = issueUserAuthCode({
+      orgId: "org-1",
       txnId: txn.txnId,
       userId: "user-1",
       authSessionId: "s-1",
@@ -345,6 +349,7 @@ d("AC-6 — a code revoked before redemption mints nothing", () => {
     });
     if (!txn.ok) throw new Error("txn");
     const issued = issueUserAuthCode({
+      orgId: "org-1",
       txnId: txn.txnId,
       userId: "user-1",
       authSessionId: "s-1",

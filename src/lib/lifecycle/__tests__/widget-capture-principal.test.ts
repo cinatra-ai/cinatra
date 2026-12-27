@@ -15,6 +15,7 @@ import path from "node:path";
 const rows: Array<Record<string, unknown>> = [];
 const getActiveConnectSiteById = vi.fn();
 const widgetAuthSessionIsLive = vi.fn();
+const membership = vi.hoisted(() => vi.fn(() => true));
 // cinatra#4217 r5 — the default answers every read with `rows`; the renewal
 // cases below swap in a store that reads the statement itself.
 const defaultRunQuery: (input: unknown) => unknown = () => [{ rows }];
@@ -36,7 +37,7 @@ vi.mock("@/lib/connect-sites-store", () => ({
 // is expressible here as what it is: the session stops being live.
 vi.mock("@/lib/widget-session-binding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/widget-session-binding")>();
-  return { ...actual, widgetAuthSessionIsLive: (id: unknown) => widgetAuthSessionIsLive(id) };
+  return { ...actual, widgetMembershipIsLive: membership, widgetAuthSessionIsLive: (id: unknown) => widgetAuthSessionIsLive(id) };
 });
 
 import { readLiveWidgetCapturePrincipal } from "@/lib/lifecycle/widget-capture-principal";
@@ -59,7 +60,6 @@ const TOKEN_ROW = {
 const SITE_ROW = {
   siteId: "site-1",
   client: "wordpress",
-  orgId: "org-1",
   widgetOrigin: "https://blog.example.com",
   credentialVersion: 3,
 };
@@ -67,11 +67,19 @@ const SITE_ROW = {
 describe("readLiveWidgetCapturePrincipal", () => {
   beforeEach(() => {
     rows.length = 0;
+    membership.mockReturnValue(true);
     runQuery = defaultRunQuery;
     getActiveConnectSiteById.mockReset();
     getActiveConnectSiteById.mockReturnValue({ ...SITE_ROW });
     widgetAuthSessionIsLive.mockReset();
     widgetAuthSessionIsLive.mockReturnValue(true);
+  });
+
+  it("refuses a removed membership in the token organization", () => {
+    rows.push({ ...TOKEN_ROW });
+    membership.mockReturnValueOnce(false);
+    expect(readLiveWidgetCapturePrincipal("jti-1")).toBeNull();
+    expect(membership).toHaveBeenCalledWith("org-1", "user-1");
   });
 
   it("returns the live binding for a healthy token row", () => {
@@ -108,9 +116,8 @@ describe("readLiveWidgetCapturePrincipal", () => {
     expect(readLiveWidgetCapturePrincipal("jti-1")).toBeNull();
   });
 
-  it("RE-BOUND: the site moved org, client or origin under the token", () => {
+  it("RE-BOUND: the site changed client or origin under the token", () => {
     for (const drift of [
-      { orgId: "org-2" },
       { client: "drupal" },
       { widgetOrigin: "https://other.example.com" },
     ]) {
@@ -241,7 +248,7 @@ describe("readLiveWidgetCapturePrincipal", () => {
       // capability is fetched SAME-ORIGIN from cinatra's own iframe, so the
       // request origin is cinatra's and the comparison is meaningless here. The
       // site binding it protects is re-checked by the live connect-site read
-      // (org + origin + client + credential generation) plus the sealed
+      // (origin + client + credential generation) plus the sealed
       // {siteId, client, instanceId, agentSlug} agreement.
       origin_mismatch: "served same-origin from cinatra; the site bind is re-checked by row+site",
     };
@@ -298,6 +305,7 @@ function jtiStore(stored: JtiRow[]) {
 describe("cinatra#4217 — a renewal's spent row beside its live successor", () => {
   beforeEach(() => {
     rows.length = 0;
+    membership.mockReturnValue(true);
     getActiveConnectSiteById.mockReset();
     getActiveConnectSiteById.mockReturnValue({ ...SITE_ROW });
     widgetAuthSessionIsLive.mockReset();

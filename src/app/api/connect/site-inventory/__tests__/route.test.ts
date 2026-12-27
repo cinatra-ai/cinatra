@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // contract-version/schema/replay response mapping all run REAL.
 //
 // This suite deliberately attacks the auth path per the design's security
-// posture: credential bypass, origin-binding confusion, instance/org
+// posture: credential bypass, origin-binding confusion, instance
 // cross-check evasion, replay/out-of-order delivery, and payload-bomb sizing —
 // each must terminate BEFORE any store write, matching the contract's
 // pre-auth "no oracle" + anti-replay guarantees.
@@ -180,7 +180,6 @@ const WP_ORIGIN = "https://wp.test";
 const SITE = {
   siteId: "11111111-1111-1111-1111-111111111111",
   client: "wordpress",
-  orgId: "org-A",
   siteOrigin: WP_ORIGIN,
   credentialVersion: 1,
 };
@@ -332,14 +331,13 @@ describe("POST /api/connect/site-inventory — pre-auth surface (generic 400, no
     );
   });
 
-  it("400s an org cross-check mismatch (instance bound to a different org than the credential)", async () => {
+  it("accepts an origin-matched instance regardless of its organization", async () => {
     readConnectorConfigMock.mockReturnValue({
       instances: [{ id: INSTANCE_ID, siteUrl: WP_ORIGIN, orgId: "org-FOREIGN" }],
     });
     const res = await POST(req(validBody()));
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: "invalid_request" });
-    expect(tryAdvanceSiteInventoryMock).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(tryAdvanceSiteInventoryMock).toHaveBeenCalled();
   });
 
   it("does not reject when the instance carries no org binding at all (unbound is not a mismatch)", async () => {

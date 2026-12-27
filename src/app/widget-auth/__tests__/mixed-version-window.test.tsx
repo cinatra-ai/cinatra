@@ -35,7 +35,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 
 const getAuthSession = vi.fn();
-const resolveOrgRoleForUser = vi.fn();
+const resolveOrgRoleForSession = vi.fn();
 const loadActiveTransaction = vi.fn();
 const recordDisplayedScopesForTransaction = vi.fn();
 const sessionRowPredatesTransaction = vi.fn();
@@ -63,7 +63,7 @@ const realNonceHash = (nonce: unknown) =>
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: (...a: unknown[]) => getAuthSession(...a),
-  resolveOrgRoleForUser: (...a: unknown[]) => resolveOrgRoleForUser(...a),
+  resolveOrgRoleForSession: (...a: unknown[]) => resolveOrgRoleForSession(...a),
 }));
 vi.mock("@/lib/widget-user-auth", () => ({
   loadActiveTransaction: (...a: unknown[]) => loadActiveTransaction(...a),
@@ -122,9 +122,9 @@ const DISPLAYED = widgetDisplayedScopesToken(WIDGET_SIGNIN_GRANTED_SCOPES);
 const PRE_EXISTING = true;
 const MINTED_DURING = false;
 
-const SESSION = { user: { id: "user-1" }, session: { id: "sess-1" } };
+const SESSION = { user: { id: "user-1" }, session: { activeOrganizationId: "org-A", id: "sess-1" } };
 /** A DIFFERENT person at the same transaction (round 7's person B). */
-const OTHER_SESSION = { user: { id: "user-2" }, session: { id: "sess-2" } };
+const OTHER_SESSION = { user: { id: "user-2" }, session: { activeOrganizationId: "org-A", id: "sess-2" } };
 
 /** The no-screen sentinel one session would earn. */
 const noScreenFor = (sessionId: string) =>
@@ -141,7 +141,6 @@ function txnRow(displayedScopes: string | null, screenNonceHash: string | null) 
     txnId: "txn-1",
     siteId: "site-1",
     client: "wordpress",
-    orgId: "org-A",
     siteOrigin: "https://wp.test",
     agentSlug: "wordpress-content-editor",
     instanceId: "inst-1",
@@ -266,9 +265,16 @@ function nonceIn(url: string | null): string {
 beforeEach(() => {
   vi.clearAllMocks();
   minted = [];
-  resolveOrgRoleForUser.mockResolvedValue("member");
+  resolveOrgRoleForSession.mockResolvedValue("member");
   getAuthSession.mockResolvedValue(null);
   sessionRowPredatesTransaction.mockReturnValue(MINTED_DURING);
+});
+
+it("records no organization on a signed-out visit", async () => {
+  liveTransaction(WIDGET_SIGNIN_SCREEN_UNCLASSIFIED);
+  await browse();
+  expect(emitWidgetAuthAudit).toHaveBeenCalled();
+  for (const [, fields] of emitWidgetAuthAudit.mock.calls) expect(fields).not.toHaveProperty("orgId");
 });
 
 describe("an OLD node rendered the signed-out page — nothing is granted", () => {
@@ -361,10 +367,17 @@ describe("a session that ALREADY EXISTED — the sentinel is written, and earned
     expect(row.displayedScopes).toBeNull();
   });
 
+  it("shows the organization selector instructions without an active organization", async () => {
+    liveTransaction(WIDGET_SIGNIN_SCREEN_UNCLASSIFIED);
+    getAuthSession.mockResolvedValue({ user: SESSION.user, session: { id: "sess-1" } });
+    expect(await shows("Open Cinatra and select an organization you are a member of. Then open the assistant login again from your site.")).toBe(true);
+    expect(recordDisplayedScopesForTransaction).not.toHaveBeenCalled();
+  });
+
   it("is not reached by a non-member — the deny card comes first", async () => {
     liveTransaction(WIDGET_SIGNIN_SCREEN_UNCLASSIFIED);
-    resolveOrgRoleForUser.mockResolvedValue(undefined);
-    expect(await shows("not a member of the organization")).toBe(true);
+    resolveOrgRoleForSession.mockResolvedValue(undefined);
+    expect(await shows("Open Cinatra and select an organization")).toBe(true);
     expect(recordDisplayedScopesForTransaction).not.toHaveBeenCalled();
   });
 
@@ -616,7 +629,7 @@ describe("the proof cannot be forged from the browser", () => {
 
   it("an unprovable session is refused and stamps nothing", async () => {
     const row = liveTransaction(WIDGET_SIGNIN_SCREEN_UNCLASSIFIED);
-    getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: {} });
+    getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: { activeOrganizationId: "org-A" } });
     sessionRowPredatesTransaction.mockReturnValue(MINTED_DURING);
     expect(await shows("<WidgetAuthGrant>")).toBe(false);
     expect(row.displayedScopes).toBe(WIDGET_SIGNIN_SCREEN_UNCLASSIFIED);

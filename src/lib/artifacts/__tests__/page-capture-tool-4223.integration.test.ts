@@ -3,7 +3,7 @@
  *
  * What only a database can prove:
  *
- *   (i)   a capture of a page on the org's own connect-registered site files ONE
+ *   (i)   a capture of a page on the workspace's connect-registered site files ONE
  *         artifact of the screenshot type, whose object data carries the three
  *         facts the display draws (`capturedUrl`, `viewport`, `capturedAt`),
  *         validated against the type's real declared schema, and whose revision
@@ -305,7 +305,6 @@ beforeAll(async () => {
     callbackOrigin: null,
     webhookSecretHash: null,
     adminUserId: null,
-    orgId: ORG,
   });
 });
 

@@ -6,7 +6,7 @@ import "server-only";
 //
 // THE PROBLEM. Until this slice, the authority behind a widget sign-in was a
 // credential the CMS BACKEND presented: the site held a `cnx_`, called
-// `/api/widget-auth/init` with it, and the server resolved {site, org, origin,
+// `/api/widget-auth/init` with it, and the server resolved {site, origin,
 // client} from that credential. That is why the credential then came back to the
 // site — it was the site's transaction. Making the sign-in the FRAME's means the
 // frame starts it, and the frame holds no credential and must hold none: it is a
@@ -98,7 +98,7 @@ export type FrameBindingDenial =
   | "site_unresolved"
   /** Several active sites share {client, origin} — the server cannot choose. */
   | "site_ambiguous"
-  /** The site row cannot anchor authorization (no org, no normalizable origin). */
+  /** The site row cannot anchor authorization (no normalizable origin). */
   | "site_unbound"
   /** The canonical instance re-derived from the site's origin is not the one
    *  named — the loop did not close. */
@@ -227,7 +227,7 @@ export function deriveFrameBinding(input: {
 
   // 3. THE SITE → EXACTLY ONE active connect-site bound to {client, that origin}.
   //    Zero means the CMS is not connected; several means the server cannot say
-  //    which tenant this page belongs to. Both refuse.
+  //    which site to bind. Both refuse.
   const sites = listActiveConnectSitesForClientOrigin({
     client: instancesConfigKey,
     widgetOrigin: instanceOrigin,
@@ -236,19 +236,17 @@ export function deriveFrameBinding(input: {
   if (sites.length > 1) return { ok: false, reason: "site_ambiguous" };
   const row = sites[0];
 
-  const orgId = typeof row.orgId === "string" ? row.orgId.trim() : "";
   const siteOrigin = normalizeOriginStrict(row.widgetOrigin);
   const credentialVersion = Number(row.credentialVersion);
-  // A site with no bound org, no normalizable origin or no usable credential
-  // generation cannot anchor a per-user authorization — the same three
+  // A site with no normalizable origin or no usable credential
+  // generation cannot anchor a per-user authorization — the same two
   // preconditions the `cnx_` path enforces in `siteContextFromBinding`.
-  if (!orgId || !siteOrigin || !Number.isFinite(credentialVersion)) {
+  if (!siteOrigin || !Number.isFinite(credentialVersion)) {
     return { ok: false, reason: "site_unbound" };
   }
   const site: VerifiedSiteContext = {
     siteId: row.siteId,
     client: row.client,
-    orgId,
     siteOrigin,
     credentialVersion,
   };

@@ -1,8 +1,8 @@
 /**
  * The parent-session leaf (cinatra#2684).
  *
- * Two questions and nothing else: is the Better Auth session a widget row was
- * minted under still signed in, and — when it ends — which rows go with it. Both
+ * The Better Auth session a widget row was minted under, membership in the
+ * token organization and the rows that expire when the session ends. These
  * answers are security decisions, so the tests here are as much about the SHAPE
  * of the statement as about the boolean: a liveness read that forgot its expiry
  * clause, or a cascade that deleted by user instead of by session, would still
@@ -146,6 +146,8 @@ describe("readWidgetTokenParentLiveness — from a jti alone", () => {
     const [rowRead] = runPostgresQueriesSyncMock.mock.calls[0][0].queries;
     expect(rowRead.text).toContain("widget_user_tokens");
     expect(rowRead.text).toContain("WHERE jti = $1");
+    expect(rowRead.text).toContain('m."organizationId" = t.org_id');
+    expect(rowRead.text).toContain('m."userId" = t.user_id');
     // Expiry is part of the row read: an expired parent is a dead parent.
     expect(rowRead.text).toContain("expires_at > now()");
     expect(rowRead.values).toEqual(["jti-1"]);
@@ -224,6 +226,8 @@ describe("readWidgetTokenParentLiveness — from a jti alone", () => {
     const [rowRead] = runPostgresQueriesSyncMock.mock.calls[0][0].queries;
     expect(rowRead.text).toContain("widget_user_tokens");
     expect(rowRead.text).toContain("WHERE jti = $1");
+    expect(rowRead.text).toContain('m."organizationId" = t.org_id');
+    expect(rowRead.text).toContain('m."userId" = t.user_id');
     // Expiry is part of the row read: an expired parent is a dead parent.
     expect(rowRead.text).toContain("expires_at > now()");
     expect(rowRead.values).toEqual(["jti-1"]);

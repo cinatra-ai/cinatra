@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 // WHAT THE CALLER SENDS, AND WHAT IT IS WORTH. `assistant` and `instanceId` are
 // the frame's own URL disambiguators; `siteId` and `origin` are optional
 // cross-checks. All of them are SELECTORS — `deriveFrameBinding` re-derives the
-// authoritative agent, site, org, origin and canonical instance from the closed
+// authoritative agent, site, origin and canonical instance from the closed
 // host table, the connector config and `connect_sites`, and denies on any
 // disagreement. Naming another tenant's instance yields a denial, not that
 // tenant's transaction. THE AGENT IS NOT SENT AT ALL (codex round 0, finding 1):
@@ -174,7 +174,6 @@ export async function POST(request: Request): Promise<Response> {
       client: assistant,
       agentSlug,
       siteId: site.siteId,
-      orgId: site.orgId,
       siteOrigin: site.siteOrigin,
       reason: created.reason,
     });
@@ -200,7 +199,6 @@ export async function POST(request: Request): Promise<Response> {
     client: assistant,
     agentSlug,
     siteId: site.siteId,
-    orgId: site.orgId,
     siteOrigin: site.siteOrigin,
     instanceId: created.instanceId,
     reason: "frame_owned",

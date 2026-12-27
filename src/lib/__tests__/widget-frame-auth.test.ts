@@ -1,7 +1,7 @@
 // cinatra#2674 (epic #2564 S8e) — SERVER-SIDE RE-DERIVATION.
 //
 // The AC: "Server-side tests prove all parent-supplied selectors are treated
-// only as disambiguators and that site, organization, origin, agent and
+// only as disambiguators and that site, origin, agent and
 // canonical instance are re-derived and mismatch-denied."
 //
 // The shape of every case below is the same: hand the deriver a selector set,
@@ -48,7 +48,6 @@ const SITE_ROW = {
   siteId: "site-1",
   client: CLIENT,
   widgetOrigin: SITE_ORIGIN,
-  orgId: "org-A",
   credentialVersion: 3,
 };
 
@@ -78,7 +77,6 @@ describe("deriveFrameBinding — the happy path derives everything from the serv
     expect(r.binding.site).toEqual({
       siteId: "site-1",
       client: CLIENT,
-      orgId: "org-A",
       siteOrigin: SITE_ORIGIN,
       credentialVersion: 3,
     });
@@ -149,14 +147,13 @@ describe("deriveFrameBinding — every axis is mismatch-denied", () => {
   it("DENIES when SEVERAL active sites share {client, origin} — never picks the first", () => {
     listActiveConnectSitesForClientOrigin.mockReturnValue([
       SITE_ROW,
-      { ...SITE_ROW, siteId: "site-2", orgId: "org-B" },
+      { ...SITE_ROW, siteId: "site-2" },
     ]);
     expect(deriveFrameBinding(INPUT)).toEqual({ ok: false, reason: "site_ambiguous" });
   });
 
-  it("DENIES a site row that cannot anchor authorization (no org / no origin / no version)", () => {
+  it("DENIES a site row that cannot anchor authorization (no origin / no version)", () => {
     for (const broken of [
-      { ...SITE_ROW, orgId: null },
       { ...SITE_ROW, widgetOrigin: "not-a-url" },
       { ...SITE_ROW, credentialVersion: Number.NaN },
     ]) {
@@ -374,7 +371,6 @@ describe("cinatra#3715 — the frame's sign-in on a site connected through the h
         site: {
           siteId: "site-1",
           client: CLIENT,
-          orgId: "org-A",
           siteOrigin: SITE_ORIGIN,
           credentialVersion: 3,
         },
@@ -444,14 +440,13 @@ describe("cinatra#3715 — the frame's sign-in on a site connected through the h
   it("REFUSES several active sites for the client and origin (site_ambiguous)", () => {
     listActiveConnectSitesForClientOrigin.mockReturnValue([
       SITE_ROW,
-      { ...SITE_ROW, siteId: "site-2", orgId: "org-B" },
+      { ...SITE_ROW, siteId: "site-2" },
     ]);
     expect(deriveFrameBinding(HANDSHAKE_INPUT)).toEqual({ ok: false, reason: "site_ambiguous" });
   });
 
-  it("REFUSES a site without an organization (site_unbound)", () => {
-    listActiveConnectSitesForClientOrigin.mockReturnValue([{ ...SITE_ROW, orgId: null }]);
-    expect(deriveFrameBinding(HANDSHAKE_INPUT)).toEqual({ ok: false, reason: "site_unbound" });
+  it("accepts a workspace site without an organization", () => {
+    expect(deriveFrameBinding(HANDSHAKE_INPUT).ok).toBe(true);
   });
 
   it("REFUSES a claimed site id or origin that disagrees (selector_mismatch)", () => {

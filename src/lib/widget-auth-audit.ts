@@ -17,7 +17,7 @@ export type WidgetAuthAuditEvent =
   | "page_viewed"
   | "page_invalid_txn"
   // The hosted widget login refused to authorize: no session, a stale/replayed
-  // transaction, or the signed-in user is not a member of the transaction's org.
+  // transaction, or the signed-in user lacks an active organization membership.
   // The NAME predates cinatra#2631 (which removed the separate consent step —
   // signing in is the grant now) and is kept so the existing trail stays one
   // series for its consumers; it has always meant "this login did not become an

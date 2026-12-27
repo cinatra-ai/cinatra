@@ -67,7 +67,6 @@ const SELF = "https://app.cinatra.test";
 const SITE = {
   siteId: "site-1",
   client: "wordpress",
-  orgId: "org-A",
   siteOrigin: "https://wp.example.test",
   credentialVersion: 3,
 };
@@ -106,6 +105,7 @@ beforeEach(() => {
   });
   renewUserWidgetToken.mockReturnValue({
     ok: true,
+    orgId: "active-org",
     token: "cwu_the_renewed_bearer",
     tokenType: "Bearer",
     expiresIn: 900,
@@ -276,6 +276,7 @@ describe("the renewal's audit (cinatra#4217)", () => {
     const fields = success[0]![1] as Record<string, unknown>;
     expect(fields.actor, "the verified user id").toBe("user-1");
     expect(fields.siteId).toBe(SITE.siteId);
+    expect(fields.orgId).toBe("active-org");
     // Never the presented or the renewed bearer, a transport token, a hash or a jti.
     const line = JSON.stringify(emitWidgetAuthAudit.mock.calls);
     expect(line).not.toMatch(/cwu_|cit_|cnx_/);

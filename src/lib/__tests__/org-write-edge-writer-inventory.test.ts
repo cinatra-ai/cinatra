@@ -105,10 +105,10 @@ describe("webhook mutation routes — no organization-axis write in repo", () =>
   });
 });
 
-describe("connect-with-cinatra token exchange — reaches the registered (exempted) connect-sites-store rows", () => {
-  it("/api/connect/token/route.ts's write path resolves to connect-sites-store.ts, the module registered above", () => {
-    // Not a "no write" family — a real write, already accounted for by the
-    // connect-sites-store.ts registry rows. This just pins the traceable link
+describe("connect-with-cinatra token exchange — reaches the workspace connect-sites-store rows", () => {
+  it("/api/connect/token/route.ts's write path resolves to connect-sites-store.ts, a workspace store", () => {
+    // Not a "no write" family — a real write without an org axis.
+    // This just pins the traceable link
     // from the route to that module so the two don't drift apart silently.
     const provisioning = readFileSync("src/lib/connect-provisioning.ts", "utf-8");
     expect(provisioning).toMatch(/from\s+["']@\/lib\/connect-sites-store["']/);
@@ -250,7 +250,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     expect(registryWriters("src/lib/artifacts/semantic-assertion-store.ts")).toEqual(detected);
   });
 
-  it("connect-sites-store: exactly the raw-DML executors are registered", () => {
+  it("connect-sites-store: all writers are workspace scoped", () => {
     const detected = exportedSegments("src/lib/connect-sites-store.ts")
       .filter((s) => RAW_VERBS.test(s.body))
       .map((s) => s.name)
@@ -263,7 +263,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       "touchConnectSiteLastUsed",
       "upsertConnectSiteCredential",
     ]);
-    expect(registryWriters("src/lib/connect-sites-store.ts")).toEqual(detected);
+    expect(registryWriters("src/lib/connect-sites-store.ts")).toEqual([]);
+    expect(readFileSync("src/lib/connect-sites-store.ts", "utf-8")).not.toMatch(/org_id|orgId/);
   });
 
   // The module-private functions of a store whose own body carries raw DML, or
@@ -295,7 +296,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     return [...helpers].sort();
   }
 
-  it("widget-user-auth: exactly the raw-DML / expiry-sweeping executors are registered", () => {
+  it("widget-user-auth: only code and token writers are registered", () => {
     const helpers = privateDmlHelpers("src/lib/widget-user-auth.ts");
     // Pinned: a new private DML helper is a deliberate re-pin, never a silent one.
     expect(helpers, "the module's private DML helpers").toEqual(["renewClaimStatement", "sweepExpired"]);
@@ -313,7 +314,23 @@ describe("newly registered stores — writer-set lockstep", () => {
       "redeemUserAuthCode",
       "renewUserWidgetToken",
     ]);
-    expect(registryWriters("src/lib/widget-user-auth.ts")).toEqual(detected);
+    // Cleanup-on-read: the transaction lookup first DELETEs expired
+    // transaction rows (module-shared expiry sweep) before its SELECT — a
+    // writer, not a pure read, and the writer-set lockstep test counts it.
+    // cinatra#2631 — recordDisplayedScopesForTransaction records, on the transaction, what is KNOWN about what was
+    // displayed for it: the scope set the hosted SIGN-IN SCREEN showed, or the
+    // no-screen sentinel a node writes once it has PROVED none rendered. Either
+    // way the grant taken after the sign-in can be checked against it. The same
+    // statement stores the HASH of the single-use nonce that names WHOSE arrival
+    // the record is (rework round 7, finding 1) — one write, two columns, so a
+    // record can never exist without the arrival it belongs to. Write-once (it
+    // may only replace the unclassified value a transaction is created with,
+    // while no nonce is attached) and NON-CONSUMING: it never touches
+    // consumed_at, which is why it is safe on the page render.
+    const transactions = ["createAuthTransaction", "loadActiveTransaction", "recordDisplayedScopesForTransaction"];
+    expect(registryWriters("src/lib/widget-user-auth.ts")).toEqual(
+      detected.filter((name) => !transactions.includes(name)),
+    );
   });
 
   it("assistant-thread-store: exactly the raw-DML executors are registered", () => {

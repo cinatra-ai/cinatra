@@ -9,10 +9,10 @@ import { normalizeOrigin } from "./page-capture-policy";
 import { findInertnessViolations, sanitizeCapturedHtml } from "./page-capture-inertness";
 
 // ---------------------------------------------------------------------------
-// REGISTERED-PAGE CAPTURE (cinatra#4223): one page of a site the organisation
+// REGISTERED-PAGE CAPTURE (cinatra#4223): one page of a site the workspace
 // registered, rendered to a PNG. It files nothing and names no artifact type.
 //
-// The organisation's active connect-registered sites are the egress allowlist:
+// The workspace's active connect-registered sites are the egress allowlist:
 // a page is captured only when its origin equals a registered site's origin
 // (`normalizeOrigin`) and the url's own origin (`new URL(url).origin`) equals
 // it too. The fetch is the existing guarded GET (egress policy, no redirects,
@@ -35,20 +35,19 @@ export type CaptureRegisteredPageOutcome =
   | { ok: false; reason: CaptureDegradeReason };
 
 /**
- * Capture ONE page of one of the organisation's active registered sites. Every
+ * Capture ONE page of one of the workspace's active registered sites. Every
  * refusal is a named `CaptureDegradeReason` of the existing capture steps, and
  * the two target refusals send no request. `capturedAt` is read after the
  * renderer returns. Never throws: an unexpected failure is `render-failed`.
  */
 export async function captureRegisteredPage(input: {
-  orgId: string;
   url: string;
   deps?: CaptureRegisteredPageDeps;
 }): Promise<CaptureRegisteredPageOutcome> {
   try {
     const deps = input.deps ?? createPreviewCaptureDeps();
-    // 1. TARGET: the organisation's registered sites, then an exact origin match.
-    const sites = await deps.listRegisteredSites(input.orgId);
+    // 1. TARGET: the workspace's registered sites, then an exact origin match.
+    const sites = await deps.listRegisteredSites();
     if (sites.length === 0) return { ok: false, reason: "no-registered-site" };
     const want = normalizeOrigin(input.url);
     // The url's own origin must BE the normalised one. A host with a trailing dot

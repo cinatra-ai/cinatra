@@ -30,7 +30,9 @@ const normalizeOriginStrict = vi.fn();
 const consumeUserWidgetToken = vi.fn();
 const emitWidgetAuthAudit = vi.fn();
 
+const membership = vi.fn().mockResolvedValue("member");
 vi.mock("@/lib/auth-session", () => ({
+  resolveOrgRoleForUser: (...args: unknown[]) => membership(...args),
   getAuthSession: () => getAuthSession(),
 }));
 vi.mock("@/lib/assistant-widget-handles", () => ({
@@ -115,6 +117,14 @@ describe("GET — advertised capabilities shape", () => {
 });
 
 describe("GET — broker-auth advertisement (Lane A)", () => {
+  it("refuses a token after membership ends", async () => {
+    primeHappyBroker();
+    membership.mockResolvedValueOnce(undefined);
+    const res = await GET(brokerGet({ cit: "cit_a", cwu: "cwu_b", origin: ORIGIN, assistant: "wordpress" }));
+    expect(res.status).toBe(401);
+    expect(membership).toHaveBeenCalledWith("o1", "u1");
+  });
+
   it("serves the advertisement to a valid sessionless cit_/cwu_ caller", async () => {
     primeHappyBroker();
     const res = await GET(brokerGet({ cit: "cit_a", cwu: "cwu_b", origin: ORIGIN, assistant: "wordpress" }));

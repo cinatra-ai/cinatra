@@ -98,7 +98,7 @@ export async function POST(request: Request): Promise<Response> {
 
   // RE-DERIVE the binding — agent included (codex round 0, finding 1: the agent is
   // never a request field) — from the same public selectors init used. The redeem
-  // below then cross-checks the code's own bound {siteId, orgId, origin, client}
+  // below then cross-checks the code's own bound {siteId, origin, client}
   // against it, which is the "a code minted for site A cannot be redeemed under
   // site B's binding" gate — carried over verbatim from the `cnx_` path, with the
   // server's own derivation standing where the site credential used to.
@@ -138,7 +138,6 @@ export async function POST(request: Request): Promise<Response> {
       client: assistant,
       agentSlug,
       siteId: site.siteId,
-      orgId: site.orgId,
       reason: redeemed.reason,
     });
     return NextResponse.json(INVALID_GRANT, { status: 400 });
@@ -165,7 +164,7 @@ export async function POST(request: Request): Promise<Response> {
       client: assistant,
       agentSlug,
       siteId: site.siteId,
-      orgId: site.orgId,
+      orgId: redeemed.orgId,
       reason: "transport_mint_failed",
     });
     return NextResponse.json(INVALID_GRANT, { status: 400 });
@@ -177,7 +176,7 @@ export async function POST(request: Request): Promise<Response> {
     client: assistant,
     agentSlug,
     siteId: site.siteId,
-    orgId: site.orgId,
+    orgId: redeemed.orgId,
     siteOrigin: site.siteOrigin,
     reason: "frame_owned",
   });

@@ -251,7 +251,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // - cinatra#1939 wave 3 edge-family sweep additions: the writer surfaces
     //   the per-family inventory found UNREGISTERED — the semantic-type
     //   assertion store (shares createSemanticArtifact's caller families),
-    //   the site-widget connect + login/grant stores (no-session legs carry
+    //   the site-widget login/grant store (no-session legs carry
     //   the org axis on stored grant rows), and BOTH chat-thread writer
     //   surfaces (assistant-thread-store.ts and the database.ts facade —
     //   nullable org axis by design). Registered + ledgered rather than
@@ -275,10 +275,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       // exemption as the rows around it; its own authority is the thread's
       // `owner_user_id` (the statement is self-harm-only).
       "buildSupersedeRunBoundTurnsQuery#1939",
-      "consumeAuthorizationCode#1939",
       "consumeUserWidgetToken#1939",
       "createAssistantThread#1939",
-      "createAuthTransaction#1939",
       "createSemanticArtifact#1939",
       "createTeamAction#1939",
       "deleteAllChatThreadsFromDatabase#1939",
@@ -287,30 +285,19 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       // cinatra#2815 S3: the set-once assignment-scope freeze joins the
       // chat-thread family: same table, same nullable org axis, same ruling.
       "freezeAssistantThreadAssignmentScopeIfAbsent#1939",
-      "insertAuthorizationCode#1939",
       "issueUserAuthCode#1939",
-      "loadActiveTransaction#1939",
       "materializeExtensionInstanceForProject#1939",
       "materializeExtensionTemplate#1939",
       "purgeBackfilledDormantContentTurns#1939",
-      // cinatra#2631 — the transaction's displayed-scope record joins the same
-      // site-widget login family as createAuthTransaction / issueUserAuthCode:
-      // no app session to mint an org axis from, the axis rides the stored
-      // transaction row. Ledgered on the same #1939 exemption, deliberately.
-      "recordDisplayedScopesForTransaction#1939",
       "redeemUserAuthCode#1939",
       "removeTeamMemberAction#1939",
       "repairImplicitDefaultThreadBinding#1939",
-      "revokeConnectSiteRow#1939",
       "setAssistantThreadPauseParticipant#1939",
-      "sweepExpiredAuthorizationCodes#1939",
       "touchAssistantThread#1939",
-      "touchConnectSiteLastUsed#1939",
       "updateAssistantTurn#1939",
       "updateTeamMemberRoleAction#1939",
       "upgradeExtensionDashboards#1939",
       "upsertChatThreadInDatabase#1939",
-      "upsertConnectSiteCredential#1939",
     ]);
   });
 

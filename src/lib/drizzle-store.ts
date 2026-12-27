@@ -3949,14 +3949,13 @@ END $$` },
     // driving the on-write sweep. Engine + rationale: src/lib/widget-user-auth.ts.
     //
     // Table 1 — auth transactions. Created by the site-token-authenticated init
-    // route; pins the SERVER-VERIFIED context {site_id, client, org_id,
+    // route; pins the SERVER-VERIFIED context {site_id, client,
     // site_origin, agent_slug, instance_id} + the widget's PKCE code_challenge +
     // single-use state. consumed_at marks single-use (set when the code issues).
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."widget_auth_transactions" (
       txn_id         uuid PRIMARY KEY,
       site_id        uuid NOT NULL,
       client         text NOT NULL,
-      org_id         text NOT NULL,
       site_origin    text NOT NULL,
       agent_slug     text NOT NULL,
       instance_id    text NOT NULL,
@@ -4040,7 +4039,6 @@ END $$` },
       callback_origin  text,
       code_challenge   text,
       admin_user_id    text,
-      org_id           text,
       scope            text,
       created_at       timestamptz NOT NULL DEFAULT now(),
       expires_at       timestamptz NOT NULL,
@@ -4049,7 +4047,7 @@ END $$` },
     { text: `CREATE INDEX IF NOT EXISTS connect_auth_codes_expiry_idx ON "${schemaName.replaceAll('"', '""')}"."connect_authorization_codes" (expires_at)` },
     // Table B — connected-site source of truth AND the per-site bearer
     // allowlist (single source of truth, codex High). The partial unique index
-    // enforces at most one ACTIVE (non-revoked) row per (org_id, client,
+    // enforces at most one ACTIVE (non-revoked) row per (client,
     // widget_origin) so a reconnect ROTATES the same row instead of minting a
     // parallel valid credential.
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."connect_sites" (
@@ -4061,21 +4059,13 @@ END $$` },
       credential_version  int NOT NULL,
       webhook_secret_hash text,
       admin_user_id       text,
-      org_id              text,
       created_at          timestamptz NOT NULL DEFAULT now(),
       last_exchanged_at   timestamptz,
       last_used_at        timestamptz,
       revoked_at          timestamptz,
       revoked_by          text
     )` },
-    // NULLS NOT DISTINCT (Postgres 15+) is REQUIRED: without it Postgres treats
-    // NULL org_id as distinct, so two active rows could coexist for a null-org
-    // (org_id, client, widget_origin) tuple — minting parallel valid cnx_
-    // credentials and breaking rotate-in-place (codex High). With NULLS NOT
-    // DISTINCT a null org_id collides like any other value, so reconnect always
-    // rotates the single active row.
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS connect_sites_active_uniq ON "${schemaName.replaceAll('"', '""')}"."connect_sites" (org_id, client, widget_origin) NULLS NOT DISTINCT WHERE revoked_at IS NULL` },
-    { text: `CREATE INDEX IF NOT EXISTS connect_sites_org_idx ON "${schemaName.replaceAll('"', '""')}"."connect_sites" (org_id) WHERE revoked_at IS NULL` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS connect_sites_active_uniq ON "${schemaName.replaceAll('"', '""')}"."connect_sites" (client, widget_origin) WHERE revoked_at IS NULL` },
     { text: `CREATE INDEX IF NOT EXISTS connect_sites_active_origin_idx ON "${schemaName.replaceAll('"', '""')}"."connect_sites" (widget_origin) WHERE revoked_at IS NULL` },
     // webhook_idempotency: leased dedupe ledger for the generic inbound-webhook
     // route (cinatra#340). One row per (scope, site_id, message_id); the route

@@ -178,6 +178,7 @@ function authoriseWidgetSession(grantedScopes: readonly WidgetExtensionScope[]):
   });
   if (!txn.ok) throw new Error(`the auth transaction was refused: ${txn.reason}`);
   const issued = issueUserAuthCode({
+    orgId: ORG_ID,
     txnId: txn.txnId,
     userId: PERSON_ID,
     authSessionId: SESSION_ID,
@@ -484,7 +485,6 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
       credentialSecret: secret,
       webhookSecretHash: null,
       adminUserId: PERSON_ID,
-      orgId: ORG_ID,
     });
     verifiedSite = resolveVerifiedSiteFromCredential({
       credential: `cnx_${siteRow.siteId}_${secret}`,

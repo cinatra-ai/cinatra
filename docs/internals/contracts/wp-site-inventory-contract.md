@@ -35,9 +35,8 @@ existing `cnx_` server-to-server paths — it adds no secrecy on a
 server-to-server call). The verified site origin is then mapped to **exactly
 one** connector instance by strict siteUrl match; zero or multiple matches
 reject, and `claimedInstanceId` may only disambiguate among origin-matched
-instances, never select outside them. An org cross-check between the
-connect-site row and the instance's persisted org binding runs as defense in
-depth. Pre-auth failures return a generic `400 {"error":"invalid_request"}`
+instances, never select outside them. The connection belongs to the workspace. The instance's
+organization does not constrain the report. Pre-auth failures return a generic `400 {"error":"invalid_request"}`
 (no oracle); post-auth validation failures return structured errors
 (`unsupported_contract_version` with the supported list, `invalid_payload`,
 `stale_payload`).

@@ -4,8 +4,6 @@ import { NextResponse } from "next/server";
 
 import { getPooledDb } from "@/lib/db/pooled";
 import { logAuditEvent } from "@/lib/authz/audit";
-import type { WordPressInstanceRow } from "@/lib/connector-client-providers";
-import { readConnectorConfigFromDatabase } from "@/lib/database";
 import {
   resolveCanonicalInstanceForOrigin,
   resolveVerifiedSiteFromCredential,
@@ -57,7 +55,7 @@ export const dynamic = "force-dynamic";
 // paired `Origin` header is a binding/consistency check only.
 //
 // SECURITY POSTURE (fail-closed on every verification step):
-//   - Pre-auth (credential / origin / instance-association / org-cross-check
+//   - Pre-auth (credential / origin / instance-association
 //     / body-size / JSON-shape) failures ALL return the SAME generic
 //     `400 {"error":"invalid_request"}` — no oracle distinguishes which check
 //     failed. Only once the sender's identity + instance binding is
@@ -290,23 +288,7 @@ export async function POST(request: Request): Promise<Response> {
     return generic400();
   }
 
-  // 5. Org cross-check (defense in depth) — the resolved instance's persisted
-  // org binding (cinatra#274) must equal the authenticating credential's org,
-  // when the instance carries one.
-  const instancesConfig = readConnectorConfigFromDatabase<{ instances?: WordPressInstanceRow[] }>(
-    CONNECTOR_KEY,
-    { instances: [] },
-  );
-  const instanceRow = Array.isArray(instancesConfig?.instances)
-    ? instancesConfig.instances.find((row) => row && row.id === instanceId)
-    : undefined;
-  const instanceOrgId = typeof instanceRow?.orgId === "string" ? instanceRow.orgId.trim() : "";
-  if (instanceOrgId && instanceOrgId !== site.orgId) {
-    await auditReject("org_mismatch", { ip, siteId: site.siteId, instanceId });
-    return generic400();
-  }
-
-  // 6. Payload's own `client` literal cross-checked against the authenticating
+  // 5. Payload's own `client` literal cross-checked against the authenticating
   // credential's client (defense in depth; both are pinned to "wordpress"
   // today so this can never actually diverge, but the contract names the
   // cross-check explicitly).
@@ -315,7 +297,7 @@ export async function POST(request: Request): Promise<Response> {
     return generic400();
   }
 
-  // 7. Post-auth per-site debounce (contract-required 429 + Retry-After) — run
+  // 6. Post-auth per-site debounce (contract-required 429 + Retry-After) — run
   // before the heavier schema parse / transactional apply so a repeated call
   // within the window never reaches either. READ-ONLY here: the window is
   // recorded only after a successful COMMIT below, so a send that fails
@@ -327,7 +309,7 @@ export async function POST(request: Request): Promise<Response> {
     return rateLimited(debounce.retryAfterSeconds);
   }
 
-  // 8. Contract-version gate, checked ahead of the full schema so an unknown
+  // 7. Contract-version gate, checked ahead of the full schema so an unknown
   // version gets the structured, supported-list-carrying response the
   // contract specifies (a newer plugin degrades LOUDLY), not a generic schema
   // failure.
@@ -343,7 +325,7 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  // 9. Full payload validation (zod, STRICT — unknown fields rejected).
+  // 8. Full payload validation (zod, STRICT — unknown fields rejected).
   const parsed = wpSiteInventoryV1Schema.safeParse(body);
   if (!parsed.success) {
     await auditReject("invalid_payload", { ip, siteId: site.siteId, instanceId });
@@ -351,7 +333,7 @@ export async function POST(request: Request): Promise<Response> {
   }
   const payload = parsed.data;
 
-  // 10. Anti-replay/ordering gate + reconciler apply in ONE transaction (S3
+  // 9. Anti-replay/ordering gate + reconciler apply in ONE transaction (S3
   // round-1 atomicity fix): a failed apply rolls the accepted-sequence advance
   // back with it, so the two can never diverge under a race.
   const pool = getPooledDb({ name: "connector-instance-server" });

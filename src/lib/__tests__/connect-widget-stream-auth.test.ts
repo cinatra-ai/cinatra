@@ -62,7 +62,6 @@ function activeSite(overrides: Record<string, unknown> = {}) {
     credentialVersion: 1,
     webhookSecretHash: null,
     adminUserId: "u1",
-    orgId: "o1",
     createdAt: "t0",
     lastExchangedAt: "t0",
     lastUsedAt: null,
@@ -74,13 +73,12 @@ function activeSite(overrides: Record<string, unknown> = {}) {
 
 // Expected validated-binding shape for the default activeSite() fixture
 // (cinatra#407 rotation TOCTOU fix: validateConnectServerCredential returns the
-// binding fields — orgId/widgetOrigin/credentialVersion — from the SAME row it
+// binding fields — widgetOrigin/credentialVersion — from the SAME row it
 // hash-checked, so the credential generation is bound to the credential that
 // authenticated, never a fresher row's).
 const VALIDATED_SITE_A = {
   siteId: SITE_ID,
   client: "wordpress",
-  orgId: "o1",
   widgetOrigin: "https://shop.example.com",
   credentialVersion: 1,
 };
@@ -173,14 +171,14 @@ describe("validateConnectServerCredential (server-to-server cnx_ path)", () => {
     ).toEqual(VALIDATED_SITE_A);
   });
 
-  it("returns credentialVersion + orgId + widgetOrigin FROM the hash-checked row (cinatra#407 rotation TOCTOU)", () => {
+  it("returns credentialVersion + widgetOrigin FROM the hash-checked row (cinatra#407 rotation TOCTOU)", () => {
     // The binding the caller pins MUST come from the SAME row whose
     // credential_hash matched the presented credential — never a fresher read.
     // Here the active row is at generation 7; the returned credentialVersion
-    // must be 7 (and org/origin from this same row), so a caller can bind the
+    // must be 7 (and origin from this same row), so a caller can bind the
     // minted user token to the generation that actually authenticated.
     connectStore.getActiveConnectSiteById.mockReturnValue(
-      activeSite({ credentialVersion: 7, orgId: "o-rotated", widgetOrigin: "https://shop.example.com" }),
+      activeSite({ credentialVersion: 7, widgetOrigin: "https://shop.example.com" }),
     );
     expect(
       validateConnectServerCredential({
@@ -190,7 +188,6 @@ describe("validateConnectServerCredential (server-to-server cnx_ path)", () => {
     ).toEqual({
       siteId: SITE_ID,
       client: "wordpress",
-      orgId: "o-rotated",
       widgetOrigin: "https://shop.example.com",
       credentialVersion: 7,
     });

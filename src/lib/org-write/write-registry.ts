@@ -1107,180 +1107,25 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [],
   },
 
-  // — site-widget connect provisioning (cinatra#1939 wave 3 edge-family
-  //   sweep): the external-site widget's connect/authorize surface. Every row
-  //   below is a raw-SQL writer against tables carrying a real org axis
-  //   (org_id on connect_authorization_codes / connect_sites), previously
-  //   invisible to this registry AND to the table sweep (the DML interpolates
-  //   its table names, so the quote-anchored sweep regex cannot see it — the
-  //   registry lockstep tests are the pin for this module). NOT converted in
-  //   this slice: the approval action has a real session to mint from, but
-  //   the server-to-server token-exchange legs have NO session — the org axis
-  //   rides the stored grant row (the registration-bootstrap class). Needs an
-  //   authority-minting decision for the no-session legs, not a mechanical
-  //   thread. —
-  {
-    module: "src/lib/connect-sites-store.ts",
-    exportName: "insertAuthorizationCode",
-    capability: "org.settings",
-    orgIdExtractor: "input.orgId (nullable pre-approval; stamped on the grant row)",
-    storageReferences: ["connect_authorization_codes"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "site-widget connect surface: no-session token-exchange legs carry the org axis on the stored grant row — needs an authority-minting decision, not a mechanical thread",
-    },
-  },
-  {
-    module: "src/lib/connect-sites-store.ts",
-    exportName: "consumeAuthorizationCode",
-    capability: "org.settings",
-    orgIdExtractor: "stored grant row's org_id (single-use consume returns it)",
-    storageReferences: ["connect_authorization_codes"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "site-widget connect surface: no-session token-exchange legs carry the org axis on the stored grant row — needs an authority-minting decision, not a mechanical thread",
-    },
-  },
-  {
-    // Cross-org maintenance DELETE of EXPIRED grant rows only (the narrow
-    // cleanup class — removing an archived org's expired codes must never
-    // wedge).
-    module: "src/lib/connect-sites-store.ts",
-    exportName: "sweepExpiredAuthorizationCodes",
-    capability: "org.settings",
-    orgIdExtractor: "none (global expiry sweep; deletes only expired rows)",
-    storageReferences: ["connect_authorization_codes"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "global expired-grant cleanup sweep (no per-org principal exists) — the conversion decision must rule the cleanup class before this can demand an authority",
-    },
-  },
-  {
-    module: "src/lib/connect-sites-store.ts",
-    exportName: "upsertConnectSiteCredential",
-    capability: "org.settings",
-    orgIdExtractor: "input.orgId (nullable pre-approval; stamped on the site row)",
-    storageReferences: ["connect_sites"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "site-widget connect surface: credential mint/rotation rides both a session-authorized approval AND no-session provisioning legs — needs the same authority-minting decision as the grant rows",
-    },
-  },
-  {
-    module: "src/lib/connect-sites-store.ts",
-    exportName: "revokeConnectSiteRow",
-    capability: "org.settings",
-    orgIdExtractor: "explicit input.orgId (revocation scoped per site + org)",
-    storageReferences: ["connect_sites"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "site-widget connect surface — converts with the connect provisioning family once the authority-minting decision lands",
-    },
-  },
-  {
-    module: "src/lib/connect-sites-store.ts",
-    exportName: "touchConnectSiteLastUsed",
-    capability: "org.settings",
-    orgIdExtractor: "site row's org_id (bookkeeping UPDATE keyed by site_id)",
-    storageReferences: ["connect_sites"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "last-used bookkeeping on the site credential row (no-session request path) — converts with the connect provisioning family",
-    },
-  },
-
-  // — site-widget user login/grant store (same sweep, same surface class):
+  // — site-widget user login/grant store (cinatra#1939 wave 3 edge-family sweep):
   //   raw-SQL writers whose tables carry a NOT NULL org axis
-  //   (widget_auth_transactions / widget_auth_codes / widget_user_tokens).
-  //   Table names sit behind module constants, so the table sweep cannot see
-  //   this DML either — the registry lockstep tests pin this module. The
-  //   browser-facing legs have no app session (the org axis rides the
-  //   verified site credential and the stored single-use grant rows). —
-  {
-    module: "src/lib/widget-user-auth.ts",
-    exportName: "createAuthTransaction",
-    capability: "org.settings",
-    orgIdExtractor: "input.site (verified site credential context carries the org)",
-    storageReferences: ["widget_auth_transactions"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "site-widget login flow: the org axis rides the verified site credential; the route has no app session to mint from — needs the connect-surface authority-minting decision",
-    },
-  },
-  {
-    // Cleanup-on-read: the transaction lookup first DELETEs expired
-    // transaction rows (module-shared expiry sweep) before its SELECT — a
-    // writer, not a pure read, and the writer-set lockstep test counts it.
-    module: "src/lib/widget-user-auth.ts",
-    exportName: "loadActiveTransaction",
-    capability: "org.settings",
-    orgIdExtractor: "stored transaction row's org (expiry sweep is global)",
-    storageReferences: ["widget_auth_transactions"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "expired-grant cleanup sweep riding the lookup path (no per-org principal) — needs the cleanup-class ruling with the rest of the connect surface",
-    },
-  },
-  {
-    // cinatra#2631 — records, on the transaction, what is KNOWN about what was
-    // displayed for it: the scope set the hosted SIGN-IN SCREEN showed, or the
-    // no-screen sentinel a node writes once it has PROVED none rendered. Either
-    // way the grant taken after the sign-in can be checked against it. The same
-    // statement stores the HASH of the single-use nonce that names WHOSE arrival
-    // the record is (rework round 7, finding 1) — one write, two columns, so a
-    // record can never exist without the arrival it belongs to. Write-once (it
-    // may only replace the unclassified value a transaction is created with,
-    // while no nonce is attached) and NON-CONSUMING: it never touches
-    // consumed_at, which is why it is safe on the page render.
-    module: "src/lib/widget-user-auth.ts",
-    exportName: "recordDisplayedScopesForTransaction",
-    capability: "org.settings",
-    orgIdExtractor: "stored transaction row's org (the row is addressed by its own id)",
-    storageReferences: ["widget_auth_transactions"],
-    cascadeOwnership: "inert-history",
-    importBanned: false,
-    importBanExemption: {
-      issue: 1939,
-      reason:
-        "site-widget login flow: the org axis rides the stored transaction row and the hosted page has no app-session principal to mint from — needs the connect-surface authority-minting decision",
-    },
-  },
+  //   (widget_auth_codes / widget_user_tokens). Table names sit behind module
+  //   constants, so the table sweep cannot see this DML — the registry lockstep
+  //   tests pin this module. The browser-facing legs have no app session and
+  //   use the organization selected at sign-in, carried on the grant and token.
+  //   Transactions and connection provisioning belong to the workspace. —
   {
     module: "src/lib/widget-user-auth.ts",
     exportName: "issueUserAuthCode",
     capability: "org.settings",
-    orgIdExtractor: "consumed transaction row's org (single-use consume)",
-    storageReferences: ["widget_auth_transactions", "widget_auth_codes"],
+    orgIdExtractor: "input.orgId from the verified active membership",
+    storageReferences: ["widget_auth_codes"],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {
       issue: 1939,
       reason:
-        "site-widget login flow: org axis rides the stored transaction row — needs the connect-surface authority-minting decision",
+        "site-widget login flow: the grant action verifies active membership — needs the connect-surface authority-minting decision",
     },
   },
   {

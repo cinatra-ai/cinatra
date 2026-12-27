@@ -244,6 +244,14 @@ describe("cinatra#4223 page capture: every capture refusal reaches the caller un
 });
 
 describe("cinatra#4223 page capture: a capture files its three facts as object data and as the revision's record", () => {
+  it.each(["org-1", "org-2"])("lists the same workspace sites for a run in %s", async (orgId) => {
+    const { deps } = captureSeams([]);
+    const list = vi.spyOn(deps, "listRegisteredSites");
+    const result = await captureArtifactPage({ ...call, orgId }, toolDeps(deps));
+    expect(list).toHaveBeenCalledWith();
+    expect(result.ok).toBe(true);
+  });
+
   it("files the stubbed renderer's viewport and the fixed clock, then releases its lease", async () => {
     const events: string[] = [];
     const { deps, fetches, renders } = captureSeams(events);
@@ -549,7 +557,7 @@ describe("cinatra#4223 captureRegisteredPage never throws", () => {
         throw new Error("site store down");
       },
     });
-    await expect(captureRegisteredPage({ orgId: "org-1", url: PAGE_URL, deps })).resolves.toEqual({
+    await expect(captureRegisteredPage({ url: PAGE_URL, deps })).resolves.toEqual({
       ok: false,
       reason: "render-failed",
     });
@@ -645,7 +653,7 @@ describe("cinatra#4223 captureRegisteredPage: the url's own origin must be a reg
     ["a registered origin written with upper case, the default port and a slash", PAGE_URL, "HTTPS://Blog.Example.com:443/"],
   ])("captures a url with %s", async (_l, url, registered) => {
     const { deps, fetches, renders } = captureSeams([], site(registered));
-    const outcome = await captureRegisteredPage({ orgId: "org-1", url, deps });
+    const outcome = await captureRegisteredPage({ url, deps });
     expect(outcome).toMatchObject({ ok: true, viewport: { width: 1280, height: 900 }, capturedAt: CLOCK.toISOString() });
     expect(fetches).toEqual([{ url, headers: {} }]);
     expect(renders).toEqual([{ documentUrl: url, allowedOrigin: ORIGIN, pinnedAddresses: ["2001:db8::10"] }]);
@@ -663,7 +671,7 @@ describe("cinatra#4223 captureRegisteredPage: the url's own origin must be a reg
   ])("refuses a url with %s as origin-not-registered, and sends no request", async (_l, url) => {
     const events: string[] = [];
     const { deps } = captureSeams(events);
-    await expect(captureRegisteredPage({ orgId: "org-1", url, deps })).resolves.toEqual({
+    await expect(captureRegisteredPage({ url, deps })).resolves.toEqual({
       ok: false,
       reason: "origin-not-registered",
     });
@@ -682,7 +690,7 @@ describe("cinatra#4223 captureRegisteredPage: the url's own origin must be a reg
         ];
       },
     });
-    await expect(captureRegisteredPage({ orgId: "org-1", url: PAGE_URL, deps })).resolves.toEqual({
+    await expect(captureRegisteredPage({ url: PAGE_URL, deps })).resolves.toEqual({
       ok: false,
       reason: "origin-not-registered",
     });

@@ -209,7 +209,7 @@ describe("the sign-in itself carries the grant", () => {
   });
 
   it("the member branch goes straight to the return step", () => {
-    const memberBranch = pageSrc.slice(pageSrc.lastIndexOf("resolveOrgRoleForUser"));
+    const memberBranch = pageSrc.slice(pageSrc.lastIndexOf("resolveOrgRoleForSession"));
     expect(memberBranch).toContain("<WidgetAuthGrant");
     expect(memberBranch).not.toContain("Continue");
   });
@@ -275,7 +275,7 @@ describe("the sign-in itself carries the grant", () => {
     // grant through without any displayed set, so where it is written IS the
     // security property: only the member branch writes it, and only behind the
     // proof that the session already existed when the transaction was created.
-    const memberBranch = pageSrc.slice(pageSrc.lastIndexOf("resolveOrgRoleForUser"));
+    const memberBranch = pageSrc.slice(pageSrc.lastIndexOf("resolveOrgRoleForSession"));
     expect(memberBranch).toContain("sessionRowPredatesTransaction(");
     expect(memberBranch).toContain("recordDisplayedScopesForTransaction(");
     expect(memberBranch).toContain("noScreenToken,");

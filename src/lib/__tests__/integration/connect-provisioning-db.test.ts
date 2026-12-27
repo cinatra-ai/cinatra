@@ -6,10 +6,10 @@
  *     one wins (the WHERE consumed_at IS NULL predicate is the lock),
  *   - TTL expiry: an expired code cannot be consumed,
  *   - active-row uniqueness: the partial unique index forbids two active rows
- *     for the same (org_id, client, widget_origin); a reconnect rotates IN
+ *     for the same (client, widget_origin); a reconnect rotates IN
  *     PLACE (same site_id, version bumped),
  *   - in-SQL credential hash binds to the FINAL site_id on the rotate path,
- *   - revoke frees the (org, client, origin) tuple so a fresh connect inserts.
+ *   - revoke frees the (client, origin) tuple so a fresh connect inserts.
  *
  * Runs only under CINATRA_DB_INTEGRATION_TESTS=1 (the extension-lifecycle-db-
  * tests CI job + local dev against a branch Postgres); the `*.integration.test`
@@ -47,8 +47,8 @@ async function insertCode(codeHash: string, expiresInSeconds: number, grantType 
   await client.query(
     `INSERT INTO "${schema}".connect_authorization_codes
        (code_hash, grant_type, client, redirect_uri, widget_origin, callback_origin,
-        code_challenge, admin_user_id, org_id, scope, created_at, expires_at, consumed_at)
-     VALUES ($1,$2,'wordpress',NULL,'https://shop.example.com',NULL,NULL,'u','o','s',
+        code_challenge, admin_user_id, scope, created_at, expires_at, consumed_at)
+     VALUES ($1,$2,'wordpress',NULL,'https://shop.example.com',NULL,NULL,'u','s',
              now(), now() + ($3 || ' seconds')::interval, NULL)`,
     [codeHash, grantType, String(expiresInSeconds)],
   );
@@ -60,15 +60,15 @@ const CONSUME_SQL = (s: string) => `
   WHERE code_hash = $1 AND grant_type = $2 AND consumed_at IS NULL AND expires_at > now()
   RETURNING code_hash`;
 
-// $1=candidate site_id, $2=secret, $3=org_id (may be NULL), $4=widget_origin.
+// $1=candidate site_id, $2=secret, $3=widget_origin.
 const UPSERT_SQL = (s: string) => `
   INSERT INTO "${s}".connect_sites
     (site_id, client, widget_origin, callback_origin, credential_hash,
-     credential_version, webhook_secret_hash, admin_user_id, org_id, created_at, last_exchanged_at)
-  VALUES ($1::uuid,'wordpress',$4,NULL,
+     credential_version, webhook_secret_hash, admin_user_id, created_at, last_exchanged_at)
+  VALUES ($1::uuid,'wordpress',$3,NULL,
           encode(sha256(('cnx_' || $1::text || '_' || $2::text)::bytea), 'hex'),
-          1, NULL, 'u', $3, now(), now())
-  ON CONFLICT (org_id, client, widget_origin) WHERE revoked_at IS NULL
+          1, NULL, 'u', now(), now())
+  ON CONFLICT (client, widget_origin) WHERE revoked_at IS NULL
   DO UPDATE SET
     credential_hash = encode(sha256(('cnx_' || "${s}".connect_sites.site_id::text || '_' || $2::text)::bytea), 'hex'),
     credential_version = "${s}".connect_sites.credential_version + 1,
@@ -111,7 +111,7 @@ d("connect_sites — active-row uniqueness + rotate-in-place + revoke", () => {
   it("reconnect rotates the SAME row (version bumped, hash bound to final site_id)", async () => {
     const site1 = randomUUID();
     const secret1 = "secret-one";
-    const r1 = await client.query(UPSERT_SQL(schema), [site1, secret1, "o", ORIGIN]);
+    const r1 = await client.query(UPSERT_SQL(schema), [site1, secret1, ORIGIN]);
     expect(r1.rows[0].credential_version).toBe(1);
     expect(r1.rows[0].credential_hash).toBe(sha256Hex(`cnx_${site1}_${secret1}`));
 
@@ -120,7 +120,7 @@ d("connect_sites — active-row uniqueness + rotate-in-place + revoke", () => {
     // bound to the PRESERVED site_id (not the candidate).
     const site2Candidate = randomUUID();
     const secret2 = "secret-two";
-    const r2 = await client.query(UPSERT_SQL(schema), [site2Candidate, secret2, "o", ORIGIN]);
+    const r2 = await client.query(UPSERT_SQL(schema), [site2Candidate, secret2, ORIGIN]);
     expect(r2.rows[0].site_id).toBe(site1); // preserved
     expect(r2.rows[0].credential_version).toBe(2); // rotated
     expect(r2.rows[0].credential_hash).toBe(sha256Hex(`cnx_${site1}_${secret2}`));
@@ -129,7 +129,7 @@ d("connect_sites — active-row uniqueness + rotate-in-place + revoke", () => {
     // Exactly one active row for the tuple.
     const active = await client.query(
       `SELECT count(*)::int AS n FROM "${schema}".connect_sites
-       WHERE org_id='o' AND client='wordpress' AND widget_origin=$1 AND revoked_at IS NULL`,
+       WHERE client='wordpress' AND widget_origin=$1 AND revoked_at IS NULL`,
       [ORIGIN],
     );
     expect(active.rows[0].n).toBe(1);
@@ -140,25 +140,25 @@ d("connect_sites — active-row uniqueness + rotate-in-place + revoke", () => {
       [site1],
     );
     const site3 = randomUUID();
-    const r3 = await client.query(UPSERT_SQL(schema), [site3, "secret-three", "o", ORIGIN]);
+    const r3 = await client.query(UPSERT_SQL(schema), [site3, "secret-three", ORIGIN]);
     expect(r3.rows[0].site_id).toBe(site3); // brand-new row
     expect(r3.rows[0].credential_version).toBe(1);
   });
 
-  it("NULL org_id rotates in place (NULLS NOT DISTINCT — codex High fix; no parallel active rows)", async () => {
-    const nullOrigin = "https://nullorg.example.com";
+  it("workspace reconnect never leaves parallel active rows", async () => {
+    const workspaceOrigin = "https://workspace.test";
     const s1 = randomUUID();
-    const r1 = await client.query(UPSERT_SQL(schema), [s1, "sec-a", null, nullOrigin]);
+    const r1 = await client.query(UPSERT_SQL(schema), [s1, "sec-a", workspaceOrigin]);
     expect(r1.rows[0].credential_version).toBe(1);
-    // Reconnect with a NULL org_id must ROTATE the same row, not insert a parallel one.
+    // Reconnect must ROTATE the same row, not insert a parallel one.
     const s2 = randomUUID();
-    const r2 = await client.query(UPSERT_SQL(schema), [s2, "sec-b", null, nullOrigin]);
-    expect(r2.rows[0].site_id).toBe(s1); // preserved — proves NULLS NOT DISTINCT collision
+    const r2 = await client.query(UPSERT_SQL(schema), [s2, "sec-b", workspaceOrigin]);
+    expect(r2.rows[0].site_id).toBe(s1); // preserved
     expect(r2.rows[0].credential_version).toBe(2);
     const active = await client.query(
       `SELECT count(*)::int AS n FROM "${schema}".connect_sites
-       WHERE org_id IS NULL AND client='wordpress' AND widget_origin=$1 AND revoked_at IS NULL`,
-      [nullOrigin],
+       WHERE client='wordpress' AND widget_origin=$1 AND revoked_at IS NULL`,
+      [workspaceOrigin],
     );
     expect(active.rows[0].n).toBe(1);
   });

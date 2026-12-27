@@ -17,14 +17,14 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getAuthSession = vi.fn();
-const resolveOrgRoleForUser = vi.fn();
+const resolveOrgRoleForSession = vi.fn();
 const issueUserAuthCode = vi.fn();
 const loadActiveTransaction = vi.fn();
 const emitWidgetAuthAudit = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: (...a: unknown[]) => getAuthSession(...a),
-  resolveOrgRoleForUser: (...a: unknown[]) => resolveOrgRoleForUser(...a),
+  resolveOrgRoleForSession: (...a: unknown[]) => resolveOrgRoleForSession(...a),
 }));
 vi.mock("@/lib/widget-user-auth", () => ({
   issueUserAuthCode: (...a: unknown[]) => issueUserAuthCode(...a),
@@ -83,7 +83,6 @@ const TXN = {
   txnId: "txn-1",
   siteId: "site-1",
   client: "wordpress",
-  orgId: "org-A",
   siteOrigin: "https://wp.test",
   agentSlug: "wordpress-content-editor",
   instanceId: "inst-1",
@@ -95,10 +94,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   getAuthSession.mockResolvedValue({
     user: { id: "user-1" },
-    session: { id: "sess-1" },
+    session: { activeOrganizationId: "org-A", id: "sess-1" },
   });
   loadActiveTransaction.mockReturnValue(TXN);
-  resolveOrgRoleForUser.mockResolvedValue("member");
+  resolveOrgRoleForSession.mockResolvedValue("member");
   issueUserAuthCode.mockReturnValue({
     ok: true,
     code: "code-1",
@@ -112,6 +111,7 @@ describe("one run of the hosted flow records the whole grant", () => {
     const r = await issueWidgetAuthCodeAction("txn-1", NONCE_A);
     expect(r.ok).toBe(true);
     expect(issueUserAuthCode).toHaveBeenCalledWith({
+      orgId: "org-A",
       txnId: "txn-1",
       userId: "user-1",
       // cinatra#2684 — and the SESSION that authorized it, read off the server's
@@ -161,6 +161,7 @@ describe("what the sign-in screen displayed is checked against what is recorded"
     });
     expect(issueUserAuthCode).not.toHaveBeenCalled();
     const denied = emitWidgetAuthAudit.mock.calls.find(([e]) => e === "consent_denied");
+    expect(denied?.[1]).not.toHaveProperty("orgId");
     expect((denied as [string, Record<string, unknown>])[1].reason).toBe(
       "stale_signin_screen",
     );
@@ -219,7 +220,7 @@ describe("what the sign-in screen displayed is checked against what is recorded"
   });
 
   it("REFUSES the sentinel when the session cannot be named at all", async () => {
-    getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: {} });
+    getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: { activeOrganizationId: "org-A" } });
     loadActiveTransaction.mockReturnValue({
       ...TXN,
       displayedScopes: noScreenFor("sess-1"),
@@ -245,6 +246,7 @@ describe("what the sign-in screen displayed is checked against what is recorded"
     });
     expect(issueUserAuthCode).not.toHaveBeenCalled();
     const denied = emitWidgetAuthAudit.mock.calls.find(([e]) => e === "consent_denied");
+    expect(denied?.[1]).not.toHaveProperty("orgId");
     expect((denied as [string, Record<string, unknown>])[1].reason).toBe(
       "stale_signin_screen",
     );
@@ -268,7 +270,7 @@ describe("what the sign-in screen displayed is checked against what is recorded"
       vi.clearAllMocks();
       loadActiveTransaction.mockReturnValue({ ...TXN, displayedScopes });
       expect((await issueWidgetAuthCodeAction("txn-1", NONCE_A)).ok).toBe(false);
-      expect(resolveOrgRoleForUser).not.toHaveBeenCalled();
+      expect(resolveOrgRoleForSession).not.toHaveBeenCalled();
       expect(issueUserAuthCode).not.toHaveBeenCalled();
     }
   });
@@ -291,6 +293,7 @@ describe("the record is admitted only to the arrival it was written for", () => 
     });
     expect(issueUserAuthCode).not.toHaveBeenCalled();
     const denied = emitWidgetAuthAudit.mock.calls.find(([e]) => e === "consent_denied");
+    expect(denied?.[1]).not.toHaveProperty("orgId");
     expect((denied as [string, Record<string, unknown>])[1].reason).toBe(
       "stale_signin_screen",
     );
@@ -359,7 +362,7 @@ describe("the record is admitted only to the arrival it was written for", () => 
     // Same ordering property the unknowing states have: a member of the org must
     // not be granted on a record that was never written for them.
     await issueWidgetAuthCodeAction("txn-1", NONCE_B);
-    expect(resolveOrgRoleForUser).not.toHaveBeenCalled();
+    expect(resolveOrgRoleForSession).not.toHaveBeenCalled();
     expect(issueUserAuthCode).not.toHaveBeenCalled();
   });
 
@@ -393,13 +396,21 @@ describe("the gates that do not depend on the removed screen still run", () => {
     expect(issueUserAuthCode).not.toHaveBeenCalled();
   });
 
-  it("records NOTHING for a non-member of the TRANSACTION's org", async () => {
-    resolveOrgRoleForUser.mockResolvedValue(undefined);
+  it("issues nothing without an active organization", async () => {
+    getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: { id: "sess-1" } });
+    expect(await issueWidgetAuthCodeAction("txn-1", NONCE_A)).toEqual({ ok: false, reason: "not_org_member" });
+    expect(issueUserAuthCode).not.toHaveBeenCalled();
+  });
+
+  it("records NOTHING for a non-member of the active organization", async () => {
+    resolveOrgRoleForSession.mockResolvedValue(undefined);
     expect(await issueWidgetAuthCodeAction("txn-1", NONCE_A)).toEqual({
       ok: false,
       reason: "not_org_member",
     });
-    expect(resolveOrgRoleForUser).toHaveBeenCalledWith("org-A", "user-1");
+    expect(resolveOrgRoleForSession).toHaveBeenCalledWith({
+      user: { id: "user-1" }, session: { activeOrganizationId: "org-A", id: "sess-1" },
+    });
     expect(issueUserAuthCode).not.toHaveBeenCalled();
   });
 

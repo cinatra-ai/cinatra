@@ -1,12 +1,9 @@
 import type { Metadata } from "next";
 import { AlertTriangle } from "lucide-react";
 
+import { requireAuthSession } from "@/lib/auth-session";
 import {
-  requireAuthSession,
-  resolveOrgRoleForSession,
-  isPlatformAdmin,
-} from "@/lib/auth-session";
-import {
+  mayApproveWebsiteConnection,
   validateAuthorizeParams,
   issueConsentCsrfToken,
   CONNECT_CODE_CHALLENGE_METHOD,
@@ -82,15 +79,10 @@ export default async function ConnectAuthorizePage({ searchParams }: Props) {
   }
   const params = validation.params;
 
-  // Org-admin gate: org_owner | org_admin | platform_admin. No code is issued
-  // for anyone else.
-  const orgRole = await resolveOrgRoleForSession(session);
-  const authorized =
-    orgRole === "org_owner" || orgRole === "org_admin" || isPlatformAdmin(session);
-  if (!authorized) {
+  if (!(await mayApproveWebsiteConnection(String(session.user.id)))) {
     return (
       <UnauthorizedState
-        message="Only an organization owner or admin can connect a site to this Cinatra instance. Ask an admin to complete the connection."
+        message="Only an administrator of the workspace can connect a website to this Cinatra. Ask one to complete the connection."
       />
     );
   }
@@ -101,7 +93,6 @@ export default async function ConnectAuthorizePage({ searchParams }: Props) {
 
   emitConnectAudit("authorize_viewed", {
     actor: String(session.user.id),
-    orgId: session.session?.activeOrganizationId ?? null,
     client: params.client,
     redirectUri: params.redirectUri,
     widgetOrigin: params.widgetOrigin,

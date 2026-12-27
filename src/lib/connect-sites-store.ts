@@ -42,7 +42,6 @@ export type ConnectAuthorizationCodeRow = {
   callbackOrigin: string | null;
   codeChallenge: string | null;
   adminUserId: string | null;
-  orgId: string | null;
   scope: string | null;
   createdAt: string | null;
   expiresAt: string | null;
@@ -58,7 +57,6 @@ export type ConnectSiteRow = {
   credentialVersion: number;
   webhookSecretHash: string | null;
   adminUserId: string | null;
-  orgId: string | null;
   createdAt: string | null;
   lastExchangedAt: string | null;
   lastUsedAt: string | null;
@@ -76,7 +74,6 @@ type RawCodeRow = {
   callback_origin: string | null;
   code_challenge: string | null;
   admin_user_id: string | null;
-  org_id: string | null;
   scope: string | null;
   created_at: string | null;
   expires_at: string | null;
@@ -92,7 +89,6 @@ type RawSiteRow = {
   credential_version: number;
   webhook_secret_hash: string | null;
   admin_user_id: string | null;
-  org_id: string | null;
   created_at: string | null;
   last_exchanged_at: string | null;
   last_used_at: string | null;
@@ -110,7 +106,6 @@ function mapCodeRow(raw: RawCodeRow): ConnectAuthorizationCodeRow {
     callbackOrigin: raw.callback_origin,
     codeChallenge: raw.code_challenge,
     adminUserId: raw.admin_user_id,
-    orgId: raw.org_id,
     scope: raw.scope,
     createdAt: raw.created_at,
     expiresAt: raw.expires_at,
@@ -128,7 +123,6 @@ function mapSiteRow(raw: RawSiteRow): ConnectSiteRow {
     credentialVersion: Number(raw.credential_version),
     webhookSecretHash: raw.webhook_secret_hash,
     adminUserId: raw.admin_user_id,
-    orgId: raw.org_id,
     createdAt: raw.created_at,
     lastExchangedAt: raw.last_exchanged_at,
     lastUsedAt: raw.last_used_at,
@@ -157,7 +151,6 @@ export function insertAuthorizationCode(input: {
   callbackOrigin: string | null;
   codeChallenge: string | null;
   adminUserId: string | null;
-  orgId: string | null;
   scope: string | null;
   expiresAtIso: string;
 }): boolean {
@@ -170,9 +163,9 @@ export function insertAuthorizationCode(input: {
         text: `
           INSERT INTO ${schema}.connect_authorization_codes
             (code_hash, grant_type, client, redirect_uri, widget_origin,
-             callback_origin, code_challenge, admin_user_id, org_id, scope,
+             callback_origin, code_challenge, admin_user_id, scope,
              created_at, expires_at, consumed_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, NULL)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10, NULL)
           ON CONFLICT (code_hash) DO NOTHING
         `,
         values: [
@@ -184,7 +177,6 @@ export function insertAuthorizationCode(input: {
           input.callbackOrigin,
           input.codeChallenge,
           input.adminUserId,
-          input.orgId,
           input.scope,
           input.expiresAtIso,
         ],
@@ -223,7 +215,7 @@ export function consumeAuthorizationCode(input: {
             AND consumed_at IS NULL
             AND expires_at > now()
           RETURNING code_hash, grant_type, client, redirect_uri, widget_origin,
-                    callback_origin, code_challenge, admin_user_id, org_id, scope,
+                    callback_origin, code_challenge, admin_user_id, scope,
                     created_at, expires_at, consumed_at
         `,
         values: [input.codeHash, input.grantType],
@@ -257,7 +249,7 @@ export function sweepExpiredAuthorizationCodes(): number {
 // ---------------------------------------------------------------------------
 
 /**
- * Upsert the connect-site row keyed by active (org_id, client, widget_origin)
+ * Upsert the connect-site row keyed by active (client, widget_origin)
  * and (re)set its credential hash atomically. The whole operation is ONE
  * INSERT ... ON CONFLICT DO UPDATE against the partial unique index
  * connect_sites_active_uniq, so a reconnect ROTATES the same active row
@@ -267,7 +259,7 @@ export function sweepExpiredAuthorizationCodes(): number {
  *
  * CRITICAL — the per-site credential is `cnx_<siteId>_<secret>` and its hash is
  * sha256 over the FINAL siteId. On the rotate path the upsert PRESERVES the
- * pre-existing site_id (it is the conflict target), so the caller cannot know
+ * pre-existing site_id of the conflicting row, so the caller cannot know
  * the final siteId before the statement runs. To stay atomic AND correct, the
  * credential hash is computed IN SQL over the row's authoritative site_id:
  * `encode(sha256(('cnx_' || site_id || '_' || $secret)::bytea), 'hex')`. The
@@ -288,7 +280,6 @@ export function upsertConnectSiteCredential(input: {
   credentialSecret: string;
   webhookSecretHash: string | null;
   adminUserId: string | null;
-  orgId: string | null;
 }): ConnectSiteRow {
   ensurePostgresSchema();
   const schema = schemaIdent();
@@ -300,7 +291,8 @@ export function upsertConnectSiteCredential(input: {
         // The conflict target is the partial unique index predicate (active
         // rows only). On conflict we rotate IN PLACE: keep the existing
         // site_id, bump credential_version, replace credential_hash +
-        // webhook_secret_hash, stamp last_exchanged_at. callback_origin is
+        // webhook_secret_hash, stamp last_exchanged_at. The approving admin is
+        // updated and callback_origin is
         // refreshed to the latest value. The credential hash is computed by
         // Postgres over the FINAL site_id so it is always bound to the row the
         // RETURNING clause yields. The RETURNING clause yields the canonical
@@ -308,14 +300,14 @@ export function upsertConnectSiteCredential(input: {
         text: `
           INSERT INTO ${schema}.connect_sites
             (site_id, client, widget_origin, callback_origin, credential_hash,
-             credential_version, webhook_secret_hash, admin_user_id, org_id,
+             credential_version, webhook_secret_hash, admin_user_id,
              created_at, last_exchanged_at)
           VALUES (
             $1::uuid, $2, $3, $4,
             encode(sha256(('cnx_' || $1::text || '_' || $5::text)::bytea), 'hex'),
-            1, $6, $7, $8, now(), now()
+            1, $6, $7, now(), now()
           )
-          ON CONFLICT (org_id, client, widget_origin) WHERE revoked_at IS NULL
+          ON CONFLICT (client, widget_origin) WHERE revoked_at IS NULL
           DO UPDATE SET
             credential_hash = encode(
               sha256(('cnx_' || ${schema}.connect_sites.site_id::text || '_' || $5::text)::bytea),
@@ -323,10 +315,11 @@ export function upsertConnectSiteCredential(input: {
             ),
             credential_version = ${schema}.connect_sites.credential_version + 1,
             webhook_secret_hash = COALESCE(EXCLUDED.webhook_secret_hash, ${schema}.connect_sites.webhook_secret_hash),
+            admin_user_id = EXCLUDED.admin_user_id,
             callback_origin = EXCLUDED.callback_origin,
             last_exchanged_at = now()
           RETURNING site_id, client, widget_origin, callback_origin, credential_hash,
-                    credential_version, webhook_secret_hash, admin_user_id, org_id,
+                    credential_version, webhook_secret_hash, admin_user_id,
                     created_at, last_exchanged_at, last_used_at, revoked_at, revoked_by
         `,
         values: [
@@ -337,7 +330,6 @@ export function upsertConnectSiteCredential(input: {
           input.credentialSecret,
           input.webhookSecretHash,
           input.adminUserId,
-          input.orgId,
         ],
       },
     ],
@@ -364,7 +356,7 @@ export function getActiveConnectSiteById(siteId: string): ConnectSiteRow | null 
       {
         text: `
           SELECT site_id, client, widget_origin, callback_origin, credential_hash,
-                 credential_version, webhook_secret_hash, admin_user_id, org_id,
+                 credential_version, webhook_secret_hash, admin_user_id,
                  created_at, last_exchanged_at, last_used_at, revoked_at, revoked_by
           FROM ${schema}.connect_sites
           WHERE site_id = $1 AND revoked_at IS NULL
@@ -409,7 +401,7 @@ export function listActiveConnectSitesForClientOrigin(input: {
       {
         text: `
           SELECT site_id, client, widget_origin, callback_origin, credential_hash,
-                 credential_version, webhook_secret_hash, admin_user_id, org_id,
+                 credential_version, webhook_secret_hash, admin_user_id,
                  created_at, last_exchanged_at, last_used_at, revoked_at, revoked_by
           FROM ${schema}.connect_sites
           WHERE revoked_at IS NULL AND client = $1 AND widget_origin = $2
@@ -449,8 +441,8 @@ export function listActiveConnectSiteOrigins(client?: string): string[] {
     .filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
-/** List active connect-site rows for an org (settings UI). */
-export function listConnectSitesForOrg(orgId: string): ConnectSiteRow[] {
+/** List active connect-site rows for the workspace (settings UI). */
+export function listActiveConnectSites(): ConnectSiteRow[] {
   ensurePostgresSchema();
   const schema = schemaIdent();
   const [result] = runPostgresQueriesSync({
@@ -459,13 +451,13 @@ export function listConnectSitesForOrg(orgId: string): ConnectSiteRow[] {
       {
         text: `
           SELECT site_id, client, widget_origin, callback_origin, credential_hash,
-                 credential_version, webhook_secret_hash, admin_user_id, org_id,
+                 credential_version, webhook_secret_hash, admin_user_id,
                  created_at, last_exchanged_at, last_used_at, revoked_at, revoked_by
           FROM ${schema}.connect_sites
-          WHERE org_id = $1 AND revoked_at IS NULL
+          WHERE revoked_at IS NULL
           ORDER BY created_at DESC, site_id
         `,
-        values: [orgId],
+        values: [],
       },
     ],
   });
@@ -473,13 +465,11 @@ export function listConnectSitesForOrg(orgId: string): ConnectSiteRow[] {
 }
 
 /**
- * Revoke a site (per-site, no global rotation). Atomic UPDATE scoped to the
- * org so one tenant can never revoke another tenant's site. Returns true when a
+ * Revoke a site (per-site, no global rotation). Returns true when a
  * row transitioned from active to revoked.
  */
 export function revokeConnectSiteRow(input: {
   siteId: string;
-  orgId: string;
   actor: string;
 }): boolean {
   ensurePostgresSchema();
@@ -490,10 +480,10 @@ export function revokeConnectSiteRow(input: {
       {
         text: `
           UPDATE ${schema}.connect_sites
-          SET revoked_at = now(), revoked_by = $3
-          WHERE site_id = $1 AND org_id = $2 AND revoked_at IS NULL
+          SET revoked_at = now(), revoked_by = $2
+          WHERE site_id = $1 AND revoked_at IS NULL
         `,
-        values: [input.siteId, input.orgId, input.actor],
+        values: [input.siteId, input.actor],
       },
     ],
   });

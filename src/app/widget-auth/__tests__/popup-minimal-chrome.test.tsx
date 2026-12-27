@@ -25,7 +25,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement, ReactNode } from "react";
 
 const getAuthSession = vi.fn();
-const resolveOrgRoleForUser = vi.fn();
+const resolveOrgRoleForSession = vi.fn();
 const loadActiveTransaction = vi.fn();
 const recordDisplayedScopesForTransaction = vi.fn();
 const sessionRowPredatesTransaction = vi.fn();
@@ -51,7 +51,7 @@ const realNonceHash = (nonce: unknown) =>
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: (...a: unknown[]) => getAuthSession(...a),
-  resolveOrgRoleForUser: (...a: unknown[]) => resolveOrgRoleForUser(...a),
+  resolveOrgRoleForSession: (...a: unknown[]) => resolveOrgRoleForSession(...a),
 }));
 vi.mock("@/lib/widget-user-auth", () => ({
   loadActiveTransaction: (...a: unknown[]) => loadActiveTransaction(...a),
@@ -107,14 +107,13 @@ import {
 import WidgetAuthPage from "../page";
 
 const DISPLAYED = widgetDisplayedScopesToken(WIDGET_SIGNIN_GRANTED_SCOPES);
-const SESSION = { user: { id: "user-1" }, session: { id: "sess-1" } };
+const SESSION = { user: { id: "user-1" }, session: { activeOrganizationId: "org-A", id: "sess-1" } };
 
 function liveTransaction() {
   const row = {
     txnId: "txn-1",
     siteId: "site-1",
     client: "wordpress",
-    orgId: "org-A",
     siteOrigin: "https://wp.test",
     agentSlug: "wordpress-content-editor",
     instanceId: "inst-1",
@@ -260,6 +259,8 @@ describe("the popup's sign-in screen", () => {
     // The chrome ruling changed the SCREEN, not the record. This is the half of
     // the mixed-version seal that lives on the signed-out branch.
     await openSignInScreen();
+    expect(emitWidgetAuthAudit).toHaveBeenCalled();
+    for (const [, fields] of emitWidgetAuthAudit.mock.calls) expect(fields).not.toHaveProperty("orgId");
     expect(recordDisplayedScopesForTransaction).toHaveBeenCalledWith(
       "txn-1",
       DISPLAYED,
@@ -271,7 +272,7 @@ describe("the popup's sign-in screen", () => {
 describe("the rest of the flow is untouched", () => {
   it("a signed-in member still goes straight to the return step", async () => {
     getAuthSession.mockResolvedValue(SESSION);
-    resolveOrgRoleForUser.mockResolvedValue("member");
+    resolveOrgRoleForSession.mockResolvedValue("member");
     sessionRowPredatesTransaction.mockReturnValue(true);
     const first = await visit({ txn: "txn-1" });
     const nonce = new URL(

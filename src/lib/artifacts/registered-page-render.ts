@@ -14,7 +14,7 @@ import { allowsLoopbackHttp } from "../loopback-http-policy";
 
 // ---------------------------------------------------------------------------
 // The page-render primitives of the REGISTERED-PAGE CAPTURE (cinatra#4223,
-// `registered-page-capture.ts`): the organisation's registered sites, the
+// `registered-page-capture.ts`): the workspace's registered sites, the
 // guarded GET and the isolated subprocess render. The gate capture pipeline
 // these came from left with cinatra#3862 leg 8.
 //
@@ -112,8 +112,8 @@ export function captureDegradeCopy(reason: CaptureDegradeReason): string {
  * tests, so the allow/deny/degrade matrix is provable without a site or a
  * browser. No credential and no store: the page capture needs neither. */
 export interface PreviewCaptureDeps {
-  /** The org's ACTIVE connect-registered sites (host-read, never adapter input). */
-  listRegisteredSites: (orgId: string) => Promise<readonly RegisteredCaptureSite[]>;
+  /** The workspace's ACTIVE connect-registered sites (host-read, never adapter input). */
+  listRegisteredSites: () => Promise<readonly RegisteredCaptureSite[]>;
   /** Guarded HTTP GET of the page. */
   fetchPreview: (input: {
     url: string;
@@ -336,9 +336,9 @@ export async function renderIsolatedSubprocess(input: {
  */
 export function createPreviewCaptureDeps(): PreviewCaptureDeps {
   return {
-    listRegisteredSites: async (orgId) => {
-      const { listConnectSitesForOrg } = await import("@/lib/connect-sites-store");
-      return listConnectSitesForOrg(orgId).map((row) => ({
+    listRegisteredSites: async () => {
+      const { listActiveConnectSites } = await import("@/lib/connect-sites-store");
+      return listActiveConnectSites().map((row) => ({
         siteId: row.siteId,
         client: row.client,
         origin: row.widgetOrigin,

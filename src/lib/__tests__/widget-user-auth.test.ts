@@ -333,6 +333,9 @@ function renewalStatement(
 // UPDATE ... SET consumed_at=now() ... RETURNING, DELETE ... WHERE key=$1 ...
 // RETURNING, and the unconditional "DELETE ... WHERE expires_at < now()" sweep.
 function exec(sql: string, values: unknown[] = []): { rows: Record<string, unknown>[] } {
+  if (sql.includes('FROM public."member"')) {
+    return { rows: values[0] === "active-org" && values[1] === "user-1" ? [{}] : [] };
+  }
   // cinatra#2684 — the parent-session liveness read (widget-session-binding.ts).
   // It is the ONE question every widget verifier asks about a session, and it
   // hits Better Auth's own table, not one of the three widget tables. A row is
@@ -535,14 +538,12 @@ const { challenge: CHALLENGE } = pkce(VERIFIER);
 const SITE_A: VerifiedSiteContext = {
   siteId: "11111111-1111-1111-1111-111111111111",
   client: "wordpress",
-  orgId: "org-A",
   siteOrigin: "https://wp.test",
   credentialVersion: 1,
 };
 const SITE_B: VerifiedSiteContext = {
   siteId: "22222222-2222-2222-2222-222222222222",
   client: "wordpress",
-  orgId: "org-B",
   siteOrigin: "https://other.test",
   credentialVersion: 1,
 };
@@ -645,9 +646,9 @@ describe("createAuthTransaction", () => {
     if (!r.ok) return;
     expect(r.instanceId).toBe("inst-1");
     const loaded = loadActiveTransaction(r.txnId);
+    expect(loaded).not.toHaveProperty("orgId");
     expect(loaded).toMatchObject({
       siteId: SITE_A.siteId,
-      orgId: SITE_A.orgId,
       siteOrigin: SITE_A.siteOrigin,
       client: "wordpress",
       agentSlug: "wordpress-content-editor",
@@ -693,7 +694,6 @@ describe("cinatra#3715 — the transaction for a site connected through the hand
     if (!r.ok) return;
     expect(loadActiveTransaction(r.txnId)).toMatchObject({
       siteId: SITE_A.siteId,
-      orgId: SITE_A.orgId,
       siteOrigin: SITE_A.siteOrigin,
       client: "wordpress",
       instanceId: OWN_ID,
@@ -821,14 +821,13 @@ describe("cinatra#3715 — the transaction for a site connected through the hand
             siteId: SITE_A.siteId,
             client: "wordpress",
             widgetOrigin: SITE_A.siteOrigin,
-            orgId: SITE_A.orgId,
             credentialVersion: SITE_A.credentialVersion,
           }
         : null,
     );
     const t = newTxn(SITE_A, { claimedInstanceId: OWN_ID });
     if (!t.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error("issue");
     const redeemed = redeemUserAuthCode({
       code: issued.code,
@@ -868,11 +867,20 @@ describe("cinatra#3715 — the transaction for a site connected through the hand
 });
 
 describe("issueUserAuthCode — single-use transaction consume", () => {
+  it("refuses a blank organization without consuming the transaction", () => {
+    const t = newTxn();
+    if (!t.ok) throw new Error(t.reason);
+    const input = { authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" };
+    expect(issueUserAuthCode({ ...input, orgId: " " })).toEqual({ ok: false, reason: "not_org_member" });
+    expect(codeStore.size).toBe(0);
+    expect(issueUserAuthCode({ ...input, orgId: "active-org" }).ok).toBe(true);
+  });
+
   it("issues a code carrying the txn binding + the userId", () => {
     const t = newTxn(SITE_A);
     expect(t.ok).toBe(true);
     if (!t.ok) return;
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     expect(issued.ok).toBe(true);
     if (!issued.ok) return;
     expect(issued.siteOrigin).toBe(SITE_A.siteOrigin);
@@ -882,20 +890,21 @@ describe("issueUserAuthCode — single-use transaction consume", () => {
     // The stored row is keyed by the HASH of the code; the plaintext is never stored.
     const codeHash = __testing.sha256Base64Url(issued.code);
     expect(codeStore.has(codeHash)).toBe(true);
+    expect(codeStore.get(codeHash)?.org_id).toBe("active-org");
     expect([...codeStore.values()].some((r) => r.user_id === "user-1")).toBe(true);
   });
   it("a second issue for the same (already-consumed) txn fails", () => {
     const t = newTxn(SITE_A);
     if (!t.ok) return;
-    expect(issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok).toBe(true);
-    const second = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    expect(issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok).toBe(true);
+    const second = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     expect(second).toEqual({ ok: false, reason: "txn_not_found" });
   });
   it("an expired txn cannot issue a code", () => {
     const t = newTxn(SITE_A);
     if (!t.ok) return;
     nowMs += (__testing.TRANSACTION_TTL_SECONDS + 1) * 1000;
-    expect(issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" })).toEqual({
+    expect(issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" })).toEqual({
       ok: false,
       reason: "txn_not_found",
     });
@@ -906,7 +915,7 @@ describe("redeemUserAuthCode — PKCE + single-use + cross-site binding", () => 
   function issueCodeFor(site = SITE_A) {
     const t = newTxn(site);
     if (!t.ok) throw new Error("txn failed");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error("issue failed");
     return issued.code;
   }
@@ -927,7 +936,25 @@ describe("redeemUserAuthCode — PKCE + single-use + cross-site binding", () => 
     // Only the hash is stored.
     const tokenHash = __testing.sha256Hex(r.token);
     expect(tokenStore.has(tokenHash)).toBe(true);
+    expect(tokenStore.get(tokenHash)?.org_id).toBe("active-org");
     expect([...tokenStore.values()].some((row) => row.token === r.token)).toBe(false);
+  });
+
+  it("refuses a code without an organization", () => {
+    const code = issueCodeFor();
+    codeStore.get(__testing.sha256Base64Url(code))!.org_id = "";
+    expect(redeemUserAuthCode({
+      code, codeVerifier: VERIFIER, site: SITE_A, issuerBaseUrl: "https://cinatra.test",
+    }).ok).toBe(false);
+  });
+
+  it("refuses redemption if membership ended after sign-in", () => {
+    const code = issueCodeFor();
+    codeStore.get(__testing.sha256Base64Url(code))!.org_id = "former-org";
+    expect(redeemUserAuthCode({
+      code, codeVerifier: VERIFIER, site: SITE_A, issuerBaseUrl: "https://cinatra.test",
+    })).toEqual({ ok: false, reason: "invalid_grant" });
+    expect(tokenStore.size).toBe(0);
   });
 
   it("rejects a wrong PKCE verifier (invalid_grant)", () => {
@@ -983,7 +1010,7 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
   function mintToken(site = SITE_A) {
     const t = newTxn(site);
     if (!t.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error("issue");
     const r = redeemUserAuthCode({
       code: issued.code,
@@ -996,7 +1023,7 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
   }
 
   beforeEach(() => {
-    // The live connect-site re-check: site A is active with its org/origin and
+    // The live connect-site re-check: site A is active with its origin and
     // the SAME credential generation the token was minted against.
     getActiveConnectSiteByIdMock.mockImplementation((siteId: string) => {
       if (siteId === SITE_A.siteId) {
@@ -1004,7 +1031,6 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
           siteId: SITE_A.siteId,
           client: "wordpress",
           widgetOrigin: SITE_A.siteOrigin,
-          orgId: SITE_A.orgId,
           credentialVersion: SITE_A.credentialVersion,
         };
       }
@@ -1022,6 +1048,14 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
     expect(r).toEqual({ ok: false, reason: "not_cwu_token" });
   });
 
+  it("refuses a token without an organization", () => {
+    const token = mintToken(SITE_A);
+    tokenStore.get(__testing.sha256Hex(token))!.org_id = " ";
+    expect(consumeUserWidgetToken({
+      token, agentSlug: "wordpress-content-editor", routePath: STREAM_PATH, requestOrigin: SITE_A.siteOrigin,
+    }).ok).toBe(false);
+  });
+
   it("happy path: returns the bound user claims", () => {
     const token = mintToken(SITE_A);
     const r = consumeUserWidgetToken({
@@ -1034,7 +1068,7 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
     if (!r.ok) return;
     expect(r.claims).toMatchObject({
       userId: "user-1",
-      orgId: SITE_A.orgId,
+      orgId: "active-org",
       siteId: SITE_A.siteId,
       siteOrigin: SITE_A.siteOrigin,
       agentSlug: "wordpress-content-editor",
@@ -1089,7 +1123,7 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
 
   it("rejects after the site credential is ROTATED (reconnect bumps credential_version; site stays active)", () => {
     // codex convergence: a reconnect ROTATES the same active connect_sites row
-    // (credential_version++) WITHOUT revoking it — same org/origin/client. The
+    // (credential_version++) WITHOUT revoking it — same origin/client. The
     // token was minted against version 1; the live row is now version 2, so the
     // outstanding `cwu_` must die immediately (mirrors the site-scoped broker's
     // token_key_fingerprint rotation gate), not survive until its TTL.
@@ -1098,7 +1132,6 @@ describe("consumeUserWidgetToken — live binding re-checks (CHILD 3 surface)", 
       siteId: SITE_A.siteId,
       client: "wordpress",
       widgetOrigin: SITE_A.siteOrigin,
-      orgId: SITE_A.orgId,
       credentialVersion: SITE_A.credentialVersion + 1, // rotated
     });
     expect(
@@ -1149,7 +1182,7 @@ describe("lifecycle-read scope + audience (cinatra#2574)", () => {
   function mintTokenWithGrant(grantedScopes?: readonly WidgetExtensionScope[]) {
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A,
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A,
       txnId: t.txnId,
       userId: "user-1",
       ...(grantedScopes ? { grantedScopes } : {}),
@@ -1172,7 +1205,6 @@ describe("lifecycle-read scope + audience (cinatra#2574)", () => {
             siteId: SITE_A.siteId,
             client: "wordpress",
             widgetOrigin: SITE_A.siteOrigin,
-            orgId: SITE_A.orgId,
             credentialVersion: SITE_A.credentialVersion,
           }
         : null,
@@ -1262,7 +1294,7 @@ describe("lifecycle-read scope + audience (cinatra#2574)", () => {
     // CURRENT mapping, so without a record of what was consented to, that code would gain the publish read.
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A,
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A,
       txnId: t.txnId,
       userId: "user-1",
       grantedScopes: WIDGET_SIGNIN_GRANTED_SCOPES,
@@ -1279,7 +1311,7 @@ describe("lifecycle-read scope + audience (cinatra#2574)", () => {
     // A consent record for a DIFFERENT mapping is refused the same way.
     const t2 = newTxn(SITE_A);
     if (!t2.ok) throw new Error("txn");
-    const issued2 = issueUserAuthCode({ authSessionId: SESSION_A,
+    const issued2 = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A,
       txnId: t2.txnId,
       userId: "user-1",
       grantedScopes: WIDGET_SIGNIN_GRANTED_SCOPES,
@@ -1503,7 +1535,7 @@ describe("lifecycle-read scope + audience (cinatra#2574)", () => {
     if (!t.ok) throw new Error("txn");
     ensureSchemaMock.mockClear();
     runPostgresQueriesSyncMock.mockClear();
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A,
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A,
       txnId: t.txnId,
       userId: "user-1",
       grantedScopes: WIDGET_SIGNIN_GRANTED_SCOPES,
@@ -1538,7 +1570,7 @@ describe("lifecycle-read scope + audience (cinatra#2574)", () => {
     });
     expect(t.ok).toBe(true);
     if (!t.ok) return;
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     expect(issued.ok).toBe(true);
     if (!issued.ok) return;
     expect(
@@ -1586,7 +1618,7 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
       state: STATE,
     });
     if (!t.ok) throw new Error("txn failed");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error("issue failed");
     const r = redeemUserAuthCode({
       code: issued.code,
@@ -1607,18 +1639,16 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
     const token = mintViaCredential({
       siteId: SITE_A.siteId,
       client: "wordpress",
-      orgId: SITE_A.orgId,
       widgetOrigin: SITE_A.siteOrigin,
       credentialVersion: 1, // bound to the hash-checked (old) credential
     });
 
     // Now the cnx_ is ROTATED: the live connect-site row advances to generation
-    // 2 (reconnect bumps credential_version WITHOUT revoking — same org/origin).
+    // 2 (reconnect bumps credential_version WITHOUT revoking — same origin).
     getActiveConnectSiteByIdMock.mockReturnValue({
       siteId: SITE_A.siteId,
       client: "wordpress",
       widgetOrigin: SITE_A.siteOrigin,
-      orgId: SITE_A.orgId,
       credentialVersion: 2, // rotated
     });
 
@@ -1642,7 +1672,6 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
     const token = mintViaCredential({
       siteId: SITE_A.siteId,
       client: "wordpress",
-      orgId: SITE_A.orgId,
       widgetOrigin: SITE_A.siteOrigin,
       credentialVersion: 1,
     });
@@ -1650,7 +1679,6 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
       siteId: SITE_A.siteId,
       client: "wordpress",
       widgetOrigin: SITE_A.siteOrigin,
-      orgId: SITE_A.orgId,
       credentialVersion: 2,
     });
     const result = consumeUserWidgetToken({
@@ -1667,7 +1695,6 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
     const token = mintViaCredential({
       siteId: SITE_A.siteId,
       client: "wordpress",
-      orgId: SITE_A.orgId,
       widgetOrigin: SITE_A.siteOrigin,
       credentialVersion: 1,
     });
@@ -1675,7 +1702,6 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
       siteId: SITE_A.siteId,
       client: "wordpress",
       widgetOrigin: SITE_A.siteOrigin,
-      orgId: SITE_A.orgId,
       credentialVersion: 1, // no rotation
     });
     expect(
@@ -1692,7 +1718,7 @@ describe("rotation TOCTOU regression (cinatra#407 merge-time codex finding)", ()
 describe("resolveVerifiedSiteFromCredential", () => {
   // cinatra#407 rotation TOCTOU fix: the verified context is built from the
   // SINGLE row that validateConnectServerCredential hash-checked. That validator
-  // now returns the binding fields (siteId/client/orgId/widgetOrigin/
+  // now returns the binding fields (siteId/client/widgetOrigin/
   // credentialVersion) of THAT row; resolveVerifiedSiteFromCredential does NOT
   // perform a second getActiveConnectSiteById read (which a concurrent rotation
   // could have advanced). The validator mock therefore carries the full binding.
@@ -1700,7 +1726,6 @@ describe("resolveVerifiedSiteFromCredential", () => {
     return {
       siteId: SITE_A.siteId,
       client: "wordpress",
-      orgId: SITE_A.orgId,
       widgetOrigin: SITE_A.siteOrigin,
       credentialVersion: SITE_A.credentialVersion,
       ...overrides,
@@ -1729,15 +1754,15 @@ describe("resolveVerifiedSiteFromCredential", () => {
       }),
     ).toBeNull();
   });
-  it("returns null when the validated binding has no bound org", () => {
-    validateConnectServerCredentialMock.mockReturnValue(validatedBinding({ orgId: null }));
+  it("accepts a validated workspace binding without an organization", () => {
+    validateConnectServerCredentialMock.mockReturnValue(validatedBinding({}));
     expect(
       resolveVerifiedSiteFromCredential({
         credential: "cnx_x",
         requestOrigin: SITE_A.siteOrigin,
         expectedClient: "wordpress",
       }),
-    ).toBeNull();
+    ).toEqual(SITE_A);
   });
   it("returns null when the validated binding has a non-finite credentialVersion", () => {
     validateConnectServerCredentialMock.mockReturnValue(validatedBinding({ credentialVersion: Number.NaN }));
@@ -1942,13 +1967,13 @@ describe("the displayed-scope record on the transaction (cinatra#2631)", () => {
     recordDisplayedScopesForTransaction(t.txnId, "lifecycle.read", a.hash);
     recordDisplayedScopesForTransaction(t.txnId, "lifecycle.read", a.hash);
     expect(loadActiveTransaction(t.txnId)).not.toBeNull();
-    expect(issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok).toBe(true);
+    expect(issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok).toBe(true);
   });
 
   it("returns null for a transaction that is gone", () => {
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
-    expect(issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok).toBe(true);
+    expect(issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok).toBe(true);
     expect(
       recordDisplayedScopesForTransaction(t.txnId, "lifecycle.read", arrival().hash),
     ).toBeNull();
@@ -2303,7 +2328,6 @@ describe("the widget token dies with the session that authorized it (cinatra#268
             siteId: SITE_A.siteId,
             client: "wordpress",
             widgetOrigin: SITE_A.siteOrigin,
-            orgId: SITE_A.orgId,
             credentialVersion: SITE_A.credentialVersion,
           }
         : null,
@@ -2314,7 +2338,7 @@ describe("the widget token dies with the session that authorized it (cinatra#268
   function mintTokenUnder(authSessionId: string, site = SITE_A): string {
     const t = newTxn(site);
     if (!t.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId, txnId: t.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error(`issue: ${issued.reason}`);
     const r = redeemUserAuthCode({
       code: issued.code,
@@ -2399,6 +2423,7 @@ describe("the widget token dies with the session that authorized it (cinatra#268
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
     const issued = issueUserAuthCode({
+      orgId: "active-org",
       authSessionId: SESSION_A,
       txnId: t.txnId,
       userId: "user-1",
@@ -2421,6 +2446,7 @@ describe("the widget token dies with the session that authorized it (cinatra#268
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
     const issued = issueUserAuthCode({
+      orgId: "active-org",
       authSessionId: SESSION_A,
       txnId: t.txnId,
       userId: "user-1",
@@ -2459,13 +2485,13 @@ describe("the widget token dies with the session that authorized it (cinatra#268
   it("an authorization with no nameable session issues nothing, and spares the transaction", () => {
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
-    expect(issueUserAuthCode({ authSessionId: "  ", txnId: t.txnId, userId: "user-1" })).toEqual({
+    expect(issueUserAuthCode({ orgId: "active-org", authSessionId: "  ", txnId: t.txnId, userId: "user-1" })).toEqual({
       ok: false,
       reason: "no_auth_session",
     });
     // The transaction was NOT consumed — the person can still complete the flow.
     expect(
-      issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok,
+      issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" }).ok,
     ).toBe(true);
   });
 
@@ -2552,7 +2578,6 @@ describe("renewUserWidgetToken — the frame's token renewal (cinatra#4217)", ()
             siteId: SITE_A.siteId,
             client: "wordpress",
             widgetOrigin: SITE_A.siteOrigin,
-            orgId: SITE_A.orgId,
             credentialVersion,
           }
         : null,
@@ -2574,7 +2599,7 @@ describe("renewUserWidgetToken — the frame's token renewal (cinatra#4217)", ()
   function signIn(): string {
     const t = newTxn(SITE_A);
     if (!t.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: t.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error(`issue: ${issued.reason}`);
     const r = redeemUserAuthCode({
       code: issued.code,
@@ -2600,6 +2625,12 @@ describe("renewUserWidgetToken — the frame's token renewal (cinatra#4217)", ()
     expect(typeof fn, "widget-user-auth exports renewUserWidgetToken").toBe("function");
     return (fn as RenewFn)({ token, agentSlug: AGENT, site });
   }
+
+  it("refuses renewal after the person loses membership in the token organization", () => {
+    const token = signIn();
+    tokenStore.get(__testing.sha256Hex(token))!.org_id = "former-org";
+    expect(renew(token)).toEqual({ ok: false, reason: "not_org_member" });
+  });
 
   function advance(seconds: number) {
     nowMs += seconds * 1000;
@@ -3078,7 +3109,7 @@ describe("renewUserWidgetToken — the frame's token renewal (cinatra#4217)", ()
   it("C23: the sign-in advertises the full session lifetime as sessionExpiresIn", () => {
     const tx = newTxn(SITE_A);
     if (!tx.ok) throw new Error("txn");
-    const issued = issueUserAuthCode({ authSessionId: SESSION_A, txnId: tx.txnId, userId: "user-1" });
+    const issued = issueUserAuthCode({ orgId: "active-org", authSessionId: SESSION_A, txnId: tx.txnId, userId: "user-1" });
     if (!issued.ok) throw new Error("issue");
     const r = redeemUserAuthCode({
       code: issued.code,

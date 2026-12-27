@@ -750,10 +750,10 @@ async function autoSeedConnectorPolicyFixture(): Promise<Status> {
 // The shipped Option-A widget streams behind a REAL per-site `cnx_` connect-site
 // credential AND a per-user hosted-PKCE `cwu_` login. Driving the genuine auth
 // path (NOT a `requireUserToken:false` bypass) needs: (1) a deterministic
-// Cinatra end-user who is a member of the org that owns the connect-site, so the
+// Cinatra end-user who is a member of their active org, so the
 // hosted `/widget-auth` consent + the stream's live org-membership re-check both
-// pass; (2) a `cnx_` per site whose `widget_origin` === the CMS browser origin
-// and whose org === that user's org. This block provides both, STRICTLY gated to
+// pass; (2) a `cnx_` per site whose `widget_origin` === the CMS browser origin.
+// This block provides both, STRICTLY gated to
 // `CINATRA_RUNTIME_MODE==='development'` + loopback origins — it never runs in
 // production and never touches the prod auth-route guard or manifest.
 // ---------------------------------------------------------------------------
@@ -1076,7 +1076,7 @@ export async function ensureDevConnectActor(): Promise<DevConnectActor | null> {
   // a plain 'member' membership. DELIBERATELY not ensureInitialAdminBootstrap
   // (cinatra#1135): the one-shot first-human admin slot belongs to the first
   // real registrant. The UAT harness needs exactly a sign-in-able user that is
-  // a MEMBER of the org owning the `cnx_` connect-sites (the hosted
+  // a MEMBER of their active org (the hosted
   // /widget-auth consent and the stream's live org-membership re-check are
   // membership checks) — not platform admin, not org owner.
   let orgId: string | undefined = (
@@ -1126,8 +1126,8 @@ export async function ensureDevConnectActor(): Promise<DevConnectActor | null> {
 
 /**
  * Mint (or rotate) a per-site `cnx_` connect-site credential for the given CMS
- * client + browser origin, bound to the dev actor's org. The upsert is keyed by
- * (org_id, client, widget_origin), so a re-boot rotates the same row's version
+ * client + browser origin. The upsert is keyed by
+ * (client, widget_origin), so a re-boot rotates the same row's version
  * in place (one row per site). Returns the plaintext `cnx_` for the caller to
  * push into the CMS widget config in the SAME step (returned exactly once), or
  * null when unavailable (no dev actor / non-dev / non-loopback origin / mint
@@ -1156,7 +1156,6 @@ function mintDevConnectCredential(
       callbackOrigin: null,
       webhookSecretHash: null,
       adminUserId: actor.userId,
-      orgId: actor.orgId,
     });
     return credential;
   } catch {
@@ -1330,7 +1329,7 @@ export async function runDevAutoSetup(): Promise<{
   }
 
   // cinatra#410 — seed the deterministic dev user+org FIRST so the connector CMS
-  // hooks below can mint per-site `cnx_` credentials bound to it via
+  // hooks below can mint per-site `cnx_` credentials via
   // `ctx.mintDevConnectCredential` (strictly dev-gated; soft no-op outside dev).
   let fixtureActor: DevConnectActor | null = null;
   refusedFixtureUserId = null;

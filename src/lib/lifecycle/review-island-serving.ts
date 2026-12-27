@@ -19,7 +19,7 @@ import "server-only";
 //      the one vocabulary, not a second copy of the rule), still have a LIVE
 //      PARENT SIGN-IN (cinatra#2684's binding, the same predicate the capture
 //      probe consults), and still be bound to an active connect site with the
-//      same org, origin, client and credential generation. Signing out, revoking
+//      same origin, client and credential generation. Signing out, revoking
 //      the site or rotating its `cnx_` stops the island at the next paint.
 //
 //      THE SIGN-OUT HALF OF THAT SENTENCE IS NEW, and it is the correction of a
@@ -142,7 +142,7 @@ type LiveIslandPrincipal = {
  * paints nothing, which is the same answer it gets at the card.
  *
  * `null` — never a reason — for a row that is gone, expired against the DATABASE
- * clock, missing the grant, or whose site is no longer active with the same org,
+ * clock, missing the grant, or whose site is no longer active with the same
  * origin, client and credential generation. NEVER THROWS: a store failure is
  * `null`, because the serving path must answer uniformly.
  */
@@ -178,7 +178,7 @@ function readLiveIslandPrincipal(jti: string): LiveIslandPrincipal | null {
     const instanceId = String(row.instance_id ?? "");
     const agentSlug = String(row.agent_slug ?? "");
     const siteOrigin = normalizeOriginStrict(String(row.site_origin ?? ""));
-    if (!userId || !orgId || !siteId || !client || !instanceId || !agentSlug || !siteOrigin) {
+    if (!userId || !orgId.trim() || !siteId || !client || !instanceId || !agentSlug || !siteOrigin) {
       return null;
     }
 
@@ -216,7 +216,6 @@ function readLiveIslandPrincipal(jti: string): LiveIslandPrincipal | null {
     if (!site) return null;
     const tokenCredentialVersion = Number(row.credential_version);
     if (
-      String(site.orgId ?? "") !== orgId ||
       site.client !== client ||
       normalizeOriginStrict(site.widgetOrigin) !== siteOrigin ||
       !Number.isFinite(tokenCredentialVersion) ||

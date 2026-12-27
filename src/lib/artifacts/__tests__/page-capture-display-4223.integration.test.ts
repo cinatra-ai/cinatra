@@ -302,7 +302,6 @@ beforeAll(async () => {
     callbackOrigin: null,
     webhookSecretHash: null,
     adminUserId: null,
-    orgId: ORG,
   });
 });
 

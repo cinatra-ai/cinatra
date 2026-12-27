@@ -41,7 +41,7 @@ import {
 // ---------------------------------------------------------------------------
 // THE PAGE CAPTURE TOOL (cinatra#4223): a page url in, a PNG of that page filed.
 //
-// The page must be on one of the organisation's active connect-registered sites
+// The page must be on one of the workspace's active connect-registered sites
 // (`captureRegisteredPage`). The PNG is filed as the one object type the named
 // extension resolves to (the tool names no type), with the three facts as its
 // object data: `capturedUrl`, `viewport` (the renderer's report) and `capturedAt`
@@ -94,7 +94,7 @@ export type ArtifactPageCaptureToolDeps = {
     run: { runId: string; orgId: string };
   }) => Promise<readonly SemanticArtifactProducesRef[]>;
   resolveOwnership: (input: { templateId: string; runId: string; orgId: string }) => Promise<ScopeDerivedOwnership>;
-  capturePage: (input: { orgId: string; url: string }) => Promise<CaptureRegisteredPageOutcome>;
+  capturePage: (input: { url: string }) => Promise<CaptureRegisteredPageOutcome>;
   acquireLease: (input: { orgId: string; runId: string }) => Promise<PageCaptureBudgetAnswer>;
   readRecordedFacts: (input: {
     orgId: string;
@@ -232,7 +232,7 @@ async function captureAndFile(
   deps: ArtifactPageCaptureToolDeps,
   target: { objectTypeId: string; acceptedFileMimeTypes: string[] },
 ): Promise<ArtifactPageCaptureResult> {
-  const captured = await deps.capturePage({ orgId: input.orgId, url: input.url });
+  const captured = await deps.capturePage({ url: input.url });
   if (!captured.ok) return { ok: false, reason: captured.reason, error: captureDegradeCopy(captured.reason) };
   if (captured.png.byteLength > MAX_PAGE_CAPTURE_PNG_BYTES) {
     return {

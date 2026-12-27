@@ -136,7 +136,6 @@ export async function POST(request: Request): Promise<Response> {
       client: assistant,
       agentSlug,
       siteId: site.siteId,
-      orgId: site.orgId,
       reason: renewed.reason,
     });
     if (renewed.reason === "not_renewable") {
@@ -160,7 +159,7 @@ export async function POST(request: Request): Promise<Response> {
       client: assistant,
       agentSlug,
       siteId: site.siteId,
-      orgId: site.orgId,
+      orgId: renewed.orgId,
       reason: "transport_mint_failed",
     });
     return NextResponse.json(INVALID_GRANT, { status: 400 });
@@ -176,7 +175,7 @@ export async function POST(request: Request): Promise<Response> {
     client: assistant,
     agentSlug,
     siteId: site.siteId,
-    orgId: site.orgId,
+    orgId: renewed.orgId,
     siteOrigin: site.siteOrigin,
     reason: "frame_owned",
   });

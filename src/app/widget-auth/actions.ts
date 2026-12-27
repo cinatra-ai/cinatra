@@ -2,7 +2,7 @@
 
 import {
   getAuthSession,
-  resolveOrgRoleForUser,
+  resolveOrgRoleForSession,
 } from "@/lib/auth-session";
 import {
   issueUserAuthCode,
@@ -30,9 +30,7 @@ import { emitWidgetAuthAudit } from "@/lib/widget-auth-audit";
 //   1. a valid session exists (the user just logged in on the hosted page, or
 //      already held a Cinatra session);
 //   2. the transaction is still active (single-use, unexpired);
-//   3. the logged-in user is a MEMBER of the transaction's org (re-checked here
-//      against txn.orgId via resolveOrgRoleForUser — NOT the session's active
-//      org, which may differ).
+//   3. the logged-in user is a MEMBER of the session's active organization.
 //
 // The transaction is consumed atomically inside issueUserAuthCode (single-use).
 // The returned code is rendered into the return step (postMessage to the
@@ -122,7 +120,6 @@ export async function issueWidgetAuthCodeAction(
   ) {
     emitWidgetAuthAudit("consent_denied", {
       actor: userId,
-      orgId: txn.orgId,
       siteId: txn.siteId,
       agentSlug: txn.agentSlug,
       siteOrigin: txn.siteOrigin,
@@ -131,13 +128,12 @@ export async function issueWidgetAuthCodeAction(
     return { ok: false, reason: "stale_screen" };
   }
 
-  // Membership re-check against the TRANSACTION's org (authoritative), not the
-  // session's active org. A non-member is denied — no code issued.
-  const role = await resolveOrgRoleForUser(txn.orgId, userId);
-  if (!role) {
+  const orgId = session.session?.activeOrganizationId;
+  const role = await resolveOrgRoleForSession(session);
+  if (!orgId?.trim() || !role) {
     emitWidgetAuthAudit("consent_denied", {
       actor: userId,
-      orgId: txn.orgId,
+      orgId,
       siteId: txn.siteId,
       agentSlug: txn.agentSlug,
       siteOrigin: txn.siteOrigin,
@@ -158,6 +154,7 @@ export async function issueWidgetAuthCodeAction(
   // when that session does. A session the server cannot name issues nothing.
   const issued = issueUserAuthCode({
     txnId,
+    orgId,
     userId,
     authSessionId: String(session.session?.id ?? ""),
     grantedScopes: WIDGET_SIGNIN_GRANTED_SCOPES,
@@ -165,11 +162,12 @@ export async function issueWidgetAuthCodeAction(
   if (!issued.ok) {
     emitWidgetAuthAudit("consent_denied", {
       actor: userId,
-      orgId: txn.orgId,
+      orgId,
       siteId: txn.siteId,
       agentSlug: txn.agentSlug,
       reason: issued.reason,
     });
+    if (issued.reason === "not_org_member") return { ok: false, reason: issued.reason };
     // A session the server holds but cannot NAME is not a stale transaction, and
     // saying so would send the person to retry a flow that will refuse again
     // (cinatra#2684). It is the same answer a missing session gets: sign in.
@@ -181,7 +179,7 @@ export async function issueWidgetAuthCodeAction(
 
   emitWidgetAuthAudit("code_issued", {
     actor: userId,
-    orgId: txn.orgId,
+    orgId,
     siteId: txn.siteId,
     client: txn.client,
     agentSlug: txn.agentSlug,

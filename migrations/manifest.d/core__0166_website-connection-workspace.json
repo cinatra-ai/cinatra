@@ -1,0 +1,7 @@
+{
+  "seq": "0166",
+  "file": "core/core__0166_website-connection-workspace.mjs",
+  "summary": "Workspace website connections (#7782). Remove existing sites, their webhook bindings, pending connection grants and widget transactions before dropping the organization columns. Reconnect once per client and origin. Rollback restores the old schema and clears transactions, but cannot recover deleted data.",
+  "destructive": true,
+  "tables": ["connect_sites", "connect_authorization_codes", "widget_auth_transactions", "webhook_secret_bindings"]
+}

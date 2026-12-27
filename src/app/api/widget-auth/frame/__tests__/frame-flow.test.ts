@@ -66,7 +66,6 @@ const PUBLIC_ORIGIN = "https://widget.public.test";
 const SITE = {
   siteId: "site-1",
   client: "wordpress",
-  orgId: "org-A",
   siteOrigin: "https://wp.example.test",
   credentialVersion: 3,
 };
@@ -104,6 +103,7 @@ beforeEach(() => {
   createAuthTransaction.mockReturnValue({ ok: true, txnId: "txn-1", instanceId: "inst-1" });
   redeemUserAuthCode.mockReturnValue({
     ok: true,
+    orgId: "active-org",
     token: "cwu_the_user_bearer",
     tokenType: "Bearer",
     expiresIn: 900,
@@ -136,6 +136,7 @@ describe("POST /api/widget-auth/frame/init", () => {
       authorizeUrl: `${SELF}/widget-auth?txn=txn-1`,
       instanceId: "inst-1",
     });
+    for (const [, fields] of emitWidgetAuthAudit.mock.calls) expect(fields).not.toHaveProperty("orgId");
     // Nothing bearer-shaped in the response, at all.
     expect(JSON.stringify(json)).not.toMatch(/cwu_|cit_|cnx_/);
   });
@@ -250,6 +251,7 @@ describe("POST /api/widget-auth/frame/token", () => {
 
   it("returns the pair to the FRAME, and emits no CORS header any other origin could read it through", async () => {
     const res = await frameToken(frameRequest("/api/widget-auth/frame/token", body));
+    expect(emitWidgetAuthAudit).toHaveBeenCalledWith("redeem_success", expect.objectContaining({ orgId: "active-org" }));
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.userToken).toBe("cwu_the_user_bearer");

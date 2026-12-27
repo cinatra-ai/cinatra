@@ -19,7 +19,7 @@ import "server-only";
 // IT REUSES THE JTI-KEYED PROBE, DELIBERATELY. `readLiveWidgetCapturePrincipal`
 // (cinatra#2576, S8c) already reads a `cwu_` row by its `jti` and re-checks
 // expiry against the database clock, the interactive-bearer shape, and the live
-// connect site's org, origin, client and credential GENERATION — everything the
+// connect site's origin, client and credential GENERATION — everything the
 // canonical verifier checks except the request-origin comparison, which does not
 // exist for a same-origin caller. Writing a second probe here would be a second
 // place that decides what "alive" means, and the pair would drift. Its name says
@@ -29,7 +29,7 @@ import "server-only";
 //
 // WHAT IT ADDS ON TOP. Live ORG MEMBERSHIP. The token row survives a membership
 // removal — it is bound to a site and a person, not to a grant — so the probe
-// alone would keep a demoted or removed member streaming. Membership is resolved
+// checks membership and this path independently resolves it
 // through the SAME lineage the widget lifecycle actor uses
 // (`resolveActorGrantsForUserInOrg`), where the org role IS the membership:
 // absent means not a member, with nothing to fall back to.

@@ -43,6 +43,7 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@/lib/connect-sites-store", () => ({
   getActiveConnectSiteById: getActiveConnectSiteByIdMock,
+  touchConnectSiteLastUsed: vi.fn(),
   // cinatra#3715 — the handshake rule's own reading (the frame gate's helper).
   listActiveConnectSiteOrigins: listActiveConnectSiteOriginsMock,
 }));
@@ -409,10 +410,20 @@ describe("widget-token-broker — connect-site (cnx_) cit_ path", () => {
       credentialVersion: version,
       webhookSecretHash: null,
       adminUserId: "u-1",
-      orgId: "org-1",
       revokedAt: null,
     };
   }
+
+  it("the credential used for broker minting supplies no organization", async () => {
+    const { validateConnectServerCredential } = await import("@/lib/widget-stream-auth");
+    const credential = `cnx_${SITE_ID}_fixture`;
+    getActiveConnectSiteByIdMock.mockReturnValue({
+      ...liveSite(1), credentialHash: createHash("sha256").update(credential).digest("hex"),
+    });
+    const binding = validateConnectServerCredential({ credential, requestOrigin: ORIGIN });
+    expect(binding).not.toBeNull();
+    expect(binding).not.toHaveProperty("orgId");
+  });
 
   it("mints a cnx_-bound cit_ (stores connect_site:<id> config key) and consumes it against the live site", () => {
     const minted = mintCnx(3);
@@ -499,7 +510,6 @@ describe("widget-token-broker — cinatra#3715 handshake-connected site (connect
       credentialVersion: version,
       webhookSecretHash: null,
       adminUserId: "u-1",
-      orgId: "org-1",
       revokedAt: null,
     };
   }

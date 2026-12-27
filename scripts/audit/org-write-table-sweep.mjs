@@ -65,9 +65,6 @@ const ORG_AXIS_TABLES = [
   "assistant_turns",
   "assistant_thread_pause_state",
   "artifact_refs",
-  "connect_authorization_codes",
-  "connect_sites",
-  "widget_auth_transactions",
   "widget_auth_codes",
   "widget_user_tokens",
 ];
@@ -101,7 +98,6 @@ const COVERED_PREFIXES = [
   // and registers the way every store above does: a registry row + a writer-set
   // lockstep pin over its whole export surface.
   "src/lib/assistant-turn-supersede.ts",
-  "src/lib/connect-sites-store.ts",
   "src/lib/widget-user-auth.ts",
   "src/lib/drizzle-store.ts", // DDL owner
   // cinatra#2911: the bootstrap DDL leaf the DDL owner directly above spreads

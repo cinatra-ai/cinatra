@@ -190,7 +190,6 @@ function liveTokenRow(overrides: Record<string, unknown> = {}) {
 const SITE_ROW = {
   siteId: CLAIMS.siteId,
   client: CLAIMS.client,
-  orgId: CLAIMS.orgId,
   widgetOrigin: CLAIMS.siteOrigin,
   credentialVersion: 3,
 };

@@ -11,7 +11,8 @@ import "server-only";
 // working with it, because each of them re-checks the row and the row was alive.
 // Sign-out did not mean signed out.
 //
-// WHAT THIS LEAF IS. One place that knows two things and nothing else:
+// WHAT THIS LEAF IS. One place that knows the session and membership bindings:
+//   • WHETHER THE USER STILL BELONGS to the organization on the token;
 //   • THE NAME of the session a widget row belongs to — the `auth_session_id`
 //     column, written at the authorization and carried to the token;
 //   • WHETHER THAT SESSION IS STILL THERE — one indexed existence read against
@@ -165,7 +166,7 @@ export function widgetAuthSessionIsLive(sessionId: unknown): boolean {
 
 /**
  * Read the parent session named on the `cwu_` row with this `jti`, and answer
- * whether it is still signed in.
+ * whether it is still signed in with live membership in the token organization.
  *
  * WHY THIS EXISTS SEPARATELY. Not every credential derived from a widget token
  * can present the token: the capture capability seals the `jti`, the review
@@ -174,7 +175,7 @@ export function widgetAuthSessionIsLive(sessionId: unknown): boolean {
  * ask "is the sign-in behind this still there?" from a `jti` alone, and each
  * asking it its own way is how one of them ends up laxer than the others.
  *
- * `dead` for an unknown, expired or unbound row — a credential whose parent
+ * `dead` for an unknown, expired or unbound row or a lost membership — a credential whose parent
  * cannot be found is not a credential. `unknown` only when the store could not
  * answer, so a blip refuses without anybody concluding a revocation happened.
  */
@@ -191,8 +192,10 @@ export function readWidgetTokenParentLiveness(
       queries: [
         {
           text:
-            `SELECT ${WIDGET_AUTH_SESSION_COLUMN} FROM ${qTable(USER_TOKEN_TABLE)} ` +
-            `WHERE jti = $1 AND expires_at > now() LIMIT 1`,
+            `SELECT ${WIDGET_AUTH_SESSION_COLUMN} FROM ${qTable(USER_TOKEN_TABLE)} t ` +
+            `WHERE jti = $1 AND expires_at > now() AND btrim(t.org_id) <> '' ` +
+            `AND EXISTS (SELECT FROM public."member" m WHERE m."organizationId" = t.org_id ` +
+            `AND m."userId" = t.user_id) LIMIT 1`,
           values: [id],
         },
       ],
@@ -203,4 +206,20 @@ export function readWidgetTokenParentLiveness(
   }
   if (!row) return "dead";
   return readWidgetAuthSessionLiveness(row[WIDGET_AUTH_SESSION_COLUMN]);
+}
+
+/** A live sign-in can outlast membership in the organization chosen at consent. */
+export function widgetMembershipIsLive(orgId: string, userId: string): boolean {
+  try {
+    const [result] = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      queries: [{
+        text: 'SELECT 1 FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2 LIMIT 1',
+        values: [orgId, userId],
+      }],
+    });
+    return result?.rows?.length === 1;
+  } catch {
+    return false;
+  }
 }

@@ -31,13 +31,18 @@ import { webhookSecretService } from "@/lib/webhook-secret-service";
 import {
   consumeAuthorizationCode,
   insertAuthorizationCode,
-  listConnectSitesForOrg,
+  listActiveConnectSites,
   revokeConnectSiteRow,
   sweepExpiredAuthorizationCodes,
   upsertConnectSiteCredential,
   type ConnectAuthorizationCodeRow,
   type ConnectSiteRow,
 } from "@/lib/connect-sites-store";
+
+export async function mayApproveWebsiteConnection(userId: string): Promise<boolean> {
+  const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+  return readUserIsPlatformAdmin(userId);
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -344,8 +349,8 @@ export function verifyConsentCsrfToken(input: {
 
 // Best-effort single-use registry for consent CSRF tokens (codex adversarial
 // Medium). Each minted code is already independently single-use + short-TTL +
-// PKCE-bound, so a replay only lets an ALREADY-CONSENTING org-admin mint extra
-// codes for THEIR OWN connection — no privilege escalation, no cross-org reach.
+// PKCE-bound, so a replay only lets an ALREADY-CONSENTING workspace admin mint extra
+// codes for THEIR OWN connection — no privilege escalation.
 // We still enforce single-use to honor the §1.4 contract: a token's HMAC is
 // recorded as consumed in-process on first successful consume, so an in-process
 // replay is rejected. State lives on globalThis (survives HMR) and self-prunes
@@ -463,14 +468,13 @@ export function validateAuthorizeParams(raw: {
   // redirect_uri (callback origin) and widget_origin are validated structurally
   // but NOT cross-bound to each other — they MAY legitimately differ (the CMS
   // server callback can live on a different origin than the public widget). The
-  // anti-confusion control is the human org-admin on the consent screen, who is
+  // anti-confusion control is the human workspace admin on the consent screen, who is
   // shown BOTH the callback origin and the widget origin prominently with the
   // anti-phishing warning. There is intentionally no static origin registry
   // (the admin connects arbitrary new sites), so the consent ceremony — gated
-  // to org_owner/org_admin/platform_admin on their OWN session, single-use CSRF
+  // to platform admins on their OWN session, single-use CSRF
   // token bound to these exact params — is the allowlist. The minted credential
-  // is scoped to the approving admin's org + this widget_origin, so a tricked
-  // pairing cannot reach another org's sites.
+  // is scoped to this widget_origin.
   if (!isConnectClient(raw.client)) return { ok: false, reason: "invalid_client" };
   const client = raw.client;
 
@@ -531,11 +535,10 @@ export function generateInstallCode(): { installCode: string; codeHash: string }
  * Issue an authorization code for the Approve path. Persists ONLY the sha256
  * hash. Returns the plaintext code (to be appended to the redirect once).
  */
-export function issueAuthorizationCode(input: {
+export async function issueAuthorizationCode(input: {
   params: ValidatedAuthorizeParams;
   adminUserId: string;
-  orgId: string | null;
-}): { code: string; codeHash: string } {
+}): Promise<{ ok: true; code: string; codeHash: string } | { ok: false; reason: "not_authorized" }> {
   // Lazy sweep keeps the table bounded without a separate cron.
   try {
     sweepExpiredAuthorizationCodes();
@@ -543,6 +546,9 @@ export function issueAuthorizationCode(input: {
     /* best-effort */
   }
   const { code, codeHash } = generateAuthorizationCode();
+  if (!(await mayApproveWebsiteConnection(input.adminUserId))) {
+    return { ok: false, reason: "not_authorized" };
+  }
   const inserted = insertAuthorizationCode({
     codeHash,
     grantType: "auth_code",
@@ -552,7 +558,6 @@ export function issueAuthorizationCode(input: {
     callbackOrigin: input.params.callbackOrigin,
     codeChallenge: input.params.codeChallenge,
     adminUserId: input.adminUserId,
-    orgId: input.orgId,
     scope: input.params.scope,
     expiresAtIso: new Date(Date.now() + AUTH_CODE_TTL_MS).toISOString(),
   });
@@ -560,7 +565,7 @@ export function issueAuthorizationCode(input: {
     // Astronomically improbable sha256 collision — caller surfaces a 500.
     throw new Error("Failed to persist authorization code (hash collision)");
   }
-  return { code, codeHash };
+  return { ok: true, code, codeHash };
 }
 
 /**
@@ -568,14 +573,14 @@ export function issueAuthorizationCode(input: {
  * widget_origin + client; we persist ONLY the hash. Returns the plaintext code
  * (shown once).
  */
-export function mintInstallCode(input: {
+export async function mintInstallCode(input: {
   client: ConnectClient;
   widgetOrigin: string;
   adminUserId: string;
-  orgId: string | null;
-}):
+}): Promise<
   | { ok: true; installCode: string }
-  | { ok: false; reason: string } {
+  | { ok: false; reason: "invalid_widget_origin" | "not_authorized" }
+> {
   const widgetCheck = validateWidgetOrigin(input.widgetOrigin);
   if (!widgetCheck.ok) return { ok: false, reason: "invalid_widget_origin" };
   try {
@@ -584,6 +589,9 @@ export function mintInstallCode(input: {
     /* best-effort */
   }
   const { installCode, codeHash } = generateInstallCode();
+  if (!(await mayApproveWebsiteConnection(input.adminUserId))) {
+    return { ok: false, reason: "not_authorized" };
+  }
   const inserted = insertAuthorizationCode({
     codeHash,
     grantType: "install_code",
@@ -593,7 +601,6 @@ export function mintInstallCode(input: {
     callbackOrigin: null,
     codeChallenge: null,
     adminUserId: input.adminUserId,
-    orgId: input.orgId,
     scope: CONNECT_SCOPE,
     expiresAtIso: new Date(Date.now() + INSTALL_CODE_TTL_MS).toISOString(),
   });
@@ -632,7 +639,6 @@ export function upsertConnectSiteAndMintCredential(input: {
   callbackOrigin: string | null;
   webhookSecretHash: string | null;
   adminUserId: string | null;
-  orgId: string | null;
 }): { credential: string; site: ConnectSiteRow } {
   const candidateSiteId = randomUUID();
   const secret = randomBytes(32).toString("base64url");
@@ -645,7 +651,6 @@ export function upsertConnectSiteAndMintCredential(input: {
     credentialSecret: secret,
     webhookSecretHash: input.webhookSecretHash,
     adminUserId: input.adminUserId,
-    orgId: input.orgId,
   });
 
   // The stored hash is sha256-hex of `cnx_<finalSiteId>_<secret>`; reconstruct
@@ -848,7 +853,6 @@ async function provisionFromGrant(input: {
     callbackOrigin: input.row.callbackOrigin,
     webhookSecretHash: sha256Hex(clientWebhookSecret),
     adminUserId: input.row.adminUserId,
-    orgId: input.row.orgId,
   });
 
   // Mint (or rotate-in-place) the per-site inbound-webhook binding for the
@@ -968,13 +972,12 @@ async function provisionFromGrant(input: {
 // Settings-surface helpers (revoke / list / rotate)
 // ---------------------------------------------------------------------------
 
-export function listConnectSites(orgId: string): ConnectSiteRow[] {
-  return listConnectSitesForOrg(orgId);
+export function listConnectSites(): ConnectSiteRow[] {
+  return listActiveConnectSites();
 }
 
 export function revokeConnectSite(input: {
   siteId: string;
-  orgId: string;
   actor: string;
 }): boolean {
   return revokeConnectSiteRow(input);

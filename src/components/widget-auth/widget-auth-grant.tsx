@@ -41,7 +41,7 @@ import type { WidgetAuthGrantResult } from "@/app/widget-auth/actions";
 
 const FAILURE_MESSAGES: Record<string, string> = {
   not_org_member:
-    "Your account is not a member of the organization connected to this site, so it cannot be used here.",
+    "Open Cinatra and select an organization you are a member of. Then open the assistant login again from your site.",
   transaction_expired:
     "This sign-in request expired. Close this window and open the assistant login again.",
   not_authenticated: "Your session ended. Please sign in again.",

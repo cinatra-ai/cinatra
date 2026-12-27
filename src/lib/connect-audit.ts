@@ -3,7 +3,7 @@ import "server-only";
 // Structured audit emitter for cinatra#221 "Connect with Cinatra" (§6).
 //
 // Emits one structured JSON log line per provisioning event with the actor /
-// org / client / origin / ip / ua context. SECRETS ARE NEVER LOGGED: this
+// client / origin / ip / ua context. SECRETS ARE NEVER LOGGED: this
 // emitter has no parameter through which a plaintext `code`, `code_verifier`,
 // `cnx_*`, `cci_*`, or `webhookSecret` could pass — only a code/credential HASH
 // (already non-reversible) is ever accepted, via the `codeHash` field. A
@@ -29,7 +29,6 @@ export type ConnectAuditEvent =
 
 export type ConnectAuditFields = {
   actor?: string | null;
-  orgId?: string | null;
   client?: string | null;
   redirectUri?: string | null;
   widgetOrigin?: string | null;

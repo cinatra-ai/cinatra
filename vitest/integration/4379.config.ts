@@ -16,7 +16,7 @@ import rootConfig from "../../vitest.config";
 // accepts only that event.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
+// also runs the workspace website connection suite (#7782). Point it at a scratch Postgres:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:typed-promotion-real-writer
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip; under this config a missing database is a hard failure.
@@ -56,11 +56,12 @@ export default defineConfig({
     environment: "node",
     testTimeout: 120_000,
     hookTimeout: 120_000,
-    // One file. Its schema and organization are this run's own (a random name per
+    // Each file has its own schema (a random name per
     // run, set by the suite itself before any app module loads), so two runs of
     // this tier against one database never touch each other's state.
     fileParallelism: false,
     include: [
+      "src/lib/__tests__/integration/website-connection-workspace-7782.integration.test.ts",
       "src/lib/artifacts/__tests__/typed-promotion-canonical-writer-4379.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],

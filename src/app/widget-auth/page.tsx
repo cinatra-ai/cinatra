@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import { getAuthSession, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { getAuthSession, resolveOrgRoleForSession } from "@/lib/auth-session";
 import {
   loadActiveTransaction,
   mintWidgetScreenNonce,
@@ -38,7 +38,7 @@ export const dynamic = "force-dynamic";
 //
 // The page is driven by a TRANSACTION (?txn=...) created by the same-origin
 // POST /api/widget-auth/frame/init (cinatra#2674) — the verified context
-// (org / siteOrigin / agent / instance) lives in the transaction, NOT the URL.
+// (siteOrigin / agent / instance) lives in the transaction, NOT the URL.
 // That is also what makes `?txn=` a SERVER-VERIFIED flow marker rather than a
 // query flag: an id that does not resolve to a live transaction row renders the
 // neutral error card and no sign-in surface at all.
@@ -79,7 +79,7 @@ export const dynamic = "force-dynamic";
 //   • invalid/expired txn → neutral error card (no oracle).
 //   • no session          → login-only AuthView, nothing else (redirects back
 //                           here on login).
-//   • session, non-member → deny card (not a member of the txn's org).
+//   • session, non-member → deny card (not a member of the active organization).
 //   • session, member     → record the grant → postMessage to opener.
 //
 // An arrival at an unclaimed transaction makes ONE hop before anything is
@@ -232,7 +232,6 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
       // cannot honestly show them what they would be granting.
       emitWidgetAuthAudit("consent_denied", {
         siteId: txn.siteId,
-        orgId: txn.orgId,
         agentSlug: txn.agentSlug,
         siteOrigin: txn.siteOrigin,
         reason:
@@ -246,7 +245,6 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
     }
     emitWidgetAuthAudit("page_viewed", {
       siteId: txn.siteId,
-      orgId: txn.orgId,
       client: txn.client,
       agentSlug: txn.agentSlug,
       siteOrigin: txn.siteOrigin,
@@ -265,20 +263,19 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
 
   const userId = String(session.user.id);
 
-  // Membership re-check against the TRANSACTION's org (authoritative). A
-  // non-member cannot proceed — no code.
-  const role = await resolveOrgRoleForUser(txn.orgId, userId);
-  if (!role) {
+  const orgId = session.session?.activeOrganizationId;
+  const role = await resolveOrgRoleForSession(session);
+  if (!orgId?.trim() || !role) {
     emitWidgetAuthAudit("consent_denied", {
       actor: userId,
-      orgId: txn.orgId,
+      orgId,
       siteId: txn.siteId,
       agentSlug: txn.agentSlug,
       siteOrigin: txn.siteOrigin,
       reason: "not_org_member",
     });
     return (
-      <ErrorCard message="Your account is not a member of the organization connected to this site, so it cannot be used in this assistant." />
+      <ErrorCard message="Open Cinatra and select an organization you are a member of. Then open the assistant login again from your site." />
     );
   }
 
@@ -344,7 +341,7 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
   ) {
     emitWidgetAuthAudit("consent_denied", {
       actor: userId,
-      orgId: txn.orgId,
+      orgId,
       siteId: txn.siteId,
       agentSlug: txn.agentSlug,
       siteOrigin: txn.siteOrigin,
@@ -361,7 +358,7 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
   emitWidgetAuthAudit("page_viewed", {
     actor: userId,
     siteId: txn.siteId,
-    orgId: txn.orgId,
+    orgId,
     client: txn.client,
     agentSlug: txn.agentSlug,
     siteOrigin: txn.siteOrigin,

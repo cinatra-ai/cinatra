@@ -17,7 +17,7 @@
  * PURE: no I/O, no server-only imports.
  */
 
-/** One connect-registered site an org may be captured against. */
+/** One connect-registered site the workspace may be captured against. */
 export interface RegisteredCaptureSite {
   /** The opaque connect site id (audit/correlation). */
   readonly siteId: string;
@@ -30,11 +30,11 @@ export interface RegisteredCaptureSite {
 /** Why a capture target was refused. Every arm is a CLOSED, named denial the
  * caller records as the gate's degraded reason — never a silent skip. */
 export type CaptureTargetDenial =
-  /** The org has no active connect-registered site at all. */
+  /** The workspace has no active connect-registered site at all. */
   | "no-registered-site"
   /** The staged write's source url is absent or not a parsable http(s) url. */
   | "unusable-source-url"
-  /** The source url's origin matches no registered site for this org. */
+  /** The source url's origin matches no registered site for this workspace. */
   | "origin-not-registered"
   /** The connector's external id is not a positive in-range decimal post id. */
   | "invalid-post-id"
@@ -74,11 +74,11 @@ export function normalizeOrigin(value: string): string | null {
 export function captureDenialCopy(reason: CaptureTargetDenial): string {
   switch (reason) {
     case "no-registered-site":
-      return "no connected site is registered for this organization";
+      return "no connected site is registered for this workspace";
     case "unusable-source-url":
       return "the staged write carried no usable source URL to identify the site";
     case "origin-not-registered":
-      return "the staged write's site is not a connect-registered site for this organization";
+      return "the staged write's site is not a connect-registered site for this workspace";
     case "invalid-post-id":
       return "the staged write carried no addressable post id";
     case "client-has-no-preview-adapter":

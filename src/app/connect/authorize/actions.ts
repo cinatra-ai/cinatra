@@ -2,12 +2,9 @@
 
 import { redirect } from "next/navigation";
 
+import { requireAuthSession } from "@/lib/auth-session";
 import {
-  requireAuthSession,
-  resolveOrgRoleForSession,
-  isPlatformAdmin,
-} from "@/lib/auth-session";
-import {
+  mayApproveWebsiteConnection,
   issueAuthorizationCode,
   validateAuthorizeParams,
   verifyConsentCsrfToken,
@@ -20,9 +17,9 @@ import { emitConnectAudit } from "@/lib/connect-audit";
 //
 // Both actions:
 //   1. require the existing better-auth session (NOT a public exemption),
-//   2. re-resolve the org-admin gate (org_owner | org_admin | platform_admin),
-//   3. RE-VALIDATE the parameter set from the submitted hidden fields (never
+//   2. RE-VALIDATE the parameter set from the submitted hidden fields (never
 //      trust the form blindly),
+//   3. re-resolve the workspace admin gate,
 //   4. verify the single-use consent CSRF token bound to (sessionId,
 //      requestId) — a cross-site forged POST cannot mint a code,
 //   5. on Approve: issue a single-use, short-TTL code bound to the EXACT
@@ -46,20 +43,12 @@ function appendQuery(uri: string, params: Record<string, string>): string {
 async function gateAndValidate(formData: FormData): Promise<{
   sessionId: string;
   adminUserId: string;
-  orgId: string | null;
   params: ReturnType<typeof validateAuthorizeParams>;
   rawState: string;
 }> {
   const session = await requireAuthSession();
-  const orgRole = await resolveOrgRoleForSession(session);
-  const authorized =
-    orgRole === "org_owner" || orgRole === "org_admin" || isPlatformAdmin(session);
-  if (!authorized) {
-    redirect("/not-authorized");
-  }
   const sessionId = String(session.session?.id ?? "");
   const adminUserId = String(session.user.id);
-  const orgId = session.session?.activeOrganizationId ?? null;
 
   const rawState = String(formData.get("state") ?? "");
   const params = validateAuthorizeParams({
@@ -71,11 +60,20 @@ async function gateAndValidate(formData: FormData): Promise<{
     code_challenge: String(formData.get("code_challenge") ?? ""),
     code_challenge_method: String(formData.get("code_challenge_method") ?? ""),
   });
-  return { sessionId, adminUserId, orgId, params, rawState };
+  if (!(await mayApproveWebsiteConnection(adminUserId))) {
+    emitConnectAudit("authorize_denied", {
+      actor: adminUserId,
+      client: params.ok ? params.params.client : null,
+      widgetOrigin: params.ok ? params.params.widgetOrigin : null,
+      reason: "not_authorized",
+    });
+    redirect("/not-authorized");
+  }
+  return { sessionId, adminUserId, params, rawState };
 }
 
 export async function approveConnectAction(formData: FormData): Promise<void> {
-  const { sessionId, adminUserId, orgId, params, rawState } = await gateAndValidate(formData);
+  const { sessionId, adminUserId, params, rawState } = await gateAndValidate(formData);
   if (!params.ok) {
     // Params no longer validate (tampered/expired) — refuse without issuing a
     // code. No safe redirect target, so render the not-authorized state.
@@ -93,7 +91,6 @@ export async function approveConnectAction(formData: FormData): Promise<void> {
   ) {
     emitConnectAudit("authorize_denied", {
       actor: adminUserId,
-      orgId,
       client: params.params.client,
       redirectUri: params.params.redirectUri,
       widgetOrigin: params.params.widgetOrigin,
@@ -102,14 +99,22 @@ export async function approveConnectAction(formData: FormData): Promise<void> {
     redirect("/not-authorized");
   }
 
-  const { code, codeHash } = issueAuthorizationCode({
+  const issued = await issueAuthorizationCode({
     params: params.params,
     adminUserId,
-    orgId,
   });
+  if (!issued.ok) {
+    emitConnectAudit("authorize_denied", {
+      actor: adminUserId,
+      client: params.params.client,
+      widgetOrigin: params.params.widgetOrigin,
+      reason: issued.reason,
+    });
+    redirect("/not-authorized");
+  }
+  const { code, codeHash } = issued;
   emitConnectAudit("authorize_approved", {
     actor: adminUserId,
-    orgId,
     client: params.params.client,
     redirectUri: params.params.redirectUri,
     widgetOrigin: params.params.widgetOrigin,
@@ -118,8 +123,8 @@ export async function approveConnectAction(formData: FormData): Promise<void> {
   // code_issued logs the HASH only — never the plaintext code.
   emitConnectAudit("code_issued", {
     actor: adminUserId,
-    orgId,
     client: params.params.client,
+    widgetOrigin: params.params.widgetOrigin,
     codeHash,
   });
   // The redirect_uri already passed the strict per-client callback contract
@@ -129,7 +134,7 @@ export async function approveConnectAction(formData: FormData): Promise<void> {
   // controls that close the OPEN-REDIRECT class are: scheme/userinfo/fragment/
   // CRLF rejection, the exact callback-path contract, and the per-session
   // single-use consent CSRF token (so an attacker cannot drive this 302 without
-  // an org-admin actively approving on their own session). The code is short-
+  // a workspace admin actively approving on their own session). The code is short-
   // lived + single-use + PKCE-bound. URL.searchParams.set percent-encodes both
   // values. The consent page response carries Referrer-Policy: same-origin, so
   // when this 302 goes to a CMS callback on another origin no Referer is sent
@@ -143,7 +148,7 @@ export async function approveConnectAction(formData: FormData): Promise<void> {
 }
 
 export async function denyConnectAction(formData: FormData): Promise<void> {
-  const { sessionId, adminUserId, orgId, params, rawState } = await gateAndValidate(formData);
+  const { sessionId, adminUserId, params, rawState } = await gateAndValidate(formData);
   if (!params.ok) {
     redirect("/not-authorized");
   }
@@ -157,7 +162,6 @@ export async function denyConnectAction(formData: FormData): Promise<void> {
   }
   emitConnectAudit("authorize_denied", {
     actor: adminUserId,
-    orgId,
     client: params.params.client,
     redirectUri: params.params.redirectUri,
     widgetOrigin: params.params.widgetOrigin,

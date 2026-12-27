@@ -31,11 +31,11 @@ describe("widget_auth_transactions schema-drift guard", () => {
   });
 
   it("declares every column the engine reads/writes", () => {
+    expect(ddl).not.toContain("org_id");
     expect(ddl).toMatch(/txn_id\s+uuid PRIMARY KEY/);
     for (const col of [
       "site_id",
       "client",
-      "org_id",
       "site_origin",
       "agent_slug",
       "instance_id",

@@ -99,7 +99,6 @@ function tokenRow(overrides: Record<string, unknown> = {}) {
 const SITE_ROW = {
   siteId: PAYLOAD.siteId,
   client: PAYLOAD.client,
-  orgId: PAYLOAD.orgId,
   widgetOrigin: "https://wp.example.test",
   credentialVersion: 3,
 };
@@ -277,11 +276,7 @@ describe("LIVE SITE + SEALED BINDINGS", () => {
     ).toBeNull();
   });
 
-  it("REFUSES a site re-bound to another org or origin", async () => {
-    getActiveConnectSiteById.mockReturnValue({ ...SITE_ROW, orgId: "org-B" });
-    expect(
-      await resolveIslandCredentialReader({ credential: credential(), ref: ref() }),
-    ).toBeNull();
+  it("REFUSES a site re-bound to another origin", async () => {
     getActiveConnectSiteById.mockReturnValue({
       ...SITE_ROW,
       widgetOrigin: "https://elsewhere.example",

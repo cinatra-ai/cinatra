@@ -19,6 +19,7 @@ import "server-only";
 // authenticate a turn. Everything it re-checks, it re-checks the same way and in
 // the same order the token verifier does, and a drift test pins the two
 // re-checks together so this probe can never become the laxer of the pair.
+// This probe also checks membership before handing a principal to byte serving.
 //
 // NO REASONS OUT. `consumeUserWidgetToken` returns a typed reason because its
 // callers log it server-side. This probe answers a request whose entire response
@@ -33,7 +34,7 @@ import "server-only";
 // that clause protects — "this token belongs to THIS registered site" — is
 // re-checked here by a different and equally live route: the token row's
 // {siteId, client, instanceId, agentSlug} must still agree with the sealed
-// capability AND the live `connect_sites` row must still carry the same org,
+// capability AND the live `connect_sites` row must still carry the same
 // origin, client and credential generation. The exemption is recorded as data in
 // the drift test (`widget-capture-principal.test.ts`), so a NEW verifier reason
 // fails that test until it is either mirrored here or consciously exempted.
@@ -53,6 +54,7 @@ import { runPostgresQueriesSync, quotePostgresIdentifier } from "@/lib/postgres-
 import {
   normalizeWidgetAuthSessionId,
   widgetAuthSessionIsLive,
+  widgetMembershipIsLive,
   WIDGET_AUTH_SESSION_COLUMN,
 } from "@/lib/widget-session-binding";
 
@@ -91,7 +93,7 @@ function qTable(table: string): string {
  * is no longer signed in (cinatra#2684 — a sign-out or revoke ends the
  * capability at the next fetch, not at the end of its 300-second life), or when
  * its bound connect site is no longer active
- * with the SAME org, origin, client and credential generation. That last clause
+ * with the SAME origin, client and credential generation. That last clause
  * is the rotation gate `consumeUserWidgetToken` carries: a reconnect bumps
  * `credential_version` on a still-active row, and without the comparison an
  * outstanding capability would survive the rotation.
@@ -136,7 +138,7 @@ export function readLiveWidgetCapturePrincipal(
     const instanceId = String(row.instance_id ?? "");
     const agentSlug = String(row.agent_slug ?? "");
     const siteOrigin = normalizeOriginStrict(String(row.site_origin ?? ""));
-    if (!orgId || !siteId || !client || !userId || !instanceId || !agentSlug || !siteOrigin) {
+    if (!orgId.trim() || !siteId || !client || !userId || !instanceId || !agentSlug || !siteOrigin) {
       return null;
     }
 
@@ -181,7 +183,6 @@ export function readLiveWidgetCapturePrincipal(
     const liveOrigin = normalizeOriginStrict(site.widgetOrigin);
     const tokenCredentialVersion = Number(row.credential_version);
     if (
-      String(site.orgId ?? "") !== orgId ||
       site.client !== client ||
       liveOrigin !== siteOrigin ||
       !Number.isFinite(tokenCredentialVersion) ||
@@ -190,6 +191,7 @@ export function readLiveWidgetCapturePrincipal(
       return null;
     }
 
+    if (!widgetMembershipIsLive(orgId, userId)) return null;
     return { userId, orgId, siteId, client, instanceId, agentSlug, siteOrigin };
   } catch {
     return null;

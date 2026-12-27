@@ -225,7 +225,7 @@ export function resolveWidgetStreamOrigin(
  * legacy shared apiKey and never accepts a non-cnx_ bearer.
  *
  * ROTATION TOCTOU (codex merge-time finding, #407): the returned binding —
- * including `credentialVersion`, `orgId`, and `widgetOrigin` — is taken from
+ * including `credentialVersion` and `widgetOrigin` — is taken from
  * the SAME row whose `credential_hash` this function just constant-time-matched
  * against the presented credential. Callers MUST derive the credential
  * generation from THIS result, never from a second `getActiveConnectSiteById`
@@ -237,7 +237,6 @@ export function resolveWidgetStreamOrigin(
 export type ValidatedConnectCredential = {
   siteId: string;
   client: string;
-  orgId: string | null;
   widgetOrigin: string;
   credentialVersion: number;
 };
@@ -288,13 +287,12 @@ export function validateConnectServerCredential(input: {
     /* best-effort */
   }
   // Return the binding fields from THIS hash-checked row (codex #407 TOCTOU
-  // fix): `credentialVersion`/`orgId`/`widgetOrigin` are bound to the credential
+  // fix): `credentialVersion`/`widgetOrigin` are bound to the credential
   // that just matched `credential_hash`, so a caller pinning the version never
   // inherits a concurrently-rotated row's newer version.
   return {
     siteId,
     client: site.client,
-    orgId: site.orgId,
     widgetOrigin: site.widgetOrigin,
     credentialVersion: site.credentialVersion,
   };

@@ -11,10 +11,11 @@ const store = vi.hoisted(() => ({
   consumeAuthorizationCode: vi.fn(),
   upsertConnectSiteCredential: vi.fn(),
   sweepExpiredAuthorizationCodes: vi.fn(),
-  listConnectSitesForOrg: vi.fn(),
+  listActiveConnectSites: vi.fn(),
   revokeConnectSiteRow: vi.fn(),
 }));
 
+vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: async () => true }));
 vi.mock("@/lib/connect-sites-store", () => store);
 vi.mock("@/lib/instance-identity-store", () => ({
   ensureInstanceId: vi.fn(async () => ({ instanceId: "inst-uuid-123" })),
@@ -86,13 +87,15 @@ function makeValidParams() {
 }
 
 describe("issueAuthorizationCode", () => {
-  it("persists only the sha256 hash and returns the plaintext code once", () => {
+  it("persists only the sha256 hash and returns the plaintext code once", async () => {
     const params = makeValidParams();
-    const { code, codeHash } = issueAuthorizationCode({
+    const issued = await issueAuthorizationCode({
       params,
       adminUserId: "u1",
-      orgId: "o1",
     });
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+    const { code, codeHash } = issued;
     expect(code).toBeTruthy();
     expect(codeHash).toBe(sha256Base64Url(code));
     const writeArg = store.insertAuthorizationCode.mock.calls[0][0];
@@ -117,7 +120,6 @@ describe("exchangeAuthorizationCode", () => {
       callbackOrigin: "https://shop.example.com",
       codeChallenge: challenge,
       adminUserId: "u1",
-      orgId: "o1",
       scope: CONNECT_SCOPE,
       createdAt: "t0",
       expiresAt: "t1",
@@ -137,7 +139,6 @@ describe("exchangeAuthorizationCode", () => {
       credentialVersion: 1,
       webhookSecretHash: null,
       adminUserId: "u1",
-      orgId: "o1",
       createdAt: "t0",
       lastExchangedAt: "t0",
       lastUsedAt: null,
@@ -184,7 +185,6 @@ describe("exchangeAuthorizationCode", () => {
       credentialVersion: 2,
       webhookSecretHash: "wsh",
       adminUserId: "u1",
-      orgId: "o1",
       createdAt: "t0",
       lastExchangedAt: "t1",
       lastUsedAt: null,
@@ -272,12 +272,11 @@ describe("exchangeAuthorizationCode", () => {
 });
 
 describe("install-code flow", () => {
-  it("mints with a validated widget_origin and persists only the hash", () => {
-    const r = mintInstallCode({
+  it("mints with a validated widget_origin and persists only the hash", async () => {
+    const r = await mintInstallCode({
       client: "drupal",
       widgetOrigin: "https://news.example.com",
       adminUserId: "u1",
-      orgId: "o1",
     });
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.installCode).toMatch(/^cci_/);
@@ -287,13 +286,12 @@ describe("install-code flow", () => {
     if (r.ok) expect(JSON.stringify(writeArg)).not.toContain(r.installCode);
   });
 
-  it("rejects an invalid widget_origin without writing", () => {
+  it("rejects an invalid widget_origin without writing", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    const r = mintInstallCode({
+    const r = await mintInstallCode({
       client: "drupal",
       widgetOrigin: "http://news.example.com", // http in prod
       adminUserId: "u1",
-      orgId: "o1",
     });
     expect(r.ok).toBe(false);
     expect(store.insertAuthorizationCode).not.toHaveBeenCalled();
@@ -309,7 +307,6 @@ describe("install-code flow", () => {
       callbackOrigin: null,
       codeChallenge: null,
       adminUserId: "u1",
-      orgId: "o1",
       scope: CONNECT_SCOPE,
       createdAt: "t0",
       expiresAt: "t1",
@@ -324,7 +321,6 @@ describe("install-code flow", () => {
       credentialVersion: 1,
       webhookSecretHash: null,
       adminUserId: "u1",
-      orgId: "o1",
       createdAt: "t0",
       lastExchangedAt: "t0",
       lastUsedAt: null,
@@ -390,7 +386,6 @@ describe("cinatra#974 — per-site Drupal STANDARD webhook binding at connect ti
       callbackOrigin: null,
       codeChallenge: null,
       adminUserId: "u1",
-      orgId: "o1",
       scope: CONNECT_SCOPE,
       createdAt: "t0",
       expiresAt: "t1",
@@ -408,7 +403,6 @@ describe("cinatra#974 — per-site Drupal STANDARD webhook binding at connect ti
       credentialVersion,
       webhookSecretHash: null,
       adminUserId: "u1",
-      orgId: "o1",
       createdAt: "t0",
       lastExchangedAt: "t0",
       lastUsedAt: null,
@@ -487,7 +481,6 @@ describe("cinatra#974 — WordPress standard-contract negotiation (webhook_contr
       callbackOrigin: "https://shop.example.com",
       codeChallenge: challenge,
       adminUserId: "u1",
-      orgId: "o1",
       scope: CONNECT_SCOPE,
       createdAt: "t0",
       expiresAt: "t1",
@@ -509,7 +502,6 @@ describe("cinatra#974 — WordPress standard-contract negotiation (webhook_contr
       credentialVersion,
       webhookSecretHash: null,
       adminUserId: "u1",
-      orgId: "o1",
       createdAt: "t0",
       lastExchangedAt: "t0",
       lastUsedAt: null,
@@ -710,7 +702,6 @@ describe("exchange of a loopback http grant (development runtime mode)", () => {
       credentialVersion: 1,
       webhookSecretHash: null,
       adminUserId: "u1",
-      orgId: "o1",
       createdAt: "t0",
       lastExchangedAt: "t0",
       lastUsedAt: null,
@@ -724,8 +715,8 @@ describe("exchange of a loopback http grant (development runtime mode)", () => {
 
   /** Issue a grant for the loopback callback; the store hands back exactly the
    * row the issuance wrote, once, for that code's hash. */
-  function issueLoopbackGrant(): string {
-    const { code, codeHash } = issueAuthorizationCode({
+  async function issueLoopbackGrant(): Promise<string> {
+    const issued = await issueAuthorizationCode({
       params: {
         client: "wordpress",
         redirectUri: LOOPBACK_CALLBACK,
@@ -737,8 +728,9 @@ describe("exchange of a loopback http grant (development runtime mode)", () => {
         requestId: "request-id",
       },
       adminUserId: "u1",
-      orgId: "o1",
     });
+    if (!issued.ok) throw new Error(issued.reason);
+    const { code, codeHash } = issued;
     const written = store.insertAuthorizationCode.mock.calls.at(-1)?.[0];
     expect(written.redirectUri).toBe(LOOPBACK_CALLBACK);
     let consumed = false;
@@ -755,7 +747,6 @@ describe("exchange of a loopback http grant (development runtime mode)", () => {
           callbackOrigin: written.callbackOrigin,
           codeChallenge: written.codeChallenge,
           adminUserId: written.adminUserId,
-          orgId: written.orgId,
           scope: written.scope,
           createdAt: "t0",
           expiresAt: written.expiresAtIso,
@@ -767,7 +758,7 @@ describe("exchange of a loopback http grant (development runtime mode)", () => {
   }
 
   it("exchanges a code issued for a loopback http redirect_uri when the request names it exactly", async () => {
-    const code = issueLoopbackGrant();
+    const code = await issueLoopbackGrant();
     const r = await exchangeAuthorizationCode({
       code,
       client: "wordpress",
@@ -789,7 +780,7 @@ describe("exchange of a loopback http grant (development runtime mode)", () => {
       "https://localhost:8080/wp-admin/admin-post.php?action=cinatra_connect_callback",
       "http://localhost:8081/wp-admin/admin-post.php?action=cinatra_connect_callback",
     ]) {
-      const code = issueLoopbackGrant();
+      const code = await issueLoopbackGrant();
       const r = await exchangeAuthorizationCode({
         code,
         client: "wordpress",
