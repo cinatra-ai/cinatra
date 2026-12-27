@@ -288,12 +288,11 @@ describe("wave 3 — the content channel refuses the six media forms by construc
     }
   });
 
-  it("projects the three browser fetchers' forms as text, so no display fetches", () => {
-    for (const mime of [
-      "application/json",
-      "application/vnd.cinatra.cms-fields+json",
-      "text/csv",
-    ]) {
+  // The third fetcher's form, the CMS snapshot's, is projected because its type
+  // declares it: src/lib/__tests__/cms-content-snapshot-object-type.test.ts.
+  // red-first-pin: projects the JSON and the CSV form as text, so no display fetches
+  it("projects the JSON and the CSV form as text, so no display fetches", () => {
+    for (const mime of ["application/json", "text/csv"]) {
       expect(resolveArtifactContentClass({ form: "file", mime }), mime).toBe("text");
     }
   });
