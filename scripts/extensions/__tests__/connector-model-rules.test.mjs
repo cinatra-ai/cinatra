@@ -71,6 +71,7 @@ describe("the code of a connector", () => {
     ["import and require", 'import OpenAI = require("openai");', library("openai")],
     ["the require a bundler writes", 'var sdk = __require("openai");', library("openai")],
     ["createRequire", 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("openai");', library("openai")],
+    ["createRequire in a var", 'import { createRequire } from "node:module"; var load = createRequire(import.meta.url); load("openai");', library("openai")],
     ["createRequire in place", 'import module from "node:module"; module.createRequire(import.meta.url)("openai");', library("openai")],
     ["a template with a path", "fetch(`https://api.anthropic.com/v1/${path}`);", host("api.anthropic.com")],
     ["a template that goes on at the host", "fetch(`https://api.anthropic.com${path}`);", host("api.anthropic.com")],
@@ -127,6 +128,9 @@ describe("the code of a connector", () => {
     for (const ext of ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]) expect(scan({ [`src/run.${ext}`]: 'fetch("https://api.openai.com/v1");' })).toEqual(host(OPENAI, `src/run.${ext}`));
     expect(scan({ "src/config.json": '{ "base": "https:\\/\\/api.openai.com\\/v1" }' })).toEqual(host(OPENAI, "src/config.json"));
     expect(scan({ "src/config.json": '{ "base": "https://api.\\u006fpenai.com/v1" }' })).toEqual(host(OPENAI, "src/config.json"));
+    expect(scan({ "src/config.json": '{ "note": "Allowed:\\n\\tapi.openai.com" }' })).toEqual(host(OPENAI, "src/config.json"));
+    expect(scan({ "src/config.json": '{ "api.openai.com": [1] }' })).toEqual(host(OPENAI, "src/config.json"));
+    expect(scan({ "src/config.json": '{ "base": "https://api.openai.com", }' })).toEqual(host(OPENAI, "src/config.json"));
     expect(scan({ "src/run.d.ts": SUMMARY, "docs/setup.md": "https://api.openai.com" })).toEqual([]);
   });
 
@@ -150,7 +154,13 @@ describe("which files count", () => {
     ["a file the manifest lists", "tools/run.ts", list({ files: ["src", "./tools/run.ts"] })],
     ["a folder the manifest lists", "tools/run.ts", list({ files: ["src", "tools/"] })],
     ["the folder before a pattern", "tools/deep/run.ts", list({ files: ["src", "tools/**/*.ts"] })],
-    ["every file, with a pattern at the start", "tools/run.ts", list({ files: ["**/*.js"] })],
+    ["the files with an ending, further down", "tools/deep/run.ts", list({ files: ["tools/**/*.ts"] })],
+    ["the files with an ending, in any folder", "tools/run.ts", list({ files: ["**/*.TS"] })],
+    ["the files with an ending, at the root", "run.js", list({ files: ["./*.js"] })],
+    ["the folder before another pattern", "tools/run.ts", list({ files: ["src", "tools/r*"] })],
+    ["every file, with another pattern at the start", "tools/run.ts", list({ files: ["{dist,lib}/**"] })],
+    ["a file that an entry with ! takes out", "tools/run.ts", list({ files: ["src", "tools", "!tools/run.ts"] })],
+    ["every file, with an empty list", "tools/run.ts", list({ files: [] })],
     ["every file, without a list", "tools/run.ts", list({ files: undefined })],
     ["main without ./", "tools/run.js", list({ main: "tools/run" })],
     ["bin", "tools/run.js", list({ bin: { report: "tools/run.js" } })],
@@ -171,9 +181,10 @@ describe("which files count", () => {
     ["the index of the folder above", "..", "index.ts"],
     ["a JSON file", "../tools/run.json", "tools/run.json"],
     ["a file with a query", "../tools/run.ts?raw", "tools/run.ts"],
+    ["a string of two parts", '../tools/" + "run.ts', "tools/run.ts"],
   ])("follows the path of %s", (_form, path, file) => {
     const text = file.endsWith(".json") ? '{ "base": "https://api.openai.com/v1" }' : SUMMARY;
-    expect(scan({ "src/index.ts": `import x from "${path}";`, [file]: text }, list())).toEqual(at(file));
+    expect(scan({ "src/index.ts": `load("${path}");`, [file]: text }, list())).toEqual(at(file));
     expect(scan({ "src/index.ts": "export {};", [file]: text }, list())).toEqual([]);
   });
 
@@ -186,6 +197,9 @@ describe("which files count", () => {
     ["the end of a path of the manifest", { "index.js": "export {};", "src/__tests__/index.js": SUMMARY }, list({ main: "./index.js", exports: "./index.js" })],
     ["a longer name", { "src/index.ts": 'import "../tools/run";', "tools/run.ts": "export {};", "tools/run-all.ts": SUMMARY, "tools/run/index.ts": SUMMARY }, list()],
     ["the other files of a named folder", { "src/index.ts": 'import "../tools";', "tools/index.ts": "export {};", "tools/run.ts": SUMMARY }, list()],
+    ["the start of a path put together", { "src/index.ts": 'load("../tools/" + name); load("../tools/run" + end); load(`../tools/${name}`); load(`../tools/run${end}`);', "tools/index.ts": SUMMARY, "tools/run.ts": SUMMARY }, list()],
+    ["a path with a pattern", { "src/index.ts": 'glob("../tools/*.ts");', "tools/run.ts": SUMMARY }, list({ exports: { "./*": "./tools/*.ts" } })],
+    ["the tools of a repository, files with an ending", { "tools/run.ts": SUMMARY, "tools/SKILL.md": "x", ".claude/skills/release/SKILL.md": "x" }, list({ files: ["src", "*.md", "dist/*.ts"] })],
     ["a type of a test file", { "src/index.ts": 'import type { Data } from "../tools/run.test"; import { type Row } from "./__tests__/data";', "tools/run.test.ts": SUMMARY, "src/__tests__/data.ts": SUMMARY }, list()],
     ["a path above the package", { "src/index.ts": 'import "../../tools/run";', "tools/run.ts": SUMMARY }, list()],
     ["a script of the repository", { "tools/run.mjs": SUMMARY }, list({ scripts: { try: "./tools/run.mjs" } })],
@@ -322,7 +336,7 @@ function gate(files) {
 const listed = (files) => ours(check.checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings);
 
 it("the check of a repository refuses the connector and passes the correct one", () => {
-  const good = { ...base, "package.json": JSON.stringify(manifest()), "src/index.ts": 'export const save = (r) => fetch("https://reports.example.org/v1", r);', "tools/eval.ts": SUMMARY };
+  const good = { ...base, "package.json": JSON.stringify(manifest()), "src/index.ts": 'export const save = (r) => fetch("https://reports.example.org/v1", r);', "tools/eval.ts": SUMMARY, "node_modules/openai/index.js": SUMMARY };
   expect(gate(good)).toEqual({ conform: true, refused: [], warned: [] });
   expect(gate({ ...good, "src/index.ts": SUMMARY })).toEqual({ conform: false, refused: [[ASKS, "src/index.ts"]], warned: [] });
   expect(gate({ ...good, "skills/writer/SKILL.md": "x", "package.json": JSON.stringify(manifest({ files: ["src", "cinatra"] })) }).refused).toEqual([[SKILL, "skills/writer/SKILL.md"]]);

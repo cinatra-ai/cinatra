@@ -2078,8 +2078,10 @@ export function checkMoreRoleRules(pkg, files, readText) {
 //   2. every file under AGENT_HOST_READ_DIRS, published or not: core takes an
 //      extension from its repository's commit;
 //   3. every file the manifest's `files` lists. An entry with a pattern lists
-//      the folder before the pattern; no `files`, or an entry that starts with a
-//      pattern, lists every file; `!` and an ignore file take nothing out;
+//      the folder before the pattern, one that ends with `*.<ending>` only the
+//      files there with that ending; no or an empty `files`, or another entry
+//      that starts with a pattern, lists every file; `!` and an ignore file take
+//      nothing out;
 //   4. every file under a `node_modules` folder. The check of a repository
 //      gives only those npm publishes: the others are an installation;
 //   5. every file that the manifest (main, module, browser, bin, exports,
@@ -2100,7 +2102,7 @@ export function checkMoreRoleRules(pkg, files, readText) {
 //     whole;
 //   - JSON, package.json included: an address in any key or value;
 //   - `node_modules/<name>/`: the folder of a library, with or without a
-//     manifest; the name in the manifest of any other; an address in its code,
+//     manifest; the `name` in the manifest of any other; an address in its code,
 //     written in one piece, or in its JSON;
 //   - each path that ends with `SKILL.md`, under `node_modules` too.
 // It compares exact names: libraries and hosts with MODEL_PROVIDERS
@@ -2193,11 +2195,17 @@ function readConnectorCode(rel, text) {
   };
   const nameOf = (callee) => (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined);
   const makesRequire = (node) => Boolean(node) && ts.isCallExpression(node) && nameOf(node.expression) === "createRequire";
+  const requires = new Set();
+  const collectRequires = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && makesRequire(node.initializer)) requires.add(node.name.text);
+    ts.forEachChild(node, collectRequires);
+  };
+  collectRequires(sf);
   const loads = (callee) =>
     callee.kind === ts.SyntaxKind.ImportKeyword ||
     ["require", "__require"].includes(nameOf(callee)) ||
     makesRequire(callee) ||
-    (ts.isIdentifier(callee) && makesRequire(bindings.lookup(callee)));
+    (ts.isIdentifier(callee) && requires.has(callee.text));
 
   const visit = (node) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
@@ -2220,7 +2228,8 @@ function readConnectorCode(rel, text) {
       const value = ts.isJsxText(node) ? node.text : textOf(node);
       modelHostsIn(value).forEach((host) => add(hostUse(host)));
       service(value);
-      if (ts.isStringLiteralLike(node) && RELATIVE_PATH_RE.test(value)) paths.add(value);
+      // A part of a longer string is no path; the whole is one when this file writes all of it.
+      if (!ts.isJsxText(node) && !isPlus(node.parent) && !value.includes("\0") && RELATIVE_PATH_RE.test(value)) paths.add(value);
     }
     ts.forEachChild(node, visit);
   };
@@ -2299,13 +2308,17 @@ function modelUsesInModule(rel, text) {
 
 /** The addresses in a JSON file; one that does not parse is read as it stands. */
 function modelUsesInJson(text) {
-  let plain = text;
+  const strings = [];
   try {
-    plain = JSON.stringify(JSON.parse(text));
+    JSON.parse(text, (key, value) => {
+      strings.push(key);
+      if (typeof value === "string") strings.push(value);
+      return value;
+    });
   } catch {
-    // Read as it stands.
+    strings.push(text);
   }
-  return modelHostsIn(plain).map(hostUse);
+  return [...new Set(strings.flatMap(modelHostsIn))].map(hostUse);
 }
 
 const RELATIVE_PATH_RE = /^\.{1,2}(?:\/|$)/;
@@ -2330,7 +2343,10 @@ function filesAtPath(path, dir, files) {
   return source.length > 0 ? source : under(at === "" ? "index" : `${at}/index`);
 }
 
-/** Does the manifest's `files` list `rel`? An entry with a pattern lists the folder before the pattern. */
+/**
+ * Does the manifest's `files` list `rel`? An entry with a pattern lists the folder before the pattern; one that ends
+ * with `*.<ending>` only the files there with that ending, and those further down only after `**`.
+ */
 function listedByManifest(pkg) {
   if (!Array.isArray(pkg.files) || pkg.files.some((entry) => typeof entry !== "string")) return () => true;
   const folder = (entry) => {
@@ -2338,7 +2354,22 @@ function listedByManifest(pkg) {
     const pattern = parts.findIndex((part) => /[*?[\]{}()|\\]/.test(part));
     return pattern === -1 ? entry : parts.slice(0, pattern).join("/");
   };
-  return filesFieldReader({ files: pkg.files.map((entry) => (entry.startsWith("!") ? entry : folder(entry))) });
+  const byEnding = [];
+  const others = [];
+  for (const entry of pkg.files) {
+    const parts = entry.replace(/^\.?\/+/, "").split("/");
+    const last = parts.pop();
+    const deep = parts.at(-1) === "**";
+    if (deep) parts.pop();
+    if (/^\*(?:\.[\w-]+)+$/.test(last) && parts.every((part) => /^[\w@.-]+$/.test(part) && part !== "." && part !== "..")) {
+      byEnding.push({ dir: parts.map((part) => `${part}/`).join("").toLowerCase(), ending: last.slice(1).toLowerCase(), deep });
+    } else others.push(entry.startsWith("!") ? entry : folder(entry));
+  }
+  const listed = others.length > 0 || byEnding.length === 0 ? filesFieldReader({ files: others }) : () => false;
+  return (rel) => {
+    const at = rel.toLowerCase();
+    return byEnding.some(({ dir, ending, deep }) => at.startsWith(dir) && at.endsWith(ending) && (deep || !at.slice(dir.length).includes("/"))) || listed(rel);
+  };
 }
 
 /**
