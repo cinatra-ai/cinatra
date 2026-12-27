@@ -88,9 +88,8 @@ test.describe("WordPress assistant UAT", () => {
     const edit = await trackContentEditRun(page, "wordpress");
     await sendPrompt(page, "Please rewrite the title to be punchier.");
     // Scope (held from #1924): assert the edit ROUND-TRIP streamed + no direct
-    // egress — we do NOT click the renderer's explicit apply affordance, and the
-    // renderer never auto-emits apply_intent, so the parent's async apply handler
-    // never runs. The iframe applies nothing to the page (no reload); the
+    // egress. The frame sends the parent no apply signal, so no async parent
+    // handler runs. The iframe applies nothing to the page (no reload); the
     // client-consumed RUN_FINISHED terminal is therefore the complete end of the
     // round-trip's client window. Fence on it before inspecting egress.
     await waitForEditTurnFinished(frame);

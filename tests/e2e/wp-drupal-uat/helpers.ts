@@ -606,14 +606,9 @@ export async function sendPrompt(page: Page, text: string): Promise<void> {
  * chip.
  *
  * WHY `RUN_FINISHED` IS THE COMPLETE TERMINAL (no post-fence egress race): the
- * parent bridge's `apply_intent` handler — the only client path that touches the
- * CMS after the turn (an in-place `wp.data` invalidateResolution; never a direct
- * write, never `window.location.reload()`) — runs ONLY on the renderer's EXPLICIT
- * apply gesture. The renderer NEVER auto-emits `apply_intent` on `RUN_FINISHED`,
- * and the edit scenarios deliberately do NOT click the apply affordance (scope
- * held from #1924: they assert the `agent_named_start` request streamed +
- * no direct egress, not the parent draft refresh). So no async parent handler
- * runs after this fence — `RUN_FINISHED` is the full terminal of the edit
+ * frame sends the parent no apply signal at all (the apply uplink is removed,
+ * cinatra#4847), so no async parent handler touches the CMS after the turn and
+ * none runs after this fence — `RUN_FINISHED` is the full terminal of the edit
  * round-trip's client processing, and the only CMS-adjacent call in the entire
  * flow is the same-origin `/api/assistants/chat` POST (never a `/wp/v2` or
  * `/jsonapi` write). Await this BEFORE the egress `verify()` so the whole client
