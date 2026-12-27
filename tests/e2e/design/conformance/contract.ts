@@ -2744,16 +2744,22 @@ function awaitingMount(
 
 const SCOPE_TAB_STRIP = ["Dashboards", "Assistants", "Agents", "Artifacts", "Skills"];
 
+/**
+ * The link leaves the harness for its page. Without a session that page sends
+ * the reader to sign-in and names itself in `next`, as for `install-more`.
+ */
 function scopeLink(outcome: string, href: string, name: string) {
   return {
     outcome,
-    run: async (_page: Page, root: Locator) => {
+    run: async (page: Page, root: Locator) => {
       await expect(root).toHaveAttribute("data-ready", "true", { timeout: HYDRATION_TIMEOUT_MS });
       const link = root.getByRole("link", { name, exact: true }).first();
       await expect(link).toHaveAttribute("href", href);
-      await clickUntil(link, async () => {
-        await expect(root).toHaveAttribute("data-outcome", outcome, { timeout: 2_000 });
-      });
+      await link.click();
+      await page.waitForURL(
+        (url) => url.pathname === href || url.searchParams.get("next") === href,
+        { timeout: 15_000 },
+      );
     },
   };
 }
@@ -3002,9 +3008,12 @@ const SCOPE_DASHBOARDS_TAB_DRIVER: SurfaceDriver = {
     "remove-listing": {
       outcome: "listing-removed",
       run: async (_page, root) => {
-        await clickUntil(root.locator('[data-action="remove-listing -> listing-removed"]').first(), async () => {
-          await expect(root).toHaveAttribute("data-outcome", "listing-removed", { timeout: 2_000 });
-        });
+        await expect(root).toHaveAttribute("data-ready", "true", { timeout: HYDRATION_TIMEOUT_MS });
+        const names = root.locator('[data-slot="scope-name"]');
+        await expect(names).toHaveText(["Overview", "Sales", "Retention"]);
+        await root.getByRole("listitem").filter({ hasText: "Sales" })
+          .locator('[data-action="remove-listing -> listing-removed"]').click();
+        await expect(names).toHaveText(["Overview", "Retention"]);
       },
     },
   },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type MouseEvent } from "react";
+import { useReducer } from "react";
 import { useRouter } from "next/navigation";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { visibleNavGroups } from "@/components/app-sidebar";
@@ -30,21 +30,30 @@ function row(dashboardId: string, name: string, home?: string): ScopeDashboardTa
 }
 
 type Variant = "populated" | "empty" | "error" | "loading";
+type Scope = "team" | "personal" | "workspace";
 
-function dashboardBody(scope: "team" | "personal" | "workspace", variant: Variant, removed?: (id: string) => void) {
+function scopeRows(scope: Scope, variant: Variant): ScopeDashboardTabRow[] {
+  if (variant !== "populated") return [];
+  if (scope !== "team") return [row("overview", "Overview", scope === "workspace" ? "/workspace" : "")];
+  return [row("overview", "Overview", "/teams/growth"), row("sales", "Sales"), row("retention", "Retention")];
+}
+
+function dashboardBody(
+  scope: Scope,
+  variant: Variant,
+  rows = scopeRows(scope, variant),
+  removeRow?: (id: string) => void,
+) {
   if (variant === "error") return <ScopeDashboardsTabError />;
   // No page uses this drawn loading state yet.
   if (variant === "loading") return <ScopeDashboardsTabLoading />;
   const team = scope === "team";
-  const home = team ? "/teams/growth" : scope === "workspace" ? "/workspace" : "";
-  const rows = [row("overview", "Overview", home)];
-  if (team) rows.push(row("sales", "Sales"), row("retention", "Retention"));
   return (
     <ScopeDashboardsTab
-      data={{ scopeKind: scope, rows: variant === "empty" ? [] : rows, canManage: team }}
+      data={{ scopeKind: scope, rows, canManage: team }}
       caption={team ? { kind: "entity", entityLabel: "Team: Growth" } : { kind: scope === "personal" ? "own" : "workspace" }}
       removal={team ? { removeListing: async (id) => {
-        removed?.(id);
+        removeRow?.(id);
         return { ok: true } as const;
       } } : undefined}
       add={team ? (
@@ -86,33 +95,28 @@ function ready(node: HTMLDivElement | null) {
   if (node) node.dataset.ready = "true";
 }
 
-function recordLink(event: MouseEvent<HTMLDivElement>) {
-  const link = (event.target as Element).closest("a");
-  if (!link) return;
-  event.preventDefault();
-  if (link.pathname === "/workspace") event.currentTarget.dataset.outcome = "workspace";
-  if (link.pathname === "/teams/growth/dashboards/overview") {
-    event.currentTarget.dataset.outcome = "dashboard-canonical";
-  }
+type Listing = { stored: ScopeDashboardTabRow[]; shown: ScopeDashboardTabRow[] };
+
+// As on the server: a removal changes what is stored, only a refresh shows it.
+function listing(rows: Listing, action: "refresh" | { remove: string }): Listing {
+  if (action === "refresh") return { ...rows, shown: rows.stored };
+  return { ...rows, stored: rows.stored.filter((entry) => entry.dashboardId !== action.remove) };
 }
 
 function EntityFixture({ variant, personal = false }: { variant: Variant; personal?: boolean }) {
   const router = useRouter();
-  const [removed, setRemoved] = useState<string>();
   const scope = personal ? { kind: "personal" } as const : { kind: "team", id: "growth" } as const;
+  const [rows, dispatch] = useReducer(listing, scopeRows(scope.kind, variant), (all) => ({ stored: all, shown: all }));
   return (
     <div
       ref={ready}
       data-surface-id="scope-dashboards-tab"
       data-variant={personal ? "personal" : variant}
       data-scope-has-settings={!personal}
-      data-outcome={removed === "sales" ? "listing-removed" : undefined}
-      onClickCapture={recordLink}
     >
       <EntityScopeTabs {...scopeSurfaceTabHrefs(scope)} settingsHref={scopeSurfaceSettingsHref(scope)} active="dashboards" />
-      {/* Remove still calls refresh after success. Keep the fixture local. */}
-      <AppRouterContext.Provider value={{ ...router, refresh: () => undefined }}>
-        {dashboardBody(scope.kind, variant, setRemoved)}
+      <AppRouterContext.Provider value={{ ...router, refresh: () => dispatch("refresh") }}>
+        {dashboardBody(scope.kind, variant, rows.shown, (id) => dispatch({ remove: id }))}
       </AppRouterContext.Provider>
     </div>
   );
@@ -122,7 +126,7 @@ export function ScopePageFixtures() {
   const management = visibleNavGroups().find((group) => group.title === "Management")!;
   return (
     <>
-      <div ref={ready} data-surface-id="sidebar-workspace-entry" data-variant="populated" onClickCapture={recordLink}>
+      <div ref={ready} data-surface-id="sidebar-workspace-entry" data-variant="populated">
         <SidebarProvider className="min-h-0">
           <TooltipProvider>
             <NavGroup {...management} />
