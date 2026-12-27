@@ -1,6 +1,6 @@
 /**
  * WHAT A PERSON SETS ON AN AGENT LIFECYCLE SCREEN TAKES EFFECT, WHATEVER THE
- * AGENT DECLARES (cinatra#6457, stages 1 to 4).
+ * AGENT DECLARES (cinatra#6457, stages 1 to 5).
  *
  * THE RULE. A setting a person makes on core's lifecycle screens reaches the
  * agent's runs for every agent; a declaration of the agent's own that cancels
@@ -42,12 +42,21 @@
  *     does not name; and the agent's own mounted skill reader. A kept list then
  *     cuts that offer.
  *     The assigned skills come from rows at all five scopes, selected by the
- *     run's chain (`resolveEffectiveAssignedSkills`), ranked into the injected
- *     set by the real resolver (`resolveInjectedSkillSet`) beside a declared
- *     skill dependency, and handed with the step's policy to the real model
- *     orchestration (`runSkillAwareDeterministicLlmTask`, packages/llm). A
- *     skill reaches the step when the provider call carries it as instruction
- *     text, in a skill reader tool, or in the container skills tool.
+ *     run's chain, ranked into the injected set by the model bridge's real route
+ *     (stage 5), and handed with the step's policy to the real model
+ *     orchestration (`runSkillAwareDeterministicLlmTask`, packages/llm). We check the place each call uses.
+ *
+ * | call | way | assigned skill | skill chosen at run start |
+ * | --- | --- | --- | --- |
+ * | model orchestration, gemini | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ * | model orchestration, openai | hosted skill reader | reading its SKILL.md through the shell tool returns the installed body | the same read returns the body of the chosen revision |
+ * | media, address the provider reads (`adapter.generate`) | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ * | media, uploaded file (`adapter.generateFromMediaFile`) | instruction text | installed body in `system` | body of the chosen revision in `system` |
+ *
+ *     The provider container is run in the cases below, but its own two cells are
+ *     the next stage: they also compare the provider's id of the upload.
+ *     A kept list that excludes the container or gives a reader name to an
+ *     action puts those skills in `system` instead.
  *   - (b) The slots the screen offers for the agent (`readTrustedContextSlots`,
  *     the screen's and the store's own reading of the manifest) and, for each
  *     scope, the run's allocation planned by the real context gate
@@ -63,8 +72,7 @@
  *     packs without a flow. If an unknown id matches one or more unread
  *     development packs, the check lists them for the step and defers the
  *     decision until their kinds are known. A step may name another agent.
- *     The key is checked separately from delivery, which uses the same
- *     injected set for each step.
+ *     For delivery only, the first unread match stands in for that step.
  *   - The flow is read as pinned, not as the WayFlow loader rewrites it at
  *     mount time (the injected context subflows); the step's tool list is
  *     carried over unchanged by that rewrite. Whether a context gate runs for a
@@ -142,9 +150,7 @@
  *       read. A chosen skill's reference file is read of the pinned revision on
  *       the instruction text and the hosted reader (cinatra#6966), through a
  *       double of core's read of a revision's stored files.
- *   - (c) The selection store and the bridge's port are doubles that apply the
- *     port's rule (a non-empty selected set replaces the computed assignment,
- *     each row with its pinned revision).
+ *   - (c) The selection store is a double; the route's own port reads it.
  *   - (d) The run binding, the slot loading (it reads the slots with the real
  *     `readAgentContextSlotsFromOas`), the finalize write and the artifact type
  *     registry are doubles. The answer is read as the finalize route returns it
@@ -206,21 +212,70 @@
  *   - Which pinned model steps keep a list depends on the pins; the fleet cases
  *     print how many, and the made-up agents prove both roads whatever the pins.
  *
- * NEXT STAGES (not read here): the schedule a person sets, the confirmation
- * card's consent ("do not ask me again"), the optional step, triggers,
- * permissions, limits, and the skill and context delivery of a config-only assistant (an agent pack
- * without a flow; (a) reads its identity and (e) its produced types).
+ * STAGE 5 sends each model step of (a) and (c) through the real route of the model
+ * bridge (src/app/api/llm-bridge/route.ts, `POST`), which builds its ports with
+ * `buildAgentRunInjectionPorts`, for a verified run:
+ *   (g) The route picks the agent whose assignments apply from the step's own
+ *       `agent_id`, a step of an inline child flow included, and the real
+ *       assignment resolver (src/lib/agents-store.ts) looks that agent up among
+ *       the installed ones. A step with no known or unread match is a finding.
+ *       We check each media step on both calls above.
+ *       A declared skill dependency is found by the real resolver over the pinned
+ *       manifests; the person's personal skill for the agent takes a place too.
+ *       Declared dependencies that leave fewer places of the cap than the
+ *       assigned skills need push one out, and that is a finding.
+ *
+ * STAGE 5 LIMITS.
+ *   - All installed agents in the fleet have the same assignments.
+ *   - The catalogue holds only the made-up skills.
+ *   - A person who sets more skills than the cap has places loses the rest.
+ *     We do not judge that here.
+ *   - A step's data goes to the route as pinned, a media step with an address of the
+ *     check's own. What only the run can fill is left out: its id, its attachments and
+ *     the form of a user envelope. Whether the route accepts an envelope is not judged.
+ *   - Only the model's answer is a double's. What the route makes of it is not judged.
+ *   - No provider connector is active: a step's preferred model counts as one its provider lists.
+ *   - A skill's files are those of the pinned commit; a link there is left out, as it is from a published package.
+ *
+ * NEXT STAGES (not read here):
+ *   - Whether a skill assigned to an outer agent reaches the steps of its
+ *     inline child flows.
+ *   - System, matched and an agent's own catalogue skills competing for the cap.
+ *   - The confirmation card's consent ("do not ask me again"), the optional step
+ *     and limits.
+ *   - Skill and context delivery to a config-only assistant (an agent pack
+ *     without a flow). (a) reads its identity and (e) its produced types.
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, promises as fsp } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { installedGetMock, generateMock, revisionStore } = vi.hoisted(() => ({
+const { bridge, installedGetMock, generateMock, revisionStore } = vi.hoisted(() => ({
+  /** (g) What the model bridge's route reads beside its own code, and what it hands the model orchestration. */
+  bridge: {
+    /** The installed agent packages. */
+    installed: [] as string[],
+    /** The skills a person assigned to an agent package (one row per scope). */
+    assigned: new Map<string, Array<{ skillId: string; scopeKind: string; scopeId: string }>>(),
+    /** The agent packages whose assignments the route read. */
+    readFor: [] as string[],
+    /** The run's stored selection of a run start, as rows. */
+    selected: [] as Array<{ skillId: string; skillRevisionId: string }>,
+    /** The made-up skills the catalogue holds. */
+    skills: [] as string[],
+    /** The models each provider lists. */
+    models: [] as string[],
+    /** What the route handed the model orchestration. */
+    handed: null as HandedCall | null,
+    /** The calls the route makes directly for one media request. */
+    mediaCalls: [] as Array<{ member: MediaCall["member"]; system: string }>,
+  },
   installedGetMock: vi.fn(),
   generateMock: vi.fn(),
   /** (c) The revision table: the active head per skill and the content per skill revision. */
@@ -266,7 +321,12 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
     transport: { gemini: "system_prompt_inline", openai: "hosted_shell", anthropic: "provider_container" }[providerId],
   })),
 }));
-vi.mock("@/lib/database", () => ({
+vi.mock("@/lib/database", async () => ({
+  ...(await vi.importActual<Record<string, unknown>>("@/lib/database")),
+  // (g) The assignment resolver's other reads: nothing beside the person's assignment.
+  readCustomSkillAssignmentsForAgent: () => [],
+  readSystemGlobalSkillIdsForAgent: () => [],
+  readSkillLifecycleStates: (ids: string[]) => ({ ok: true, states: new Map(ids.map((id) => [id, "active"])) }),
   readDefaultLlmProviderFromDatabase: vi.fn(() => "gemini"),
   readDefaultImageProviderFromDatabase: vi.fn(() => null),
   // (c) The lifecycle store's revision reads, over the revision table.
@@ -281,7 +341,144 @@ vi.mock("@/lib/database", () => ({
       : null,
 }));
 vi.mock("@cinatra-ai/metric-usage-api", () => ({ emitUsageEvent: vi.fn() }));
-vi.mock("@cinatra-ai/skills", () => ({ readSkillFileContent: (p: string) => fsp.readFile(p, "utf8") }));
+vi.mock("@/lib/agent-run-skills-used", () => ({
+  recordSkillExposure: () => undefined,
+  recordSkillInjectionDrops: () => undefined,
+  incrementSkillInvocation: () => undefined,
+}));
+// (g) The route finds an agent's declared skill dependency with the real resolver, over the extensions on disk
+// (`pinnedTree`), and the assignment resolver uses the real visibility and lifecycle rules.
+vi.mock("@cinatra-ai/skills", async () => {
+  const resolver = () =>
+    vi.importActual<typeof import("../../../packages/skills/src/extension-skill-resolver")>("../../../packages/skills/src/extension-skill-resolver");
+  const { filterMatchRowsByVisibility } = await vi.importActual<typeof import("../../../packages/skills/src/llm-matching/visibility")>(
+    "../../../packages/skills/src/llm-matching/visibility",
+  );
+  const { isRuntimeDeliverableLifecycleState } = await vi.importActual<typeof import("../../../packages/skills/src/skill-source")>(
+    "../../../packages/skills/src/skill-source",
+  );
+  return {
+    readSkillFileContent: (p: string) => fsp.readFile(p, "utf8"),
+    resolveDeclaredSkillEdgeForExtensionDir: async (dir: string) => (await resolver()).resolveDeclaredSkillEdgeForExtensionDir(dir),
+    resolveDeclaredSkillEdgeForExtensionPackage: async (name: string) => (await resolver()).resolveDeclaredSkillEdgeForExtensionPackage(name),
+    // The person's own personal skill for the agent: it takes a place too, ahead of an assignment.
+    getCustomSkillForCurrentUserAndAgent: async () => ({ id: "made-up-personal-skill", content: PERSONAL_BODY, revisionId: "personal-rev-1" }),
+    registerExtensionSkill: async (input: { skillId: string; skillMdPath: string }) => ({ id: input.skillId, sourcePath: input.skillMdPath }),
+    filterMatchRowsByVisibility,
+    isRuntimeDeliverableLifecycleState,
+    resolveEffectiveSkillAccessPolicy: () => null,
+    readSkillsCatalog: async () => ({ skills: catalogRows(), skillPackages: [] }),
+    skillMatchesStore: { readSkillMatchesByAgent: async () => [] },
+  };
+});
+const catalogRows = () => bridge.skills.map((id) => ({ id, name: id, slug: id.split(":")[1], level: "workspace", packageName: id.split(":")[0] }));
+vi.mock("../../../packages/skills/src/agent-skill-assignment-sources", () => ({
+  readCatalogSource: async () => {
+    throw new Error("a run never rebuilds the catalogue");
+  },
+  readCatalogSnapshotSource: async () => ({ skills: catalogRows() }),
+  scanExtensionsSource: async () =>
+    [...new Set(bridge.skills.map((id) => id.split(":")[0]!))].map((pkgName) => ({
+      pkgDir: `/made-up/${pkgName}`,
+      pkgName,
+      pkgDirName: pkgName.split("/")[1],
+      kind: "skill",
+      dependencies: [],
+      capabilities: {},
+      slugs: bridge.skills.filter((id) => id.startsWith(`${pkgName}:`)).map((id) => id.split(":")[1]),
+    })),
+  readInstallStatusSource: async (names: string[]) => new Map(names.map((n) => [n, "active"])),
+  readAgentPopulationSource: async () => bridge.installed.map((packageId) => ({ packageId })),
+  readPackageKindSource: async () => "agent",
+  isAssistantPackageSource: async () => false,
+}));
+vi.mock("@/lib/agent-assigned-skills-store", () => ({
+  readAssignedSkillsForAgentPackage: async (pkg: string) => {
+    bridge.readFor.push(pkg);
+    return (bridge.assigned.get(pkg) ?? []).map((r, i) => ({ ...r, agentPackageName: pkg, position: i + 1, createdBy: "admin-1", createdAt: "" }));
+  },
+}));
+// The real assignment resolver: the root alias points `@/lib/agents-store` at a stub.
+vi.mock("@/lib/agents-store", async () => ({ ...(await vi.importActual<Record<string, unknown>>("../agents-store")) }));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
+// The files stored with a revision: the route reads them for a media step and hands the read on for the others.
+vi.mock("@/lib/skill-bundle-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readRevisionBundleFromDatabase: (id: string, rev: string) => readRevisionFiles(id, rev),
+}));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSelectedSkillRevisions: () => bridge.selected }));
+vi.mock("@/lib/agent-run-actor-resolve", () => ({
+  resolveAssignedSkillsActorForRun: async () => ({ ...actor, teamIds: [TEAM], projectIds: [PROJECT], platformRole: "member" }),
+  resolveAgentRunMcpActor: async () => null,
+}));
+vi.mock("@/lib/a2a-auth", () => ({ verifyLangGraphBridgeToken: async () => ({ ok: false, response: new Response("forbidden", { status: 403 }) }) }));
+vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
+  resolveAgentRuntimeMountDir: () => "/nonexistent-install-dir",
+  resolveDevExtensionSourceRoot: () => "/nonexistent-install-dir",
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readInstalledAgentTemplates: async () => bridge.installed.map((packageName) => ({ packageName, name: packageName, description: "" })),
+}));
+// No provider connector is active here, so what each provider can do is stated: gemini alone takes media, and
+// each lists the model the step prefers.
+vi.mock("@cinatra-ai/agents/llm-provider-policy", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  canProviderSatisfyCapability: (provider: string, capability: string) => capability !== "media_input" || provider === "gemini",
+  ALLOWED_MODEL_IDS: {
+    get openai() { return bridge.models; },
+    get anthropic() { return bridge.models; },
+    get gemini() { return bridge.models; },
+  },
+}));
+vi.mock("@cinatra-ai/agents", async () => {
+  const run = () => ({
+    id: "run-1",
+    orgId: "org-1",
+    runBy: "user-1",
+    sourceType: null,
+    templateId: null,
+    projectId: "project-1",
+    dependentInstallId: null,
+    assignmentScopeSnapshot: { v: 1, orgId: "org-1", projectId: "project-1", teamIds: ["team-1"], originatingHumanUserId: "user-1" },
+  });
+  return {
+    publishCallAllowed: async () => true,
+    readAgentRunByContextId: async () => null,
+    readAgentRunById: async () => run(),
+    readAgentRunByTokenHash: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1" }),
+    readAgentRunTokenHashById: async () => null,
+    readAgentTemplateById: async () => null,
+    ...(await import("@cinatra-ai/agents/llm-provider-policy")),
+  };
+});
+function recordMedia(member: MediaCall["member"]) {
+  return async ({ system }: { system?: string }) => {
+    bridge.mediaCalls.push({ member, system: system ?? "" });
+    return { text: "ok" };
+  };
+}
+
+// The model orchestration the route calls: it records what the route handed it. The check then runs the real
+// orchestration with that, once per delivery way.
+vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ...(await vi.importActual<typeof import("../../../packages/llm/src/tools/skills")>("../../../packages/llm/src/tools/skills")),
+  runResolvedSkillAwareDeterministicLlmTask: async (input: HandedCall) => {
+    bridge.handed = input;
+    return { text: "ok", artifacts: [] };
+  },
+  resolveConfiguredLlmRuntime: async () => ({ provider: "openai" }),
+  // A media step's call: the route calls this adapter itself, never the orchestration.
+  resolveProviderAdapter: async () => ({
+    defaultModel: "m",
+    mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["media.example.invalid"] },
+    generate: recordMedia("generate"),
+    uploadFile: async () => ({ id: "files/made-up" }),
+    generateFromMediaFile: recordMedia("generateFromMediaFile"),
+    deleteFile: async () => undefined,
+  }),
+  PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {},
+}));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({ installed: { get: installedGetMock } }),
 }));
@@ -376,7 +573,7 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
       .map((r) => ({ ...r, createdBy: "admin-1", createdAt: "" })),
 }));
 
-import { runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
+import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
 import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
@@ -385,8 +582,10 @@ import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/s
 import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
 import { readTrustedOptionalStepToolLimit } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
-import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
+import { injectedSkillMembers, resolveInjectedSkillSet, resolveInlineSkillBudgetBytes } from "@cinatra-ai/skills/injection";
+import { deriveSkillRegistration } from "../../../packages/skills/src/extension-skill-resolver";
 import { resolveCanonicalAgentPackageFrom, type AgentIdentityCandidate } from "@cinatra-ai/skills/agent-package-resolver";
+import { POST as modelBridgePost, buildAgentRunInjectionPorts } from "@/app/api/llm-bridge/route";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readTrustedContextSlots } from "@/lib/scope-assignment/context-slot-manifest.server";
 import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/artifacts/context-allocation-gate";
@@ -437,13 +636,16 @@ const SNAPSHOT = { v: 1 as const, orgId: ORG, projectId: PROJECT, teamIds: [TEAM
 const actor: ActorContext = { principalType: "HumanUser", principalId: USER, organizationId: ORG, authSource: "ui", policyVersion: "v2" };
 
 // --- the made-up skills -----------------------------------------------------
+const PERSONAL_BODY = "PERSONAL-SKILL-TEXT";
 const ASSIGNED: Record<Scope, string> = Object.fromEntries(
   SCOPES.map((s) => [s, `@example/made-up-skill-pack:assigned-at-${s}`]),
 ) as Record<Scope, string>;
 const DEPENDENCY = "@example/made-up-skill-pack:declared-dependency";
 /** (c) The skills a person chooses at run start: a recommended chip, a chip below the threshold, one settled through ADJUST. */
 const CHOSEN = ["chosen-recommended", "chosen-below-threshold", "chosen-adjusted"].map((s) => `@example/made-up-skill-pack:${s}`);
-const CATALOG = [...Object.values(ASSIGNED), DEPENDENCY, ...CHOSEN];
+/** (g) Declared skill dependencies that reach the run as members of its set, each taking a place of the cap. */
+const DECLARED = [1, 2, 3].map((n) => `${DEPENDENCY}-${n}`);
+const CATALOG = [...Object.values(ASSIGNED), ...DECLARED, ...CHOSEN];
 const OWN = "@example/made-up-agent-pack:own-skill";
 const slugOf = (id: string) => id.split(":")[1]!;
 const bodyOf = (id: string) => `BODY-OF-${slugOf(id)}`;
@@ -460,8 +662,20 @@ const readRevisionFiles = (id: string, rev: string) =>
   revisionStore.content.has(`${id}@${rev}`) ? { files: [{ path: GUIDE, bytes: Buffer.from(guideOf(id, rev)) }] } : null;
 /** The provider container's upload made from a revision. */
 const uploadOf = (rev: string) => `upload-of-${rev}`;
+const BRIDGE_TOKEN = "made-up-bridge-token-0123456789";
+const MEDIA_URL = "https://media.example.invalid/a.mp3";
+const MEDIA_CALLS = [
+  { member: "generate", label: "an address the provider reads", url: MEDIA_URL },
+  { member: "generateFromMediaFile", label: "an uploaded file", url: "https://files.example.invalid/a.mp3" },
+] as const;
+type MediaCall = (typeof MEDIA_CALLS)[number];
 let skillRoot: string;
-const dirOf = (id: string) => path.join(skillRoot, slugOf(id));
+let madeUpTree: ExtensionTree;
+/** (g) The folders of the written extensions' skills, by catalogue id: the catalogue holds them too. */
+const treeSkills = new Map<string, string>();
+const dirOf = (id: string) => treeSkills.get(id) ?? path.join(skillRoot, slugOf(id));
+const inCatalog = (id: string) => CATALOG.includes(id) || treeSkills.has(id);
+const installedText = (id: string) => readFileSync(path.join(dirOf(id), "SKILL.md"), "utf8");
 
 beforeAll(() => {
   skillRoot = mkdtempSync(path.join(tmpdir(), "lifecycle-settings-6457-"));
@@ -471,10 +685,37 @@ beforeAll(() => {
   }
 });
 afterAll(() => rmSync(skillRoot, { recursive: true, force: true }));
+/** An agent pack whose manifest declares runtime skill dependencies, and one skill pack of one skill for each. */
+const declaring = (name: string, skillPacks: string[]): TreePack[] => [
+  {
+    name,
+    pkg: { name, cinatra: { kind: "agent", dependencies: skillPacks.map((packageName) => ({ packageName, kind: "skill", edgeType: "runtime", requirement: "required" })) } },
+    files: {},
+  },
+  ...skillPacks.map((packageName) => {
+    const slug = packageName.split("/")[1]!.replace(/-skill$/, "");
+    return { name: packageName, pkg: { name: packageName, cinatra: { kind: "skill" } }, files: { [`skills/${slug}/SKILL.md`]: `# ${slug}\nBODY-OF-${slug}\n` } };
+  }),
+];
+beforeAll(() => {
+  vi.stubGlobal("fetch", async () => new Response(new Uint8Array(8), { headers: { "content-type": "audio/mpeg" } }));
+  madeUpTree = writeTree(path.join(skillRoot, "instance"), [
+    ...declaring("@example/made-up-agent", ["@example/made-up-dependency-skill"]),
+    ...declaring("@example/made-up-child-agent", []),
+    ...declaring("@example/made-up-many-agent", ["one", "two", "three", "four"].map((n) => `@example/made-up-${n}-skill`)),
+  ]);
+});
+
+afterAll(() => { vi.unstubAllGlobals(); });
 
 let captured: GenerateInput | undefined;
 beforeEach(() => {
   captured = undefined;
+  process.env.CINATRA_BRIDGE_TOKEN = BRIDGE_TOKEN;
+  process.env.BETTER_AUTH_SECRET = "made-up-auth-secret-0123456789-0123456789";
+  bridge.skills = CATALOG;
+  // (g) Every installed agent has the person's assignment at each scope.
+  installAgents(["@example/made-up-agent", "@example/made-up-child-agent", "@example/made-up-many-agent"]);
   // (c) Each chosen skill was offered at its pinned revision and revised after the choice.
   revisionStore.active.clear();
   revisionStore.content.clear();
@@ -490,14 +731,14 @@ beforeEach(() => {
     return { text: "ok", status: null, incompleteReason: null, rawBody: "", usage: undefined, model: "m" } as LlmResponse;
   });
   installedGetMock.mockImplementation(async (id: string) =>
-    CATALOG.includes(id)
+    inCatalog(id)
       ? {
           id,
           name: id,
           slug: slugOf(id),
           description: "d",
-          body: `# ${slugOf(id)}\n${bodyOf(id)}\n`,
-          content: `# ${slugOf(id)}\n${bodyOf(id)}\n`,
+          body: installedText(id),
+          content: installedText(id),
           sourcePath: path.join(dirOf(id), "SKILL.md"),
         }
       : null,
@@ -505,7 +746,7 @@ beforeEach(() => {
   setAnthropicSkillSyncMap({
     // The upload mirror: one upload per skill, bound to the revision it was made from.
     resolve: async (id: string) => {
-      if (!CATALOG.includes(id)) return null;
+      if (!inCatalog(id)) return null;
       const rev = revisionStore.mirror.get(id) ?? null;
       return { skillId: `skill_${slugOf(id)}`, version: rev ? uploadOf(rev) : "1", catalogSkillId: id, revisionId: rev };
     },
@@ -530,20 +771,29 @@ const mcpServer = (names: string[]) => ({
 });
 
 type SkillReader = { execute: (action: { commands: string[] }) => Promise<Array<{ stdout: string }>> };
-/**
- * Whether a recorded provider call carries a skill with the given body: as text, in a skill reader
- * (its SKILL.md read returns the body), or in the container skills tool (the upload named, when one is).
- */
-async function skillReached(call: GenerateInput, id: string, body: string = bodyOf(id), upload?: string): Promise<boolean> {
-  if ((call.system ?? "").includes(body)) return true;
-  for (const t of (call.tools ?? []) as LlmTool[]) {
-    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string; catalogSkillId?: string; version?: string }> }).skills;
+type Transport = (typeof WAYS)[number]["transport"];
+type RecordedCall = Pick<GenerateInput, "system" | "tools">;
+async function skillReached(call: RecordedCall, transport: Transport, id: string, body = bodyOf(id), upload = "1"): Promise<boolean> {
+  if (transport === "system_prompt_inline") return (call.system ?? "").includes(body);
+  for (const t of call.tools ?? []) {
+    if (transport === "provider_container") {
+      if (t.type === "container_skills" && t.skills.some((s) => s.catalogSkillId === id && s.version === upload)) return true;
+      continue;
+    }
+    if (t.type !== "shell") continue;
+    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string }> }).skills;
     if (!Array.isArray(skills)) continue;
-    if (t.type === "shell" && skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
+    if (skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
       const [read] = await (t as unknown as SkillReader).execute({ commands: [`cat /skills/${slugOf(id)}/SKILL.md`] });
       if (read?.stdout.includes(body)) return true;
     }
-    if (t.type === "container_skills" && skills.some((s) => s.catalogSkillId === id && (upload === undefined || s.version === upload))) return true;
+  }
+  return false;
+}
+
+async function laterRevisionReached(call: GenerateInput, id: string) {
+  for (const { transport } of WAYS) {
+    if (await skillReached(call, transport, id, bodyOf(id), uploadOf(laterRevOf(id)))) return true;
   }
   return false;
 }
@@ -554,21 +804,111 @@ function assignedSkillIds(): string[] {
   return resolveEffectiveAssignedSkills(rows, { snapshot: SNAPSHOT, durableOrgId: ORG }).skillIds;
 }
 
-async function injectedSet() {
-  const assigned = assignedSkillIds();
+/** (g) The person's assignment as rows: one skill at each scope. */
+const assignmentRows = () => SCOPES.map((s) => ({ skillId: ASSIGNED[s], scopeKind: s, scopeId: SCOPE_ID[s] }));
+const CHILD = "@example/made-up-child-agent";
+function assignParentAndChild() {
+  bridge.assigned = new Map([
+    [MADE_UP, [{ skillId: ASSIGNED.user, scopeKind: "user", scopeId: USER }]],
+    [CHILD, [{ skillId: ASSIGNED.team, scopeKind: "team", scopeId: TEAM }]],
+  ]);
+}
+/** (g) The extensions the route finds on disk; a folder of its own, never the checkout. */
+type ExtensionTree = { root: string };
+type TreePack = { name: string; pkg: unknown; files: Record<string, string | Buffer> };
+/** Write packs (their package.json, and the files of their skills) as the extensions of an instance. */
+function writeTree(root: string, packs: TreePack[]): ExtensionTree {
+  for (const { name, pkg, files } of packs) {
+    const dir = path.join(root, "extensions", name.slice(1));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify(pkg), "utf8");
+    for (const [file, content] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), content);
+      const slug = /^skills\/([^/]+)\/SKILL\.md$/.exec(file)?.[1];
+      if (slug) treeSkills.set(deriveSkillRegistration(name, path.basename(name), slug).skillId, path.join(dir, "skills", slug));
+    }
+  }
+  return { root };
+}
+function installAgents(names: string[]): void {
+  bridge.installed = names;
+  bridge.assigned = new Map(names.map((n) => [n, assignmentRows()]));
+}
+type StepData = Record<string, unknown>;
+const MADE_UP_STEP: StepData = { agent_id: "made-up-agent", user: "{{ question }}" };
+type HandedCall = { injectedSkills: unknown; extraTools?: unknown[] } & Record<string, unknown>;
+type Handed = { injectedSkills: Awaited<ReturnType<typeof resolveInjectedSkillSet>>; tools: LlmTool[]; call: Record<string, unknown> };
+/**
+ * A step's data as the check sends it to the route: the pinned data, a media step with the address of the media call.
+ * Left out is what only the run can fill: its id (the run token names the run), its attachments, and the mark of a
+ * user envelope, so the text of such a step goes as plain text.
+ */
+function asSent(data: StepData, media?: MediaCall): StepData {
+  const sent: StepData = { ...data };
+  for (const field of ["agent_run_id", "attachments", "user_envelope"]) delete sent[field];
+  if (media) sent.media = { ...(data.media as StepData | undefined), url: media.url };
+  return sent;
+}
+/**
+ * One step's model call through the real route of the model bridge, for a verified run: what the route hands the
+ * model orchestration, or null when the route calls the model without it.
+ */
+async function throughRoute(data: StepData, tree: ExtensionTree, selected: typeof bridge.selected = [], mediaCall?: MediaCall): Promise<Handed | null> {
+  bridge.handed = null;
+  bridge.mediaCalls.length = 0;
+  bridge.readFor = [];
+  bridge.selected = selected;
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(tree.root);
+  const quiet = vi.spyOn(console, "info").mockImplementation(() => undefined);
+  try {
+    const model = (data.cinatra_llm as { preferredModel?: string } | undefined)?.preferredModel;
+    bridge.models = model === undefined ? [] : [model];
+    const res = await modelBridgePost(
+      new Request("http://localhost:3000/api/llm-bridge", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-cinatra-bridge-token": BRIDGE_TOKEN, "x-cinatra-run-token": "made-up-run-token" },
+        body: JSON.stringify(asSent(data, mediaCall)),
+      }),
+    );
+    // Once the model was called, the status is about the double's answer.
+    const called = bridge.handed !== null || bridge.mediaCalls.length > 0;
+    if (!called && res.status !== 200) throw new Error(`the model bridge answers ${res.status}: ${await res.text()}`);
+  } finally {
+    cwd.mockRestore();
+    quiet.mockRestore();
+  }
+  if (!bridge.handed) return null;
+  // Left out: the provider and the model (each delivery way is tried), the run's MCP server (a double of the check's
+  // own), and the attachments with their reads.
+  const { injectedSkills, extraTools, runtime, preferredProvider, preferredModel, model, runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts, ...call } =
+    bridge.handed as HandedCall;
+  void [runtime, preferredProvider, preferredModel, model, runModel, cinatraMcpToolOverride, attachments, attachmentResolverPorts];
+  return { injectedSkills: injectedSkills as Handed["injectedSkills"], tools: (extraTools ?? []) as LlmTool[], call };
+}
+
+/** (g) The set the route's own ports give a run of an agent with these declared skill dependencies, none of them mounted. */
+function withPorts(declared: string[], selected: typeof bridge.selected = []) {
+  bridge.selected = selected;
   return resolveInjectedSkillSet(
     { kind: "agent-run", agentId: "made-up-agent", runId: "run-1", userId: USER },
-    {
-      authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
-      resolveDeclaredDependencySkills: async () => [{ skillId: DEPENDENCY }],
-      resolveRunRecommendedSkills: async () => assigned.map((skillId) => ({ skillId })),
-      resolvePersonalDelta: async () => null,
-    } as never,
+    buildAgentRunInjectionPorts({
+      run: { id: "run-1", runBy: USER, orgId: ORG, assignmentScopeSnapshot: SNAPSHOT },
+      agentId: "made-up-agent",
+      declaredDependencySkillIds: declared,
+      resolveAssignedSkillIds: async () => assignedSkillIds(),
+    }),
   );
 }
 
-let injectedSetCache: ReturnType<typeof injectedSet> | undefined;
-const injectedSetPromise = () => (injectedSetCache ??= injectedSet());
+/** (g) The bodies the model steps of a flow send the bridge: each step id with the data of each step of that id. */
+function modelStepData(flow: unknown): Map<string, StepData[]> {
+  const data = new Map<string, StepData[]>();
+  forEachRunStep(flow, ({ node, id }) => {
+    if (id !== null && isModelBridgeApiNode(node)) data.set(id, [...(data.get(id) ?? []), ((node as { data?: StepData }).data ?? {})]);
+  });
+  return data;
+}
 
 /** Keep each occurrence for the identity check, even when child flows reuse an id. */
 function modelSteps(flow: unknown) {
@@ -593,6 +933,14 @@ function agentIdentity(packageId: string): AgentIdentityCandidate {
   return { packageId, id: packageSlug, identifier: packageSlug, packageSlug };
 }
 
+function lookupStepAgent(raw: unknown, installed: AgentIdentityCandidate[], unread: AgentIdentityCandidate[]) {
+  const agentId = typeof raw === "string" ? raw.trim() : "";
+  const result = resolveCanonicalAgentPackageFrom(agentId, installed);
+  if (result.ok || result.reason !== "unknown") return { agentId, result, packs: [] };
+  const deferred = resolveCanonicalAgentPackageFrom(agentId, unread);
+  return { agentId, result, packs: deferred.ok ? [deferred.packageName] : deferred.matches ?? [] };
+}
+
 function agentIdFindings(
   name: string,
   flow: unknown,
@@ -604,16 +952,11 @@ function agentIdFindings(
   const steps = modelSteps(flow);
   for (const { id, node } of steps) {
     const raw = (node.data as { agent_id?: unknown } | null)?.agent_id;
-    const agentId = typeof raw === "string" ? raw.trim() : "";
-    const result = resolveCanonicalAgentPackageFrom(agentId, installed);
+    const { agentId, result, packs } = lookupStepAgent(raw, installed, unread);
     if (result.ok) continue;
-    if (result.reason === "unknown") {
-      const deferred = resolveCanonicalAgentPackageFrom(agentId, unread);
-      const packs = deferred.ok ? [deferred.packageName] : deferred.matches;
-      if (packs?.length) {
-        notRead.push(`${name}: ${FLOW_REL} ${id}: agent_id ${agentId}, packs not read: ${packs.join(", ")}`);
-        continue;
-      }
+    if (packs.length) {
+      notRead.push(`${name}: ${FLOW_REL} ${id}: agent_id ${agentId}, packs not read: ${packs.join(", ")}`);
+      continue;
     }
     const problem = result.reason === "empty" ? "missing agent_id" : `${result.reason} agent_id ${agentId}`;
     findings.push(`${name}: ${FLOW_REL} ${id}: ${problem}, so no assigned skill reaches the step`);
@@ -640,21 +983,12 @@ function chosenSelectionRows() {
   return derived.selection;
 }
 
-async function chosenInjectedSet() {
-  const rows = chosenSelectionRows();
-  // The bridge's port (src/app/api/llm-bridge/route.ts, `runSelectedSkills`): a non-empty selected set
-  // replaces the computed assignment, each row with its pinned revision.
-  const selected = [...new Map(rows.map((r) => [r.skillId, { skillId: r.skillId, revisionId: r.skillRevisionId }])).values()];
-  return resolveInjectedSkillSet(
-    { kind: "agent-run", agentId: "made-up-agent", runId: "run-1", userId: USER },
-    {
-      authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
-      resolveDeclaredDependencySkills: async () => [{ skillId: DEPENDENCY }],
-      resolveRunRecommendedSkills: async () => (selected.length > 0 ? selected : assignedSkillIds().map((skillId) => ({ skillId }))),
-      resolvePersonalDelta: async () => null,
-    } as never,
-  );
-}
+/** The run's stored selection: the route reads it in place of the assignments, each skill at its pinned revision. */
+const chosenInjectedSet = async () => {
+  const handed = await throughRoute(MADE_UP_STEP, madeUpTree, chosenSelectionRows());
+  expect(assignmentFinding(MADE_UP_STEP, CHOSEN_SETTING)).toBeUndefined();
+  return handed!.injectedSkills;
+};
 
 let chosenSetCache: ReturnType<typeof chosenInjectedSet> | undefined;
 const chosenSetPromise = () => (chosenSetCache ??= chosenInjectedSet());
@@ -666,15 +1000,16 @@ const chosenSetPromise = () => (chosenSetCache ??= chosenInjectedSet());
 type SkillSetting = {
   label: string;
   expected: readonly string[];
-  injected: () => ReturnType<typeof injectedSet>;
+  /** The run's stored selection (none for the assigned skills). */
+  selected: () => Array<{ skillId: string; skillRevisionId: string }>;
   body: (id: string) => string;
   upload?: (id: string) => string;
 };
-const ASSIGNED_SETTING: SkillSetting = { label: "assigned", expected: Object.values(ASSIGNED), injected: injectedSetPromise, body: bodyOf };
+const ASSIGNED_SETTING: SkillSetting = { label: "assigned", expected: Object.values(ASSIGNED), selected: () => [], body: bodyOf };
 const CHOSEN_SETTING: SkillSetting = {
   label: "chosen at run start",
   expected: CHOSEN,
-  injected: chosenSetPromise,
+  selected: chosenSelectionRows,
   body: pinnedBodyOf,
   upload: (id) => uploadOf(pinnedRevOf(id)),
 };
@@ -698,14 +1033,46 @@ async function runChosen(
   return captured;
 }
 
+function assignmentFinding(data: StepData, setting: SkillSetting): string | undefined {
+  if (setting.label === CHOSEN_SETTING.label) {
+    if (bridge.readFor.length) return `the route read assignments for ${bridge.readFor.join(", ")} instead of no agent`;
+    return;
+  }
+  const { result } = lookupStepAgent(data.agent_id, bridge.installed.map(agentIdentity), []);
+  if (!result.ok) {
+    return `the step names the agent ${JSON.stringify(data.agent_id ?? null)}, which is no installed agent, so no ${setting.label} skill reaches it`;
+  }
+  if (bridge.readFor.length !== 1 || bridge.readFor[0] !== result.packageName) {
+    return `the route read assignments for ${bridge.readFor.join(", ") || "no agent"} instead of ${result.packageName}`;
+  }
+}
+
+async function mediaFinding(data: StepData, tree: ExtensionTree, setting: SkillSetting, media: MediaCall) {
+  const handed = await throughRoute(data, tree, setting.selected(), media);
+  const [call] = bridge.mediaCalls;
+  if (handed || bridge.mediaCalls.length !== 1 || call?.member !== media.member) {
+    return `the route must call only adapter.${media.member} exactly once`;
+  }
+  const problem = assignmentFinding(data, setting);
+  if (problem) return problem;
+  const lost = setting.expected.filter((id) => !call.system.includes(setting.body(id)));
+  if (lost.length) return `the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`;
+}
+
 /** Findings of (a) or (c) for one agent: each model step and delivery way on which a skill of the setting does not arrive. */
 async function skillFindings(
   name: string,
   flow: unknown,
   served: Served,
   setting: SkillSetting = ASSIGNED_SETTING,
+  tree: ExtensionTree = madeUpTree,
+  unread: string[] = [],
 ): Promise<{ findings: string[]; steps: number; keptLists: string[] }> {
+  const known = bridge.installed;
+  const installed = known.map(agentIdentity);
+  const unreadPacks = unread.map(agentIdentity);
   const findings: string[] = [];
+  const stepData = modelStepData(flow);
   const keptLists: string[] = [];
   const steps = modelStepIds(flow);
   const source = JSON.stringify(flow);
@@ -726,31 +1093,61 @@ async function skillFindings(
     // The names come from the policy the bridge applies, never from a second reading of the flow:
     // steps that share an id would read other names there. With no kept list nothing is cut.
     const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
-    for (const { provider, way } of WAYS) {
-      captured = undefined;
-      const injectedSkills = await setting.injected();
-      await withActorContext(actor, () =>
-        runSkillAwareDeterministicLlmTask({
-          provider,
-          system: "BASE",
-          user: "u",
-          injectedSkills,
-          readSkillRevisionFiles: readRevisionFiles,
-          extraTools: [ownMount(), mcpServer([...listed, UNLISTED_ACTION])],
-          stepToolPolicy: policy as never,
-        } as never),
-      );
-      const call = captured as GenerateInput | undefined;
-      const lost: string[] = [];
-      for (const id of setting.expected) {
-        if (!call || !(await skillReached(call, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
+    for (const data of stepData.get(stepId)!) {
+      // (g) The set of skills the route hands this step: it reads the assignments of the agent the step names.
+      const [pack] = lookupStepAgent(data.agent_id, installed, unreadPacks).packs;
+      let handed: Handed | null;
+      try {
+        if (pack) installAgents([...known, pack]);
+        if (data.media !== undefined) {
+          for (const media of MEDIA_CALLS) {
+            const problem = await mediaFinding(data, tree, setting, media);
+            if (problem) findings.push(`${name}: ${FLOW_REL} ${stepId}: on the media call for ${media.label} ${problem}`);
+          }
+          continue;
+        }
+        handed = await throughRoute(data, tree, setting.selected());
+        if (!handed) {
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: the route does not call the model orchestration`);
+          continue;
+        }
+        const problem = assignmentFinding(data, setting);
+        if (problem) {
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: ${problem}`);
+          continue;
+        }
+      } finally {
+        if (pack) installAgents(known);
       }
-      if (lost.length > 0) {
-        findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
+      const { injectedSkills, tools, call: handedCall } = handed;
+      const reader = tools.some((t) => t.type === "shell") ? [] : [ownMount()];
+      for (const { provider, way, transport } of WAYS) {
+        // A kept list can exclude the container or give a reader name to an action.
+        const inline = (transport === "provider_container" && policy.kind === "declared" && !policy.tools.includes("container_skills")) ||
+          (transport === "hosted_shell" && listed.some((name) => BUILTIN_TOOL_MODEL_FACING_NAMES.shell.includes(name)));
+        const expected = inline ? "system_prompt_inline" : transport;
+        captured = undefined;
+        await withActorContext(actor, () =>
+          runSkillAwareDeterministicLlmTask({
+            ...handedCall,
+            provider,
+            injectedSkills,
+            extraTools: [...reader, ...tools, mcpServer([...listed, UNLISTED_ACTION])],
+            stepToolPolicy: policy as never,
+          } as never),
+        );
+        const call = captured as GenerateInput | undefined;
+        const lost: string[] = [];
+        for (const id of setting.expected) {
+          if (!call || !(await skillReached(call, expected, id, setting.body(id), setting.upload?.(id)))) lost.push(id);
+        }
+        if (lost.length > 0) {
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: on the ${way} way${inline ? " (instruction text)" : ""} the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")} do not reach the step`);
+        }
       }
     }
   }
-  return { findings, steps: steps.length, keptLists };
+  return { findings: [...new Set(findings)], steps: steps.length, keptLists };
 }
 
 // --- (b) the assigned context reaches its slot -----------------------------
@@ -1145,7 +1542,7 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
     const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
     for (const { provider, way } of WAYS) {
       captured = undefined;
-      const injectedSkills = await injectedSetPromise();
+      const injectedSkills = await withPorts([DECLARED[0]!]);
       await withActorContext(actor, () =>
         runSkillAwareDeterministicLlmTask({
           provider,
@@ -1167,13 +1564,13 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
 
 // --- made-up agents ---------------------------------------------------------
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
-const modelStep = (id: string, tools?: unknown) => ({
+const modelStep = (id: string, tools?: unknown, data: StepData = MADE_UP_STEP) => ({
   component_type: "ApiNode",
   id,
   name: id,
   url: MODEL_BRIDGE,
   http_method: "POST",
-  data: {},
+  data: { ...MADE_UP_STEP, ...data },
   ...(tools === undefined ? {} : { metadata: { cinatra: { tools } } }),
 });
 function flowOf(steps: Array<Record<string, unknown>>, contextSlots?: unknown[]) {
@@ -1260,6 +1657,35 @@ const sharedIdCollision = () =>
   ]);
 
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
+  for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+    // The provider container's two cells are the next stage.
+    for (const { provider, transport, way } of WAYS.filter((w) => w.transport !== "provider_container")) {
+      it(`${provider} delivers skills (${setting.label}) through ${way}`, async () => {
+        const handed = await throughRoute(MADE_UP_STEP, madeUpTree, setting.selected());
+        expect(assignmentFinding(MADE_UP_STEP, setting)).toBeUndefined();
+        const call = await runChosen(provider, async () => handed!.injectedSkills);
+        expect(call).toBeDefined();
+        for (const id of setting.expected) {
+          expect(await skillReached(call!, transport, id, setting.body(id), setting.upload?.(id)), id).toBe(true);
+        }
+      });
+    }
+    for (const media of MEDIA_CALLS) {
+      // red-first-pin: adapter.generateFromMediaFile receives skills (assigned) in system for an uploaded file
+      // red-first-pin: adapter.generateFromMediaFile receives skills (chosen at run start) in system for an uploaded file
+      it(`adapter.${media.member} receives skills (${setting.label}) in system for ${media.label}`, async () => {
+        const data = { ...MADE_UP_STEP, media: { url: media.url, kind: "audio" }, cinatra_llm: { capabilityRequired: "media_input" } };
+        expect(await mediaFinding(data, madeUpTree, setting, media)).toBeUndefined();
+      });
+    }
+  }
+
+  // red-first-pin: instruction text cannot replace a hosted reader
+  it("instruction text cannot replace a hosted reader", async () => {
+    const id = CHOSEN[0]!;
+    expect(await skillReached({ system: pinnedBodyOf(id) }, "hosted_shell", id, pinnedBodyOf(id))).toBe(false);
+  });
+
   // red-first-pin: (a) a model step must name one installed agent for assigned skills to reach it
   it("(a) a model step must name one installed agent for assigned skills to reach it", () => {
     const installed = [agentIdentity(MADE_UP)];
@@ -1327,6 +1753,184 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the ${setting.label} skill(s) ${setting.expected.map(slugOf).join(", ")} do not reach the step`,
       ]);
     }
+  }, 60_000);
+
+  // red-first-pin: (g) declared skill dependencies that take a place an assigned skill needs push it out
+  it("(g) declared skill dependencies that take a place an assigned skill needs push it out", async () => {
+    // Five assigned skills and the person's own personal skill need six of the places a call has.
+    for (const [declared, lostIds] of [[DECLARED.slice(0, 2), []], [DECLARED, [ASSIGNED.workspace]]] as const) {
+      const set = await withPorts([...declared]);
+      for (const { provider, way, transport } of WAYS) {
+        const call = await runChosen(provider, async () => set);
+        const lost: string[] = [];
+        for (const id of [...declared, ...Object.values(ASSIGNED)]) if (!(await skillReached(call!, transport, id))) lost.push(id);
+        if (!call!.system?.includes(PERSONAL_BODY)) lost.push("made-up-personal-skill");
+        expect(lost, `${way}: ${declared.length} declared`).toEqual(lostIds);
+      }
+    }
+  }, 60_000);
+
+  // red-first-pin: (g) an agent that declares several skill dependencies keeps the person's assigned skills
+  it("(g) an agent that declares several skill dependencies keeps the person's assigned skills", async () => {
+    const r = await skillFindings("@example/made-up-many-agent", flowOf([modelStep("step", undefined, { agent_id: "made-up-many-agent" })]), () => false);
+    expect(r.steps).toBe(1);
+    expect(r.findings).toEqual([]);
+  }, 60_000);
+
+  // red-first-pin: (g) a step that requires an output field is judged by its skills alone
+  it("(g) a step that requires an output field is judged by its skills alone", async () => {
+    const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
+    const mediaStep = { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: { capabilityRequired: "media_input" } };
+    for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+      for (const data of [MADE_UP_STEP, mediaStep]) {
+        const flow = flowOf([
+          modelStep("closed", undefined, { ...data, output_schema: schema }),
+          modelStep("open", undefined, { ...data, open_output_schema: schema }),
+        ]);
+        const r = await skillFindings(MADE_UP, flow, () => false, setting);
+        expect(r.steps).toBe(2);
+        expect(r.findings).toEqual([]);
+      }
+    }
+  }, 60_000);
+
+  // red-first-pin: (g) a step reaches the route and the model call with the data it was pinned with
+  it("(g) a step reaches the route and the model call with the data it was pinned with", async () => {
+    const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
+    const data: StepData = {
+      agent_id: "made-up-agent",
+      system: "PINNED-SYSTEM-TEXT",
+      user: "PINNED-USER-TEXT {{ question }}",
+      max_steps: 9,
+      toolbox_ids: ["cinatra-mcp", "web_search"],
+      output_schema: schema,
+      completed_error_codes: ["made_up_code"],
+      package_version: "1.2.3",
+      cinatra_llm: { preferredProvider: "openai", preferredModel: "made-up-model" },
+    };
+    expect(asSent({ ...data, agent_run_id: "{{ agent_run_id }}", attachments: "{{ files }}", user_envelope: true })).toEqual(data);
+    const media = { url: "{{ mediaUrl }}", kind: "{{ kind }}" };
+    expect(asSent({ ...data, media }, MEDIA_CALLS[1]).media).toEqual({ ...media, url: MEDIA_CALLS[1].url });
+    const { tools, call } = (await throughRoute(data, madeUpTree))!;
+    expect(tools).toContainEqual({ type: "web_search" });
+    expect(call).toMatchObject({ system: data.system, user: data.user, maxSteps: 9, declaredToolboxIds: ["cinatra-mcp"], outputSchema: schema });
+    expect(bridge.handed!.preferredModel).toBe("made-up-model");
+    const r = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, data)]), () => false);
+    expect(r.findings).toEqual([]);
+    expect(captured).toMatchObject({ prompt: data.user, maxSteps: 9 });
+    expect(captured!.system).toContain(data.system);
+  }, 60_000);
+
+  // red-first-pin: (g) a step that sends a user envelope is judged by its skills alone
+  it("(g) a step that sends a user envelope is judged by its skills alone", async () => {
+    const attachment = '{"artifactId": {{ id | tojson }}, "size": {{ size | tojson }}}';
+    for (const user of ["{{ userResponse }}", `{"text": {{ question | tojson }}, "attachments": [${attachment}]}`]) {
+      const r = await skillFindings(MADE_UP, flowOf([modelStep("write", undefined, { user, user_envelope: true })]), () => false);
+      expect(r.steps).toBe(1);
+      expect(r.findings).toEqual([]);
+    }
+  }, 60_000);
+
+  // red-first-pin: (g) an agent's own skill takes its real size of the text budget, its reference files included
+  it("(g) an agent's own skill takes its real size of the text budget, its reference files included", async () => {
+    const data = { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: { capabilityRequired: "media_input" } };
+    const nearlyAll = "x".repeat(resolveInlineSkillBudgetBytes(process.env) - 300);
+    const own = "skills/made-up-agent";
+    const cases = [
+      ["small", { [`${own}/SKILL.md`]: `Read \`${GUIDE}\`.\n`, [`${own}/${GUIDE}`]: "short" }, false],
+      ["long-text", { [`${own}/SKILL.md`]: nearlyAll }, true],
+      ["long-reference", { [`${own}/SKILL.md`]: `Read \`${GUIDE}\`.\n`, [`${own}/${GUIDE}`]: nearlyAll }, true],
+    ] as const;
+    for (const [label, files, loses] of cases) {
+      const tree = writeTree(path.join(skillRoot, `own-skill-${label}`), [{ name: MADE_UP, pkg: { name: MADE_UP, cinatra: { kind: "agent" } }, files }]);
+      for (const media of MEDIA_CALLS) {
+        const problem = await mediaFinding(data, tree, ASSIGNED_SETTING, media);
+        if (loses) expect(problem, `${label}: ${media.label}`).toMatch(/^the assigned skill\(s\) .* do not reach the step$/);
+        else expect(problem, `${label}: ${media.label}`).toBeUndefined();
+      }
+    }
+  }, 60_000);
+
+  // red-first-pin: (g) a step of an inline child flow gets the assignments of the agent the step names
+  it("(g) a step of an inline child flow gets the assignments of the agent the step names", async () => {
+    const childStep = modelStep("child__write", undefined, { agent_id: "made-up-child-agent" });
+    const flow = flowOf([modelStep("own"), partOf("child", childStep)]);
+    // Each agent has an assignment of its own, so each step shows whose it got.
+    assignParentAndChild();
+    const got: Record<string, unknown> = {};
+    for (const [id, [data]] of modelStepData(flow)) {
+      const handed = await throughRoute(data!, madeUpTree);
+      const members = injectedSkillMembers(handed!.injectedSkills).filter((m) => m.rank === "recommendation");
+      got[id] = { readFor: bridge.readFor, skills: members.map((m) => m.skillId) };
+    }
+    expect(got).toEqual({
+      own: { readFor: ["@example/made-up-agent"], skills: [ASSIGNED.user] },
+      child__write: { readFor: ["@example/made-up-child-agent"], skills: [ASSIGNED.team] },
+    });
+    // The whole check, with both agents assigned at every scope.
+    installAgents(["@example/made-up-agent", "@example/made-up-child-agent"]);
+    const r = await skillFindings(MADE_UP, flow, () => false);
+    expect(r.steps).toBe(2);
+    expect(r.findings).toEqual([]);
+  }, 60_000);
+
+  // red-first-pin: (g) both media calls get the assignments of the agent the step names
+  it("(g) both media calls get the assignments of the agent the step names", async () => {
+    assignParentAndChild();
+    const data = { ...MADE_UP_STEP, agent_id: "made-up-child-agent", cinatra_llm: { capabilityRequired: "media_input" } };
+    const setting = { ...ASSIGNED_SETTING, expected: [ASSIGNED.team] };
+    for (const media of MEDIA_CALLS) {
+      expect(await mediaFinding(data, madeUpTree, setting, media)).toBeUndefined();
+      expect(bridge.readFor).toEqual([CHILD]);
+      expect(bridge.mediaCalls[0]!.system).toContain(bodyOf(ASSIGNED.team));
+      expect(bridge.mediaCalls[0]!.system).not.toContain(bodyOf(ASSIGNED.user));
+    }
+
+    // Keep the child's rows but record a read for the parent.
+    const rows = bridge.assigned.get(CHILD);
+    const read = vi.spyOn(bridge.assigned, "get").mockImplementation(() => {
+      bridge.readFor[0] = MADE_UP;
+      return rows;
+    });
+    try {
+      const problem = `the route read assignments for ${MADE_UP} instead of ${CHILD}`;
+      for (const media of MEDIA_CALLS) {
+        expect(await mediaFinding(data, madeUpTree, setting, media)).toBe(problem);
+      }
+      const flow = flowOf([modelStep("write", undefined, { agent_id: data.agent_id })]);
+      const r = await skillFindings(MADE_UP, flow, () => false, setting);
+      expect(r.findings).toEqual([`${MADE_UP}: ${FLOW_REL} write: ${problem}`]);
+    } finally {
+      read.mockRestore();
+    }
+  }, 60_000);
+
+  // red-first-pin: (g) a step that sends media but falls back to text is a finding
+  it("(g) a step that sends media but falls back to text is a finding", async () => {
+    const flow = flowOf([modelStep("listen", undefined, { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: {} })]);
+    const r = await skillFindings(MADE_UP, flow, () => false);
+    expect(r.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} listen: on the media call for an address the provider reads the route must call only adapter.generate exactly once`,
+      `${MADE_UP}: ${FLOW_REL} listen: on the media call for an uploaded file the route must call only adapter.generateFromMediaFile exactly once`,
+    ]);
+  }, 60_000);
+
+  // red-first-pin: (g) an unread pack with the same short name leaves the installed agent's skills intact
+  it("(g) an unread pack with the same short name leaves the installed agent's skills intact", async () => {
+    const flow = flowOf([modelStep("write")]);
+    const r = await skillFindings(MADE_UP, flow, () => false, ASSIGNED_SETTING, madeUpTree, ["@other/made-up-agent"]);
+    expect(r.findings).toEqual([]);
+    expect(bridge.readFor).toEqual([MADE_UP]);
+  }, 60_000);
+
+  // red-first-pin: (g) an unread pack stands in only for the step that names it
+  it("(g) an unread pack stands in only for the step that names it", async () => {
+    const known = [...bridge.installed];
+    const flow = flowOf([modelStep("write", undefined, { agent_id: "unread-pack" })]);
+    const r = await skillFindings(MADE_UP, flow, () => false, ASSIGNED_SETTING, madeUpTree, ["@example/unread-pack"]);
+    expect(r.findings).toEqual([]);
+    expect(bridge.readFor).toEqual(["@example/unread-pack"]);
+    expect(bridge.installed).toEqual(known);
   }, 60_000);
 
   it("an assigned context reaches an override slot of one item and an accumulating slot at every scope", async () => {
@@ -1399,12 +2003,12 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     // The choice pinned the revision offered then; the skill's head has since moved to a later revision.
     expect(chosenSelectionRows().map((r) => [r.skillId, r.skillRevisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
     for (const id of CHOSEN) expect(revisionStore.active.get(id)).toBe(laterRevOf(id));
-    for (const { provider, way } of WAYS) {
+    for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
       for (const id of CHOSEN) {
-        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
-        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
+        expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
+        expect(await laterRevisionReached(call!, id), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
       }
     }
   });
@@ -1440,12 +2044,12 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   it("(c) a chosen revision that is the active one (a rollback) is delivered from the revision store, not the disk projection, on every way", async () => {
     // A rollback made the pinned revision active again; the installed skill on disk still holds the later text.
     for (const id of CHOSEN) revisionStore.active.set(id, pinnedRevOf(id));
-    for (const { provider, way } of WAYS) {
+    for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
       for (const id of CHOSEN) {
-        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
-        expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} from the disk`).toBe(false);
+        expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the active pinned revision`).toBe(true);
+        expect(await laterRevisionReached(call!, id), `${way}: ${slugOf(id)} from the disk`).toBe(false);
       }
     }
   });
@@ -1469,22 +2073,17 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   it("(c) a skill that is both a declared dependency and chosen at run start is delivered at the chosen revision, on every way", async () => {
     const id = CHOSEN[0]!;
     const both = () =>
-      resolveInjectedSkillSet(
-        { kind: "agent-run", agentId: "made-up-agent", runId: "run-2", userId: USER },
-        {
-          authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
-          resolveDeclaredDependencySkills: async () => [{ skillId: id }],
-          resolveRunRecommendedSkills: async () => [{ skillId: id, revisionId: pinnedRevOf(id) }],
-          resolvePersonalDelta: async () => null,
-        } as never,
-      );
+      withPorts([id], [{ skillId: id, skillRevisionId: pinnedRevOf(id) }]);
     const members = injectedSkillMembers(await both());
-    expect(members.map((m) => [m.skillId, m.rank, m.revisionId])).toEqual([[id, "declared_dependency", pinnedRevOf(id)]]);
-    for (const { provider, way } of WAYS) {
+    expect(members.map((m) => [m.skillId, m.rank, m.revisionId])).toEqual([
+      ["made-up-personal-skill", "personal_delta", "personal-rev-1"],
+      [id, "declared_dependency", pinnedRevOf(id)],
+    ]);
+    for (const { provider, way, transport } of WAYS) {
       const call = await runChosen(provider, both);
       expect(call, way).toBeDefined();
-      expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
-      expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: at the later revision`).toBe(false);
+      expect(await skillReached(call!, transport, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: at the chosen revision`).toBe(true);
+      expect(await laterRevisionReached(call!, id), `${way}: at the later revision`).toBe(false);
     }
   });
 
@@ -1740,7 +2339,10 @@ function classifyPack(pkg: { cinatra?: { kind?: string } } | null | undefined, h
   if (pkg?.cinatra?.kind !== "agent") return "not-agent";
   return hasFlow ? "with-flow" : "config-only";
 }
-function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configOnly: ConfigOnlyAgent[] } {
+/** A file of a pack at its pinned commit, byte for byte. */
+const pinnedFile = (dir: string, sha: string, file: string): Buffer =>
+  execFileSync("git", ["--no-replace-objects", "-C", dir, "cat-file", "blob", `${sha}:${file}`], { env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, maxBuffer: 64 << 20 });
+function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configOnly: ConfigOnlyAgent[]; tree: ExtensionTree } {
   expect(existsSync(path.join(REPO_ROOT, "extensions")), "run `node scripts/ci/sync-dev-extensions.mjs --pinned` first").toBe(true);
   const required = new Set<string>(
     (JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")).packages ?? []).map(
@@ -1750,6 +2352,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configO
   const agents: PinnedAgent[] = [];
   const notRead: string[] = [];
   const configOnly: ConfigOnlyAgent[] = [];
+  const packs: TreePack[] = [];
   const read: Array<{ name: string; pkg: { cinatra?: { kind?: string } }; flow: unknown }> = [];
   for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
     if (!existsSync(path.join(REPO_ROOT, "extensions", name.slice(1)))) {
@@ -1758,8 +2361,10 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configO
       continue;
     }
     const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
-    const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
+    const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string; link: boolean }>).map((e) => [e.rel, e]));
     const pkg = readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`) as { cinatra?: { kind?: string } };
+    const skillFiles = [...entries.values()].filter((e) => e.rel.startsWith("skills/") && !e.link).map((e) => e.rel);
+    packs.push({ name, pkg, files: Object.fromEntries(skillFiles.map((file) => [file, pinnedFile(dir, sha, file)])) });
     const flowEntry = entries.get(FLOW_REL);
     const packClass = classifyPack(pkg, flowEntry !== undefined);
     if (packClass === "not-agent") {
@@ -1785,7 +2390,7 @@ function readPinnedAgents(): { agents: PinnedAgent[]; notRead: string[]; configO
       judgeTool({ kind: "model", tool, reason: undefined }, { passthrough: new Set(), coreMcp, declared, connectors, builtinKinds: new Set() }) === null;
     agents.push({ name: p.name, pkg: p.pkg, flow: p.flow, served });
   }
-  return { agents, notRead, configOnly };
+  return { agents, notRead, configOnly, tree: writeTree(path.join(skillRoot, "pinned"), packs) };
 }
 
 describe("every pinned agent: what a person sets on the scope assignment screen reaches its runs", () => {
@@ -1793,6 +2398,11 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
   beforeAll(() => {
     fleet = readPinnedAgents();
     if (fleet.notRead.length) console.info(`[lifecycle-settings] packs pinned for development only, not checked out, not read: ${fleet.notRead.join(", ")}`);
+  });
+
+  beforeEach(() => {
+    const names = [...fleet.agents, ...fleet.configOnly].map((a) => a.name);
+    installAgents(names);
   });
 
   it("reads the pinned agents and their flows", () => {
@@ -1851,7 +2461,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     let steps = 0;
     let kept = 0;
     for (const { name, flow, served } of fleet.agents) {
-      const r = await skillFindings(name, flow, served);
+      const r = await skillFindings(name, flow, served, ASSIGNED_SETTING, fleet.tree, fleet.notRead);
       findings.push(...r.findings);
       steps += r.steps;
       kept += r.keptLists.length;
@@ -1881,7 +2491,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     let steps = 0;
     let kept = 0;
     for (const { name, flow, served } of fleet.agents) {
-      const r = await skillFindings(name, flow, served, CHOSEN_SETTING);
+      const r = await skillFindings(name, flow, served, CHOSEN_SETTING, fleet.tree, fleet.notRead);
       findings.push(...r.findings);
       steps += r.steps;
       kept += r.keptLists.length;
