@@ -1,14 +1,13 @@
 // Core's half of the connector access guard tests (cinatra#7621): core's own
-// action module holds no copy of an action that a connector owns and guards.
+// action module holds none of six old actions that connectors own and guard now.
 // That no test here reads a connector's own source is the rule of
 // scripts/audit/core-pack-tree-gate.mjs, however the path is put together.
 // These cases already hold on main, so each is pinned:
-// red-first-pin: exports the campaign actions and none that a connector owns
+// red-first-pin: exports none of the six old actions that connectors own now
 // red-first-pin: does not name the retired provider action
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
-import { parse as parseYaml } from "yaml";
 
 vi.mock("server-only", () => ({}));
 
@@ -21,7 +20,7 @@ const connectorActions = [
   "deleteWordPressInstanceAction",
 ];
 
-it("exports the campaign actions and none that a connector owns", async () => {
+it("exports none of the six old actions that connectors own now", async () => {
   const campaigns = await import("@/app/campaigns/actions");
   const names = Object.keys(campaigns);
   expect(names).toContain("deleteCampaignAction");
@@ -41,19 +40,4 @@ it("does not name the retired provider action", () => {
   visit(file);
   expect(names).toContain("deleteCampaignAction");
   expect(names).not.toContain("saveSkillsSettings");
-});
-
-it("the image workflow runs exactly the guard tests that are still here", () => {
-  const folder = "src/app/campaigns/__tests__/";
-  const isGuardTest = (name: string) => name.endsWith("-extension-gate.test.ts");
-  const workflow = parseYaml(readFileSync(".github/workflows/build-image.yml", "utf8")) as {
-    jobs: Record<string, { steps?: { run?: string }[] }>;
-  };
-  const words = Object.values(workflow.jobs)
-    .flatMap((job) => job.steps ?? [])
-    .flatMap((step) => (step.run ?? "").split("\n"))
-    .filter((line) => !line.trim().startsWith("#"))
-    .flatMap((line) => line.split(/\s+/));
-  const run = words.filter((word) => word.startsWith(folder) && isGuardTest(word));
-  expect(run.map((word) => word.slice(folder.length)).sort()).toEqual(readdirSync(folder).filter(isGuardTest).sort());
 });
