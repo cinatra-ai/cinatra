@@ -635,9 +635,9 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
     providerKind?: string;
   }) {
     await writeExtension({
-      vendor: "cinatra-ai",
-      pkgDir: "web-research-agent",
-      name: "@cinatra-ai/web-research-agent",
+      vendor: "example",
+      pkgDir: "desk-research-agent",
+      name: "@example/desk-research-agent",
       kind: "agent",
       dependencies: over?.consumerDeps ?? [skillEdge("@cinatra-ai/web-research-skill")],
       slugs: [],
@@ -653,7 +653,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
 
   it("resolves a consumer's declared skill edge to the provider's bundle + catalog id", async () => {
     await writeConsumerAndProvider();
-    const edge = await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent");
+    const edge = await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent");
     expect(edge).toEqual({
       packageName: "@cinatra-ai/web-research-skill",
       slug: "web-research",
@@ -696,14 +696,14 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
         skillEdge("@cinatra-ai/other-skill"),
       ],
     });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 
   it("ignores an OPTIONAL skill edge (only a required one delivers)", async () => {
     await writeConsumerAndProvider({
       consumerDeps: [skillEdge("@cinatra-ai/web-research-skill", { requirement: "optional" })],
     });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 
   it("delivers on a RUNTIME edge only — peer and install-time never inject", async () => {
@@ -711,11 +711,11 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
       await writeConsumerAndProvider({
         consumerDeps: [skillEdge("@cinatra-ai/web-research-skill", { edgeType })],
       });
-      expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+      expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
     }
     // …and the runtime edge still does.
     await writeConsumerAndProvider();
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).not.toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).not.toBeNull();
   });
 
   it("refuses a kind:\"skill\" CONSUMER — a provider never chains a skill of its own", async () => {
@@ -756,26 +756,26 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
 
   it("returns null when the declared provider is absent (uninstalled)", async () => {
     await writeExtension({
-      vendor: "cinatra-ai",
-      pkgDir: "web-research-agent",
-      name: "@cinatra-ai/web-research-agent",
+      vendor: "example",
+      pkgDir: "desk-research-agent",
+      name: "@example/desk-research-agent",
       kind: "agent",
       dependencies: [skillEdge("@cinatra-ai/web-research-skill")],
       slugs: [],
     });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 
   it("returns null when the provider is not a kind:\"skill\" package", async () => {
     await writeConsumerAndProvider({ providerKind: "artifact" });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 
   it("returns null when the provider does not ship EXACTLY ONE bundle", async () => {
     await writeConsumerAndProvider({ providerSlugs: [] });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
     await writeConsumerAndProvider({ providerSlugs: ["a", "b"] });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 
   it("returns null when the provider extension is TOMBSTONED (all rows archived)", async () => {
@@ -783,7 +783,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
     readEffectiveStatusMock.mockResolvedValue(
       new Map([["@cinatra-ai/web-research-skill", "archived"]]),
     );
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 
   it("still resolves when the lifecycle-status READ FAILS (documented fail-open)", async () => {
@@ -794,7 +794,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
     // posture is a decision, not an accident.
     await writeConsumerAndProvider();
     readEffectiveStatusMock.mockRejectedValue(new Error("status store down"));
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toEqual(
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toEqual(
       expect.objectContaining({ skillId: "@cinatra-ai/web-research-skill:web-research" }),
     );
   });
@@ -808,7 +808,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
         { edgeType: "runtime", requirement: "required", kind: "skill" }, // no packageName
       ],
     });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
 });
 
@@ -832,9 +832,9 @@ describe("declared skill edge — ROLE selection", () => {
 
   async function writeRolelessConsumerAndProvider() {
     await writeExtension({
-      vendor: "cinatra-ai",
-      pkgDir: "web-research-agent",
-      name: "@cinatra-ai/web-research-agent",
+      vendor: "example",
+      pkgDir: "desk-research-agent",
+      name: "@example/desk-research-agent",
       kind: "agent",
       dependencies: [skillEdgeLocal("@cinatra-ai/web-research-skill")],
       slugs: [],
@@ -930,7 +930,7 @@ describe("declared skill edge — ROLE selection", () => {
 
   it("the run-MOUNT surface still resolves a ROLE-LESS edge (wave-2 behaviour is untouched)", async () => {
     await writeRolelessConsumerAndProvider();
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("web-research-agent")).toEqual(
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toEqual(
       expect.objectContaining({ skillId: "@cinatra-ai/web-research-skill:web-research" }),
     );
   });
@@ -938,7 +938,7 @@ describe("declared skill edge — ROLE selection", () => {
   it("a role-less edge is NOT a matcher edge (resolveDeclaredSkillEdgeForPackage is role-exact)", async () => {
     await writeRolelessConsumerAndProvider();
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/web-research-agent", "matcher"),
+      await resolveDeclaredSkillEdgeForPackage("@example/desk-research-agent", "matcher"),
     ).toBeNull();
   });
 
