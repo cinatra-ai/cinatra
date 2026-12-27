@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 
 const RULE = "manifest.license-text-differs";
+const HINT = "manifest.license-text-not-compared";
 const APACHE = readFileSync(new URL("../../../LICENSE", import.meta.url), "utf8");
 const MIT = `MIT License
 
@@ -42,7 +43,7 @@ const NOTICE = 'Licensed under the Apache License, Version 2.0 (the "License");\
 function found(license, files) {
   const pkg = { name: "@example-org/made-up-artifact", version: "0.1.0", ...license, cinatra: { kind: "artifact" } };
   return checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), ...files })
-    .map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings.filter((f) => f.rule === RULE);
+    .map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings.filter((f) => f.rule.startsWith("manifest.license-text-"));
 }
 
 describe("reported", () => {
@@ -56,6 +57,7 @@ describe("reported", () => {
     const [first, ...rest] = found({ license }, { LICENSE: text });
     expect(rest).toEqual([]);
     expect(first).toMatchObject({ rule: RULE, file: "LICENSE" });
+    expect(first.severity).toBeUndefined();
     expect(first.detail).toContain(`Put the full text of ${license} in the file`);
   });
 
@@ -69,14 +71,45 @@ describe("reported", () => {
   });
 
   it("the text of MIT with a word of a sentence left out", () => {
-    for (const word of ["sublicense, ", "substantial ", "EXPRESS OR\n", "TORT "]) {
+    for (const word of ["sublicense, ", "substantial ", "EXPRESS ", "TORT "]) {
       expect(MIT).toContain(word);
-      expect(found({ license: "MIT" }, { LICENSE: MIT.replace(word, "") }), word).toHaveLength(1);
+      expect(found({ license: "MIT" }, { LICENSE: MIT.replace(word, "") }).map((f) => f.rule), word).toEqual([RULE]);
     }
   });
 
   it.each(["LICENSE.md", "license.txt", "COPYING"])("another text in the file %s", (file) => {
     expect(found({ license: "MIT" }, { [file]: APACHE }).map((f) => f.file)).toEqual([file]);
+  });
+});
+
+describe("a text that is not plain is not judged", () => {
+  const linked = MIT.replace("this software", "this [software](#software)");
+  it.each([
+    ["a tag", MIT.replace("hereby", '<strong title="a > b">hereby</strong>')],
+    ["a comment", MIT.replace("hereby", "<!-- a comment -->hereby")],
+    ["a link", linked],
+    ["a link with its address below", MIT.replace("this software", "this [software][1]")],
+    ["the address of a link", MIT.replace("subject to", "\n\n[1]: #software\n\nsubject to")],
+    ["a character reference", MIT.replace("hereby", "here&shy;by")],
+    ["a backslash", MIT.replace("hereby", "here\\by")],
+    ["a hidden character", MIT.replace("hereby", "here\u00ADby")],
+    ["bytes of another encoding", MIT.replace("hereby", "here\uFFFDby")],
+    ["a word split at the end of a line", MIT.replace("hereby", "here-\nby")],
+  ])("%s gives a hint and no refusal", (_, text) => {
+    expect(text).not.toBe(MIT);
+    const [first, ...rest] = found({ license: "MIT" }, { "LICENSE.md": text });
+    expect(rest).toEqual([]);
+    expect(first).toMatchObject({ rule: HINT, file: "LICENSE.md", severity: "advisory" });
+    expect(first.detail).toContain("could not be compared");
+  });
+
+  it("the hint names the file that is not plain beside a plain one with another text", () => {
+    expect(found({ license: "MIT" }, { COPYING: APACHE, "LICENSE.md": linked }).map((f) => [f.rule, f.file])).toEqual([[HINT, "LICENSE.md"]]);
+  });
+
+  // red-first-pin: gives no hint when the words are all there
+  it("gives no hint when the words are all there", () => {
+    expect(found({ license: "MIT" }, { "LICENSE.md": `${MIT}\n[Example Org](https://example.org) <mail@example.org>\n` })).toEqual([]);
   });
 });
 
@@ -87,16 +120,10 @@ describe("accepted", () => {
   // red-first-pin: accepts the text of MIT
   it("accepts the text of MIT", () => expect(found({ license: "MIT" }, { LICENSE: MIT })).toEqual([]));
 
-  // red-first-pin: accepts the text with other line breaks, markup and capitals
-  it("accepts the text with other line breaks, markup and capitals", () => {
-    expect(found({ license: "MIT" }, { "LICENSE.md": `# MIT\n\n${MIT.replace(/\n(?!\n)/g, " ").replace('"AS IS"', "**“as is”**")}` })).toEqual([]);
+  // red-first-pin: accepts the text with other line breaks, headings, emphasis and capitals
+  it("accepts the text with other line breaks, headings, emphasis and capitals", () => {
+    expect(found({ license: "MIT" }, { "LICENSE.md": `# MIT\n\n${MIT.replace(/\n(?!\n)/g, " ").replace("hereby", "here**by**").replace('"AS IS"', "**“as is”**")}` })).toEqual([]);
     expect(found({ license: "Apache-2.0" }, { "LICENSE.md": APACHE.replace(/^ +(\d\. [A-Z][A-Za-z ]+)\./gm, "## $1\n\n") })).toEqual([]);
-  });
-
-  // red-first-pin: accepts the text with tags, comments and character references in it
-  it("accepts the text with tags, comments and character references in it", () => {
-    const html = `<p class="x">${MIT.replace("hereby", "<strong>hereby</strong>").replace("obtaining a", "obtaining<br/>a <!-- a <b>comment</b> of two\nlines -->").replace('"AS IS"', "&quot;AS&#160;IS&quot;")}</p>`;
-    expect(found({ license: "MIT" }, { "LICENSE.md": html })).toEqual([]);
   });
 
   // red-first-pin: accepts the optional and the replaced words of the official text of MIT
