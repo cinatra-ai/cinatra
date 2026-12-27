@@ -12,17 +12,12 @@ import "server-only";
 // The slug-keyed export shapes below are the host↔connector readiness data
 // contract until connectors register their own probes through their
 // `register(ctx)` server entries. A connector without a probe falls back to
-// the registry default (not connected) — adding a bundled connector requires
-// no edit here.
+// the registry default (unknown).
 
 import {
   getPrimarySavedNangoConnections,
   listSavedNangoConnections,
 } from "@/lib/nango-system";
-// The wordpress/drupal instance stores are CONNECTOR-owned since cinatra#975
-// Wave 3 — the readiness probes resolve the relocated clients lazily and
-// degrade to not-connected (0 instances) when the owning connector is absent,
-// the same posture as the manifest-resolved module probes below.
 import {
   resolveDrupalInstanceAdmin,
   resolveWordPressInstanceAdmin,
@@ -49,22 +44,40 @@ import {
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
+const UNKNOWN: ConnectorReadiness = { connected: false, unknown: true };
+
 type StatusModule = { status: string };
 
 function connectedWhen(condition: boolean): ConnectorReadiness {
   return { connected: condition };
 }
 
-function countReadiness(count: number, labelSuffix = ""): ConnectorReadiness {
+/** The two words of the connectors for a connection that is not set up, or only partly. */
+const NOT_CONNECTED = ["not_connected", "incomplete"];
+
+function statusReadiness(result: StatusModule | null | undefined): ConnectorReadiness {
+  const status = result?.status;
+  if (status === "connected") return connectedWhen(true);
+  return typeof status === "string" && NOT_CONNECTED.includes(status) ? connectedWhen(false) : UNKNOWN;
+}
+
+function countReadiness(count: unknown): ConnectorReadiness {
+  if (typeof count !== "number" || !Number.isFinite(count)) return UNKNOWN;
   return {
     connected: count > 0,
-    connectedLabel: count > 0 ? `${count}${labelSuffix}` : undefined,
+    connectedLabel: count > 0 ? String(count) : undefined,
   };
 }
 
-function userConnections(ctx: ConnectorReadinessContext) {
-  if (!ctx.userId) return null;
-  return getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId });
+function listReadiness(items: unknown): ConnectorReadiness {
+  return Array.isArray(items) ? countReadiness(items.length) : UNKNOWN;
+}
+
+function userConnection(ctx: ConnectorReadinessContext, key: keyof ReturnType<typeof getPrimarySavedNangoConnections>) {
+  if (!ctx.userId) return UNKNOWN;
+  const connections = getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId });
+  // The store holds only connectors that saved one, so an absent key means none.
+  return connectedWhen(Boolean(connections[key]));
 }
 
 // Probes keyed by connector SLUG. Each probe states the export shape it
@@ -72,85 +85,91 @@ function userConnections(ctx: ConnectorReadinessContext) {
 const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   "openai-connector": async () => {
     const mod = await loadConnectorModule<{
-      getConfiguredOpenAIConnection: () => Promise<{ apiKey?: string | null } | null>;
+      getConfiguredOpenAIConnection: () => Promise<{ apiKey: string } | null>;
     }>("openai-connector");
-    const connection = await mod?.getConfiguredOpenAIConnection();
-    return connectedWhen(Boolean(connection?.apiKey));
+    if (!mod) return UNKNOWN;
+    const connection = await mod.getConfiguredOpenAIConnection();
+    if (connection === null) return connectedWhen(false);
+    const apiKey = connection?.apiKey;
+    return typeof apiKey === "string" && apiKey.length > 0 ? connectedWhen(true) : UNKNOWN;
   },
   "anthropic-connector": async () => {
     const mod = await loadConnectorModule<{ getAnthropicAPIStatus: () => StatusModule }>(
       "anthropic-connector",
     );
-    return connectedWhen(mod?.getAnthropicAPIStatus().status === "connected");
+    return statusReadiness(mod?.getAnthropicAPIStatus());
   },
   "gemini-connector": async () => {
     const mod = await loadConnectorModule<{ getGeminiAPIStatus: () => StatusModule }>(
       "gemini-connector",
     );
-    return connectedWhen(mod?.getGeminiAPIStatus().status === "connected");
+    return statusReadiness(mod?.getGeminiAPIStatus());
   },
   "apollo-connector": async () => {
     const mod = await loadConnectorModule<{ getApolloAPIStatus: () => StatusModule }>(
       "apollo-connector",
     );
-    return connectedWhen(mod?.getApolloAPIStatus().status === "connected");
+    return statusReadiness(mod?.getApolloAPIStatus());
   },
   "apify-connector": async () => {
     const mod = await loadConnectorModule<{ getApifyStatus: () => StatusModule }>(
       "apify-connector",
     );
-    return connectedWhen(mod?.getApifyStatus().status === "connected");
+    return statusReadiness(mod?.getApifyStatus());
   },
   "tailscale-connector": async () => {
     const mod = await loadConnectorModule<{
       getTailscaleConnectionStatus: () => { connected: boolean };
     }>("tailscale-connector");
-    return connectedWhen(Boolean(mod?.getTailscaleConnectionStatus().connected));
+    return mod ? mod.getTailscaleConnectionStatus() : UNKNOWN;
   },
   // Inbound MCP-client readiness is a host-owned signal (the Better Auth
   // oauthClient table), so the probe needs nothing from the extension.
   "mcp-client-connector": async () => countReadiness(await countExternalMcpOAuthClients()),
-  "gmail-connector": async (ctx) => connectedWhen(Boolean(userConnections(ctx)?.gmail)),
+  "gmail-connector": async (ctx) => userConnection(ctx, "gmail"),
   // PURE NANGO since cinatra#2367: appointment schedules left this connector
   // (they are their own connector below), so the calendar card's connection
   // signal is exactly the saved Google Calendar Nango connection — nothing
   // else. The old "N appt" label went with the schedules.
   "google-calendar-connector": async (ctx) =>
-    connectedWhen(Boolean(userConnections(ctx)?.googleCalendar)),
+    userConnection(ctx, "googleCalendar"),
   // Appointment schedules (cinatra#2367): connected ⇔ the viewer has at least
   // one SAVED schedule. Without this entry the new card would read
   // "Not connected" forever — the connector holds no Nango connection of its
   // own (it borrows the calendar connection through the shared google-oauth
   // service), so its stored rows ARE its readiness signal. Schedules are
-  // per-user, so an anonymous context is not connected.
+  // per-user, so without a user the count is unknown.
   "google-appointment-schedules-connector": async (ctx) => {
-    if (!ctx.userId) return connectedWhen(false);
+    if (!ctx.userId) return UNKNOWN;
     const mod = await loadConnectorModule<{
       getStoredGoogleAppointmentSchedules: (userId: string) => { schedules: unknown[] };
     }>("google-appointment-schedules-connector");
-    return countReadiness(
-      mod?.getStoredGoogleAppointmentSchedules(ctx.userId).schedules.length ?? 0,
-    );
+    if (!mod) return UNKNOWN;
+    return listReadiness(mod.getStoredGoogleAppointmentSchedules(ctx.userId)?.schedules);
   },
-  "linkedin-connector": async (ctx) => connectedWhen(Boolean(userConnections(ctx)?.linkedin)),
-  "youtube-connector": async (ctx) => connectedWhen(Boolean(userConnections(ctx)?.youtube)),
+  "linkedin-connector": async (ctx) => userConnection(ctx, "linkedin"),
+  "youtube-connector": async (ctx) => userConnection(ctx, "youtube"),
   "wordpress-mcp-connector": async () =>
-    countReadiness(resolveWordPressInstanceAdmin()?.getAPISettings().instances.length ?? 0),
+    listReadiness(resolveWordPressInstanceAdmin()?.getAPISettings()?.instances),
   // The WordPress widget connector's OWN readiness is whether its widget
   // credentials have been generated on this page (the API key + webhook secret
   // the WP plugin pastes) — the single thing this setup page controls. WordPress
   // instances belong to the wordpress connector (probed above); this page's own
   // connection signal is the generated credential pair. `resolveWordPressWidgetAuth`
   // returns null when the owning connector isn't installed/active or no unique
-  // trusted owner resolves (fail-closed → not connected); `read()` returns null
+  // trusted owner resolves. `read()` returns null
   // until credentials are generated. Feeds both the /connectors grid badge and
   // the host Connection status card on this connector's Setup tab (ask-6).
   "wordpress-assistant-connector": async () => {
     const svc = await resolveWordPressWidgetAuth();
-    return connectedWhen(Boolean(svc?.read()));
+    const credentials = svc?.read();
+    if (credentials === null) return connectedWhen(false);
+    return typeof credentials?.apiKey === "string" && typeof credentials.webhookSecret === "string"
+      ? connectedWhen(true)
+      : UNKNOWN;
   },
   "drupal-mcp-connector": async () =>
-    countReadiness(resolveDrupalInstanceAdmin()?.listInstances().length ?? 0),
+    listReadiness(resolveDrupalInstanceAdmin()?.listInstances()),
   "a2a-server-connector": async () => countReadiness(listSavedNangoConnections("a2aServer").length),
   // Twenty CRM (cinatra#2073): a WORKSPACE-scoped external-MCP connector. Its
   // connection is the instance-global `external_mcp_servers` singleton
@@ -182,7 +201,7 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // never personal, with no cross-org fail-open.
   "plane-connector": async () => {
     const descriptor = getConnectorDescriptorBySlug("plane-connector");
-    if (!descriptor) return connectedWhen(false);
+    if (!descriptor) return UNKNOWN;
     return connectedWhen(
       Boolean(
         readConnectorConfigFromDatabase<{ instanceId?: string } | null>(
@@ -193,7 +212,7 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
     );
   },
   "google-oauth-connector": async () =>
-    connectedWhen((await getGoogleOAuthStatus()).status === "connected"),
+    statusReadiness(await getGoogleOAuthStatus()),
 };
 
 let registered = false;

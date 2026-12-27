@@ -21,13 +21,12 @@ import "server-only";
 // deliberate and is the ratified decision's core rationale: a facade's probe
 // already reflects the real chained end-state (a saved connection cannot exist
 // unless its required base is satisfied), while the probe-less base connectors
-// (*-oauth / social-media / …) default to not-connected — folding or descending
+// (*-oauth / social-media / …) have unknown readiness. Folding or descending
 // into them would leave every facade perpetually not-ready. Each base's readiness
 // is surfaced as its OWN row on the /connectors grid, never folded here.
 //
-// FAIL-SOFT: an absent probe reads as not connected, and a failed one as
-// unknown. Both are surfaced as a Configure affordance instead of crashing the
-// screen, but an unknown connection does not refuse a start.
+// A failed or absent probe leaves readiness unknown. The badge still offers
+// setup, but only a confirmed missing connection can refuse a start.
 
 import {
   getConnectorSetupHref,

@@ -73,7 +73,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
   });
 });
 
-it("a check that fails is unknown and does not refuse the start -6981", async () => {
+it("only a connection known to be missing refuses the start -6981", async () => {
   registerConnectorReadinessProbe("@test/test-failing-connector", async () => {
     throw new Error("status read blew up");
   });
@@ -95,12 +95,11 @@ it("a check that fails is unknown and does not refuse the start -6981", async ()
   expect(summary.needs.map((n) => [n.packageName, n.unknown])).toEqual([
     ["@test/test-failing-connector", true],
     ["@test/test-missing-connector", undefined],
-    ["@test/test-no-probe-connector", undefined],
+    ["@test/test-no-probe-connector", true],
   ]);
   const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@test/some-agent", summary });
   expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([
     "@test/test-missing-connector",
-    "@test/test-no-probe-connector",
   ]);
   expect(refusal?.error).not.toContain("test-failing-connector");
 });
