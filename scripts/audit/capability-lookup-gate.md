@@ -13,7 +13,11 @@ The gate reads core under `src/` and `packages/` except `packages/sdk-extensions
 plus regular Git blobs at the commits in `cinatra-required-extensions.lock.json`
 and `cinatra-dev-extensions.lock.json`. It uses the border gate's JS/TS product
 file filters and core walk, excluding declarations, tests, specs, test helpers,
-fixtures, mocks, test-support and e2e code.
+fixtures, mocks, test-support and e2e code. Folders named `test` are left out
+too, except that a route file under `src/app` (`page`, `route`, `layout` and the
+other framework entry files) is read whatever its folder is called, as the shared
+reader `scripts/audit/lib/app-entry-file.mjs` decides. A test double folder
+(`__tests__`, `__mocks__` and the like) and `src/app/design-fixtures` stay out.
 
 ## What counts as a lookup
 
@@ -32,6 +36,8 @@ other mention counts for nothing.
 | A lookup member named by a text in brackets | yes |
 | The port's lookup of the chosen provider | yes |
 | An imported lookup function called by its name | yes |
+| A lookup function taken by name from an awaited `import(...)` | yes |
+| A lookup function called in the registry file that declares it | yes |
 | The imported constant | yes |
 | The imported constant under an import alias | yes |
 | `GROUP.member` of an imported group | yes |
@@ -41,6 +47,7 @@ other mention counts for nothing.
 | Parentheses around the argument | yes |
 | A call of a recorded wrapper, at the recorded argument | yes |
 | A function that hands the id on and is not recorded | no |
+| A function of another file that has a lookup's name and is not imported | no |
 | Another argument of a recorded wrapper | no |
 | A recorded wrapper's name called as a member | no |
 | A local constant that holds the id | no |
@@ -67,7 +74,8 @@ changed argument is refused. An earlier stage or a base with neither gate nor li
 anew. A later stage fails.
 
 Stated limits: the check follows names as written and does not read what a
-recorded wrapper does. A function of the same name, a local name that shadows an
+recorded wrapper does. It does not read which module a name is imported from: a
+function or member of the same name elsewhere, a local name that shadows an
 import, and a lookup that never runs are not told apart. Unused SDK exports
 belong to a separate stage.
 

@@ -59,6 +59,8 @@ describe("what counts as a lookup", () => {
     ["a lookup member named by a text in brackets", 'ctx.capabilities["resolveProviders"]("sample-id")', 'ctx.capabilities[method]("sample-id")'],
     ["the lookup of the chosen provider", 'ctx.capabilities.resolveChosenProvider?.("sample-id")', 'ctx.capabilities.chosenProvider("sample-id")'],
     ["an imported lookup function called by its name", 'resolveCapabilityProviders("sample-id")', 'const resolveProviders = own; resolveProviders("sample-id")'],
+    ["a lookup function taken from an awaited import", 'const { resolveCapabilityProviders: find } = await import("@/lib/extension-capabilities-registry"); find("sample-id")',
+      'const { registerCapabilityProvider: find } = await import("@/lib/extension-capabilities-registry"); find("sample-id")'],
     ["the imported constant", `${get}(SAMPLE_CAPABILITY_ID)`, `const SAMPLE = SAMPLE_CAPABILITY_ID; ${get}(SAMPLE)`],
     ["the imported constant under an alias", `${get}(id)`, `const other = id; ${get}(other)`],
     ["GROUP.member", `${get}(group.item)`, `const { item } = group; ${get}(item)`, "item-id"],
@@ -94,6 +96,17 @@ describe("what counts as a lookup", () => {
   });
 });
 
+describe("the registry itself", () => {
+  const found = (file, code) => [...lookups(ts.createSourceFile(file, registry + code, ts.ScriptTarget.Latest, true), constants, lookupNames(registry, port))];
+
+  it("counts a call of the lookup that the registry declares, and no other file's own function of that name", () => {
+    const call = '\nresolveCapabilityProviders("sample-id");';
+    expect(found("src/lib/extension-capabilities-registry.ts", call)).toEqual(["sample-id"]);
+    expect(found("src/lib/extension-capabilities-registry.ts", '\nregisterCapabilityProvider("sample-id");')).toEqual([]);
+    expect(found("src/lib/other.ts", call)).toEqual([]);
+  });
+});
+
 const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
 const GATE = "scripts/audit/capability-lookup-gate.mjs";
 const PACK = "@example/pack";
@@ -120,6 +133,7 @@ function check({ base = { [LIST]: list([entry]) }, head = list(), core = "", pac
         "src/lib/extension-capabilities-registry.ts": registry,
         "packages/sdk-extensions/src/host-context.ts": port,
         "src/index.ts": core,
+        "src/app/page.tsx": "",
         ...extra,
       },
     });
@@ -178,6 +192,13 @@ describe("pinned code and recorded ids", () => {
     refuses({ head, pack: lookup }, "lookup found");
     refuses({ head, extra: { "packages/sdk-extensions/src/ids.ts": sdk.replace("sample-id", "replacement") } }, "absent from SDK");
     expect(check({ core: lookup }).ok).toBe(true);
+  });
+
+  it("reads a route file under src/app whatever its folder is called, and no other file of a test folder", () => {
+    expect(check({ extra: { "src/app/access/test/route.ts": lookup } }).ok).toBe(true);
+    for (const file of ["src/app/access/test/helper.ts", "src/app/access/test/__tests__/route.ts", "src/app/design-fixtures/page.tsx", "src/lib/test/route.ts"]) {
+      refuses({ extra: { [file]: lookup } }, "No lookup for sample-id");
+    }
   });
 
   it("requires unique ids and numeric issue references", () => {

@@ -8,8 +8,9 @@ import ts from "typescript";
 
 import {
   DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, FIXTURE_PATHS, PRODUCT_ROOTS,
-  SKIP_DIRS, isProductFile, walkProductFiles,
+  SKIP_DIRS, isProductFile, routeEntryFiles, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
+import { appEntryReading } from "./lib/app-entry-file.mjs";
 import { packCheckout, packFiles, pinnedPacks } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
@@ -25,10 +26,13 @@ const PORT = `${SDK}src/host-context.ts`;
 const PORT_TYPE = "HostCapabilitiesPort";
 const read = (root, file) => readFileSync(join(root, file), "utf8");
 
+// A route file under src/app is product code whatever its folder is called (cinatra#5363).
 function product(file) {
+  if ([...FIXTURE_PATHS].some((path) => file.startsWith(`${path}/`))) return false;
+  const entry = appEntryReading(file);
+  if (entry) return entry === "read";
   const parts = file.split("/");
   return isProductFile(parts.pop()) && !parts.some((part) => excluded.has(part))
-    && ![...FIXTURE_PATHS].some((path) => file.startsWith(`${path}/`))
     && !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file);
 }
 
@@ -101,6 +105,22 @@ export function lookups(source, constants, names, wrappers = new Map(), used = n
     if (ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
     else for (const spec of bindings.elements) imported.set(spec.name.text, (spec.propertyName ?? spec.name).text);
   }
+  // The registry calls the lookup functions that it declares without an import.
+  if (source.fileName === REGISTRY) {
+    for (const node of source.statements) if (ts.isFunctionDeclaration(node) && node.name) imported.set(node.name.text, node.name.text);
+  }
+  // `const { name: alias } = await import("…")` names an import too.
+  const awaited = (node) => {
+    const value = ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) ? unwrap(node.initializer) : undefined;
+    const call = value && ts.isAwaitExpression(value) ? unwrap(value.expression) : undefined;
+    if (call && ts.isCallExpression(call) && call.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      for (const { name, propertyName = name } of node.name.elements) {
+        if (ts.isIdentifier(name) && ts.isIdentifier(propertyName)) imported.set(name.text, propertyName.text);
+      }
+    }
+    ts.forEachChild(node, awaited);
+  };
+  awaited(source);
   const member = (node) => {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
     if (!ts.isElementAccessExpression(node)) return undefined;
@@ -163,8 +183,8 @@ function* packSources(root, name, sha) {
 
 function scan(root, wrappers) {
   // Without the repository root the walk keeps core's generated folders: they are product code.
-  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir)))
-    .map((path) => relative(root, path).split(sep).join("/")).filter(product);
+  const walked = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir))).map((path) => relative(root, path).split(sep).join("/"));
+  const files = [...new Set([...walked, ...routeEntryFiles(root)])].filter(product);
   const constants = declarations(files.filter((file) => file.startsWith(SDK + "src/")).map((file) => [file, read(root, file)]));
   const ids = new Set(constants.values());
   const names = lookupNames(read(root, REGISTRY), read(root, PORT));
