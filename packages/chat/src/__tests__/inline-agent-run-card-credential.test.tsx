@@ -73,7 +73,7 @@ const SEED_BODY = {
   error: null,
   inputParams: {},
   templateId: "tmpl-1",
-  agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  agentPackageName: "@example/draft-writer-agent",
   agUiEnabled: true,
   taskId: null,
   traceId: null,
