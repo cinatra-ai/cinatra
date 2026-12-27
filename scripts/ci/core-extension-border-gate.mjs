@@ -4199,25 +4199,26 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         "a service member pairs a free name with an untyped value in an object parameter or returned service (cinatra#7627)");
       out.set(keyOf(f), f);
     }
-    function calls(type, property) {
+    function calls(type, member) {
       for (const sig of type.getCallSignatures()) {
-        const decl = sig.getDeclaration();
-        if (!decl) continue;
-        // A member whose type is written elsewhere keeps its own declaration. A member that a
-        // mapped type computes has none and is not read.
-        const node = property && !property.declarations?.includes(decl) ? property.declarations?.find(local) : decl;
+        const node = member ?? sig.getDeclaration();
         if (node && local(node)) inspect(sig, node);
       }
     }
     inspect(primary);
     for (const result of alternatives(primary.getReturnType())) {
       const promised = result.getSymbol()?.name === "Promise" ? checker.getTypeArguments(result)[0] : undefined;
-      for (const service of alternatives(promised ?? result)) {
+      // The parts of an intersection are read as types of their own.
+      for (const service of alternatives(promised ?? result).flatMap((t) => (t.isIntersection() ? t.types : [t]))) {
         // A generic class arrives as a reference to it.
         if ((service.target ?? service).isClass()) continue;
         calls(service);
         for (const prop of properties(service)) {
-          for (const type of alternatives(typeOf(prop))) calls(type, prop);
+          // A member is read only when one declaration makes it: the property is that declaration's
+          // own symbol, not one a mapped or generic type computes.
+          const [declared, second] = prop.declarations ?? [];
+          if (!declared?.name || second || checker.getSymbolAtLocation(declared.name) !== prop) continue;
+          for (const type of alternatives(typeOf(prop))) calls(type, declared);
         }
       }
     }

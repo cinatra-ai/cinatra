@@ -2514,6 +2514,9 @@ describe("host service members with a free name", () => {
     ["library properties", host("run(arg: Error & { input: unknown }): void")],
     ["array", host(`run(arg: ${fields}[]): void`)],
     ["member computed by a mapped type", `type Ink = ${fn}; ${host('open(): Record<"read" | "write", Ink>')}`],
+    ["member a mapped type makes over local keys", `interface Ops { run: number } type Ink = { [K in keyof Ops]: ${fn} }; ${host(open)}`],
+    ["member typed by a generic argument", `type Fn = ${fn}; interface Ink<T> { run: T } ${host("open(): Ink<Fn>")}`],
+    ["overloaded returned member", `interface Ink { ${method}; run(id: number): void } ${host(open)}`],
     ["second return", host(`open(): { next(): { ${method} } }`)],
     ["returned class", `class Ink { ${method} {} } ${host(open)}`],
     ["returned generic class", `class Ink<T> { ${method} {} } ${host("open(): Ink<number>")}`],
@@ -2551,6 +2554,13 @@ describe("host service members with a free name", () => {
     const text = `${ops} interface Ink { read: Ops["run"]; write: Ops["run"] } ${host(open)}`;
     expect(scan(other, text).sort()).toEqual(["read", "write"].map((name) =>
       `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${open} => Ink: ${name} : Ops [ "run" ]`));
+  });
+
+  it("reads each part of a returned intersection at its own declaration", () => {
+    const text = `interface Ink { run(n: string): void } interface Nib { ${method} } ${host("open(): Ink & Nib")}`;
+    expect(scan(other, text)).toEqual([
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: open ( ) : Ink & Nib => Nib: ${run}`,
+    ]);
   });
 
   it("keys two returned types of one file apart", () => {

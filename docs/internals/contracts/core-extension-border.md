@@ -819,8 +819,9 @@ fails the check.
 | Generic interface | The method's own type parameter passed as a type argument | An unrelated type parameter with the same spelling |
 | Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class or a service returned by a returned member |
 
-For each returned alternative, the rule checks every call signature of the
-value and its direct repository properties. The pair can also occupy two
+For each returned alternative, and each part of a returned intersection on its
+own, the rule checks every call signature of the value and its direct
+repository properties. A property is read only when one declaration makes it. The pair can also occupy two
 different ordinary parameters. The returning signature's own unconstrained
 type parameters count here too.
 
@@ -855,7 +856,9 @@ A service with the same shape written in any of these forms passes today.
 - A service selected only by a re-export, a class, a type inside a namespace, or an ambient module.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
-- A returned member that a mapped type computes, such as a member of a `Record`.
+- A returned member that a mapped type or a generic type argument computes, such
+  as a member of a `Record`, and a returned member with more than one
+  declaration, such as an overloaded method.
 - A returned class, a second level of returned services, nested properties,
   members from external packages, or array and tuple element types.
 - A member with a computed name, such as `["run"]`, or a numeric name.
