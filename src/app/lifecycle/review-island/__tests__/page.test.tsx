@@ -91,9 +91,7 @@ const ACTOR = {
  * capture, so the page can open a boundary per target the moment the preflight
  * is through instead of waiting for the whole set.
  */
-// The targets carry no capture pair (cinatra#3862 leg 8); a page that still
-// reads one fails on the missing promise.
-// red-first-expect: Cannot read properties of undefined (reading 'catch')
+// The targets carry no capture pair (cinatra#3862 leg 8).
 function target(artifactId: string) {
   const prepared = {
     target: { artifactId, representationRevisionId: `${artifactId}-rev` },
