@@ -178,7 +178,7 @@ export async function startLaterRuns(
   const isFailed = (run: StartedLater) => run.error !== undefined;
   const first = runs.findIndex(isFailed);
   if (first === -1) {
-    return { ok: true, result: { runs: runs.map((run, index) => ({ ...run, idempotencyKey: starts[index]!.idempotencyKey })) } };
+    return { ok: true, result: { runs: starts.map(({ idempotencyKey }, index) => ({ ...runs[index], idempotencyKey })) } };
   }
   const { error } = runs[first]!;
   return {
