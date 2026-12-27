@@ -1094,17 +1094,35 @@ under the step-kind rule's dependency test, and removes members of types declare
 non-test TypeScript sources of `packages/sdk-extensions/src`. Those belong to the platform
 protocol.
 
-The TypeScript checker reads a property access or object binding against the non-nullable
-type of its source. A read from `any`, `unknown` or a type without a declaration for the
-property is a finding. An index signature alone or a member declared only inside an
-inline `as` assertion cannot justify the read. Library declarations and properties inferred
-from core objects count.
+The checker looks for a declaration on the non-nullable source type. Library declarations
+and inferred properties count. For `in`, a declaration on any union member suffices.
+Here `x` is `any`, `raw` is `unknown`, `bag` has only a string index signature, and
+`note` has type `Note`, which declares `ink: number`. The type of `either` is
+`Note | { other: number }` and `page.inner` has type `Note`.
 
-An equal string literal used as an element key always counts. A string literal directly
-asserted with `as const` passes unless it is an element-access key. Elsewhere a contextual
-string literal type or union containing the value allows it. Import and export specifiers
-and literal types are skipped. The ledger records the file and name, with an ordinal for
-each repeat. The message names the packages.
+| Form | Refused example | Accepted example |
+|---|---|---|
+| Property access | `raw.ink` | `note.ink` |
+| Optional access | `x?.ink` | `note?.ink` |
+| Element access | `bag["ink"]`, `x["ink" as const]` | `note["ink"]`, `note["ink" as const]` |
+| Binding pattern | `const { inner: { ink } } = x` | `const { inner: { ink } } = page` |
+| Assignment pattern | `({ ink } = x)` | `({ inner: { ink: target } } = page)` |
+| Compound assignment and increment | `x.ink += 1`, `++x.ink` | `note.ink += 1`, `note.ink--` |
+| Plain write | None | `bag.ink = 1`, `({ other: bag["ink"] } = x)` |
+| Delete | None | `delete x.ink` |
+| `in` | `"ink" in bag` | `"ink" in either` |
+| `as` assertion | `(raw as { ink: number }).ink` | `(raw as Note).ink` |
+| Angle assertion | `(<{ ink: number }>raw).ink` | `(<Note>raw).ink` |
+| `satisfies` | `"ink" satisfies string` | `"ink" satisfies "ink" \| "other"` |
+| Plain string | `const s = "ink"` | None |
+| String under a literal type | `const s: "ink" \| number = "ink"` | `const s: "ink" \| null \| undefined = "ink"` |
+| Const-asserted string | None | `"ink" as const`, `<const>"ink"` |
+
+Forms outside the table supply no field reads, including a computed key held in a variable,
+array and rest patterns, and `for of` patterns, though expressions inside them are still checked.
+
+Import and export specifiers and literal types are skipped. The ledger records the file
+and name, with an ordinal for each repeat. The message names the packages.
 
 A malformed flow, a pinned agent without a flow, a missing SDK source directory or checked
 file, or an unresolved import in a checked file fails the check.

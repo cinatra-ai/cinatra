@@ -4792,6 +4792,37 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
     const read = (core: string, missing = "", source: string | null = flow) =>
       findingsOf({ [QUILL]: { flow: source }, [MAPLE]: { flow: '{"properties":{"shared":{}}}' } }, core, true, missing);
 
+    it.each([
+      ["property access", "bag.ink;", "note.ink; const copy: object = { ink: 1 };"],
+      ["optional access", "x?.ink;", "maybe?.ink;"],
+      ["element access", 'bag["ink"];', 'note["ink"]; note["ink" as const];'],
+      ["binding pattern", "const { inner: { ink: a } } = x;", "const { inner: { ink: b } } = page;"],
+      ["assignment pattern", "({ ink } = x);", "({ ink } = note); ({ inner: { ink: target } } = page);"],
+      ["nested assignment pattern", "({ inner: { ink: target } } = x);", "({ ink: bag.ink } = note);"],
+      ["nested assignment with default", "({ inner: { ink } = note } = x);", "({ inner: { ink } = x } = page);"],
+      ["destructuring from an access", "({ toString: target } = x.ink);", "({ toString: target } = note.ink);"],
+      ["compound assignment and increment", "x.ink += 1;", "note.ink += 1; note.ink++;"],
+      ["increment", "++x.ink;", "note.ink--;"],
+      ["plain write", "", 'bag.ink = 1; x["ink"] = 1; ({ other: x["ink"] } = x);'],
+      ["delete", "", 'delete x.ink; delete bag["ink"];'],
+      ["in", '"ink" in bag;', '"ink" in either;'],
+      ["as assertion", "(raw as { ink: number }).ink;", "(raw as Note).ink;"],
+      ["angle assertion", "(<{ ink: number }>raw).ink;", "(<Note>raw).ink;"],
+      ["satisfies", '"ink" satisfies string;', '"ink" satisfies "ink" | "other";'],
+      ["plain string", 'const s = "ink";', ""],
+      ["literal context", 'const a: "ink" | number = "ink";', 'const b: "ink" | null | undefined = "ink";'],
+      ["const assertion", "", 'const a = "ink" as const, b = <const>"ink";'],
+      ["outside the table", "", 'const key = "ink" as const; x[key]; [ink] = x; ({ ...ink } = x); for (const { ink } of x) {}'],
+    ])("%s", (_, refused, accepted) => {
+      expect(read([
+        "interface Note { ink: number }",
+        "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null;",
+        "declare const page: { inner: Note }, either: Note | { other: number }; let ink, target;",
+        refused,
+        accepted,
+      ].join("\n"))).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
     it("refuses a cast binding, untyped reads, a string key and a plain literal", () => {
       expect(read([
         "declare const x: any, bag: Record<string, unknown>, raw: unknown;",

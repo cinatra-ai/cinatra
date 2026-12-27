@@ -1490,14 +1490,89 @@ function singleFamilyFields(repoRoot) {
   return fields;
 }
 
-function declaredField(checker, receiver, name) {
-  const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
+function fieldWrite(node) {
+  const p = node.parent;
+  if (ts.isDeleteExpression(p)) return true;
+  if (ts.isBinaryExpression(p)) return p.left === node && p.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+  if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
+  if (ts.isPropertyAssignment(p) && p.initializer === node) return fieldWrite(p.parent);
+  if (ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) ||
+      ts.isObjectLiteralExpression(p) || unwrap(p) !== p) return fieldWrite(p);
+  return false;
+}
+
+// No source means this isn't an object pattern. A missing nested property is an untyped source.
+function fieldPatternType(checker, pattern) {
+  const p = pattern.parent;
+  if (ts.isVariableDeclaration(p) && p.name === pattern) {
+    if (ts.isForOfStatement(p.parent.parent)) return;
+    return checker.getTypeAtLocation(p.type ?? p.initializer ?? p);
+  }
+  if (ts.isParameter(p) && p.name === pattern) return checker.getTypeAtLocation(p);
+  if (ts.isBinaryExpression(p) && p.left === pattern && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    // In { outer: { key } = fallback } the source is still the outer property.
+    if (ts.isPropertyAssignment(p.parent) && fieldWrite(p.parent.parent)) return fieldPatternType(checker, p);
+    return checker.getTypeAtLocation(p.right);
+  }
+  if ((ts.isBindingElement(p) && p.name === pattern) || (ts.isPropertyAssignment(p) && p.initializer === pattern)) {
+    if (!ts.isObjectBindingPattern(p.parent) && !ts.isObjectLiteralExpression(p.parent)) return;
+    const outer = fieldPatternType(checker, p.parent);
+    if (!outer) return;
+    const name = p.propertyName ?? p.name;
+    if (!ts.isIdentifier(name) && !ts.isStringLiteralLike(name)) return;
+    const prop = checker.getPropertyOfType(checker.getNonNullableType(outer), name.text);
+    return prop ? checker.getTypeOfSymbolAtLocation(prop, name) : checker.getAnyType();
+  }
+}
+
+// Classify at the key so a quoted name is visited once, even on a write.
+function fieldRead(checker, key) {
+  const p = key.parent;
+  if (ts.isPropertyAccessExpression(p) && p.name === key) {
+    if (!fieldWrite(p)) return { type: checker.getTypeAtLocation(p.expression) };
+    return;
+  }
+  const binding = ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent) && !p.dotDotDotToken;
+  if ((binding && (p.propertyName ?? p.name) === key) ||
+      ((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name === key)) {
+    const type = fieldPatternType(checker, p.parent);
+    if (type) return { type };
+  }
+  if (!ts.isStringLiteralLike(key)) return;
+  let expr = key;
+  while (unwrap(expr.parent) === key) expr = expr.parent;
+  const parent = expr.parent;
+  if (ts.isElementAccessExpression(parent) && parent.argumentExpression === expr) {
+    if (!fieldWrite(parent)) return { type: checker.getTypeAtLocation(parent.expression) };
+    return;
+  }
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InKeyword && parent.left === expr) {
+    return { type: checker.getTypeAtLocation(parent.right), membership: true };
+  }
+  return { literal: true };
+}
+
+function allowedFieldLiteral(checker, key) {
+  let p = key.parent;
+  while (ts.isParenthesizedExpression(p)) p = p.parent;
+  if (ts.isAssertionExpression(p) && ts.isTypeReferenceNode(p.type) &&
+      ts.isIdentifier(p.type.typeName) && p.type.typeName.text === "const") return true;
+  const context = checker.getContextualType(key);
+  if (!context) return false;
+  const type = checker.getNonNullableType(context);
+  const choices = type.isUnion() ? type.types : [type];
+  return choices.every((t) => t.isStringLiteral()) && choices.some((t) => t.value === key.text);
+}
+
+function declaredField(checker, type, name, membership) {
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+  type = checker.getNonNullableType(type);
+  if (membership && type.isUnion()) return type.types.some((t) => declaredField(checker, t, name));
   return checker.getPropertyOfType(type, name)?.declarations?.some((decl) => {
     // An assertion can invent a member. An inferred object on its expression side still counts.
     for (let n = decl; n.parent; n = n.parent) {
       if (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) return true;
-      if (ts.isAsExpression(n.parent) && n.parent.type === n) return false;
+      if (ts.isAssertionExpression(n.parent) && n.parent.type === n) return false;
     }
     return true;
   });
@@ -1514,16 +1589,7 @@ function fieldNameFindings(repoRoot) {
     if (!sf) throw flowRuleFailure(FIELD_RULE, `missing ${file}`);
     const counts = new Map();
     walk(sf, (node) => {
-      let key, receiver;
-      if (ts.isPropertyAccessExpression(node)) {
-        key = node.name;
-        receiver = node.expression;
-      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
-        key = node.propertyName ?? node.name;
-        if (!ts.isIdentifier(key)) return; // Quoted keys are visited as literals.
-        const binding = node.parent.parent;
-        receiver = ts.isVariableDeclaration(binding) ? binding.type ?? binding.initializer ?? binding : binding;
-      } else if (ts.isStringLiteralLike(node)) {
+      if (ts.isStringLiteralLike(node)) {
         const p = node.parent;
         if (ts.isImportDeclaration(p) || ts.isExportDeclaration(p) || ts.isExternalModuleReference(p) ||
             (ts.isCallExpression(p) && p.expression.kind === ts.SyntaxKind.ImportKeyword && p.arguments[0] === node) ||
@@ -1534,23 +1600,15 @@ function fieldNameFindings(repoRoot) {
           }
           return;
         }
-        if (ts.isLiteralTypeNode(p) || ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || !fields.has(node.text)) return;
-        let expression = node;
-        while (unwrapExpression(expression.parent) === node) expression = expression.parent;
-        const access = expression.parent;
-        if (!ts.isElementAccessExpression(access) || access.argumentExpression !== expression) {
-          if (ts.isAsExpression(p) && p.expression === node && ts.isTypeReferenceNode(p.type) &&
-              ts.isIdentifier(p.type.typeName) && p.type.typeName.text === "const") return;
-          const context = checker.getContextualType(node);
-          const choices = context?.isUnion() ? context.types : [context];
-          if (choices.every((t) => t?.isStringLiteral()) && choices.some((t) => t.value === node.text)) return;
-        }
-        key = node;
-      } else return;
-      const users = fields.get(key.text);
-      if (!users || (receiver && declaredField(checker, receiver, key.text))) return;
-      const line = sf.getLineAndCharacterOfPosition(key.getStart(sf)).line + 1;
-      out.push(finding(FIELD_RULE, file, line, occurrenceDetail(counts, FIELD_RULE, key.text),
+        if (ts.isLiteralTypeNode(p) || ts.isImportSpecifier(p) || ts.isExportSpecifier(p)) return;
+      } else if (!ts.isIdentifier(node)) return;
+      const users = fields.get(node.text);
+      if (!users) return;
+      const read = fieldRead(checker, node);
+      if (!read) return;
+      if (read.literal ? allowedFieldLiteral(checker, node) : declaredField(checker, read.type, node.text, read.membership)) return;
+      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      out.push(finding(FIELD_RULE, file, line, occurrenceDetail(counts, FIELD_RULE, node.text),
         `core spells a field that only one extension family's flows name (${users.join(", ")})`));
     });
   }
