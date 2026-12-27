@@ -82,8 +82,8 @@ const SOURCES = {
 const PROPOSALS = {
   // Progress notifications are deduplicated by recipient, run and milestone.
   agent_creation_review: writes("Review an agent proposal", "idempotentHint"),
-  // Resubmission moves the request out of the rejected state required for editing.
-  agent_creation_request_edit: writes("Resubmit an agent proposal", "destructiveHint", "openWorldHint", "idempotentHint"),
+  // Each blocked review counts against the author's quota.
+  agent_creation_request_edit: writes("Resubmit an agent proposal", "destructiveHint", "openWorldHint"),
   agent_creation_request_list: reads("List agent proposals"),
   agent_creation_request_get: reads("Read an agent proposal"),
 };

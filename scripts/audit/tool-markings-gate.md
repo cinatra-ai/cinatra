@@ -63,8 +63,10 @@ requires all five. They are set by what the handler does (cinatra#6471):
 - `destructiveHint: true` when a call can overwrite or delete something stored;
   `false` for a write that only adds;
 - `idempotentHint: true` when a repeat with the same input leaves nothing more
-  behind: a write that raises a version, adds an audit row or adds a revision
-  each time declares `false`;
+  behind. A repeat that adds a timestamp, increments a counter, uses quota,
+  raises a version or adds a revision or another stored row declares `false`,
+  even on refusal or failure. Usage and audit records about the call itself
+  do not count.
 - `openWorldHint: true` when the tool itself reaches a system outside Cinatra: a
   connector, a remote server, a registry or a URL. The configured language model
   is not such a system: a tool whose only outside call goes to that model (to
@@ -104,7 +106,7 @@ boots it:
   (`cinatra`). Read position: the second argument's `annotations`.
 - **Published agents' tools.** Core registers one tool for each published agent
   (`registerPublishedAgentTools`). The instance's published agents live in its
-  database, so the reading takes two made-up published agents in their place;
+  database, so the reading takes three made-up published agents in their place;
   the registration is the same for each agent. Read position: the second
   argument's `annotations`.
 - **The runtime server's built-ins.** The tools the runtime server registers

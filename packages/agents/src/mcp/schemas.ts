@@ -810,7 +810,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         skillMd: z.string().nullable().optional().describe("Optional instruction text; placed into the flow's single model step, as in agent_creation_request_propose."),
       })
       .strict(),
-    annotations: { title: "Resubmit an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Resubmit an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_list": {
     description:
