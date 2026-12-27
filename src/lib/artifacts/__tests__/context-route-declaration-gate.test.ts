@@ -120,18 +120,15 @@ afterAll(() => {
   rmSync(MOUNT_ROOT, { recursive: true, force: true });
 });
 
-function attestedHeaders(
-  extra: Record<string, string> = {},
-  node = NODE,
-): Record<string, string> {
+function attestedHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const exp = Math.floor(Date.now() / 1000) + 60;
   return {
     "x-cinatra-a2a-context-id": CTX_ID,
-    "x-cinatra-context-node": node,
+    "x-cinatra-context-node": NODE,
     "x-cinatra-context-attestation": `v2:${exp}:${computeContextAttestationV2(
       KEY,
       CTX_ID,
-      node,
+      NODE,
       exp,
     )}`,
     ...extra,
@@ -179,10 +176,14 @@ it("a signed composite node cannot claim another slot or package", async () => {
   writeFileSync(join(dir, "oas.json"), JSON.stringify(flow));
   readAgentTemplateById.mockResolvedValue({ packageName, ownerLevel: null, ownerId: null });
   readAgentRunByTokenHash.mockResolvedValue(RUN);
-  const headers = attestedHeaders(
-    { "x-cinatra-run-token": "raw-token" },
-    `ctx-${slot}-resolve_context`,
-  );
+  const node = `ctx-${slot}-resolve_context`;
+  const exp = Math.floor(Date.now() / 1000) + 60;
+  const signature = computeContextAttestationV2(KEY, CTX_ID, node, exp);
+  const headers = attestedHeaders({
+    "x-cinatra-run-token": "raw-token",
+    "x-cinatra-context-node": node,
+    "x-cinatra-context-attestation": `v2:${exp}:${signature}`,
+  });
   // Both claims must take the composed-child path.
   for (const claim of [
     { parentPackageName: "@example/left", slotId: "other" },
