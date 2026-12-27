@@ -361,8 +361,8 @@ export async function resumeStoppedOrchestratorAction(
     }
     phase = "queued";
     await transitionRunStatus(runId, "queued", "running", {
-      resumeReopen,
       dispatch: { attemptId, carryBoundStepToolPolicy: true },
+      resumeReopen,
     }, authority);
     phase = "running";
     await transitionRunStatus(runId, "running", "pending_approval", {
