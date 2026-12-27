@@ -27,8 +27,11 @@
  * `.message`) the drawn default glyph. The Toaster is mounted with the props
  * the application mounts it with (src/app/providers.tsx).
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast, type CinatraToastOptions } from "@/lib/cinatra-toast";
 
@@ -58,8 +61,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The position the application mounts its toaster at. */
+const POSITION = readFileSync(join(process.cwd(), "src/app/providers.tsx"), "utf8").match(
+  /<Toaster\b[^>]*position="([^"]+)"/,
+)?.[1] as ComponentProps<typeof Toaster>["position"];
+
 function mountToaster() {
-  render(<Toaster theme="light" position="bottom-right" closeButton duration={8000} />);
+  render(<Toaster theme="light" position={POSITION} closeButton duration={8000} />);
 }
 
 async function rendered(message: string): Promise<HTMLElement> {
@@ -212,7 +220,6 @@ describe("the info toast, whose glyph the drawing does not draw", () => {
 // none of it): at the bottom-right position the newest toast is the front one,
 // index 0, and the stack stands on the screen's bottom edge.
 describe('"Stack vertically, newest on top"', () => {
-  // red-first-pin: "Stack vertically, newest on top" puts the newer of two raised toasts in front, at index 0, on a bottom-anchored stack
   it("puts the newer of two raised toasts in front, at index 0, on a bottom-anchored stack", async () => {
     mountToaster();
     act(() => {
