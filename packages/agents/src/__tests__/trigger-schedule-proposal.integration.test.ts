@@ -40,6 +40,7 @@ const HAS_DB =
 const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-2569-schedule-proposal";
 const USER = "user-2569-confirmer";
+const inputs = `"${q(TEST_SCHEMA)}"."trigger_schedule_proposal_inputs"`;
 
 let proposalStore: typeof import("../trigger-schedule-proposal-store");
 let store: typeof import("../store");
@@ -88,6 +89,11 @@ async function confirmOnce(input: {
   templateId: string;
   install?: typeof IMMEDIATE_INSTALL;
 }): Promise<{ ok: true; runId: string } | { ok: false; conflict: boolean }> {
+  await client.query(
+    `INSERT INTO ${inputs} (consume_key, org_id, user_id, template_id, input_params, expires_at)
+     VALUES ($1, $2, $3, $4, '{}', now() + interval '1 hour') ON CONFLICT DO NOTHING`,
+    [input.consumeKey, ORG, USER, input.templateId],
+  );
   try {
     const created = await store.createAgentRunPendingInput(
       {
@@ -196,7 +202,6 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
   const actor = { userId: USER, orgId: ORG };
   const schedule = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" } as const;
   const inputParams = { topic: "orchards" };
-  const inputs = `"${q(TEST_SCHEMA)}"."trigger_schedule_proposal_inputs"`;
 
   const schema = { properties: { topic: { type: "string" } }, required: ["topic"] };
 
@@ -233,6 +238,93 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect(JSON.parse(runs.rows[0].input_params)).toEqual(inputParams);
     for (const result of results) expect(result).toMatchObject({ ok: true, runId: runs.rows[0].id });
     expect(await proposalStore.readProposalInputs(key)).toBeUndefined();
+  });
+
+  it("refuses Confirm if the inputs disappear after the read", async () => {
+    const { service, token, templateId } = await propose();
+    const read = proposalStore.readProposalInputs;
+    const spy = vi.spyOn(proposalStore, "readProposalInputs").mockImplementationOnce(async (key) => {
+      const row = await read(key);
+      await client.query(`DELETE FROM ${inputs} WHERE consume_key = $1`, [key]);
+      return row;
+    });
+    try {
+      expect(await service.confirmTriggerScheduleProposal(actor, token))
+        .toEqual({ ok: false, error: service.PROPOSAL_REFUSALS.invalid });
+      expect(await countRuns(templateId)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(["adjustTriggerSchedule", "reproposeExpiredSchedule"] as const)(
+    "%s keeps the later expiry when renewals arrive in reverse order",
+    async (method) => {
+      const { service, token, templateId, key } = await propose();
+      const before = await proposalStore.readProposalInputs(key);
+      if (!before) throw new Error("Missing proposal inputs");
+      const expiry = before.expiresAt.getTime();
+      const later = expiry + (method === "adjustTriggerSchedule" ? -10_000 : 20_000);
+      const renew = () => service[method]({ ...actor, priorToken: token, schedule });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+      try {
+        const first = await renew();
+        if (!first.ok) throw new Error(first.reason);
+        clock.mockReturnValue(later - 10_000);
+        const second = await renew();
+        if (!second.ok) throw new Error(second.reason);
+        expect(second.expiresAt).toBeLessThan(first.expiresAt);
+        expect(await proposalStore.readProposalInputs(key)).toEqual({
+          ...before, expiresAt: new Date(first.expiresAt * 1000),
+        });
+        clock.mockReturnValue(later);
+        expect(await service.confirmTriggerScheduleProposal(actor, first.token)).toMatchObject({ ok: true });
+        expect(await countRuns(templateId)).toBe(1);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
+  it("keeps a later expiry committed while Adjust waits for the row", async () => {
+    const { service, token, key } = await propose();
+    const before = await proposalStore.readProposalInputs(key);
+    if (!before) throw new Error("Missing proposal inputs");
+    const later = new Date(before.expiresAt.getTime() + 60_000);
+    const writer = new Client({ connectionString: DB_URL });
+    try {
+      await writer.connect();
+      await writer.query("BEGIN");
+      const { rows } = await writer.query(
+        `UPDATE ${inputs} SET expires_at = $1 WHERE consume_key = $2 RETURNING pg_backend_pid() AS pid`,
+        [later, key],
+      );
+      const adjustment = service.adjustTriggerSchedule({ ...actor, priorToken: token, schedule });
+      let blocked = false;
+      try {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const waiting = await client.query(
+            `SELECT 1 FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
+               AND query ILIKE 'update%trigger_schedule_proposal_inputs%'`,
+            [rows[0].pid],
+          );
+          if (waiting.rowCount) {
+            blocked = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      } finally {
+        await writer.query("COMMIT");
+      }
+      const result = await adjustment;
+      expect(blocked).toBe(true);
+      expect(result.ok).toBe(true);
+      expect((await proposalStore.readProposalInputs(key))?.expiresAt).toEqual(later);
+    } finally {
+      await writer.end();
+    }
   });
 
   const overflow = JSON.parse("1e400");
@@ -403,6 +495,24 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect(intent!.timezone).toBe("Europe/Berlin");
     // Not yet armed — the drain has not run.
     expect(intent!.armedAt).toBeNull();
+  });
+
+  it("rolls back the run and consume edge when spending without inputs", async () => {
+    const templateId = await seedTemplate();
+    const consumeKey = randomUUID();
+    let runId = "";
+    await expect(store.createAgentRunPendingInput({
+      templateId, runBy: USER, inputParams: {}, orgId: ORG, humanPresent: true,
+      withinCreateTx: async (tx, run) => {
+        runId = run.id;
+        await proposalStore.spendProposalWithinTx(tx, {
+          consumeKey, runId, templateId, orgId: ORG, consumedBy: USER, install: IMMEDIATE_INSTALL,
+        });
+      },
+    }, authority as never)).rejects.toBeInstanceOf(proposalStore.ProposalInputsMissingError);
+    expect(await countRuns(templateId)).toBe(0);
+    expect(await proposalStore.readProposalConsume(consumeKey)).toBeNull();
+    expect(await proposalStore.readInstallIntent(runId)).toBeNull();
   });
 
   it("ATOMICITY: a companion write that throws rolls the RUN back — no orphan run survives", async () => {

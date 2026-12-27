@@ -23,7 +23,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, not } from "drizzle-orm";
+import { and, eq, not, sql } from "drizzle-orm";
 import { db } from "./db";
 import { proposalInputsExpired, triggerScheduleProposalInputs as inputs } from "./schema";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
@@ -259,7 +259,9 @@ async function mintProposal(
   if (!minted) return { ok: false, reason: "mint_failed" };
   const expiresAt = new Date(minted.expiresAt * 1000);
   if (prior) {
-    const [renewed] = await db.update(inputs).set({ expiresAt }).where(prior)
+    const [renewed] = await db.update(inputs).set({
+      expiresAt: sql`GREATEST(${inputs.expiresAt}, ${expiresAt.toISOString()}::timestamptz)`,
+    }).where(prior)
       .returning({ key: inputs.consumeKey });
     if (!renewed) return { ok: false, reason: "ref_refused" };
   } else {

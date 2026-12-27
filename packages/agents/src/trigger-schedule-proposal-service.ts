@@ -101,6 +101,7 @@ import { setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
+  ProposalInputsMissingError,
   claimPendingInstallIntents,
   markInstallIntentArmed,
   markInstallIntentDone,
@@ -338,6 +339,9 @@ export async function confirmTriggerScheduleProposal(
       // with the failed insert, so there is exactly one run and it is theirs.
       const winner = await readProposalConsume(consumeKey);
       if (winner) return confirmed(winner.runId);
+      return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+    }
+    if (err instanceof ProposalInputsMissingError) {
       return { ok: false, error: PROPOSAL_REFUSALS.invalid };
     }
     // A scope refusal, an org-write refusal, a store failure — the transaction

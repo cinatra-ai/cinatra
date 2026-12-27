@@ -81,6 +81,13 @@ export class ProposalAlreadyConsumedError extends Error {
   }
 }
 
+export class ProposalInputsMissingError extends Error {
+  constructor(public readonly consumeKey: string) {
+    super("trigger schedule proposal: inputs missing");
+    this.name = "ProposalInputsMissingError";
+  }
+}
+
 export type ProposalConsumeRecord = {
   consumeKey: string;
   runId: string;
@@ -110,8 +117,8 @@ export type ScheduleInstallIntent = {
  *
  * Order inside the transaction is load-bearing: the CONSUME insert runs FIRST,
  * so a concurrent second Confirm fails here and unwinds before anything else in
- * the transaction has meaning. The install intent goes second, because it
- * references the run the consume row now owns.
+ * the transaction has meaning. Before recording the install intent, throw
+ * `ProposalInputsMissingError` unless the delete removes exactly one inputs row.
  *
  * THROWS `ProposalAlreadyConsumedError` on a double spend — the caller catches
  * it, re-reads the consume row, and answers with the ORIGINAL run.
@@ -143,8 +150,9 @@ export async function spendProposalWithinTx(
     throw err;
   }
 
-  await dtx.delete(triggerScheduleProposalInputs)
+  const deleted = await dtx.delete(triggerScheduleProposalInputs)
     .where(eq(triggerScheduleProposalInputs.consumeKey, input.consumeKey));
+  if (deleted.rowCount !== 1) throw new ProposalInputsMissingError(input.consumeKey);
 
   await dtx.insert(triggerScheduleInstallOutbox).values({
     runId: input.runId,

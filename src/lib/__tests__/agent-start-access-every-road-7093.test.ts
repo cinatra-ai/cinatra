@@ -232,7 +232,9 @@ vi.mock("../../../packages/agents/src/db", async () => {
     }),
     delete: (t: unknown) => ({ where: (w: unknown) => {
       const rows = rowsOf(t);
-      for (const row of matching(t, w)) rows.splice(rows.indexOf(row), 1);
+      const gone = matching(t, w);
+      for (const row of gone) rows.splice(rows.indexOf(row), 1);
+      return { rowCount: gone.length };
     } }),
     update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
     // The guard of a write locks the organization and reads whether it is archived.

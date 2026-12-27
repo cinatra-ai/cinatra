@@ -49,6 +49,7 @@ vi.mock("@/lib/trigger-schedule-proposal-token", () => ({
 }));
 vi.mock("../trigger-schedule-proposal-store", () => ({
   ProposalAlreadyConsumedError: class ProposalAlreadyConsumedError extends Error {},
+  ProposalInputsMissingError: class ProposalInputsMissingError extends Error {},
   readProposalInputs: (...args: unknown[]) => readProposalInputs(...args),
   readProposalConsume: (...a: unknown[]) => readProposalConsume(...a),
   readInstallIntent: vi.fn(async () => null),
