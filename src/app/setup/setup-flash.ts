@@ -58,6 +58,8 @@ export const SETUP_ERROR_MESSAGES = {
   "invalid-display-name": "Instance display name is required (1–120 characters).",
   "invalid-namespace":
     "That instance namespace isn't valid — check the namespace field for the exact requirement.",
+  "trader-required":
+    "Answer whether you act as a trader to reserve the namespace on the Cinatra Marketplace.",
   "marketplace-env-conflict":
     "Marketplace and pre-provisioned registry credentials are both configured (split-brain). Configure exactly one.",
   "marketplace-register-failed":

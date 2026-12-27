@@ -754,8 +754,8 @@ describe("a caller is too old by the rule it lacks, not by the calendar", () => 
     expect(allRules.ok, allRules.reason).toBe(true);
     const dated = Object.values(allDays).flat();
     const { undated } = need("ruleDueDays")({ names: allRules.names, ruleDays: allDays, headTime: ANY_LATER_TIME });
-    expect(undated, "add each of these rules to RULE_DAYS of scripts/extensions/lib/conformance-rules.mjs, once, under the UTC day it came to core's main").toEqual([]);
-    expect(dated.filter((name) => !allRules.names.has(name)), "remove each of these names from RULE_DAYS of scripts/extensions/lib/conformance-rules.mjs: core has no such rule").toEqual([]);
+    expect(undated, "add each of these rules to RULE_DAYS of packages/extensions/check/src/conformance-rules.mjs, once, under the UTC day it came to core's main").toEqual([]);
+    expect(dated.filter((name) => !allRules.names.has(name)), "remove each of these names from RULE_DAYS of packages/extensions/check/src/conformance-rules.mjs: core has no such rule").toEqual([]);
   });
 
   it("fails closed on a rule with no day, a day that is none, a day given twice and a day after core's commit", () => {
@@ -790,5 +790,65 @@ describe("a caller is too old by the rule it lacks, not by the calendar", () => 
     expect(without.reason).toContain(checkFile);
     const empty = makeRepo({ [rulesFile]: "export {};\n", [checkFile]: "export {};\n" });
     expect(read({ repoRoot: empty, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining("name no rule") });
+  });
+
+  it("reads only direct values of frozen rule maps in declarations, assignments and class fields", () => {
+    const names = need("ruleNamesIn");
+    const text = `const FIRST_RULES = Object.freeze({ one: ("first"), nested: { key: "ignored" }, make: () => ({ key: "ignored" }) });
+SECOND_RULES = Object.freeze({ two: (ok ? "second" : "other") });
+class Example { static THIRD_RULES = Object.freeze({ three: "third" }); }
+`;
+    expect([...names(text)].sort()).toEqual(["first", "other", "second", "third"]);
+  });
+
+  it("reads a rule name in either quotes from the syntax tree", () => {
+    const names = need("ruleNamesIn");
+    const text = `export const SOME_RULES = Object.freeze({ one: 'a.single', two: \`a.template\` });
+push({ rule: 'a.pushed' }); push({ "rule": "a.quoted-key" }); push({ rule: bad ? 'a.when' : "a.else" });
+const note = 'rule: "a.in-a-string"'; // rule: "a.in-a-comment"
+`;
+    expect([...names(text)].sort()).toEqual(["a.else", "a.pushed", "a.quoted-key", "a.single", "a.template", "a.when"]);
+  });
+
+  it("reads the package rules file at a commit whose old rules file imports it, and fails when it is not there", () => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const moved = gate.PACKAGE_RULES_FILE;
+    const reExport = `export * from "../../../${moved}";\n`;
+    const dir = makeRepo({ [rulesFile]: reExport, [checkFile]: "export {};\n", [moved]: 'export const MOVED_RULES = Object.freeze({ one: "a.moved" });\n' });
+    expect([...read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) }).names]).toEqual(["a.moved"]);
+    git(dir, ["rm", "-q", moved]);
+    git(dir, ["commit", "-q", "-m", "without the package file"]);
+    const without = read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) });
+    expect(without.ok).toBe(false);
+    expect(without.reason).toContain(moved);
+  });
+
+  it.each([
+    ["a re-export in double quotes", (s) => `export * from "${s}";\n`],
+    ["a re-export in single quotes", (s) => `export * from '${s}';\n`],
+    ["a named re-export over two lines", (s) => `export {\n  MOVED_RULES,\n} from '${s}';\n`],
+    ["an import", (s) => `  import { MOVED_RULES } from '${s}';\nexport { MOVED_RULES };\n`],
+  ])("reads the package rules file through %s", (_name, line) => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const moved = gate.PACKAGE_RULES_FILE;
+    const dir = makeRepo({ [rulesFile]: line(`../../../${moved}`), [checkFile]: 'push({ rule: "a.check" });\n', [moved]: 'export const MOVED_RULES = Object.freeze({ one: "a.moved" });\n' });
+    expect([...read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) }).names].sort()).toEqual(["a.check", "a.moved"]);
+    git(dir, ["rm", "-q", moved]);
+    git(dir, ["commit", "-q", "-m", "without the package file"]);
+    const without = read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) });
+    expect(without).toMatchObject({ ok: false, reason: expect.stringContaining(moved) });
+  });
+
+  it("fails on a rules file that does not parse, and reads no import out of a string or a comment", () => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const moved = gate.PACKAGE_RULES_FILE;
+    const named = `// export * from "../../../${moved}";\nexport const where = 'from "../../../${moved}"';\npush({ rule: "a.here" });\n`;
+    const quiet = makeRepo({ [rulesFile]: named, [checkFile]: "export {};\n" });
+    expect([...read({ repoRoot: quiet, sha: "HEAD" }).names]).toEqual(["a.here"]);
+    const broken = makeRepo({ [rulesFile]: 'export * from "../../../;\npush({ rule: "a.here" });\n', [checkFile]: "export {};\n" });
+    expect(read({ repoRoot: broken, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining(rulesFile) });
   });
 });

@@ -15,7 +15,11 @@ vi.mock("../store", () => storeMock);
 
 // The revision rows this run made (none by default: the items were approved in an earlier run).
 const made = vi.hoisted(() => ({ rows: [] as unknown[] }));
-const reader = vi.hoisted(() => () => ({ select: () => ({ from: () => ({ where: async () => made.rows }) }) }));
+// The read of the current revisions names `currentId`; nothing was replaced here.
+const reader = vi.hoisted(() => () => ({ execute: vi.fn(), select: (columns?: Record<string, unknown>) => ({ from: () => ({ where: async () =>
+  columns && "currentId" in columns
+    ? [{ currentId: "rev-1", artifactId: "art-1" }, { currentId: "rev-2", artifactId: "art-2" }]
+    : made.rows }) }) }));
 vi.mock("../db", () => ({ db: reader() }));
 
 const decisions = vi.hoisted(() => ({
@@ -75,7 +79,7 @@ const reviewSeam = {
   listReviews: async () => { if (seam.fails) throw new Error("review store down"); return seam.own; },
   hasPendingProducedReview: async () => seam.pending,
   listReviewsOfRevisions: async (q: { orgId: string; targets: typeof TARGETS }) => q.targets.map((t) => ({ ...t,
-    reviews: q.orgId !== "org-1" ? [] : [{ status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" },
+    reviews: q.orgId !== "org-1" ? [] : [{ runId: "run-0", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" },
       ...(seam.declined && t.artifactId === "art-2"
         ? [{ status: "resolved", disposition: "reject", fingerprint: PERSON, resolvedBy: "user-reviewer" }] : [])] })),
   releaserMayReadArtifacts: async (q: { orgId: string; userId: string; artifactIds: string[] }) =>

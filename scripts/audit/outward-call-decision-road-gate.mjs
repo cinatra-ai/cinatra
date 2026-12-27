@@ -42,7 +42,7 @@
  * to the transport or spread into the registry's map (`const h = createX();
  * createInProcessPrimitiveTransport(h)`). A call whose
  * name is one of the outward tools reaches an outward tool. The outward tools
- * are `OUTWARD_EFFECT_TOOL_NAMES` as src/lib/authz/mcp-boundary.ts declares it
+ * are `OUTWARD_EFFECT_TOOL_NAMES` as scripts/audit/lib/outward-effect-tool-names.mjs declares it
  * (read from that file's source, never copied). A call whose name the check
  * cannot fix (a parameter of an exported function, a computed value, road (3))
  * can reach any tool of its map, outward tools included, and is read as
@@ -129,6 +129,7 @@ export const ANCHORS = Object.freeze({
 export const DECISION_ROAD = Object.freeze({ enforceMcpBoundary: ANCHORS.boundary, consumePassthroughOutwardCall: ANCHORS.hostContext });
 export const CONSUMPTION = "consumeOutwardRunAction";
 export const OUTWARD_SET = "OUTWARD_EFFECT_TOOL_NAMES";
+export const OUTWARD_SET_REL = "scripts/audit/lib/outward-effect-tool-names.mjs";
 const REGISTRY_FN = "collectAllPrimitiveHandlers";
 const HOST_CAPTURE_FN = "buildHostSelfPrimitiveHandlers";
 const TRANSPORT_FN = "createInProcessPrimitiveTransport";
@@ -591,8 +592,8 @@ function callsIn(node, name) {
   return found;
 }
 
-/** The outward tools as the boundary declares them: `OUTWARD_EFFECT_TOOL_NAMES = new Set([...literals])`. */
-export function readOutwardTools(text, rel = ANCHORS.boundary) {
+/** The outward tools as the shared list declares them: `OUTWARD_EFFECT_TOOL_NAMES = new Set([...literals])`. */
+export function readOutwardTools(text, rel = OUTWARD_SET_REL) {
   const sf = parse(rel, text);
   let names = null;
   walk(sf, (n) => {
@@ -613,7 +614,7 @@ export function readOutwardTools(text, rel = ANCHORS.boundary) {
 
 /** Read the anchors: the decision road, the outward tools, the map sources the registry composes. */
 export function readAnchors(repoRoot) {
-  const outward = readOutwardTools(readText(repoRoot, ANCHORS.boundary));
+  const outward = readOutwardTools(readText(repoRoot, OUTWARD_SET_REL));
   for (const [fnName, rel] of Object.entries(DECISION_ROAD)) {
     const fn = declaredFunction(parse(rel, readText(repoRoot, rel)), fnName);
     if (!fn) throw new ScannerError(`${rel} declares no \`${fnName}\`: the one decision road moved; the check fails closed`);

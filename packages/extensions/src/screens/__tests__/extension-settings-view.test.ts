@@ -82,10 +82,38 @@ describe("§V — Permissions: 'Who can access this extension?'", () => {
   });
 });
 
-describe("§V — Marketplace: one-way Publish, vendor-gated", () => {
-  it("confirms 'Publish on the marketplace?' and states it is one-way", () => {
+describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
+  // red-first-expect: publish returns the refusal before redirecting on success
+  it("returns the submission message on failure and redirects on success", () => {
+    const publish = SCREEN.slice(
+      SCREEN.indexOf("async function publishAction"),
+      SCREEN.indexOf("async function forceDeleteAction"),
+    );
+    expect(publish, "publish returns the refusal before redirecting on success").toMatch(
+      /return \{ ok: false as const, error \};\s*\}\s*redirect\(MARKETPLACE_SUBMISSIONS_PATH\);/,
+    );
+    expect(publish).toContain("if (!result.ok)");
+    expect(publish).toContain('"message" in result');
+    expect(publish).toContain("? result.message");
+    expect(publish).not.toContain("catch");
+    expect(VIEW).toContain("action={actions.publish}");
+  });
+
+  // red-first-expect: confirm toasts the returned refusal
+  it("shows a returned refusal in the confirmation form", () => {
+    const confirm = ACTIONS.slice(
+      ACTIONS.indexOf("export function ConfirmActionButton"),
+      ACTIONS.indexOf("export function ArchiveActionForm"),
+    );
+    expect(confirm, "confirm toasts the returned refusal").toContain("toast.error(result.error)");
+    expect(confirm).toContain("const result = await action()");
+    expect(confirm).toContain("<form action={handleConfirm}>");
+  });
+
+  it("confirms 'Publish on the marketplace?' and says the extension goes to review (cinatra#6601)", () => {
     expect(VIEW).toContain("Publish on the marketplace?");
-    expect(VIEW).toContain("one-way");
+    expect(VIEW).toContain("marketplace for review.");
+    expect(VIEW).not.toContain("one-way");
   });
   it("shows a Register-for-marketplace link to the registries tab when not a vendor", () => {
     expect(VIEW).toContain("Register for marketplace");

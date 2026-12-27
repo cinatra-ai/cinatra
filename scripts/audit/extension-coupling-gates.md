@@ -171,6 +171,21 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
+     model ids, skill names and tool prefixes from pinned extensions.
+     For skills it skips names made of letters and digits alone and exact
+     job names from `BACKGROUND_JOB_NAMES`. It checks whole
+     strings in core and tool names in the registration inventory. It runs
+     as a unit test in the job "Perpetual core invariants (loops, ratchets,
+     unit tiers)". The list lives in
+     `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
+     item, a changed count or a missing item fails. The base comparison
+     rejects raised counts and new tool entries. A new model id or skill
+     name needs at least as many matches in the same file at the base.
+     Every declaring pack needs a new or moved pin. A skill name must
+     also be absent from the base jobs. The list requires stage 2.
+     A stage 1 base compares only model ids and tool prefixes.
+     See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -188,18 +203,23 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      It does not read a head held in a variable, a prefix built from two
      parts, a separator inside the substitution, a fixed part after a
      substitution, or a name assembled by `concat()`, `join()` or `+=`.
-2. **Only connectors talk to outside systems: core names no outside host and
-   depends on no vendor SDK.**
+2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
-     URLs in network calls in core's code. It runs as a unit test in the job
+     URLs in network calls in core's code. It also checks direct `fetch` calls
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
+     commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
-   - Not held yet: the limits stated in
-     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
-     the epic is open for this property.
+   - The `connected-address-path` rule checks untagged templates, `+` chains and
+     `new URL` expressions for paths on `instanceUrl`, `serverUrl` or `siteUrl`.
+     See “Connected system addresses” in
+     [core-outside-system-gate.md](core-outside-system-gate.md).
+   - See [the gate page](core-outside-system-gate.md) for the files, calls,
+     address forms and install commands covered by each rule.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
@@ -250,22 +270,28 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      universe)" and "Presence-degraded root unit suite, shard 2 of 2
      (required-only universe)" (the job "Presence-degraded root unit suite
      (required-only universe)" gathers both) and "Presence-degraded agents
-     unit suite (required-only universe)" (the agents suite and the package
-     suites). `scripts/ci/prune-extensions-to-required.mjs` removes the other
+     unit suite, shard 1 of 2 (required-only universe)" and "Presence-degraded
+     agents unit suite, shard 2 of 2 (required-only universe)" (gathered by
+     "Presence-degraded agents unit suite (required-only universe)").
+     `scripts/ci/prune-extensions-to-required.mjs` removes the other
      extensions in those jobs and in "Presence-degraded build (required-only
      universe)", which also builds.
    - Six lists, each read by that script (`--suite`):
      `required-only-root-suite.list.json` (`pnpm test:root`, the two root
      shard jobs); `required-only-agents-suite.list.json` (the agents unit
-     suite) and `required-only-packages-suite.list.json` (the unit suites of
-     the packages it names), both in the agents unit job;
+     suite in both agents shards) and `required-only-packages-suite.list.json`
+     (the separate Presence-degraded package unit suites job);
      `required-only-agents-integration-suite.list.json` (the agents
      integration suite, "Presence-degraded agents integration suite", with the
      gated job's disposable registry); `required-only-root-integration-suite.list.json`
      (the root integration tiers it names) and
      `required-only-root-integration-files.list.json` (the root test files a
      full-tree step runs one by one, each with the environment of the step it
-     declares), both in "Presence-degraded root integration suites". A file
+     declares). Each sorted list alternates between "Presence-degraded root
+     integration suites, shard 1 of 2 (required-only universe)" and
+     "Presence-degraded root integration suites, shard 2 of 2 (required-only
+     universe)". "Presence-degraded root integration suites (required-only
+     universe)" gathers both. A file
      added to a list, or to a package, tier or test file that the base
      already lists, fails, and a listed file that passes fails; a package or
      tier the base lists cannot leave. A package, tier or test file that the
@@ -305,10 +331,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      exists but is disabled. (GitHub settings read on 2026-12-05.)
      `merge-readiness / merge-readiness` (`scripts/ci/merge-readiness.mjs`)
      waits for every context of `.github/merge-readiness.json` whose paths
-     match the change; the seven Presence-degraded contexts match every path.
+     match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
-     (all seven) accepts one other conclusion: `skipped`, which their `if:`
-     guard gives when the change needs no runtime jobs.
+     (all of them) accepts one other conclusion: `skipped`, which their `if:`
+     guard gives on every pull request or when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
      answers `BLOCKED` for a failed or missing `merge-readiness /
@@ -584,9 +610,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      a reading of the tool's marking, a lookup that gives a marking its value,
      or a lookup in the condition of a branch that holds the call. It runs as
      a unit test in the root suite; it has no workflow step of its own. List:
-     `scripts/audit/outward-tool-name-list-gate.recorded.json` (today
-     `OUTWARD_EFFECT_TOOL_NAMES`, removed by cinatra#6471); a new or widened
-     entry fails, and the list is compared with the base. A list of tools
+     `scripts/audit/outward-tool-name-list-gate.recorded.json` (empty since
+     cinatra#6473: what a tool's registration states decides); a new entry
+     fails, and the list is compared with the base. A list of tools
      refused on a run frame whatever a person decides
      (`NEVER_ADMITTED_ON_RUN_FRAME`) is a different rule and not read. Not
      held yet: the limits stated in
@@ -872,8 +898,9 @@ with the TypeScript compiler API and refuses a new occurrence of:
 3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
    (`scripts/ci/core-extension-border-baseline.json`) records under
    `pack-type-id-in-core`. Each such module carries a ceiling: its count of
-   top-level value declarations (the names of top-level functions, classes and
-   variables, exported or not). The set of ceilings is derived from that
+   top-level value declarations (the names of top-level functions, classes,
+   enums and variables, exported or not; a `declare` or `const enum`
+   declaration is not counted). The set of ceilings is derived from that
    ledger, not listed: every file it records under that rule which is
    application code in scope, not exempt and present. The floor holds exactly
    those keys. A missing key fails at any count (a module that measures 0 needs
@@ -1073,7 +1100,19 @@ module that faces connectors to a module that creates an artifact.
 - A creating module calls a builder of `src/lib/artifacts/artifact-writer-witness.ts`
   (the witness every host writer that mints an artifact emits), also through a
   module that re-exports it, or passes a claimed type id as the value of a
-  `typeHint` property.
+  `typeHint` property. The gate reads a string literal, a same-file `const`
+  bound to a string literal (also shorthand), or a member (property access)
+  of a same-file `const` bound to an object literal whose member value is a
+  string literal. An object literal is read when nothing after the member can
+  replace it, that is no spread and no computed key after it; with one of them
+  the member is not read. The gate looks through parentheses, `as`, `satisfies`,
+  type assertions and non-null assertions on the value, the object before
+  the property access, the `const` initializer and the member value.
+  Optional property access reads like plain access. The gate reads only an
+  object that supplies values, not a destructuring assignment target (left
+  of `=`, `for ... of` or `for ... in` target, nested patterns included).
+  A member assigned to after the object literal is still
+  read as the literal writes it.
 - The reach follows value-import edges only (static imports and re-exports,
   side-effect imports, literal dynamic `import()`, `require()`; `import type`
   and `export type` are skipped), resolved through `@/`, relative paths and
@@ -1207,11 +1246,20 @@ as `@cinatra-ai/host:objects-integration`.
   the type, external id and name of an outside system's record, not authored
   content.
 - *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; the provider's
-  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.
+
+The same rule refuses a text the connector writes into the organization's
+knowledge graph through that provider, in the same packages and files.
+
+- *Which positions.* A call written as `<value>.addGraphitiEpisodeForObject(...)`
+  or `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the
+  value is not `this` or `super`. Such a call is never recorded.
+- *Next stage.* The name in quotes, and the method cast, assigned or
+  destructured.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
@@ -1790,8 +1838,7 @@ start input name>`).
 ## Every tool registration states whether it acts outward (cinatra#6423)
 
 During an agent run the host holds a tool call for a person's recorded decision
-when the tool's name is in core's own set or its registration states that it
-acts outward. The SDK contract gives a registration three states:
+when its registration states that it acts outward. The SDK contract gives a registration three states:
 `outward: {}` (or a subject or binding) acts outward, `outward: "none"` does
 not, and no field states nothing. A tool that states nothing is not held. The
 check `scripts/audit/tools-state-outward-gate.mjs` fails for every tool
@@ -1829,9 +1876,9 @@ of three connectors and a core count of 189 when the check landed.
   after the pass; the primitive handler maps
   (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`), which carry no registration. A
   name that core and an extension both register is judged as the extension's.
-- **Next stages.** Stage 2: core's registrations and the generated
-  authorization inventory carry the statement, and core's name set
-  (`OUTWARD_EFFECT_TOOL_NAMES`) shrinks as they state it. Stage 3: the
+- **Next stages.** Stage 2: the rest of core's registrations and the generated
+  authorization inventory carry the statement (core's own outward tools state
+  it since cinatra#6473). Stage 3: the
   publishing-step check of cinatra#6422 reads the connectors' statements.
 - **An absent pack.** A pack pinned only for development that is not on disk
   (the tree pruned to the required extensions) is not read and is named; its
@@ -1964,8 +2011,9 @@ are recorded in `scripts/audit/outward-tool-publishing-step-gate.recorded.json`
 was empty when the check landed.
 
 - **What it reads (first stage).** Core's outward set: the names of
-  `OUTWARD_EFFECT_TOOL_NAMES` in `src/lib/authz/mcp-boundary.ts`, read from
-  the file's syntax tree (an entry that is no text value is a scanner error).
+  `OUTWARD_EFFECT_TOOL_NAMES` in
+  `scripts/audit/lib/outward-effect-tool-names.mjs`, read from the
+  file's syntax tree (an entry that is no text value is a scanner error).
   Both extension locks and `cinatra.devExtensions`, each pack at its pinned
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
@@ -2282,7 +2330,8 @@ component's name.
   `?:` of literals, a loop over literals, or the literal arguments of every
   same-file call of a non-exported helper; a helper in a local export list,
   `export { call }`, or `export default call` is exported). A name in
-  `OUTWARD_EFFECT_TOOL_NAMES` (read from `src/lib/authz/mcp-boundary.ts`) is
+  `OUTWARD_EFFECT_TOOL_NAMES` (read from
+  `scripts/audit/lib/outward-effect-tool-names.mjs`) is
   outward; a name the check cannot fix, and road (3), can reach any tool and
   are read as outward.
 - **The call check.** `scripts/audit/outward-call-decision-road-gate.mjs`
@@ -2534,9 +2583,12 @@ The rules the helper holds for every gate:
 
 - **Where the base comes from**, in this order: the gate's own variable when
   the workflow sets one (a git revision: the remote base branch on a pull
-  request, the previous tip on a push); else the platform's variable for a pull
-  request's base branch (`GITHUB_BASE_REF`), read as the remote branch of that
-  name (`origin/main` for `main`). A job whose checkout holds the base branch
+  request, the previous tip on a push); else, on a merge queue group's run, the
+  commit the group is built on (`merge_group.base_sha` of the event file
+  `GITHUB_EVENT_PATH`), never a branch, because main can move while a group
+  runs; else the platform's variable for a pull request's base branch
+  (`GITHUB_BASE_REF`), read as the remote branch of that name (`origin/main`
+  for `main`). A job whose checkout holds the base branch
   (`fetch-depth: 0`) reads it there, and nothing is fetched.
 - **A checkout of one commit**: when the base comes from the pull request's
   base branch and is not in the checkout, the helper fetches that branch
@@ -2556,14 +2608,18 @@ The rules the helper holds for every gate:
   job token that a checkout stored as a header is never sent. A remote address that holds a user part is never printed; the
   remote is then named by its name only. A fetch that fails fails the gate with
   its reason. A base named by the gate's own variable is a revision the
-  workflow chose, and it is never fetched. `FLOOR_BASE_FETCH=0` switches the
+  workflow chose, and it is never fetched. The base
+  commit of a merge group that is not in the checkout is fetched the same way,
+  by its object name (`git fetch --depth=1 --no-tags origin <base_sha>`), with
+  no reference written. `FLOOR_BASE_FETCH=0` switches the
   fetch off, so a missing base fails closed without it; the tests that run a
   gate in the real checkout set it, so they never reach the network.
-- **No pull request, no base**: on a run that is no pull request (a push to the
-  default branch, a local run) and no base is named, the guard says so in one
+- **No pull request, no base**: on a run that is neither a pull request nor a
+  merge queue group (a push to the default branch, a local run) and no base is named, the guard says so in one
   line and passes; the gate's own check against the tree still runs.
-- **Fail closed**: on a pull request's run a base that cannot be read fails the
-  gate with a line that names the reason — a flag-like or malformed reference,
+- **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
+  gate with a line that names the reason — a flag-like or malformed reference, a merge
+  group's event file that is unreadable or names no base commit,
   a reference that does not resolve, a floor file that is not on the base, a
   base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
@@ -2646,7 +2702,7 @@ defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
 Each finding names the pinned package(s) whose words it carries
-(`gmail-sender (@cinatra-ai/gmail-connector)`), so the ledger keeps such a
+(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
 pack in the universe after it leaves the locks and the row stays until the
 kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
 gate's ledger, each naming the issue that removes it; the ledger's `rules`
@@ -2661,7 +2717,7 @@ retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`, `send-confirmation`) is not seen.
+words match no pack (`final-list-review`) is not seen.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity
