@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeAll } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   fieldRendererRegistry,
   type FieldRendererContext,
@@ -13,6 +11,9 @@ import { hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 const CTX: FieldRendererContext = { connectedApps: [] };
 const BINDING_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
 
+// That a panel holds its Continue on a renderer's "invalid" report and frees it on "valid" is
+// proved for both panels in agentic-run-panel-setup-continue-3532.test.tsx and
+// orchestrator-stepper-panel-setup-continue-3532.test.tsx.
 describe("blog-pipeline idea step: retired binding, declared choice", () => {
   beforeAll(() => {
     ensureDefaultFieldRenderersRegistered();
@@ -40,11 +41,4 @@ describe("blog-pipeline idea step: retired binding, declared choice", () => {
     expect(orphaned).toBeFalsy();
   });
 
-  it("both panels forward validity reports through the mounted renderer", () => {
-    for (const file of ["agentic-run-panel.tsx", "orchestrator-stepper-panel.tsx"]) {
-      const source = readFileSync(join(__dirname, "..", file), "utf8");
-      expect(source).toMatch(/<GateValidityOwner\s+renderer=\{RendererComponent\}/);
-      expect(source).toContain("return <Renderer {...props} onValidityChange=");
-    }
-  });
 });

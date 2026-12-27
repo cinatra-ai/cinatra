@@ -1635,8 +1635,9 @@ describe("core/extension border — pack-step-kind-in-core", () => {
     for (const rule of ["pack-step-kind-in-core", "unused-step-kind"]) {
       const expected = rule === "unused-step-kind" ? keys : [];
       expect(doc.rules).toContain(rule);
-      expect(doc.entries.filter((e: { rule: string }) => e.rule === rule).map((e: { key: string }) => e.key)).toEqual(expected);
-      expect(r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`)).toEqual(expected);
+      // Sorted on both sides: the order of the declarations in the table is not part of the check.
+      expect(doc.entries.filter((e: { rule: string }) => e.rule === rule).map((e: { key: string }) => e.key).sort()).toEqual([...expected].sort());
+      expect(r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort()).toEqual([...expected].sort());
       expect(r.violations.filter((f) => f.rule === rule)).toEqual([]);
     }
   });
