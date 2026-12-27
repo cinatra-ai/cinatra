@@ -1766,8 +1766,7 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-type GateSurfaceAnswer = { automatic?: false; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
-export type GateSurfaceSend = GateSurfaceAnswer | { automatic: true; payload?: never; clearAttachmentsOnSuccess: false };
+export type GateSurfaceSend = { automatic?: boolean; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1789,7 +1788,7 @@ export function gateSurfaceAnswer(args: {
   gate: GateSurfaceGate;
   action: A2UiSurfaceAction;
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
-}): GateSurfaceAnswer | "refused" | null {
+}): GateSurfaceSend | "refused" | null {
   const { action, gate } = args;
   let answer: Record<string, unknown> | null;
   if (args.surface === "form") {
@@ -1875,7 +1874,7 @@ export function GateSurfaceMount({
     if (retry === null || submitting || blocked || reading.current) return;
     reading.current = true;
     try {
-      await onSend({ automatic: true, clearAttachmentsOnSuccess: false });
+      await onSend({ automatic: true, payload: {}, clearAttachmentsOnSuccess: false });
     } finally {
       reading.current = false;
     }
