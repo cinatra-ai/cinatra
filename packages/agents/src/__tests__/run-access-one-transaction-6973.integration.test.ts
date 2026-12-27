@@ -87,7 +87,12 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction"
     await insertRun(id, templateId);
   });
 
+  const packageOf = (template: string) => `@example/test-${template}`;
+
   async function insertRun(runId: string, template: string) {
+    await client.query(`INSERT INTO "${schema}".agent_templates
+      (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
+      VALUES ($1, $2, 'organization', $2, 'test', 'test', '[]', '{}', '{}', $3)`, [template, org, packageOf(template)]);
     await client.query(`INSERT INTO "${schema}".agent_runs
       (id, template_id, org_id, status, input_params, run_by, a2a_task_id)
       VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5)`, [runId, template, org, owner, randomUUID()]);
@@ -180,10 +185,6 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction"
   for (const mode of ["force delete", "purge"]) {
     it(`${mode} clears a grant that commits while the run is being deleted`, async () => {
       const { removeReferencingRunRows } = await import("../store-force-delete-runs");
-      const packageName = `@example/test-${templateId}`;
-      await client.query(`INSERT INTO "${schema}".agent_templates
-        (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
-        VALUES ($1, $2, 'organization', $2, 'test', 'test', '[]', '{}', '{}', $3)`, [templateId, org, packageName]);
       await store.writeAgentRunAccessPolicy(id, policy, schema);
       const kept = randomUUID();
       await insertRun(kept, randomUUID());
@@ -200,7 +201,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("run access in one transaction"
           ) SELECT id FROM run`, ["agent_run", id, first, owner]);
         expect(grant.rows).toEqual([{ id }]);
         const deletion = mode === "purge"
-          ? store.purgeAgentTemplateAtomic(packageName)
+          ? store.purgeAgentTemplateAtomic(packageOf(templateId))
           : removeReferencingRunRows(templateId);
         try {
           await waitForActivity("delete from%agent_runs", "Lock");
