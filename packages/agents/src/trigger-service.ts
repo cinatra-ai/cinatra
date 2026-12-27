@@ -24,6 +24,7 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
+import { agentStartRefusalSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
@@ -169,6 +170,8 @@ export type TriggerActorContext = {
   userId: string;
   role?: string | null;
   source?: string;
+  /** The verified envelope of a tool call: its limits narrow the access question. */
+  caller?: unknown;
 };
 
 export type SetTriggerForActorArgs = {
@@ -223,16 +226,6 @@ export type DeleteTriggerForActorResult =
 // ---------------------------------------------------------------------------
 
 /**
- * Convert a timezone-naive "YYYY-MM-DDTHH:MM" (or "YYYY-MM-DDTHH:MM:SS")
- * string — as produced by an HTML datetime-local input — to a UTC epoch ms
- * value, interpreting the wall-clock time in the given IANA timezone.
- *
- * Why not `new Date(naive)`? Node.js parses naive strings in local time
- * (UTC on servers), ignoring the user-selected timezone. This helper uses
- * the Intl.DateTimeFormat API (no external dependency) to resolve the
- * offset at the exact moment, handling DST transitions correctly.
- */
-/**
  * `cron-parser` module shapes the recurring-trigger validator accepts.
  * See the resolution note at the call site in {@link setRunTriggerForActor}.
  */
@@ -255,9 +248,11 @@ function resolveCronParser(mod: CronParserModule): CronParser | null {
   return null;
 }
 
-function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
+/** MCP supplies a UTC instant. The UI supplies a wall time in the selected timezone. */
+function scheduledAtToUtcMs(value: string, timezone: string): number {
+  if (value.endsWith("Z")) return Date.parse(value);
   // Normalise to full seconds precision.
-  const padded = naive.length === 16 ? naive + ":00" : naive;
+  const padded = value.length === 16 ? value + ":00" : value;
   // Treat the string as UTC to get a reference epoch.
   const asUtcMs = new Date(padded + "Z").getTime();
   if (Number.isNaN(asUtcMs)) return NaN;
@@ -647,6 +642,27 @@ export async function setRunTriggerForActor(
     return { ok: false, error: "forbidden" };
   }
 
+  // WHO MAY START THIS AGENT (cinatra#7093). Choosing when a run starts is a start of it, so the
+  // access setting is asked of the person who chooses, as the Run button asks it. Run now starts
+  // at once whatever `enabled` says. A later or repeating time stored switched off starts
+  // nothing: the release job reads the stored flag, and switching it on comes back through here.
+  // A run another run started is asked too: the person who chooses is making a start of it.
+  if (args.triggerType === "immediate" || args.enabled !== false) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({
+        templateId: run.templateId,
+        orgId: run.orgId,
+        userId: actor.userId,
+        caller: actor.caller,
+      });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal };
+      throw err;
+    }
+  }
+
   // IMMEDIATE TERMINAL-RUN GATE (cinatra#2482, closed by cinatra#2523).
   //
   // An immediate trigger's entire contract is "dispatch NOW". A terminal run has
@@ -749,9 +765,7 @@ export async function setRunTriggerForActor(
         error: "scheduledAt is required for scheduled triggers",
       };
     }
-    // Interpret the naive datetime-local string in the user's selected
-    // timezone rather than the server's local time (UTC on Node servers).
-    const ts = naiveDatetimeToUtcMs(args.scheduledAt, tz);
+    const ts = scheduledAtToUtcMs(args.scheduledAt, tz);
     if (Number.isNaN(ts)) {
       return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
     }
@@ -900,14 +914,14 @@ export async function setRunTriggerForActor(
           firedOneOffRefusal(args, existing) ??
           (await refusalByRun(args.triggerType, existing, runNow)) ??
           (args.triggerType === "scheduled" && args.scheduledAt
-            ? timeRefusal(naiveDatetimeToUtcMs(args.scheduledAt, tz))
+            ? timeRefusal(scheduledAtToUtcMs(args.scheduledAt, tz))
             : null);
         if (refusedNow) return { ok: false, error: refusedNow };
 
         const next: CreateOrUpdateTriggerInput = {
           runId: args.runId,
           triggerType: args.triggerType,
-          scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : null,
+          scheduledAt: args.scheduledAt ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)) : null,
           cronExpression: args.cronExpression ?? null,
           timezone: tz,
           enabled: args.enabled ?? true,
@@ -942,7 +956,7 @@ export async function setRunTriggerForActor(
     runId: args.runId,
     triggerType: args.triggerType,
     scheduledAt: args.scheduledAt
-      ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)).toISOString()
+      ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)).toISOString()
       : null,
     cronExpression: args.cronExpression ?? null,
     timezone: tz,
