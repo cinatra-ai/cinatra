@@ -3,7 +3,7 @@
 // cinatra#4519. The "Setup required" dialog of the managed-API card named one
 // connector and linked to its address. The caller now passes what must be set up
 // first and where; the card holds no connector's name or address.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -12,12 +12,19 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: 
 vi.mock("@nangohq/frontend", () => ({ default: class {} }));
 
 // Held in a variable so that the file also loads where the module is not there,
-// and each test then fails on its own.
+// and each test then fails on the assertion that names it.
 const MODULE = "../managed-api-card";
+
+function moduleFile(): string {
+  const file = resolve(__dirname, `${MODULE}.tsx`);
+  expect(existsSync(file), "the managed card has its own file").toBe(true);
+  return file;
+}
 
 afterEach(cleanup);
 
 async function openDialog(prerequisite?: { title: string; href: string; linkLabel: string }) {
+  moduleFile();
   const { ManagedApiCard } = (await import(/* @vite-ignore */ MODULE)) as typeof import("../managed-api-card");
   render(
     <ManagedApiCard
@@ -47,7 +54,7 @@ describe("ManagedApiCard: the setup-required dialog", () => {
   });
 
   it("holds no configuration address", () => {
-    const source = readFileSync(resolve(__dirname, `${MODULE}.tsx`), "utf8");
+    const source = readFileSync(moduleFile(), "utf8");
     expect(source.includes("/configuration/"), "the card holds a configuration address").toBe(false);
   });
 });

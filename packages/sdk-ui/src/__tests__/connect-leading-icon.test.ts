@@ -13,19 +13,26 @@
  * declared, destructured, and rendered before the label, aria-hidden, and
  * suppressed while pending so it never sits beside the "Opening..." label.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 // Held in a variable and read inside each test, so that the file also loads
-// where the module is not there, and each test then fails on its own.
+// where the module is not there, and each test then fails on the assertion
+// that names it.
 const MODULE = "../user-connect-button";
 
-const buttonSource = () =>
-  readFileSync(fileURLToPath(new URL(`${MODULE}.tsx`, import.meta.url)), "utf-8");
+function moduleFile(): string {
+  const file = fileURLToPath(new URL(`${MODULE}.tsx`, import.meta.url));
+  expect(existsSync(file), "the connect button has its own file").toBe(true);
+  return file;
+}
+
+const buttonSource = () => readFileSync(moduleFile(), "utf-8");
 
 describe("UserConnectButton leading-icon slot (github-connector#43 item 7)", () => {
   it("still exports the connect surfaces (additive change)", async () => {
+    moduleFile();
     const ButtonMod = await import(/* @vite-ignore */ MODULE);
     expect(typeof ButtonMod.UserConnectButton).toBe("function");
     expect(typeof ButtonMod.UserConnectCard).toBe("function");
