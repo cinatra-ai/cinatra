@@ -1,6 +1,7 @@
 import "server-only";
 
 import { sql } from "drizzle-orm";
+import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) return false;
@@ -12,6 +13,7 @@ async function removedMethods(packageName: string, installationId?: string): Pro
   const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
   const removed = new Set<string>();
   const remaining = new Set<string>();
+  const anchorsByOrg = new Map<string | null, InstallTrustAnchor[]>();
   for (const row of await readInstalledExtensionsByPackageName(packageName)) {
     if (row.status !== "active" && row.status !== "locked") continue;
     const declaration = row.connectorConnectionDeclaration;
@@ -27,6 +29,18 @@ async function removedMethods(packageName: string, installationId?: string): Pro
     ) {
       if (goes) throw new Error(`Invalid signInMethods on installation ${row.id}`);
       continue;
+    }
+    // A method stays only if the runtime accepts that installation.
+    if (!goes) {
+      const orgId = row.organizationId ?? null;
+      let anchors = anchorsByOrg.get(orgId);
+      if (!anchors) {
+        const { makeDefaultInstallAnchorsResolver } = await import("@/lib/extension-install-anchor");
+        const resolve = await makeDefaultInstallAnchorsResolver(orgId, "exact-org");
+        anchors = await resolve(packageName);
+        anchorsByOrg.set(orgId, anchors);
+      }
+      if (!anchors.some((anchor) => anchor.installId === row.id)) continue;
     }
     const target = goes ? removed : remaining;
     for (const method of methods) target.add(method);

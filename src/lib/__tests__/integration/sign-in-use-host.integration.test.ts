@@ -72,10 +72,22 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
       true;
   }, 120_000);
 
-  async function installConnector(packageName: string, signInId: string, organizationId: string | null = null) {
-    const { installExtensionManifest, recordExtensionConnectorConnectionDeclaration } =
+  type InstallState =
+    | "active" | "locked" | "archived" | "open" | "missing" | "rolled-back"
+    | "update-failed" | "restored" | "restore-failed" | "other-org" | "bundled";
+
+  async function installConnector(
+    packageName: string,
+    signInId: string,
+    organizationId: string | null = null,
+    state: InstallState = "active",
+  ) {
+    const { installExtensionManifest, recordExtensionConnectorConnectionDeclaration, transitionExtensionLifecycle } =
       await import("@cinatra-ai/extensions/lifecycle-primitive");
+    const { beginInstallOp, advanceInstallOpPhase, finalizeInstallOp } = await import("@/lib/extension-install-ops");
     const id = `iext_${randomUUID()}`;
+    const digest = "a".repeat(64);
+    const opts = { actor: { source: "worker" }, reason: "integration fixture" } as const;
     await installExtensionManifest(
       {
         id,
@@ -87,21 +99,48 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
         requiredInProd: false,
         manifestHash: null,
         dependencies: [],
-        source: {
+        status: state === "locked" ? "locked" : "active",
+        source: state === "bundled" ? { type: "bundled", packageName, version: "1.0.0", digest } : {
           type: "verdaccio",
           registryUrl: "https://registry.example",
           packageName,
           version: "1.0.0",
           integrity: `sha512-${"a".repeat(20)}`,
+          contentHash: "c".repeat(64),
+          activeDigest: digest,
           resolvedAt: new Date().toISOString(),
         },
       } as Parameters<typeof installExtensionManifest>[0],
-      { actor: { source: "worker" }, reason: "integration fixture" },
+      opts,
     );
-    await recordExtensionConnectorConnectionDeclaration(id, { signInMethods: [signInId] }, {
-      actor: { source: "worker" },
-      reason: "integration fixture",
-    });
+    await recordExtensionConnectorConnectionDeclaration(id, { signInMethods: [signInId] }, opts);
+    if (state === "missing" || state === "bundled") return id;
+
+    const orgId = state === "other-org" ? "org-c" : organizationId;
+    async function begin(digest: string) {
+      const installOpId = randomUUID();
+      await beginInstallOp({ installOpId, packageName, orgId, digest });
+      await advanceInstallOpPhase({ installOpId, phase: "granted" });
+      return installOpId;
+    }
+    async function rollBack(installOpId: string) {
+      await advanceInstallOpPhase({ installOpId, phase: "failed" });
+      await advanceInstallOpPhase({ installOpId, phase: "rolled_back" });
+    }
+    const installOpId = await begin(digest);
+    if (state === "open") return id;
+    if (state === "rolled-back") {
+      await rollBack(installOpId);
+      return id;
+    }
+    await finalizeInstallOp(installOpId);
+    if (state === "archived") await transitionExtensionLifecycle(id, "archive", opts);
+    if (state === "update-failed") await rollBack(await begin("b".repeat(64)));
+    if (state === "restored" || state === "restore-failed") {
+      // The old source is back. Rollback must also restore its finalized digest.
+      await finalizeInstallOp(await begin("b".repeat(64)));
+      if (state === "restored") await finalizeInstallOp(installOpId);
+    }
     return id;
   }
 
@@ -197,23 +236,85 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
     return extensionRegistry;
   }
 
-  async function sharedInstallations(packageName: string, onArchive?: () => Promise<void>) {
-    const shared = `acme-${randomUUID().slice(0, 8)}`;
-    await person({ provider: shared });
-    const first = await installConnector(packageName, shared, "org-a");
-    const last = await installConnector(packageName, shared, "org-b");
+  async function archiveFor(packageName: string, onArchive?: () => Promise<void>) {
     const registry = await connectorRegistry(onArchive);
     const ref = { packageName, registryUrl: "", version: "1.0.0" };
-    const archive = (orgId: string, platform = false) => registry.archive("connector", ref, {
+    return (orgId: string, platform = false) => registry.archive("connector", ref, {
       ...admin,
       userId: platform ? admin.userId : `admin-${orgId}`,
       orgId,
       orgRole: "org_admin",
       platformRole: platform ? "platform_admin" : "member",
     });
+  }
+
+  async function sharedInstallations(
+    packageName: string,
+    onArchive?: () => Promise<void>,
+    state: InstallState = "active",
+  ) {
+    const shared = `acme-${randomUUID().slice(0, 8)}`;
+    await person({ provider: shared });
+    const first = await installConnector(packageName, shared, "org-a");
+    const last = await installConnector(packageName, shared, state === "bundled" ? null : "org-b", state);
+    const archive = await archiveFor(packageName, onArchive);
     const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
     return { first, last, archive, readInstalledExtensionById };
   }
+
+  function checkSibling(state: InstallState, counts: boolean) {
+    return async () => {
+      const packageName = `@acme/${state}-connector`;
+      const { first, archive, readInstalledExtensionById } = await sharedInstallations(packageName, undefined, state);
+      const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+      expect(await countPeopleWhoOnlySignInThrough(packageName, first)).toBe(counts ? 0 : 1);
+      const allowed = counts && state !== "locked";
+      if (state === "locked") {
+        await expect(archive("org-a")).rejects.toThrow("extension is locked");
+      } else if (allowed) {
+        await archive("org-a");
+      } else {
+        await expect(archive("org-a")).rejects.toMatchObject({ code: "SIGN_IN_METHOD_IN_USE", people: 1 });
+      }
+      expect((await readInstalledExtensionById(first))?.status).toBe(allowed ? "archived" : "active");
+    };
+  }
+
+  // red-first-pin: a finished active installation preserves the method
+  it("counts a finished active sibling", checkSibling("active", true));
+  // red-first-pin: a lock keeps the installation live
+  it("counts a finished locked sibling", checkSibling("locked", true));
+  // red-first-pin: an archived installation no longer preserves the method
+  it("ignores an archived sibling", checkSibling("archived", false));
+  it("ignores an open fresh install", checkSibling("open", false));
+  it("ignores a sibling without a journal", checkSibling("missing", false));
+  it("ignores a rolled-back fresh install", checkSibling("rolled-back", false));
+  // red-first-pin: an update aborted before finalization leaves the old installation usable
+  it("counts a sibling whose update failed before finalization", checkSibling("update-failed", true));
+  // red-first-pin: a restored installation still preserves the method
+  it("counts a sibling restored after a failed update", checkSibling("restored", true));
+  it("ignores a sibling whose journal restore failed", checkSibling("restore-failed", false));
+  it("ignores a sibling finalized only for another organization", checkSibling("other-org", false));
+  it("ignores a bundled sibling", async () => {
+    const packageName = "@acme/bundled-connector";
+    const { first, archive, readInstalledExtensionById } = await sharedInstallations(packageName, undefined, "bundled");
+    const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+    expect(await countPeopleWhoOnlySignInThrough(packageName, first)).toBe(1);
+    await expect(archive("org-a")).rejects.toMatchObject({ code: "NO_ADDRESSABLE_ROW" });
+    expect((await readInstalledExtensionById(first))?.status).toBe("active");
+  });
+
+  // red-first-pin: an unfinished removal target still triggers the sign-in check
+  it("refuses to archive the only installation even when it is unfinished", async () => {
+    const packageName = "@acme/unfinished-connector";
+    const provider = `acme-${randomUUID().slice(0, 8)}`;
+    await person({ provider });
+    const id = await installConnector(packageName, provider, "org-a", "open");
+    const archive = await archiveFor(packageName);
+    const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+    expect(await countPeopleWhoOnlySignInThrough(packageName, id)).toBe(1);
+    await expect(archive("org-a")).rejects.toMatchObject({ code: "SIGN_IN_METHOD_IN_USE", people: 1 });
+  });
 
   it("allows an organization administrator to archive only the first of two installations", async () => {
     const { first, last, archive, readInstalledExtensionById } = await sharedInstallations("@acme/shared-connector");

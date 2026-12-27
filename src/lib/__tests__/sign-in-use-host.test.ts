@@ -5,6 +5,9 @@ const execute = vi.fn();
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute } }));
 const readInstalledExtensionsByPackageName = vi.fn();
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName }));
+const resolveAnchors = vi.fn();
+const makeDefaultInstallAnchorsResolver = vi.fn();
+vi.mock("@/lib/extension-install-anchor", () => ({ makeDefaultInstallAnchorsResolver }));
 
 const CONNECTOR = "@acme/login-connector";
 
@@ -20,6 +23,8 @@ async function count(packageName: string, installationId?: string) {
 }
 
 beforeEach(() => {
+  makeDefaultInstallAnchorsResolver.mockReset().mockResolvedValue(resolveAnchors);
+  resolveAnchors.mockReset().mockResolvedValue([{ installId: "second" }]);
   readInstalledExtensionsByPackageName.mockResolvedValue([installation()]);
   execute.mockReset();
   execute.mockResolvedValue({ rows: [{ people: 3 }] });
@@ -42,6 +47,25 @@ describe("people who can sign in only through a package", () => {
     expect(await count(CONNECTOR, "first")).toBe(0);
     expect(execute).not.toHaveBeenCalled();
     expect(await count(CONNECTOR)).toBe(3);
+  });
+
+  it("does not credit a sibling when the runtime accepts only another installation", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([installation(), installation("second")]);
+    resolveAnchors.mockResolvedValue([{ installId: "first" }]);
+    expect(await count(CONNECTOR, "first")).toBe(3);
+    expect(makeDefaultInstallAnchorsResolver).toHaveBeenCalledWith(null, "exact-org");
+    expect(resolveAnchors).toHaveBeenCalledWith(CONNECTOR);
+  });
+
+  it("propagates a failure to resolve the sibling's anchors", async () => {
+    const error = new Error("anchor read failed");
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      installation(), { ...installation("second"), organizationId: "org-b" },
+    ]);
+    resolveAnchors.mockRejectedValue(error);
+    await expect(count(CONNECTOR, "first")).rejects.toBe(error);
+    expect(makeDefaultInstallAnchorsResolver).toHaveBeenCalledWith("org-b", "exact-org");
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("ignores archived rows both as siblings and as removal targets", async () => {
