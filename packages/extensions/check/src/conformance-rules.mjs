@@ -1211,7 +1211,7 @@ function localBindings(ts) {
     }
     return undefined;
   };
-  return { collect, declare, lookup };
+  return { collect, lookup };
 }
 
 /**
@@ -1382,101 +1382,94 @@ export function uiImportFindings(pkg, files, readText) {
   return found;
 }
 
+/**
+ * Read whole quoted strings and templates without substitutions anywhere in
+ * connector code, including property names and literal types. Match only
+ * "@cinatra-ai/host:content-editor-dispatch", "/api/chat" and "/api/assistants/chat".
+ * Also read contentEditorDispatch by dot, string key or object destructuring
+ * from a named, renamed, default or namespace import of @cinatra-ai/sdk-extensions
+ * or a subpath. Follow only the receiver's member chain, parentheses, as,
+ * satisfies and non-null assertions. Skip comments and entire console member calls.
+ *
+ * Do not follow constants or read longer paths, queries, fragments, templates
+ * with substitutions or concatenation parts that do not match a whole text.
+ * Escaped spellings, dynamic imports and require of the SDK do not count.
+ */
 export const CONNECTOR_WORK_RULES = Object.freeze({
   startsAgent: "connector.starts-agent",
   callsChatRoute: "connector.calls-chat-route",
 });
 
 const DISPATCH_ID = "@cinatra-ai/host:content-editor-dispatch";
-const SERVICE_CAPABILITIES = "HOST_CONNECTOR_SERVICE_CAPABILITIES";
-const CHAT_ROUTE = /^\/api\/(?:assistants\/)?chat(?:[?#]|$)/;
+const DISPATCH_KEY = "contentEditorDispatch";
+const CHAT_ROUTES = ["/api/chat", "/api/assistants/chat"];
 
 function connectorWorkInFile(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
-  const bindings = localBindings(ts);
-  const collect = (node) => {
-    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node)) return;
-    bindings.collect(node);
-    if (ts.isImportClause(node)) {
-      if (node.name) bindings.declare(sf, node.name.text, node.isTypeOnly ? null : node);
-      const imports = node.namedBindings;
-      if (imports && ts.isNamespaceImport(imports)) {
-        bindings.declare(sf, imports.name.text, node.isTypeOnly ? null : imports);
-      } else if (imports) {
-        for (const spec of imports.elements) {
-          bindings.declare(sf, spec.name.text, node.isTypeOnly || spec.isTypeOnly ? null : spec);
-        }
-      }
+  const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
+  const sdk = "@cinatra-ai/sdk-extensions";
+  const imports = new Set();
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+    const source = literal(statement.moduleSpecifier);
+    if (source !== sdk && !source?.startsWith(sdk + "/")) continue;
+    const { name, namedBindings } = statement.importClause;
+    if (name) imports.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) imports.add(namedBindings.name.text);
+    else if (namedBindings) {
+      for (const spec of namedBindings.elements) imports.add(spec.name.text);
     }
+  }
+
+  // A local declaration can hide an import. Never follow its initializer.
+  const locals = localBindings(ts);
+  const collect = (node) => {
+    locals.collect(node);
     ts.forEachChild(node, collect);
   };
-  collect(sf);
+  if (imports.size && text.includes(DISPATCH_KEY)) collect(sf);
 
   const unwrap = (node) => {
-    while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) ||
-      ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node))) node = node.expression;
+    while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
     return node;
   };
-  const nameOf = (node) => {
-    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
-    if (ts.isPropertyAccessExpression(node)) return node.name.text;
-    if (ts.isElementAccessExpression(node) || ts.isComputedPropertyName(node)) {
-      const key = unwrap(ts.isElementAccessExpression(node) ? node.argumentExpression : node.expression);
-      if (key && ts.isStringLiteralLike(key)) return key.text;
-    }
-    return "";
+  const member = (node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const fromSdk = (receiver) => {
+    let node = unwrap(receiver);
+    while (member(node)) node = unwrap(node.expression);
+    return ts.isIdentifier(node) && imports.has(node.getText(sf)) && locals.lookup(node) === undefined;
   };
-  const isCapabilities = (receiver) => {
-    if (!ts.isIdentifier(receiver)) return false;
-    const binding = bindings.lookup(receiver);
-    if (binding === null) return false;
-    if (binding && ts.isImportSpecifier(binding)) return (binding.propertyName ?? binding.name).text === SERVICE_CAPABILITIES;
-    return receiver.text === SERVICE_CAPABILITIES;
+  const readsDispatch = (name) => {
+    if (ts.isComputedPropertyName(name)) return literal(name.expression) === DISPATCH_KEY;
+    return (ts.isIdentifier(name) ? name.getText(sf) : literal(name)) === DISPATCH_KEY;
   };
-  const isChatAddress = (expression) => {
-    let value = unwrap(expression);
-    if (value && ts.isIdentifier(value)) value = unwrap(bindings.lookup(value));
-    // What is appended or substituted right after "chat" could continue the path, so such an address
-    // counts only when its first part already ends the path.
-    let continued = false;
-    while (value && ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      value = unwrap(value.left);
-      continued = true;
+  const destructuresDispatch = (pattern) => {
+    if (ts.isObjectBindingPattern(pattern)) {
+      return pattern.elements.some((part) => !part.dotDotDotToken &&
+        (readsDispatch(part.propertyName ?? part.name) || destructuresDispatch(part.name)));
     }
-    if (value && ts.isTemplateExpression(value)) {
-      value = value.head;
-      continued = true;
-    } else if (!value || !ts.isStringLiteralLike(value)) {
-      return false;
-    }
-    return CHAT_ROUTE.test(value.text) && (!continued || /[?#]/.test(value.text));
-  };
-  const isCallOption = (literal) => {
-    let node = literal;
-    while (node.parent && unwrap(node.parent) !== node.parent) node = node.parent;
-    const call = node.parent;
-    return Boolean(call) && (ts.isCallExpression(call) || ts.isNewExpression(call)) && (call.arguments ?? []).includes(node);
+    return ts.isObjectLiteralExpression(pattern) && pattern.properties.some((part) =>
+      (ts.isPropertyAssignment(part) || ts.isShorthandPropertyAssignment(part)) &&
+      (readsDispatch(part.name) || (ts.isPropertyAssignment(part) && destructuresDispatch(part.initializer))));
   };
   const found = new Set();
   const visit = (node) => {
-    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
-    if (ts.isStringLiteralLike(node) && node.text === DISPATCH_ID && node.parent.name !== node) {
-      found.add(CONNECTOR_WORK_RULES.startsAgent);
-    } else if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-      nameOf(node) === "contentEditorDispatch" && isCapabilities(unwrap(node.expression))) {
-      found.add(CONNECTOR_WORK_RULES.startsAgent);
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      if (member(callee) && unwrap(callee.expression).getText(sf) === "console") return;
     }
-    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const name = nameOf(unwrap(node.expression));
-      const readsAddress = ts.isCallExpression(node) ? /fetch/i.test(name) : name === "Request" || name === "EventSource";
-      if (readsAddress && isChatAddress(node.arguments?.[0])) found.add(CONNECTOR_WORK_RULES.callsChatRoute);
-    } else if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && isCallOption(node.parent)) {
-      // Only an option handed to a call: a settings table can hold an outside system's own path.
-      const name = nameOf(node.name);
-      if ((name === "api" || name === "endpoint") && isChatAddress(ts.isPropertyAssignment(node) ? node.initializer : node.name)) {
-        found.add(CONNECTOR_WORK_RULES.callsChatRoute);
-      }
+    const value = literal(node);
+    if (CHAT_ROUTES.includes(value)) found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+    if (value === DISPATCH_ID ||
+      (ts.isPropertyAccessExpression(node) && readsDispatch(node.name) && fromSdk(node.expression)) ||
+      (ts.isElementAccessExpression(node) && literal(node.argumentExpression) === DISPATCH_KEY && fromSdk(node.expression)) ||
+      ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && node.initializer &&
+        destructuresDispatch(node.name) && fromSdk(node.initializer)) ||
+      (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        destructuresDispatch(node.left) && fromSdk(node.right))) {
+      found.add(CONNECTOR_WORK_RULES.startsAgent);
     }
     ts.forEachChild(node, visit);
   };
@@ -1491,11 +1484,11 @@ export function connectorWorkFindings(pkg, files, readText) {
     if (!isUiImportFile(rel) || /(?:^|\/)(?:__tests__|node_modules)\//.test(rel)) continue;
     const text = readText(rel);
     // Only files that spell a capability or a chat path need the parser.
-    if (!text.includes(DISPATCH_ID) && !text.includes("contentEditorDispatch") && !/\/api\/(?:assistants\/)?chat/.test(text)) continue;
+    if (!text.includes(DISPATCH_ID) && !text.includes(DISPATCH_KEY) && !CHAT_ROUTES.some((route) => text.includes(route))) continue;
     for (const rule of connectorWorkInFile(rel, text)) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
-        ? "Move the agent start to the platform and keep the connector focused on the outside system."
-        : "Move the chat route call to an agent or the platform and keep the connector focused on the outside system.";
+        ? "This file references content editor dispatch. Leave agent starts to the platform."
+        : "This file contains a chat route. Leave chat calls to an agent or the platform.";
       found.push({ ...finding(rule, rel, detail), severity: "advisory" });
     }
   }

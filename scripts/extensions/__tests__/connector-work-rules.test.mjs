@@ -56,11 +56,11 @@ function listed(files) {
 const warning = (rule, file) => expect.objectContaining({ rule, file, severity: "advisory", detail: expect.any(String) });
 
 for (const [name, check] of [["gate", gate], ["file list", listed]]) {
-  it(`${name} warns once per rule and accepts an outside address`, () => {
+  it(`${name} warns once per rule and accepts a longer path`, () => {
     const reported = check(fixture(`${dispatch} ${request} ${request} use("${id}");`));
     expect(reported).toHaveLength(2);
     expect(reported).toEqual(expect.arrayContaining([warning(starts, "src/index.ts"), warning(chat, "src/index.ts")]));
-    expect(check(fixture(`console.log("Missing ${id}"); fetch(base + "/api/chat");`))).toEqual([]);
+    expect(check(fixture(`console.log("${id}"); fetch("/api/chat/undo-candidate");`))).toEqual([]);
   });
 }
 
@@ -76,54 +76,59 @@ async function scan(files, pkg = connector) {
   return rules.connectorWorkFindings(pkg, Object.keys(files), (rel) => files[rel]);
 }
 
+const sdk = "@cinatra-ai/sdk-extensions";
+
 it.each([
-  dispatch,
-  "use(`" + id + "`);",
-  "HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch;",
-  'HOST_CONNECTOR_SERVICE_CAPABILITIES["contentEditorDispatch"];',
-  'import { HOST_CONNECTOR_SERVICE_CAPABILITIES as caps } from "@example-org/services"; caps.contentEditorDispatch;',
-  'import { HOST_CONNECTOR_SERVICE_CAPABILITIES as caps } from "@example-org/services"; caps["contentEditorDispatch"];',
-])("recognizes agent dispatch in %s", async (code) => {
-  expect(await scan({ "run.ts": code })).toEqual([warning(starts, "run.ts")]);
+  [`use("${id}");`, starts],
+  [dispatch, starts],
+  ["use(`" + id + "`);", starts],
+  [`const table = { "${id}": true };`, starts],
+  [`const table = { ["${id}"]: true };`, starts],
+  [`type Id = "${id}";`, starts],
+  [request, chat],
+  ['fetch("/api/assistants/chat");', chat],
+  ['const options = { endpoint: "/api/chat" }; configure(options);', chat],
+  ['const routes = { "/api/chat": true };', chat],
+  ['type Route = "/api/assistants/chat";', chat],
+  ['fetch(base + "/api/chat");', chat],
+  ['const route = `/api/chat`;', chat],
+  ...[sdk, sdk + "/internal"].flatMap((source) => [
+    [`import { caps } from "${source}"; caps.contentEditorDispatch;`, starts],
+    [`import { caps } from "${source}"; caps["contentEditorDispatch"];`, starts],
+    [`import { HOST_CONNECTOR_SERVICE_CAPABILITIES as caps } from "${source}"; caps.contentEditorDispatch;`, starts],
+    [`import * as sdk from "${source}"; sdk.HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch;`, starts],
+    [`import caps from "${source}"; (caps!.services as Caps satisfies Shape).contentEditorDispatch;`, starts],
+    [`import { caps } from "${source}"; const { contentEditorDispatch } = caps;`, starts],
+    [`import caps from "${source}"; const { contentEditorDispatch: start } = caps.services;`, starts],
+    [`import caps from "${source}"; ({ contentEditorDispatch: start } = caps);`, starts],
+  ]),
+])("reports %s", async (code, rule) => {
+  expect(await scan({ "run.ts": code })).toEqual([warning(rule, "run.ts")]);
 });
 
 it.each([
-  request,
-  'client.fetch("/api/assistants/chat#part");',
-  'myFETCHJson("/api/chat?key=value");',
-  'new Request("/api/assistants/chat");',
-  'new EventSource(`/api/chat?key=${key}`);',
-  'fetch("/api/chat?key=" + key + "&page=2");',
-  'const path = "/api/chat"; new Request(path);',
-  'const path = "/api/chat" as const; fetch(path);',
-  'configure({ api: "/api/assistants/chat" });',
-  'new ChatTransport({ api: "/api/chat" } satisfies Options);',
-  'const path = `/api/chat`; configure({ "endpoint": path });',
-  'const api = "/api/chat"; configure({ api });',
-])("recognizes a chat address in %s", async (code) => {
-  expect(await scan({ "run.ts": code })).toEqual([warning(chat, "run.ts")]);
-});
-
-it.each([
-  `// ${id} fetch("/api/chat")`,
-  `type Id = "${id}"; type Service = typeof HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch;`,
-  'import type { HOST_CONNECTOR_SERVICE_CAPABILITIES } from "@example-org/services"; HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch;',
-  'import { type HOST_CONNECTOR_SERVICE_CAPABILITIES as caps } from "@example-org/services"; caps.contentEditorDispatch;',
-  `console.log("Missing ${id}");`,
-  "other.contentEditorDispatch;",
-  'fetch(`${base}/api/chat`);',
-  'fetch(base + "/api/chat");',
-  'fetch("/api/chat" + suffix);',
-  'fetch(new URL("/api/chat", base));',
-  'fetch(`/api/chat${suffix}`);',
-  'fetch(url, "/api/chat");',
-  'configure({ path: "/api/chat" });',
-  'const outside = { endpoint: "/api/chat" }; fetch(base + outside.endpoint);',
-  'fetch("/api/assistants/chat/capabilities");',
+  `// use("${id}")`,
+  '/* fetch("/api/chat") */',
+  `console.log("${id}");`,
+  'console.log({ endpoint: "/api/chat" });',
+  'console.warn(format(fetch("/api/chat")));',
+  `import caps from "${sdk}"; console["error"](caps.contentEditorDispatch);`,
   'fetch("/api/chat/undo-candidate");',
-  'pathname.startsWith("/api/chat");',
-  'console.log("/api/chat");',
-  'const path = "/api/chat"; function send(path) { fetch(path); }',
+  'fetch("/api/chat?key=1");',
+  'fetch("/api/assistants/chat#part");',
+  'fetch(`/api/chat${suffix}`);',
+  'fetch("/api/" + "chat");',
+  'fetch("/api/\\x63hat"); // /api/chat',
+  `use("Missing ${id}");`,
+  'import { HOST_CONNECTOR_SERVICE_CAPABILITIES as caps } from "@example-org/services"; caps.contentEditorDispatch;',
+  'const caps = { contentEditorDispatch: true }; caps.contentEditorDispatch;',
+  `import caps from "${sdk}"; function read(caps) { return caps.contentEditorDispatch; }`,
+  `import { contentEditorDispatch } from "${sdk}";`,
+  `import caps from "${sdk}"; const alias = caps; alias.contentEditorDispatch;`,
+  `import caps from "${sdk}"; caps.get().contentEditorDispatch;`,
+  `import caps from "${sdk}"; caps[contentEditorDispatch];`,
+  `const caps = await import("${sdk}"); caps.contentEditorDispatch;`,
+  `require("${sdk}").contentEditorDispatch;`,
   'const broken = ;',
 ])("accepts %s alongside a reported file", async (code) => {
   expect(await scan({ "ok.ts": code, "run.ts": request })).toEqual([warning(chat, "run.ts")]);
