@@ -275,6 +275,8 @@ describe("the rows are the pack's words over the surfaced values", () => {
     // Nothing was recorded at the filing: the template of today is not read for this decision.
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: null }));
     expect(await read()).toMatchObject({ state: "pending", rows: [] });
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: null });
+    expect(await read()).toMatchObject({ state: "pending", rows: [] });
   });
 
   it("a declared list row reads the surfaced records into the card (W4)", async () => {

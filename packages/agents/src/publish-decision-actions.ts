@@ -337,6 +337,12 @@ export async function holdRunAtPublishGate(args: {
     // A gate delivered again takes its rows and values from the decision filed for it, never from the delivery.
     const decision = await readDecisionForRunNode(run.id, nodeId, undefined, task.id);
     filed = decision?.gateTaskId === task.id ? decision : null;
+  } catch (err) {
+    console.warn(`[publish-decision] the filed publish decision could not be read: ${nameOf(err)}`);
+    await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...endAttempt }, authority);
+    return true;
+  }
+  try {
     surfacedValues = filed ? filed.surfacedValues : surfacedValuesOf(task);
     declaredRows = filed ? filed.declaredRows : await readDispatchedPublishRows(run.id, nodeId).then(async (snapshot) => {
       if (snapshot !== null) return snapshot;

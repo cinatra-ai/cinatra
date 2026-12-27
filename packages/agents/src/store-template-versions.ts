@@ -40,7 +40,7 @@ import type {
   ReadAgentTemplateVersionsOptions,
   AgentTemplateVersionListPage,
 } from "./store";
-import { PUBLISH_ROWS_MAX, isPublishRowDeclaration, type PublishRowsMap } from "./publish-decision-card";
+import { readStoredPublishRowList, type PublishRowsMap } from "./publish-decision-card";
 
 // ---------------------------------------------------------------------------
 // Serialization helpers (private)
@@ -632,12 +632,8 @@ function parsePublishRowsColumn(text: string | null): PublishRowsMap | null {
     throw malformed();
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw malformed();
-  // The shapes the compiler writes (oas-compiler.ts collectPublishRows), under the compiler's own caps: 1 to 4 rows
-  // per node, no input shown twice, each row one of the shapes isPublishRowDeclaration reads (cinatra#4150 W4).
-  const isRow = isPublishRowDeclaration;
   for (const rows of Object.values(value)) {
-    if (!Array.isArray(rows) || rows.length < 1 || rows.length > PUBLISH_ROWS_MAX || !rows.every(isRow)) throw malformed();
-    if (new Set(rows.map((r: { input: string }) => r.input)).size !== rows.length) throw malformed();
+    if (!readStoredPublishRowList(rows)) throw malformed();
   }
   return value as PublishRowsMap;
 }

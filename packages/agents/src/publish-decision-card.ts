@@ -94,13 +94,100 @@ export function declaredPublishRowsFor(
   return own(map, nodeId) ? (map[nodeId] ?? []) : [];
 }
 
-/** One stored row in a shape the compiler writes (oas-compiler.ts collectPublishRows): a text row (exactly a string label
- * and a string input, the reading it has always had), an artifacts row (exactly kind, label and input, under the label
- * rule) or a list row (exactly kind, label, input and 1 to 4 columns of a label and a field, no field shown twice). The
- * template column reader and the decision store read rows through this one check. */
+const keysAre = (o: object, keys: string) => Object.keys(o).sort().join(",") === keys;
+
+/** Read one node's declaration. Stored rows have no node against which to check input titles. */
+export function readPublishRowList(list: unknown, inputs?: ReadonlySet<string>):
+  | { ok: true; rows: readonly PublishRowDeclaration[] }
+  | { ok: false; code: "PUBLISH_ROWS_MALFORMED" | "PUBLISH_ROWS_UNKNOWN_INPUT"; place: string; reason: string } {
+  const malformed = (place: string, reason: string) => ({ ok: false, code: "PUBLISH_ROWS_MALFORMED", place, reason } as const);
+  if (!Array.isArray(list) || list.length < 1 || list.length > PUBLISH_ROWS_MAX) {
+    return malformed("", `is not a list of 1 to ${PUBLISH_ROWS_MAX} rows`);
+  }
+  const out: PublishRowDeclaration[] = [];
+  for (const [index, row] of list.entries()) {
+    const where = `[${index}]`;
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return malformed(where, "must be an object");
+    }
+    const kind = own(row, "kind") ? (row as { kind: unknown }).kind : "text";
+    if (kind !== "text" && kind !== "list" && kind !== "artifacts") {
+      return malformed(`${where}.kind`, "must be text, list or artifacts");
+    }
+    const keys = kind === "list" ? "columns,input,kind,label" : own(row, "kind") ? "input,kind,label" : "input,label";
+    if (!keysAre(row, keys)) {
+      return malformed(where, kind === "list"
+        ? "must be an object with exactly the keys kind, label, input and columns"
+        : kind === "artifacts"
+          ? "must be an object with exactly the keys kind, label and input"
+          : "must be an object with exactly the keys label and input (and kind text)");
+    }
+    const { label, input } = row as { label: unknown; input: unknown };
+    if (!isPublishRowLabel(label)) {
+      return malformed(`${where}.label`, `must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space`);
+    }
+    if (inputs && (typeof input !== "string" || !inputs.has(input))) {
+      return { ok: false, code: "PUBLISH_ROWS_UNKNOWN_INPUT", place: `${where}.input`, reason: "does not name an input of the node" };
+    }
+    if (!isPublishRowInput(input)) {
+      return malformed(`${where}.input`, `must name an input of 1 to ${PUBLISH_ROW_INPUT_MAX} characters`);
+    }
+    if (out.some((r) => r.input === input)) {
+      return malformed(`${where}.input`, "repeats an input another row shows");
+    }
+    if (kind === "text") {
+      out.push(Object.freeze({ label, input }));
+      continue;
+    }
+    if (kind === "artifacts") {
+      // The row's island is addressed by a ref that carries this input name (cinatra#4738). A name the ref cannot
+      // carry would compile into a row that never draws, so it is refused here, under the ref codec's own bound.
+      if (!publishDecisionIslandRefInputFits(input)) {
+        return malformed(`${where}.input`, `of an artifacts row must name an input of at most ${PUBLISH_DECISION_ISLAND_REF_FIELD_MAX} characters (${PUBLISH_DECISION_ISLAND_REF_FIELD_MAX} bytes)`);
+      }
+      out.push(Object.freeze({ kind: "artifacts" as const, label, input }));
+      continue;
+    }
+    const columns = (row as { columns: unknown }).columns;
+    if (!Array.isArray(columns) || columns.length < 1 || columns.length > PUBLISH_ROW_COLUMNS_MAX) {
+      return malformed(`${where}.columns`, `must be a list of 1 to ${PUBLISH_ROW_COLUMNS_MAX} columns`);
+    }
+    const cols: PublishRowColumn[] = [];
+    for (const [c, column] of columns.entries()) {
+      const at = `${where}.columns[${c}]`;
+      if (!column || typeof column !== "object" || Array.isArray(column) || !keysAre(column, "field,label")) {
+        return malformed(at, "must be an object with exactly the keys label and field");
+      }
+      const { label: columnLabel, field } = column as { label: unknown; field: unknown };
+      if (!isPublishRowLabel(columnLabel)) {
+        return malformed(`${at}.label`, `must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space`);
+      }
+      if (!isPublishRowField(field)) {
+        return malformed(`${at}.field`, `must be one line of 1 to ${PUBLISH_ROW_FIELD_MAX} characters with no leading or trailing space`);
+      }
+      if (cols.some((x) => x.field === field)) {
+        return malformed(`${at}.field`, "repeats a field another column shows");
+      }
+      cols.push(Object.freeze({ label: columnLabel, field }));
+    }
+    out.push(Object.freeze({ kind: "list" as const, label, input, columns: Object.freeze(cols) }));
+  }
+  return { ok: true, rows: Object.freeze(out) };
+}
+
+/** A stored declaration must already have the compiled shape, including no explicit kind on a text row. */
+export function readStoredPublishRowList(list: unknown): readonly PublishRowDeclaration[] | null {
+  const result = readPublishRowList(list);
+  return result.ok && Array.isArray(list) && list.every(isPublishRowDeclaration) ? result.rows : null;
+}
+
+/** One row in a shape the compiler writes (oas-compiler.ts collectPublishRows): a text row (exactly a string label and a
+ * string input, no kind), an artifacts row (exactly kind, label and input, under the label rule) or a list row (exactly
+ * kind, label, input and 1 to 4 columns of a label and a field, no field shown twice). The shape only. A stored
+ * declaration of a step is read by readStoredPublishRowList, which also holds the compiler's rules; the decision record
+ * reads its own rows by this shape under its own caps. */
 export function isPublishRowDeclaration(row: unknown): row is PublishRowDeclaration {
   const isObject = (o: unknown): o is Record<string, unknown> => !!o && typeof o === "object" && !Array.isArray(o);
-  const keysAre = (o: object, keys: string) => Object.keys(o).sort().join(",") === keys;
   const isColumns = (columns: unknown) =>
     Array.isArray(columns) && columns.length >= 1 && columns.length <= PUBLISH_ROW_COLUMNS_MAX &&
     columns.every((c: unknown) => isObject(c) && keysAre(c, "field,label") && isPublishRowLabel(c.label) && isPublishRowField(c.field)) &&

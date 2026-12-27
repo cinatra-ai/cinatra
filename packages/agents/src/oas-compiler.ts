@@ -77,18 +77,7 @@ import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
 import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, HOST_TRANSPORT_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
-  PUBLISH_ROW_COLUMNS_MAX,
-  PUBLISH_ROW_FIELD_MAX,
-  PUBLISH_DECISION_ISLAND_REF_FIELD_MAX,
-  PUBLISH_ROW_INPUT_MAX,
-  PUBLISH_ROW_LABEL_MAX,
-  PUBLISH_ROWS_MAX,
-  isPublishRowField,
-  isPublishRowInput,
-  isPublishRowLabel,
-  publishDecisionIslandRefInputFits,
-  type PublishRowColumn,
-  type PublishRowDeclaration,
+  readPublishRowList,
   type PublishRowsMap,
 } from "./publish-decision-card";
 import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
@@ -1928,7 +1917,6 @@ export function collectPublishingSteps(
 // label, an input or a field the pack wrote.
 export type { PublishRowDeclaration } from "./publish-decision-card";
 export type PublishRows = PublishRowsMap;
-const keysAre = (o: object, keys: string) => Object.keys(o).sort().join(",") === keys;
 const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 function declaredRowsOf(owner: unknown): { present: boolean; value?: unknown } {
@@ -1972,94 +1960,19 @@ export function collectPublishRows(
     if (step === undefined) {
       return { ok: false, error: `PUBLISH_ROWS_MISPLACED: ${who} declares metadata.cinatra.publishRows, but only a top-level node that declares publishes: true can carry it` };
     }
-    const list = declared.value;
-    if (!Array.isArray(list) || list.length < 1 || list.length > PUBLISH_ROWS_MAX) {
-      return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${who} declares metadata.cinatra.publishRows that is not a list of 1 to ${PUBLISH_ROWS_MAX} rows` };
-    }
     const inputs = (value as { inputs?: unknown }).inputs;
     const titles = new Set(
       (Array.isArray(inputs) ? inputs : [])
         .map((p) => (p && typeof p === "object" ? (p as { title?: unknown }).title : undefined))
         .filter((t): t is string => typeof t === "string"),
     );
-    const out: PublishRowDeclaration[] = [];
-    for (const [index, row] of list.entries()) {
-      const where = `${who} metadata.cinatra.publishRows[${index}]`;
-      if (!row || typeof row !== "object" || Array.isArray(row)) {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where} must be an object` };
-      }
-      const kind = hasOwn(row, "kind") ? (row as { kind: unknown }).kind : "text";
-      if (kind !== "text" && kind !== "list" && kind !== "artifacts") {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.kind must be text, list or artifacts` };
-      }
-      const keys = kind === "list" ? "columns,input,kind,label" : hasOwn(row, "kind") ? "input,kind,label" : "input,label";
-      if (!keysAre(row, keys)) {
-        return {
-          ok: false,
-          error: kind === "list"
-            ? `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys kind, label, input and columns`
-            : kind === "artifacts"
-              ? `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys kind, label and input`
-              : `PUBLISH_ROWS_MALFORMED: ${where} must be an object with exactly the keys label and input (and kind text)`,
-        };
-      }
-      const { label, input } = row as { label: unknown; input: unknown };
-      if (!isPublishRowLabel(label)) {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.label must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space` };
-      }
-      if (typeof input !== "string" || !titles.has(input)) {
-        return { ok: false, error: `PUBLISH_ROWS_UNKNOWN_INPUT: ${where}.input does not name an input of the node` };
-      }
-      // The decision store freezes no declaration whose input is empty or longer, so such a row would compile and then
-      // lose its frozen rows at dispatch; it is refused here, by the store's own predicate.
-      if (!isPublishRowInput(input)) {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.input must name an input of 1 to ${PUBLISH_ROW_INPUT_MAX} characters` };
-      }
-      if (out.some((r) => r.input === input)) {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.input repeats an input another row shows` };
-      }
-      if (kind === "text") {
-        out.push(Object.freeze({ label, input }));
-        continue;
-      }
-      if (kind === "artifacts") {
-        // The row's island is addressed by a ref that carries this input name (cinatra#4738). A name the ref cannot
-        // carry would compile into a row that never draws, so it is refused here, under the ref codec's own bound.
-        if (!publishDecisionIslandRefInputFits(input)) {
-          return {
-            ok: false,
-            error: `PUBLISH_ROWS_MALFORMED: ${where}.input of an artifacts row must name an input of at most ${PUBLISH_DECISION_ISLAND_REF_FIELD_MAX} characters (${PUBLISH_DECISION_ISLAND_REF_FIELD_MAX} bytes)`,
-          };
-        }
-        out.push(Object.freeze({ kind: "artifacts" as const, label, input }));
-        continue;
-      }
-      const columns = (row as { columns: unknown }).columns;
-      if (!Array.isArray(columns) || columns.length < 1 || columns.length > PUBLISH_ROW_COLUMNS_MAX) {
-        return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.columns must be a list of 1 to ${PUBLISH_ROW_COLUMNS_MAX} columns` };
-      }
-      const cols: PublishRowColumn[] = [];
-      for (const [c, column] of columns.entries()) {
-        const at = `${where}.columns[${c}]`;
-        if (!column || typeof column !== "object" || Array.isArray(column) || !keysAre(column, "field,label")) {
-          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at} must be an object with exactly the keys label and field` };
-        }
-        const { label: columnLabel, field } = column as { label: unknown; field: unknown };
-        if (!isPublishRowLabel(columnLabel)) {
-          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at}.label must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space` };
-        }
-        if (!isPublishRowField(field)) {
-          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at}.field must be one line of 1 to ${PUBLISH_ROW_FIELD_MAX} characters with no leading or trailing space` };
-        }
-        if (cols.some((x) => x.field === field)) {
-          return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${at}.field repeats a field another column shows` };
-        }
-        cols.push(Object.freeze({ label: columnLabel, field }));
-      }
-      out.push(Object.freeze({ kind: "list" as const, label, input, columns: Object.freeze(cols) }));
+    const result = readPublishRowList(declared.value, titles);
+    if (!result.ok) {
+      const place = result.place ? `metadata.cinatra.publishRows${result.place}` : "declares metadata.cinatra.publishRows that";
+      return { ok: false, error: `${result.code}: ${who} ${place} ${result.reason}` };
     }
     // A defined own property, so a node id such as "__proto__" stays a plain key.
-    Object.defineProperty(rows, step, { value: Object.freeze(out), enumerable: true });
+    Object.defineProperty(rows, step, { value: result.rows, enumerable: true });
   }
   // Frozen through, so no caller can change a map, a list or a row after the reader checked it.
   Object.freeze(rows);

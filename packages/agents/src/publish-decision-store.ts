@@ -21,6 +21,7 @@ import { db } from "./db";
 import {
   isPublishRowDeclaration,
   isPublishRowInput,
+  readStoredPublishRowList,
   publishDecisionCardRows,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
   PUBLISH_LIST_ROW_ITEMS_MAX,
@@ -506,9 +507,9 @@ export async function readDispatchedPublishRows(runId: string, nodeId: string): 
   if (!isPlainObject(map)) throw new PublishDecisionError("malformed-row", "unreadable dispatched publish rows");
   const node = requireText(nodeId, "nodeId");
   if (!Object.prototype.hasOwnProperty.call(map, node)) return [];
-  const rows = declaredRowsOf(map[node]);
+  const rows = readStoredPublishRowList(map[node]);
   if (rows === null) throw new PublishDecisionError("malformed-row", "unreadable dispatched publish rows");
-  return rows;
+  return [...rows];
 }
 
 /**
