@@ -12,8 +12,7 @@ import "server-only";
 // The slug-keyed export shapes below are the host↔connector readiness data
 // contract until connectors register their own probes through their
 // `register(ctx)` server entries. A connector without a probe falls back to
-// the registry default (not connected) — adding a bundled connector requires
-// no edit here.
+// the registry default (unknown).
 
 import {
   getPrimarySavedNangoConnections,
@@ -53,17 +52,27 @@ function connectedWhen(condition: boolean): ConnectorReadiness {
   return { connected: condition };
 }
 
-function countReadiness(count: number | undefined, labelSuffix = ""): ConnectorReadiness {
-  if (count === undefined) return UNKNOWN;
+function statusReadiness(result: StatusModule | null | undefined): ConnectorReadiness {
+  const status = result?.status;
+  return typeof status === "string" ? connectedWhen(status === "connected") : UNKNOWN;
+}
+
+function countReadiness(count: unknown): ConnectorReadiness {
+  if (typeof count !== "number" || !Number.isFinite(count)) return UNKNOWN;
   return {
     connected: count > 0,
-    connectedLabel: count > 0 ? `${count}${labelSuffix}` : undefined,
+    connectedLabel: count > 0 ? String(count) : undefined,
   };
+}
+
+function listReadiness(items: unknown): ConnectorReadiness {
+  return Array.isArray(items) ? countReadiness(items.length) : UNKNOWN;
 }
 
 function userConnection(ctx: ConnectorReadinessContext, key: keyof ReturnType<typeof getPrimarySavedNangoConnections>) {
   if (!ctx.userId) return UNKNOWN;
   const connections = getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId });
+  // The store holds only connectors that saved one, so an absent key means none.
   return connectedWhen(Boolean(connections[key]));
 }
 
@@ -72,41 +81,43 @@ function userConnection(ctx: ConnectorReadinessContext, key: keyof ReturnType<ty
 const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   "openai-connector": async () => {
     const mod = await loadConnectorModule<{
-      getConfiguredOpenAIConnection: () => Promise<{ apiKey?: string | null } | null>;
+      getConfiguredOpenAIConnection: () => Promise<{ apiKey: string } | null>;
     }>("openai-connector");
     if (!mod) return UNKNOWN;
     const connection = await mod.getConfiguredOpenAIConnection();
-    return connectedWhen(Boolean(connection?.apiKey));
+    if (connection === null) return connectedWhen(false);
+    const apiKey = connection?.apiKey;
+    return typeof apiKey === "string" && apiKey.length > 0 ? connectedWhen(true) : UNKNOWN;
   },
   "anthropic-connector": async () => {
     const mod = await loadConnectorModule<{ getAnthropicAPIStatus: () => StatusModule }>(
       "anthropic-connector",
     );
-    return mod ? connectedWhen(mod.getAnthropicAPIStatus().status === "connected") : UNKNOWN;
+    return statusReadiness(mod?.getAnthropicAPIStatus());
   },
   "gemini-connector": async () => {
     const mod = await loadConnectorModule<{ getGeminiAPIStatus: () => StatusModule }>(
       "gemini-connector",
     );
-    return mod ? connectedWhen(mod.getGeminiAPIStatus().status === "connected") : UNKNOWN;
+    return statusReadiness(mod?.getGeminiAPIStatus());
   },
   "apollo-connector": async () => {
     const mod = await loadConnectorModule<{ getApolloAPIStatus: () => StatusModule }>(
       "apollo-connector",
     );
-    return mod ? connectedWhen(mod.getApolloAPIStatus().status === "connected") : UNKNOWN;
+    return statusReadiness(mod?.getApolloAPIStatus());
   },
   "apify-connector": async () => {
     const mod = await loadConnectorModule<{ getApifyStatus: () => StatusModule }>(
       "apify-connector",
     );
-    return mod ? connectedWhen(mod.getApifyStatus().status === "connected") : UNKNOWN;
+    return statusReadiness(mod?.getApifyStatus());
   },
   "tailscale-connector": async () => {
     const mod = await loadConnectorModule<{
       getTailscaleConnectionStatus: () => { connected: boolean };
     }>("tailscale-connector");
-    return mod ? connectedWhen(mod.getTailscaleConnectionStatus().connected) : UNKNOWN;
+    return mod ? mod.getTailscaleConnectionStatus() : UNKNOWN;
   },
   // Inbound MCP-client readiness is a host-owned signal (the Better Auth
   // oauthClient table), so the probe needs nothing from the extension.
@@ -130,12 +141,12 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
       getStoredGoogleAppointmentSchedules: (userId: string) => { schedules: unknown[] };
     }>("google-appointment-schedules-connector");
     if (!mod) return UNKNOWN;
-    return countReadiness(mod.getStoredGoogleAppointmentSchedules(ctx.userId).schedules.length);
+    return listReadiness(mod.getStoredGoogleAppointmentSchedules(ctx.userId)?.schedules);
   },
   "linkedin-connector": async (ctx) => userConnection(ctx, "linkedin"),
   "youtube-connector": async (ctx) => userConnection(ctx, "youtube"),
   "wordpress-mcp-connector": async () =>
-    countReadiness(resolveWordPressInstanceAdmin()?.getAPISettings().instances.length),
+    listReadiness(resolveWordPressInstanceAdmin()?.getAPISettings()?.instances),
   // The WordPress widget connector's OWN readiness is whether its widget
   // credentials have been generated on this page (the API key + webhook secret
   // the WP plugin pastes) — the single thing this setup page controls. WordPress
@@ -147,10 +158,14 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // the host Connection status card on this connector's Setup tab (ask-6).
   "wordpress-assistant-connector": async () => {
     const svc = await resolveWordPressWidgetAuth();
-    return svc ? connectedWhen(Boolean(svc.read())) : UNKNOWN;
+    const credentials = svc?.read();
+    if (credentials === null) return connectedWhen(false);
+    return typeof credentials?.apiKey === "string" && typeof credentials.webhookSecret === "string"
+      ? connectedWhen(true)
+      : UNKNOWN;
   },
   "drupal-mcp-connector": async () =>
-    countReadiness(resolveDrupalInstanceAdmin()?.listInstances().length),
+    listReadiness(resolveDrupalInstanceAdmin()?.listInstances()),
   "a2a-server-connector": async () => countReadiness(listSavedNangoConnections("a2aServer").length),
   // Twenty CRM (cinatra#2073): a WORKSPACE-scoped external-MCP connector. Its
   // connection is the instance-global `external_mcp_servers` singleton
@@ -193,7 +208,7 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
     );
   },
   "google-oauth-connector": async () =>
-    connectedWhen((await getGoogleOAuthStatus()).status === "connected"),
+    statusReadiness(await getGoogleOAuthStatus()),
 };
 
 let registered = false;

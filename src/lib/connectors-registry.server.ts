@@ -30,7 +30,7 @@ export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
 
 export type ConnectorReadiness = {
   connected: boolean;
-  /** The connection could not be read. Keep connected false for the badge and gate. */
+  /** The connection could not be read. The badge shows disconnected, but this cannot block a start. */
   unknown?: true;
   connectedLabel?: string;
 };
@@ -243,11 +243,20 @@ export function registerConnectorReadinessProbe(
   packageId: string,
   probe: ConnectorReadinessProbe,
 ): void {
-  READINESS_PROBES[packageId] = probe;
+  READINESS_PROBES[packageId] = async (ctx) => {
+    const answer = await probe(ctx);
+    const connected = answer?.connected;
+    if (typeof connected !== "boolean" || answer.unknown) {
+      return { connected: false, unknown: true };
+    }
+    const { connectedLabel } = answer;
+    return typeof connectedLabel === "string" ? { connected, connectedLabel } : { connected };
+  };
 }
 
 const DEFAULT_PROBE: ConnectorReadinessProbe = async () => ({
   connected: false,
+  unknown: true,
 });
 
 export function getConnectorReadinessProbe(
@@ -259,7 +268,7 @@ export function getConnectorReadinessProbe(
 /**
  * Whether the host has an ACTUAL registered readiness probe for this connector
  * (cinatra#3214). `getConnectorReadinessProbe` cannot answer this: it fail-softs
- * to `DEFAULT_PROBE`, which always reads "not connected". The setup page uses it
+ * to `DEFAULT_PROBE`, which always returns unknown. The setup page uses it
  * to decide whether the Connection status card gets a re-check road at all - a
  * connector with no registered probe gets Check in the drawing's disabled
  * treatment instead of a control that can only ever repeat "Disconnected".
@@ -294,13 +303,7 @@ export async function resolveConnectorBadgeState(
   ctx: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
   try {
-    if (!hasConnectorReadinessProbe(packageId)) return { connected: false, unknown: true };
-    const { connected, unknown, connectedLabel } = await getConnectorReadinessProbe(packageId)(ctx);
-    return {
-      connected,
-      ...(unknown && { unknown }),
-      ...(connectedLabel !== undefined && { connectedLabel }),
-    };
+    return await getConnectorReadinessProbe(packageId)(ctx);
   } catch (err) {
     // Same rule as the canonical-store read above: the user-provided
     // packageId is a positional argument, never part of the format string.

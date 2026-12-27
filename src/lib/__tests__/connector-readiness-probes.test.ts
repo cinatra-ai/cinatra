@@ -2,7 +2,7 @@
 // probes, which the built-in probe module registers from host-owned signals and
 // manifest-resolved connector modules. This locks the wiring: probes register
 // for catalog connectors, resolve through the generated entry-module map, and
-// an unprobed connector falls back to "not connected".
+// an unprobed connector falls back to unknown.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,8 +22,7 @@ vi.mock("@/lib/nango-system", () => ({
 }));
 // The wordpress/drupal instance stores are CONNECTOR-owned (cinatra#975
 // Wave 3): the probes resolve the relocated clients lazily. The drupal
-// resolver returns null here (connector absent) to pin the degraded
-// not-connected posture.
+// resolver returns null here (connector absent) to pin unknown readiness.
 vi.mock("@/lib/connector-client-providers", () => ({
   resolveWordPressInstanceAdmin: vi.fn(() => ({
     getAPISettings: () => ({ instances: [{ id: "wp1" }, { id: "wp2" }] }),
@@ -72,11 +71,14 @@ vi.mock("@/lib/connector-modules.server", () => ({
 }));
 
 import "@/lib/connector-readiness.server";
+import { getPrimarySavedNangoConnections } from "@/lib/nango-system";
+import { loadConnectorModule } from "@/lib/connector-modules.server";
 import {
+  getConnectorReadinessProbe,
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
   registerConnectorReadinessProbe,
-  resolveConnectorBadgeState,
+  type ConnectorReadinessProbe,
 } from "@/lib/connectors-registry.server";
 import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
@@ -141,9 +143,9 @@ describe("built-in connector readiness probes", () => {
     await expect(gmail!.readinessProbe({ userId: null })).resolves.toEqual({ connected: false, unknown: true });
   });
 
-  it("a connector without a probe (and a disconnected one) reports not connected", async () => {
+  it("a missing probe is distinct from a disconnected connector -6981", async () => {
     const github = getConnectorRegistryEntryBySlug("github-connector");
-    await expect(github!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
+    await expect(github!.readinessProbe(CTX)).resolves.toEqual({ connected: false, unknown: true });
     const tailscale = getConnectorRegistryEntryBySlug("tailscale-connector");
     await expect(tailscale!.readinessProbe(CTX)).resolves.toEqual({ connected: false });
     const drupal = getConnectorRegistryEntryBySlug("drupal-mcp-connector");
@@ -187,12 +189,98 @@ describe("built-in connector readiness probes", () => {
     expect((await check("linkedin-connector"))?.unconfiguredConnectors).toHaveLength(1);
   });
 
-  it("a check whose answer cannot be read is unknown -6981", async () => {
-    const id = "@test/unreadable-answer-connector";
-    registerConnectorReadinessProbe(id, async () => ({
+  const probeCase = (
+    name: string,
+    read: (() => unknown) | null,
+    result: "connected" | "missing" | "unknown" | "rejects" = "unknown",
+  ) => ({ name, read, result });
+
+  // red-first-pin: built-in connector readiness probes registered probe: 'false' -6981
+  it.each([
+    probeCase("true", () => ({ connected: true, connectedLabel: 1 }), "connected"),
+    probeCase("false", () => ({ connected: false }), "missing"),
+    probeCase("no field", () => ({})),
+    probeCase("undefined field", () => ({ connected: undefined })),
+    probeCase("null field", () => ({ connected: null })),
+    probeCase("yes string", () => ({ connected: "yes" })),
+    probeCase("false string", () => ({ connected: "false" })),
+    probeCase("zero", () => ({ connected: 0 })),
+    probeCase("one", () => ({ connected: 1 })),
+    probeCase("object field", () => ({ connected: {} })),
+    probeCase("marked unknown", () => ({ connected: true, unknown: true })),
+    probeCase("null answer", () => null),
+    probeCase("undefined answer", () => undefined),
+    probeCase("string answer", () => "connected"),
+    probeCase("throwing getter", () => ({
       get connected(): boolean { throw new Error("cannot read the answer"); },
-    }));
-    await expect(resolveConnectorBadgeState(id, CTX)).resolves.toEqual({ connected: false, unknown: true });
+    }), "rejects"),
+    probeCase("thrown error", () => { throw new Error("check failed"); }, "rejects"),
+    probeCase("timeout", () => Promise.reject(new DOMException("timed out", "TimeoutError")), "rejects"),
+    probeCase("no check", null),
+  ])("registered probe: $name -6981", async ({ read, result }) => {
+    const missing = result === "missing";
+    const id = packageOf(read ? "apollo-connector" : "github-connector");
+    const other = packageOf("linkedin-connector");
+    const original = getConnectorReadinessProbe(id);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      if (read) registerConnectorReadinessProbe(id, (async () => read()) as ConnectorReadinessProbe);
+      const { assertAgentRunReadyByPackage } = await separateStartCheck();
+      const alone = await checkStart(assertAgentRunReadyByPackage, [id]);
+      if (missing) expect(alone?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([id]);
+      else expect(alone).toBeNull();
+
+      const together = await checkStart(assertAgentRunReadyByPackage, [id, other]);
+      expect(together?.unconfiguredConnectors.map((c) => c.packageName)).toEqual(
+        missing ? [id, other] : [other],
+      );
+
+      const direct = getConnectorReadinessProbe(id)(CTX);
+      if (result === "rejects") await expect(direct).rejects.toBeDefined();
+      else if (result === "unknown") await expect(direct).resolves.toEqual({ connected: false, unknown: true });
+      else await expect(direct).resolves.toEqual({ connected: !missing });
+    } finally {
+      if (read) registerConnectorReadinessProbe(id, original);
+      warn.mockRestore();
+    }
+  });
+
+  // red-first-pin: built-in connector readiness probes a user who never saved a connection is refused -6981
+  it("a user who never saved a connection is refused -6981", async () => {
+    const { assertAgentRunReadyByPackage } = await separateStartCheck();
+    vi.mocked(getPrimarySavedNangoConnections).mockReturnValueOnce({} as ReturnType<typeof getPrimarySavedNangoConnections>);
+    const refusal = await checkStart(assertAgentRunReadyByPackage, [packageOf("linkedin-connector")]);
+    expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([packageOf("linkedin-connector")]);
+  });
+
+  const apollo = (answer: unknown) => ({ getApolloAPIStatus: () => answer });
+  const tailscale = (answer: unknown) => ({ getTailscaleConnectionStatus: () => answer });
+  const schedules = (answer: unknown) => ({ getStoredGoogleAppointmentSchedules: () => answer });
+  const appointments = "google-appointment-schedules-connector";
+
+  // red-first-pin: built-in connector readiness probes module answer: 'disconnected status' -6981
+  // red-first-pin: built-in connector readiness probes module answer: 'disconnected boolean' -6981
+  // red-first-pin: built-in connector readiness probes module answer: 'empty schedules' -6981
+  it.each([
+    { name: "missing status", slug: "apollo-connector", mod: apollo({}) },
+    { name: "null status result", slug: "apollo-connector", mod: apollo(null) },
+    { name: "invalid status", slug: "apollo-connector", mod: apollo({ status: false }) },
+    { name: "disconnected status", slug: "apollo-connector", mod: apollo({ status: "disconnected" }), missing: true },
+    { name: "missing boolean", slug: "tailscale-connector", mod: tailscale({}) },
+    { name: "null boolean result", slug: "tailscale-connector", mod: tailscale(null) },
+    { name: "invalid boolean", slug: "tailscale-connector", mod: tailscale({ connected: 0 }) },
+    { name: "disconnected boolean", slug: "tailscale-connector", mod: tailscale({ connected: false }), missing: true },
+    { name: "missing schedules", slug: appointments, mod: schedules({}) },
+    { name: "null schedules result", slug: appointments, mod: schedules(null) },
+    { name: "invalid count", slug: appointments, mod: schedules({ schedules: { length: "0" } }) },
+    { name: "empty schedules", slug: appointments, mod: schedules({ schedules: [] }), missing: true },
+  ])("module answer: $name -6981", async ({ slug, mod, missing }) => {
+    const { assertAgentRunReadyByPackage } = await separateStartCheck();
+    const id = packageOf(slug);
+    vi.mocked(loadConnectorModule).mockResolvedValueOnce(mod);
+    const refusal = await checkStart(assertAgentRunReadyByPackage, [id]);
+    if (missing) expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([id]);
+    else expect(refusal).toBeNull();
   });
 
   // red-first-pin: built-in connector readiness probes start check: 'not connected' -6981
