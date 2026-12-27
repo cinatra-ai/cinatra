@@ -641,8 +641,9 @@ and 6, and the declared identity property of cinatra#5481.
 
 Stage 8 (cinatra#5481, stage 6, rule `vendor-short-name-key-in-core`) reads a vendor short name (the
 same derived set) as a key of an object literal that is a lookup table, in a product file of any
-source kind. A property, shorthand, method, getter or setter can use an identifier, a string, a
-number, or a bracketed string, number or template without substitutions as its key.
+source kind. For properties, shorthands, methods, getters and setters, the rule reads identifiers
+and string keys, including a bracketed string or template without substitutions.
+It skips keys written as numbers.
 The object is a lookup table at one of two positions:
 
 - declared: a type declared on the object (`as T`, `satisfies T`, the angle-bracket cast, or the type
@@ -690,10 +691,12 @@ slug with every hyphen replaced by an underscore. Exact matches in the vendor, d
 or derived connection-key sets stay with those rules.
 
 In a qualifying table, the rule reports each member whose key matches an id exactly. Properties,
-shorthand properties, methods, getters and setters can supply keys. A key can be an identifier,
-a string, a number, or a bracketed string, number or template without substitutions. The rule unwraps
-parentheses, `!`, `as`, `<T>` and `satisfies` inside brackets. It skips the whole object when its
-keys include at least two distinct pack short names spanning at least two packs
+shorthand properties, methods, getters and setters can supply keys. The rule reads identifiers
+and string keys, including a bracketed string or template without substitutions. It skips keys
+written as numbers. Settings ids have no format restriction. Only a string key matches an id
+made up of digits. The rule unwraps parentheses, `!`, `as`, `<T>` and `satisfies` inside brackets.
+It skips the whole object when its keys include at least two distinct pack short names
+spanning at least two packs
 (`pack-short-name-set-in-core`).
 
 **A. Where the object literal stands**
@@ -740,6 +743,7 @@ or a union that holds one of these.
 - A mapped type.
 - A union or intersection of table types.
 - Key types with other names, such as `SettingsId`.
+- A key written as a number (`1000`, `1e3`, `[0]`, `[-1]`).
 - Keys built at run time and escaped spellings.
 - A table without a declared type that is read by a computed key.
 

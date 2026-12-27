@@ -112,11 +112,11 @@
 // parentheses and nested unions), the `case` labels of one switch, the compared strings of one
 // condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses; any other
 // operand is a border and is read as if it stood alone), and the
-// static keys of an object literal (memberKey). Every member is read after unwrap
-// (parentheses, `as`, `as const`, `satisfies`,
+// keys of an object literal (property, shorthand, method, getter, setter; an identifier, a string or a
+// bracketed string). Every member is read after unwrap (parentheses, `as`, `as const`, `satisfies`,
 // `<T>`, `!`), so an equivalent spelling gives the same finding. An object or array literal that is an
 // assignment target is a pattern and is not read. Stated limits: a single comparison, a set with one
-// short name, a dynamic key (`[key]`), comparisons in separate statements (an
+// short name, a bracketed key that is not a string (`[key]`), comparisons in separate statements (an
 // if/else-if chain, two `if`s), a ternary, a call argument (`list.includes("quill")`), a set built by
 // spreads or conditional spreads, and a short name joined to other text are not read; two short names
 // that are everyday words in one set are read. An entry-tuple table (`new Map([["quill", a], ...])`),
@@ -2198,13 +2198,15 @@ function unwrapType(t) {
   return n;
 }
 
-/** The static key of an object literal member, or null for a spread or dynamic key. */
+/** The written key of one object literal member (cinatra#5356), or null: a property, a shorthand
+ *  property, a method, a getter or a setter, named by an identifier, a string, or a bracketed string
+ *  (`["x"]`, after unwrap). A spread and a bracketed name that is not a string are not keys. */
 function memberKey(member) {
   const name = member.name;
   if (!name) return null;
-  if (ts.isIdentifier(name)) return name.text;
-  const key = ts.isComputedPropertyName(name) ? unwrap(name.expression) : name;
-  return ts.isNumericLiteral(key) ? String(Number(key.text)) : stringValue(key);
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) return stringValue(name.expression);
+  return null;
 }
 
 /** The object and array literals that are an assignment TARGET (a destructuring pattern, not a value
@@ -2948,13 +2950,18 @@ function tableKeyTypes(type, context) {
   return tableTypeOf(type, context)?.keys ?? [];
 }
 
-/** Canonical numeric keys prefer the number signature. */
+/** With a number signature, a numeric literal or a string of plain digits takes it. Any other
+ *  number spelling is not read, so it never takes the string signature. */
 function memberValueType(table, member) {
   const kindOf = (t) => unwrapType(t)?.kind;
-  const key = memberKey(member);
-  if (key !== null && String(Number(key)) === key) {
-    const n = table.signatures.find((x) => kindOf(x.key) === ts.SyntaxKind.NumberKeyword);
-    if (n) return n.value;
+  const n = table.signatures.find((x) => kindOf(x.key) === ts.SyntaxKind.NumberKeyword);
+  if (n) {
+    const name = member.name;
+    if (ts.isNumericLiteral(name) || (ts.isStringLiteral(name) && /^(?:0|[1-9]\d*)$/.test(name.text))) return n.value;
+    const key = ts.isComputedPropertyName(name) ? unwrap(name.expression) : name;
+    const text = stringValue(key);
+    if (ts.isNumericLiteral(key) || (ts.isPrefixUnaryExpression(key) && ts.isNumericLiteral(key.operand)) ||
+        (text !== null && String(Number(text)) === text)) return null;
   }
   const s = table.signatures.find((x) => kindOf(x.key) !== ts.SyntaxKind.NumberKeyword && kindOf(x.key) !== ts.SyntaxKind.SymbolKeyword);
   return s ? s.value : null;
@@ -3071,7 +3078,8 @@ function lookedUpDeclarations(file, text, isTag) {
 
 /** One vendor short name as a key of an object literal that is a lookup table, in a core product file
  *  of any source kind (cinatra#5481, stage 6). Read with the TypeScript parser, in the files the leaf
- *  rule reads. A static key (memberKey) must equal a short name of `vendors`
+ *  rule reads. A key is a written key (memberKey: a property, a shorthand, a method, a getter or a
+ *  setter, named by an identifier, a string or a bracketed string) equal to a short name of `vendors`
  *  (deriveVendorShortNames). The object is a lookup table at one of two positions:
  *  - DECLARED: a type declared on the object (objectLiteralPlaces: `as`, `satisfies`, `<T>`, or the type
  *    of the `const` or class property it initializes, also through `Object.freeze(...)`) is a table type

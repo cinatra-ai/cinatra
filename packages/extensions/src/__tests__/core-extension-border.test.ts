@@ -6722,18 +6722,23 @@ describe("core/extension border — vendor-short-name-key-in-core, stage 7", () 
     expect(read(text)).toEqual([`${RULE} 3 quill vs inner (object key)`, `${RULE} 6 quill vs L (object key)`]);
   });
 
-  it.each(["0", '"0"', '["0"]', "[`0`]", "[0]"])("uses the number signature for %s", (key) => {
+  it("pairs each member with the index signature of its key kind", () => {
     const text = [
       "export const P: { [n: number]: Record<string, number>; [id: string]: { quill: number } } = {",
-      `  ${key}: { quill: 1 },`,
+      "  0: { quill: 1 },",
       "  local: { quill: 2 },",
       "};",
       "export const Q: { [id: string]: Record<string, number>; [n: number]: { quill: number } } = {",
-      `  ${key}: { quill: 3 },`,
+      '  "0": { quill: 3 },',
       "  local: { quill: 4 },",
       "};",
     ].join("\n");
     expect(read(text)).toEqual([`${RULE} 2 quill vs P (object key)`, `${RULE} 7 quill vs Q (object key)`]);
+  });
+
+  it.each(["[0]", '["0"]', "[`0`]", "[-1]", '"-1"', '"1e+21"'])("skips %s with both index signatures", (key) => {
+    const table = "{ [id: string]: Record<string, number>; [n: number]: Record<string, number> }";
+    expect(read(`export const P: ${table} = { ${key}: { quill: 1 } };`)).toEqual([]);
   });
 });
 
@@ -8669,7 +8674,7 @@ describe("core/extension border — settings-id-key-in-core", () => {
     return withDeclaredTree(pinned, {
       "extensions/example-org/quill-ink-connector/package.json": "{}",
       "extensions/example-org/nib-connector/package.json": JSON.stringify({
-        cinatra: { kind: "connector", secretSettingsFields: { relay_vault: [] } },
+        cinatra: { kind: "connector", secretSettingsFields: { relay_vault: [], "1000": [], "-1": [] } },
       }),
       [file]: text,
     }, (root) => {
@@ -8746,6 +8751,14 @@ describe("core/extension border — settings-id-key-in-core", () => {
       pairedCases(`const flags: ${record} = { ${key}: true };`, "ts")),
   ])("finds $count settings keys in .$extension for $source", ({ source, extension, count }) => {
     expect(scan(source, extension)).toHaveLength(count);
+  });
+
+  it.each(["1000", "1e3", "[1000]", "[-1]"])("skips the number key %s", (key) => {
+    expect(scan(`const flags: Record<string, boolean> = { ${key}: true };`)).toEqual([]);
+  });
+
+  it("matches settings ids written as strings", () => {
+    expect(scan('const flags: Record<string, boolean> = { "1000": true, "-1": true };')).toHaveLength(2);
   });
 
   it.each([1, 2])("reads only tables with one index signature (given %i)", (count) => {
