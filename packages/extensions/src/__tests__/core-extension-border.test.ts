@@ -8700,6 +8700,263 @@ const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>,
   }
 };
 
+describe("core/extension border — settings-id-key-in-core", () => {
+  type Names = Map<string, { packages: string[] }>;
+  const settingsGate = gate as unknown as {
+    deriveSettingsIdShortNames?: (root: string, pinned: string[], known: Names) => Names;
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
+  };
+  const scanTable = (text: string, vendorShortNames: Names = new Map(), extension = "ts") => {
+    const file = `src/lib/table.${extension}`;
+    const pinned = ["@example-org/quill-ink-connector", "@example-org/nib-connector"];
+    return withDeclaredTree(pinned, {
+      "extensions/example-org/quill-ink-connector/package.json": "{}",
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        cinatra: { kind: "connector", secretSettingsFields: { relay_vault: [], "1000": [], "-1": [] } },
+      }),
+      [file]: text,
+    }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return settingsGate.scanRepository({
+        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames,
+        settingsIdShortNames: settingsGate.deriveSettingsIdShortNames?.(root, pinned, new Map()) ?? new Map(),
+      }).violations.filter((f) => f.file === file);
+    });
+  };
+  const scan = (text: string, extension = "ts") =>
+    scanTable(text, new Map(), extension).filter((f) => f.rule === "settings-id-key-in-core");
+
+  const record = "Record<K, boolean>";
+  const index = "{ [id: K]: boolean }";
+  const literal = "{ quill_ink: true }";
+  const alias = `type Flags = ${record};`;
+  const iface = `interface Flags ${index}`;
+  const typedef = `/** @typedef {${record}} Flags */`;
+  const pairedCases = (source: string, extension: string) =>
+    (["string", "ShareNetwork"] as const).map((key) => ({
+      extension, source: source.replace(/\bK\b/g, key), count: key === "string" ? 1 : 0,
+    }));
+  const cross = (places: string[], types: [string, string?][], extension: string) =>
+    places.flatMap((place) => types.flatMap(([type, declaration]) =>
+      pairedCases([declaration, place.replace("T", type)].filter(Boolean).join("\n"), extension)));
+
+  const tsPlaces = [
+    ...["const", "let", "var"].map((kind) => `${kind} flags: T = Object.freeze((${literal})!);`),
+    `class Config { flags: T = ${literal}; }`,
+    ...[`${literal} as T`, `${literal} satisfies T`, `<T>${literal}`].flatMap((expr) => [
+      ...["const", "let", "var"].map((kind) => `${kind} flags = ${expr};`),
+      `class Config { flags = ${expr}; }`,
+      `use(${expr});`,
+      `function get() { return ${expr}; }`,
+    ]),
+    `const groups: Record<string, T> = { flags: ${literal} };`,
+  ];
+  const jsPlaces = (tags: string) => {
+    const doc = `/** ${tags} */`;
+    const cast = `${doc} (${literal})`;
+    return [
+      ...["const", "let", "var"].flatMap((kind) => [
+        `${doc} ${kind} flags = Object.freeze(${literal});`,
+        `${kind} flags = ${cast};`,
+      ]),
+      `class Config {\n${doc}\nflags = ${literal}; }`,
+      `class Config { flags = ${cast}; }`,
+      `use(${cast});`,
+      `function get() { return ${cast}; }`,
+    ];
+  };
+  it.each([
+    ...cross(tsPlaces, [
+      [record], [index], [`Readonly<${record}>`], [`Partial<${record}>`], [`Required<${record}>`],
+      [`(${record})`], ["Flags", alias], ["Flags", iface],
+    ], "ts"),
+    ...cross(["@type", "@satisfies"].flatMap((tag) => [
+      ...jsPlaces(`${tag} {T}`),
+      `/** ${tag} {Record<string, T>} */ const groups = { flags: ${literal} };`,
+    ]), [
+      [record], [index], ["Object<K, boolean>"], ["Object.<K, boolean>"],
+      [`Readonly<${record}>`], [`Partial<${record}>`], [`Required<${record}>`], [`(${record})`], ["Flags", typedef],
+    ], "js"),
+    ...cross(jsPlaces("@type {object} @satisfies {T}"), [[record]], "js"),
+    ...["mjs", "cjs", "jsx"].flatMap((extension) =>
+      pairedCases(`/** @type {${record}} */ const flags = ${literal};`, extension)),
+    ...[alias, iface].flatMap((declaration) =>
+      pairedCases(`${declaration}\nconst Flags: Flags = ${literal};`, "ts")),
+    ...pairedCases(`${typedef}\n/** @type {Flags} */ const Flags = ${literal};`, "js"),
+    ...["quill_ink", '"quill_ink"', '["quill_ink"]', "[`quill_ink`]"].flatMap((key) =>
+      pairedCases(`const flags: ${record} = { ${key}: true };`, "ts")),
+  ])("finds $count settings keys in .$extension for $source", ({ source, extension, count }) => {
+    expect(scan(source, extension)).toHaveLength(count);
+  });
+
+  it.each(["1000", "1e3", "[1000]", "[-1]"])("skips the number key %s", (key) => {
+    expect(scan(`const flags: Record<string, boolean> = { ${key}: true };`)).toEqual([]);
+  });
+
+  it("matches settings ids written as strings", () => {
+    expect(scan('const flags: Record<string, boolean> = { "1000": true, "-1": true };')).toHaveLength(2);
+  });
+
+  it.each([1, 2])("reads only tables with one index signature (given %i)", (count) => {
+    const table = (value: string) =>
+      `{ [id: string]: ${value}; ${count === 2 ? `[n: number]: ${value}` : ""} }`;
+    const flags = table("boolean");
+    const outer = table("Record<string, boolean>");
+    const expected = count === 1 ? 1 : 0;
+    expect(scan(`const flags: ${flags} = ${literal};`)).toHaveLength(expected);
+    expect(scan(`interface Flags ${flags}\nconst flags: Flags = ${literal};`)).toHaveLength(expected);
+    expect(scan(`/** @type {${flags}} */ const flags = ${literal};`, "js")).toHaveLength(expected);
+    expect(scan(`/** @typedef {${flags}} Flags */\n/** @type {Flags} */ const flags = ${literal};`, "js")).toHaveLength(expected);
+    expect(scan(`const groups: ${outer} = { flags: ${literal} };`)).toHaveLength(expected);
+    expect(scan(`/** @type {${outer}} */ const groups = { flags: ${literal} };`, "js")).toHaveLength(expected);
+  });
+
+  it.each(jsPlaces("@type {Record<ShareNetwork, boolean>} @satisfies {Record<string, boolean>}"))(
+    "takes the first table in %s", (source) => {
+      expect(scan(source, "js")).toEqual([]);
+    },
+  );
+
+  const nest = "{ flags: { quill_ink: true } }";
+  const two = (value: string) => `{ [id: string]: ${value}; [n: number]: ${value} }`;
+  const annotated = (type: string, value: string = literal) => `const flags: ${type} = ${value};`;
+  it.each([
+    ["Record<K, V>", annotated("Record<string, boolean>"), 1],
+    ["an object type with one index signature", annotated("{ [id: string]: boolean }"), 1],
+    ["an interface with one index signature", `interface Flags { [id: string]: boolean }\n${annotated("Flags")}`, 1],
+    ["Readonly, Partial and Required around a table", annotated("Readonly<Partial<Required<Record<string, boolean>>>>"), 1],
+    ["a type name of the same file", `type Flags = Record<string, boolean>;\n${annotated("Flags")}`, 1],
+    ["a table inside a table", annotated("Record<string, Record<string, boolean>>", nest), 1],
+    ["an object type with two index signatures", annotated(two("boolean")), 0],
+    ["an interface with two index signatures", `interface Flags ${two("boolean")}\n${annotated("Flags")}`, 0],
+    ["a value inside a table with two index signatures", annotated(two("Record<string, boolean>"), nest), 0],
+    ["an inner table with two index signatures", annotated(`Record<string, ${two("boolean")}>`, nest), 0],
+    ["no declared type", `const flags = ${literal};`, 0],
+    ["a key type that names no identity", annotated("Record<number, boolean>"), 0],
+    ["an imported table type", `import type { Flags } from "./flags";\n${annotated("Flags")}`, 0],
+    ["a generic table type", `type Flags<K extends string> = Record<K, boolean>;\n${annotated("Flags<string>")}`, 0],
+  ])("reads the declared table: %s", (_, source, count) => {
+    expect(scan(source)).toHaveLength(count);
+  });
+
+  it.each([
+    ["string", 1], ["PropertyKey", 1], ["AppProvider", 1], ["AppConnectorId", 1],
+    ["AppConnectorKey", 1], ["AppSlug", 1], ["AppVendor", 1], ["AppPackageName", 1],
+    ["ShareNetwork | AppSlug", 1], ["ShareNetwork", 0], ["number", 0],
+  ] as const)("checks the key type %s", (key, count) => {
+    expect(scan(`const flags: Record<${key}, boolean> = ${literal};`)).toHaveLength(count);
+  });
+
+  it.each([
+    "const flags: Record<string, boolean> = { quill_ink: false };",
+    "const flags = { quill_ink: false } as Record<string, boolean>;",
+    "const flags = { quill_ink: false } satisfies Record<string, boolean>;",
+  ])("reports a declared settings table in %s", (text) => {
+    // red-first-expect: quill_ink vs flags (object key)
+    expect(scan(text).map((f) => f.detail)).toEqual(["quill_ink vs flags (object key)"]);
+  });
+
+  it.each([
+    ["mjs", "/** @type {Record<K, boolean>} */ const flags = { quill_ink: true };"],
+    ["js", "/** @type {{ [id: K]: boolean }} */ let flags = { quill_ink: true };"],
+    ["cjs", "/** @type {Object<K, boolean>} */ var flags = { quill_ink: true };"],
+    ["jsx", "class Config {\n/** @type {Object.<K, boolean>} */\nflags = { quill_ink: true };\n}"],
+    ["js", "/** @satisfies {Record<K, boolean>} */ const flags = { quill_ink: true };"],
+    ["js", "class Config {\n/** @satisfies {Record<K, boolean>} */\nflags = { quill_ink: true };\n}"],
+    ["js", "const flags = /** @type {Record<K, boolean>} */ ({ quill_ink: true });"],
+    ["js", "use(/** @type {Record<K, boolean>} */ ({ quill_ink: true }));"],
+    ["js", "function flags() { return /** @type {Record<K, boolean>} */ ({ quill_ink: true }); }"],
+    ["js", "use(/** @satisfies {Record<K, boolean>} */ ({ quill_ink: true }));"],
+    ["js", "function flags() { return /** @satisfies {Record<K, boolean>} */ ({ quill_ink: true }); }"],
+    ["js", "/** @typedef {Record<K, boolean>} Flags */\n/** @type {Flags} */ const flags = { quill_ink: true };"],
+    ["js", "/** @typedef {{ [id: K]: boolean }} Flags */\n/** @type {Flags} */ const flags = { quill_ink: true };"],
+    ["js", "/** @typedef {Object.<K, boolean>} Flags */\n/** @type {Flags} */ const flags = { quill_ink: true };"],
+    ["js", "/** @type {Record<string, Object<K, boolean>>} */ const groups = { flags: { quill_ink: true } };"],
+  ])("reads the JSDoc table in .%s from %s", (extension, source) => {
+    expect(scan(source.replace("K", "string"), extension)).toHaveLength(1);
+    expect(scan(source.replace("K", "ShareNetwork"), extension)).toEqual([]);
+  });
+
+  it("takes the innermost JSDoc table before the declaration", () => {
+    const flags = (outer: string, inner: string) => [
+      `/** @type {Record<${outer}, boolean>} */`,
+      `const flags = /** @type {Record<${inner}, boolean>} */ ({ quill_ink: true });`,
+    ].join("\n");
+    expect(scan(flags("ShareNetwork", "string"), "js").map((f) => f.detail)).toEqual(["quill_ink vs flags (object key)"]);
+    expect(scan(flags("string", "ShareNetwork"), "js")).toEqual([]);
+  });
+
+  it("ignores JSDoc and Object tables in TypeScript", () => {
+    expect(scan("/** @type {Record<string, boolean>} */ const flags = { quill_ink: true };")).toEqual([]);
+    expect(scan("const flags: Object<string, boolean> = { quill_ink: true };")).toEqual([]);
+  });
+
+  it("leaves JSDoc tables out of the vendor rule", () => {
+    const vendors = new Map([["relay_vault", { packages: ["@example-org/nib-connector"], host: "fixture" }]]);
+    const found = scanTable("/** @type {Record<string, boolean>} */ const flags = { relay_vault: true };", vendors, "js");
+    expect(found.filter((f) => f.rule === "vendor-short-name-key-in-core")).toEqual([]);
+  });
+
+  it("reports a shared id once under the vendor rule", () => {
+    const vendors = new Map([["relay_vault", { packages: ["@example-org/nib-connector"], host: "fixture" }]]);
+    const found = scanTable("const flags: Record<string, boolean> = { relay_vault: false };", vendors);
+    expect(found.map((f) => [f.rule, f.detail])).toEqual([
+      ["vendor-short-name-key-in-core", "relay_vault vs flags (object key)"],
+    ]);
+  });
+
+  it("derives settings ids from the pinned manifests during a repository scan", () => {
+    const pinned = ["@example-org/nib-connector", "@example-org/folio-artifact"];
+    const found = withDeclaredTree(pinned, {
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        name: pinned[0], cinatra: { kind: "connector", secretSettingsFields: { plume_ink: [] } },
+      }),
+      "extensions/example-org/folio-artifact/package.json": JSON.stringify({
+        name: pinned[1], cinatra: { artifact: { objectTypes: [{ type: `${pinned[1]}:note` }] } },
+      }),
+      "src/lib/table.ts": "const INKS: Record<string, number> = { plume_ink: 1 };",
+      "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}\n",
+      "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;',
+      "packages/sdk-extensions/src/register.ts": [
+        "export interface ExtensionServerContext { readonly logger: { info(message: string): void }; }",
+        "export interface ExtensionServerEntry { register(ctx: ExtensionServerContext): void | Promise<void>; }",
+      ].join("\n"),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+    }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return settingsGate.scanRepository({ repoRoot: root, baselinePath, coreToolRegistrations: [] })
+        .violations.filter((f) => f.rule === "settings-id-key-in-core");
+    });
+    // red-first-expect: plume_ink vs INKS (object key)
+    expect(found.map((f) => f.detail)).toEqual(["plume_ink vs INKS (object key)"]);
+  });
+
+  it("reads a hyphenated connector slug as an underscored settings id", () => {
+    const found = scan("const FIELDS: Record<string, number> = { quill_ink: 1 };");
+    // red-first-expect: quill_ink vs FIELDS (object key)
+    expect(found.map((f) => f.detail)).toEqual(["quill_ink vs FIELDS (object key)"]);
+    expect(found[0].message).toContain("@example-org/quill-ink-connector");
+  });
+
+  it("reads a declared settings id independent of the slug", () => {
+    const found = scan("const BY_ID: Record<string, number> = { relay_vault: 1 };");
+    // red-first-expect: relay_vault vs BY_ID (object key)
+    expect(found.map((f) => f.detail)).toEqual(["relay_vault vs BY_ID (object key)"]);
+    expect(found[0].message).toContain("@example-org/nib-connector");
+  });
+
+  it("leaves core key types, single-word slugs and untyped objects alone", () => {
+    expect(scan([
+      "const LOCAL: Record<ShareNetwork, number> = { quill_ink: 1 };",
+      "const OTHER: Record<string, number> = { nib: 1 };",
+      "const plain = { quill_ink: 1 };",
+    ].join("\n"))).toEqual([]);
+  });
+});
+
 describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const RULE = "vendor-connection-key-name-in-core";
   const PROVIDER = "vendor-provider-name-in-core";
