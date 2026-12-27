@@ -296,6 +296,31 @@ describe("getAssignedSkillIdsForAgent — self-match short-circuit", () => {
   });
 });
 
+describe("getAssignedSkillIdsForAgent — two vendors have an agent with the same short id", () => {
+  beforeEach(() => {
+    for (const vendor of ["example", "example-other"]) {
+      const agent = `@${vendor}/quill`;
+      installedTemplates.push(template(agent, vendor));
+      skillsCatalogState.skills.push(
+        seedAgentSkill(`custom:${vendor}-quill:own`, agent),
+        seedExternalSkill(`third-party:${vendor}`, vendor),
+      );
+      persistedMatchRows.push(row({ agentId: agent, skillId: `third-party:${vendor}` }));
+    }
+  });
+
+  it.each(["example", "example-other"])("gives the agent of %s only its own skills", async (vendor) => {
+    // red-first-expect: only the skills of the named package
+    expect(await getAssignedSkillIdsForAgent(`@${vendor}/quill`), "only the skills of the named package")
+      .toEqual([`custom:${vendor}-quill:own`, `third-party:${vendor}`]);
+  });
+
+  it("gives the short id the skills of neither agent", async () => {
+    // red-first-expect: a shared short id names no package
+    expect(await getAssignedSkillIdsForAgent("quill"), "a shared short id names no package").toEqual([]);
+  });
+});
+
 describe("getAssignedSkillIdsForAgent — unions persisted skill_matches with self-skills", () => {
   it("returns the self-skill AND the persisted external match for the agent", async () => {
     installedTemplates.push(

@@ -1146,12 +1146,10 @@ export async function getAssignedSkillIdsForAgent(
 
   // Resolve the input `agentId` (slug OR packageId) to the canonical
   // packageId used by skill_matches.
-  const npmSuffix = agentId.includes("/")
-    ? agentId.split("/").pop() ?? agentId
-    : agentId;
-  const agentRecord = agents.find(
-    (a) => a.id === agentId || a.identifier === agentId || a.packageId === agentId,
-  );
+  // A short id that two vendors share names neither of them, so it stays as given.
+  const sameId = agents.filter((a) => a.id === agentId || a.identifier === agentId);
+  const agentRecord =
+    agents.find((a) => a.packageId === agentId) ?? (sameId.length === 1 ? sameId[0] : undefined);
   const canonicalPackageId = agentRecord?.packageId ?? agentId;
 
   // The directly ASSIGNED tier (cinatra#2347, epic #2345) — an admin's explicit
@@ -1241,17 +1239,14 @@ export async function getAssignedSkillIdsForAgent(
   // and thus the general-selectable Anthropic rank-and-truncate-to-8 keep/drop
   // set — is a pure function of DB state across EVERY tier (the recommender +
   // custom-assignment tiers are already SQL-ORDER-BY deterministic).
+  // A package's skills carry its full name, so another vendor's agent with the
+  // same short id never matches.
   const directAgentMatches = catalog.skills
-    .filter((skill) => {
-      if (skill.level !== "agent") return false;
-      if (!skill.agentId) return false;
-      if (skill.agentId === agentId) return true;
-      if (skill.agentId === canonicalPackageId) return true;
-      const skillNpmSuffix = skill.agentId.includes("/")
-        ? skill.agentId.split("/").pop() ?? skill.agentId
-        : skill.agentId;
-      return skillNpmSuffix === agentId || skillNpmSuffix === npmSuffix;
-    })
+    .filter(
+      (skill) =>
+        skill.level === "agent" &&
+        (skill.agentId === agentId || skill.agentId === canonicalPackageId),
+    )
     .map((s) => s.id)
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
