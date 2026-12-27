@@ -271,17 +271,23 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const readText = (rel: string) => readFileSync(path.join(storeDir, rel), "utf8");
   const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
   const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
+  // cinatra#5421: the manifest rules of the conformance check, the same code
+  // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
+  // store dir. An advisory finding of the check does not refuse.
+  const manifest = manifestFindings(storeDir, judged, files);
+  // One fault, one finding: where the manifest rules already report a
+  // definition that does not parse, the step rule does not report it again.
+  const definitionReported = manifest.some((f) => f.rule === "manifest.agent-oas-invalid-json");
   return [
     ...checkKindRoles(judged, published),
-    // cinatra#5421: the manifest rules of the conformance check, the same code
-    // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
-    // store dir. An advisory finding of the check does not refuse.
-    ...manifestFindings(storeDir, judged, files),
+    ...manifest,
     ...checkAgentKindRoles(judged),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
     // The step rule reads the one flow the compiler reads, and its calls only.
-    ...checkMoreRoleRules(judged, outsideModules, readText, { isFlowFile: (rel: string) => rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls }).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
+    ...checkMoreRoleRules(judged, outsideModules, readText, { isFlowFile: (rel: string) => rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls }).filter(
+      (f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule) && !(definitionReported && f.file === AGENT_DEFINITION_FILE && f.item === "json"),
+    ),
     ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))),
   ];
 }
