@@ -87,6 +87,24 @@ test("the required aggregate refuses failures, cancellations, accidental skips a
   mixed.image.result = "skipped";
   mixed.test.result = "failure";
   assert.ok(prerequisiteFailures(mixed).some((f) => f.startsWith("test:")));
+
+  // The decisions of a push to main exactly as `detect` hands them over, with and without queue evidence.
+  const push = (testedInGroup, resultOf) => ({
+    detect: { result: "success", outputs: Object.fromEntries(Object.entries(
+      withQueueReuse(selectCiImpact({ event: "push" }), { tested_in_group: testedInGroup }),
+    ).map(([key, value]) => [key, String(value)])) },
+    ...Object.fromEntries(jobs.map((job) => [job, { result: resultOf(job) }])),
+  });
+  const refused = (value) => prerequisiteFailures(value).map((failure) => failure.split(":")[0]);
+  // Under reuse every test job is skipped, and the image still has to succeed.
+  assert.deepEqual(refused(push(true, (job) => job === "image" ? "success" : "skipped")), []);
+  assert.deepEqual(refused(push(true, () => "skipped")), ["image"]);
+  // Each job's own output: a skip passes under reuse only, and the image's never.
+  for (const skipped of jobs) {
+    const only = (job) => job === skipped ? "skipped" : "success";
+    assert.deepEqual(refused(push(true, only)), skipped === "image" ? ["image"] : [], skipped);
+    assert.deepEqual(refused(push(false, only)), [skipped], skipped);
+  }
 });
 
 
