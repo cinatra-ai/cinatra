@@ -12,8 +12,11 @@ import {
   listEventsForObject,
   readObjectScopeById,
   type CanonicalSnapshot,
+  type CheckedObjectScope,
   type ObjectChangeEvent,
 } from "@/lib/object-history";
+import { mcpRequestContextStorage } from "@/lib/mcp-request-context";
+import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 import { assertProjectWritable } from "@/lib/project-writable";
 
 type Actor = Parameters<typeof enforceResourceAccess>[1];
@@ -143,17 +146,30 @@ async function enforceDestination(
 /**
  * Undoing a set of changes. Follows the steps of the restore engine, last change
  * first: each step is asked about the object as it is before that step, and about
- * the place where the step puts it.
+ * the place where the step puts it. A set without a change is like a missing one.
+ *
+ * Returns the present objects the right was asked about. The restore compares
+ * them again in the transaction that writes.
  */
 export async function enforceUndoAccess(
   events: readonly ObjectChangeEvent[],
   actor: Actor,
   roleHints?: RoleHints,
-): Promise<void> {
+): Promise<Map<string, CheckedObjectScope>> {
+  if (events.length === 0) {
+    throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+  }
+  const checked = new Map<string, CheckedObjectScope>();
   const scopes = new Map<string, Scope>();
   for (const event of [...events].reverse()) {
     const { objectId, operation } = event;
-    const present = scopes.get(objectId) ?? readObjectScopeById(objectId, { orgId: event.orgId }) ?? event;
+    let present = scopes.get(objectId);
+    if (!present) {
+      const stored = readObjectScopeById(objectId, { orgId: event.orgId });
+      if (stored) checked.set(objectId, stored);
+      present = stored ?? event;
+      scopes.set(objectId, present);
+    }
     const deletion = operation === "soft-delete" || operation === "tombstone";
     const op = operation === "create"
       ? "object.delete"
@@ -167,21 +183,27 @@ export async function enforceUndoAccess(
       scopes.set(objectId, restored);
     }
   }
+  return checked;
 }
 
-/** Going back to an earlier version of one object. */
+/** Going back to an earlier version of one object. Returns the object the right was asked about. */
 export async function enforceVersionRestoreAccess(
-  input: { objectId: string; targetVersion: number; present: Scope & { deletedAt: string | null } },
+  input: { objectId: string; targetVersion: number; present: CheckedObjectScope },
   actor: Actor,
   roleHints?: RoleHints,
-): Promise<void> {
+): Promise<CheckedObjectScope> {
   const { objectId, targetVersion, present } = input;
   await enforceWrite(objectId, present, actor, "object.update", roleHints);
   const target = listEventsForObject(objectId, { limit: 500, orgId: present.orgId })
     .find((event) => event.resultVersion === targetVersion);
   // Restoring to or from a deleted version keeps the scope of the object.
-  if (present.deletedAt || !target || target.afterSnapshot?.payload.deleted_at) return;
-  // The version restore keeps the present project.
-  const restored = restoredScope(target.afterSnapshot, present, false);
+  if (present.deletedAt || !target || target.afterSnapshot?.payload.deleted_at) return present;
+  // The writer stores the project the request works in, and keeps the present one without it.
+  const frame = mcpRequestContextStorage.getStore()?.projectContext;
+  const restored = {
+    ...restoredScope(target.afterSnapshot, present, false),
+    projectId: resolveProjectInheritanceForType(frame?.projectId, target.objectType) ?? present.projectId,
+  };
   await enforceDestination(objectId, present, restored, actor, roleHints);
+  return present;
 }

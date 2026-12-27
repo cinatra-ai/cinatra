@@ -194,7 +194,20 @@ export type HistoryWriteOptions = {
    * statement that would end the guarded transaction out from under the write.
    */
   coCommitStatements?: ReadonlyArray<CoCommitStatement>;
+  /**
+   * The object as the caller's right was decided on. The write locks the row and
+   * compares it in its own transaction; an object that moved since is a conflict.
+   * The version alone does not say this: moving a run with its results changes
+   * the project and keeps the version.
+   */
+  checkedScope?: CheckedObjectScope;
 };
+
+/** What decides about the right to an object, and whether it is deleted. */
+export type CheckedObjectScope = Pick<
+  ObjectChangeEvent,
+  "orgId" | "ownerLevel" | "ownerId" | "visibility" | "projectId"
+> & { deletedAt: string | null };
 
 /**
  * The CLOSED set of co-commit statement kinds. A co-commit statement runs

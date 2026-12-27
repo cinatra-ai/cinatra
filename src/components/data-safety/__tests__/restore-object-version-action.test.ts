@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => {
   return {
     requireAdminSession: vi.fn(),
     resolveOrgRoleForSession: vi.fn(),
-    getObjectById: vi.fn(),
+    readObjectScopeById: vi.fn(),
     enforceVersionRestoreAccess: vi.fn(),
     restoreObjectToVersion: vi.fn(),
     // cinatra#1939 wave 3 Stage D: the action mints an org-write authority
@@ -51,11 +51,8 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 
 vi.mock("@/lib/object-history", () => ({
+  readObjectScopeById: mocks.readObjectScopeById,
   restoreObjectToVersion: mocks.restoreObjectToVersion,
-}));
-
-vi.mock("@/lib/objects-store", () => ({
-  getObjectById: mocks.getObjectById,
 }));
 
 vi.mock("@/lib/object-history/restore-access", () => ({
@@ -102,7 +99,9 @@ const LIVE_OBJECT = {
   ownerLevel: "organization",
   ownerId: "",
   visibility: "organization",
+  projectId: null,
   version: 3,
+  deletedAt: null,
 };
 
 describe("restoreObjectToVersionAction", () => {
@@ -113,8 +112,8 @@ describe("restoreObjectToVersionAction", () => {
       }
     }
     mocks.resolveOrgRoleForSession.mockResolvedValue("org_admin");
-    mocks.getObjectById.mockReturnValue(LIVE_OBJECT);
-    mocks.enforceVersionRestoreAccess.mockResolvedValue(undefined);
+    mocks.readObjectScopeById.mockReturnValue(LIVE_OBJECT);
+    mocks.enforceVersionRestoreAccess.mockResolvedValue(LIVE_OBJECT);
     mocks.restoreObjectToVersion.mockResolvedValue({
       restoreChangeSetId: "cs_restore_1",
       appliedEventCount: 1,
@@ -127,7 +126,7 @@ describe("restoreObjectToVersionAction", () => {
     await expect(
       restoreObjectToVersionAction({ objectId: "obj_1", targetVersion: 2 }),
     ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;replace;/not-authorized" });
-    expect(mocks.getObjectById).not.toHaveBeenCalled();
+    expect(mocks.readObjectScopeById).not.toHaveBeenCalled();
     expect(mocks.enforceVersionRestoreAccess).not.toHaveBeenCalled();
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
@@ -150,7 +149,7 @@ describe("restoreObjectToVersionAction", () => {
 
   it("hides a not-found / cross-org object (returns not-found, not a 403 leak)", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
-    mocks.getObjectById.mockReturnValue(null);
+    mocks.readObjectScopeById.mockReturnValue(null);
     const result = await restoreObjectToVersionAction({
       objectId: "obj_other_org",
       targetVersion: 2,
@@ -213,6 +212,8 @@ describe("restoreObjectToVersionAction", () => {
       actor: { actorId: "user_1", actorKind: "user", orgId: "org_1" },
       // #1939 Stage D: the freshly minted org-write authority rides along.
       authority: expect.objectContaining({ orgId: "org_1" }),
+      // The engine compares the object that the check was made for.
+      checkedScope: LIVE_OBJECT,
     });
     expect(mocks.verifySessionAuthority).toHaveBeenCalledWith("user_1", "org_1");
   });

@@ -47,6 +47,8 @@ import {
   historyAwareSoftDelete,
   historyAwareUndelete,
   historyAwareUpsert,
+  isCasAssertError,
+  movedSinceCheck,
 } from "./canonical-writer";
 import {
   loadChangeSet,
@@ -61,6 +63,7 @@ import {
 import { freshnessAllowsRestore } from "./freshness/contract";
 import { VersionConflictError } from "./errors";
 import type {
+  CheckedObjectScope,
   HistoryActor,
   HistoryEffect,
   ObjectChangeEvent,
@@ -95,6 +98,10 @@ export type RestoreChangeSetInput = {
   // Org-write kernel authority (cinatra#1939 wave 3 Stage D) — guards the
   // batched inverse-statement transaction below. Minted by the caller.
   authority: OrgWriteAuthority;
+  // The objects as the caller's right was decided on (`enforceUndoAccess`).
+  // The transaction that writes compares each of them again. Every caller that
+  // acts for a person passes it.
+  checkedScopes?: ReadonlyMap<string, CheckedObjectScope>;
 };
 
 export type RestoreChangeSetResult = {
@@ -113,6 +120,8 @@ export type RestoreObjectToVersionInput = {
   // caller (a live session or a forwarded MCP-frame authority); this engine
   // never mints one itself.
   authority: OrgWriteAuthority;
+  // The object as the caller's right was decided on (`enforceVersionRestoreAccess`).
+  checkedScope?: CheckedObjectScope;
 };
 
 export class RestoreNotEligibleError extends Error {
@@ -194,7 +203,8 @@ export function restoreChangeSet(
     const snap = readObjectScopeById(objectId, {
       orgId: input.actor.orgId,
     });
-    if (snap) {
+    // An object that was missing when the right was checked stays missing here.
+    if (snap && (!input.checkedScopes || input.checkedScopes.has(objectId))) {
       currentVersions.set(objectId, {
         version: snap.version,
         type: snap.type,
@@ -260,6 +270,10 @@ export function restoreChangeSet(
     };
   }
 
+  const checkedScopes = [...(input.checkedScopes ?? [])].map(([objectId, scope]) =>
+    __statementBuilders.checkedScope(schema, objectId, scope),
+  );
+
   // 3. Execute every statement in a SINGLE transaction. Any failure
   // aborts the whole tx — true all-or-none. Org-write kernel guard
   // (cinatra#1939 wave 3 Stage D): the write lock + lifecycle ruling
@@ -273,13 +287,16 @@ export function restoreChangeSet(
     }
     const batch = buildGuardedOrgWriteBatch(
       { orgId: input.actor.orgId, capability: "content.write", authority: input.authority },
-      statements,
+      [...checkedScopes, ...statements],
     );
     runGuardedOrgWriteBatchSync(batch);
   } catch (e) {
     closeChangeSet(restoreHandle, {
       closureReason: `restore-failed: ${(e as Error).message}`,
     });
+    if (input.checkedScopes && isCasAssertError(e)) {
+      throw movedSinceCheck(affectedObjectIds.join(", "), null);
+    }
     throw e;
   }
 
@@ -628,6 +645,7 @@ export async function restoreObjectToVersion(
         historyEffect: "reversible-internal",
         actor: input.actor,
         authority: input.authority,
+        checkedScope: input.checkedScope,
       },
     );
   } else if (!currentIsDeleted && targetIsDeleted) {
@@ -643,6 +661,7 @@ export async function restoreObjectToVersion(
         historyEffect: "reversible-internal",
         actor: input.actor,
         authority: input.authority,
+        checkedScope: input.checkedScope,
       },
     );
   } else if (currentIsDeleted && !targetIsDeleted) {
@@ -659,6 +678,7 @@ export async function restoreObjectToVersion(
         historyEffect: "reversible-internal",
         actor: input.actor,
         authority: input.authority,
+        checkedScope: input.checkedScope,
       },
     );
   } else {

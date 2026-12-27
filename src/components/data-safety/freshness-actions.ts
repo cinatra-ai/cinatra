@@ -44,7 +44,7 @@ export async function freshnessCheckAction(input: {
     orgRole ? { orgRole } : undefined,
   );
   // A set without one readable event gets the answer of a missing one.
-  if (partitioned.length > 0 && !partitioned.some((p) => p.canRead)) {
+  if (!partitioned.some((p) => p.canRead)) {
     return { ok: false, error: "change-set not found" };
   }
   const view: LoadedChangeSet = {

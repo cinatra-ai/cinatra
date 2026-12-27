@@ -57,6 +57,7 @@ import {
 } from "./event-snapshot";
 import type {
   ChangeSetHandle,
+  CheckedObjectScope,
   CoCommitStatement,
   CoCommitStatementKind,
   HistoryActor,
@@ -780,7 +781,34 @@ function buildUndeleteStatement(args: UndeleteStmtArgs): {
 }
 
 // Public statement builders for the restore engine.
+/**
+ * Holds the object as its caller was checked for: locks the row and raises
+ * (like a missed version) when the row has moved to another scope since.
+ */
+function buildCheckedScopeStatement(schema: string, id: string, scope: CheckedObjectScope) {
+  return {
+    text: `WITH locked AS (
+             SELECT org_id, owner_level, owner_id, visibility, project_id, deleted_at
+             FROM "${schema}"."objects" WHERE id = $1 FOR UPDATE
+           )
+           SELECT 1 / CASE WHEN EXISTS (
+             SELECT 1 FROM locked
+             WHERE org_id IS NOT DISTINCT FROM $2::text
+               AND owner_level IS NOT DISTINCT FROM $3::text
+               AND owner_id IS NOT DISTINCT FROM $4::text
+               AND visibility IS NOT DISTINCT FROM $5::text
+               AND project_id IS NOT DISTINCT FROM $6::text
+               AND (deleted_at IS NOT NULL) = $7::boolean
+           ) THEN 1 ELSE 0 END AS ok`,
+    values: [
+      id, scope.orgId, scope.ownerLevel, scope.ownerId, scope.visibility, scope.projectId,
+      scope.deletedAt !== null,
+    ] as unknown[],
+  };
+}
+
 export const __statementBuilders = {
+  checkedScope: buildCheckedScopeStatement,
   create: buildCreateStatement,
   update: buildUpdateStatement,
   softDelete: buildSoftDeleteStatement,
@@ -925,15 +953,31 @@ function assertCoCommitStatementShape(statement: CoCommitStatement): void {
   if (!target.test(text)) refuse(`it does not UPDATE a schema-qualified ${shape!.writesTable}`);
 }
 
+function checkedScopeStatements(schema: string, id: string, options: HistoryWriteOptions) {
+  return options.checkedScope ? [buildCheckedScopeStatement(schema, id, options.checkedScope)] : [];
+}
+
 // cas_assert raises Postgres `division_by_zero` (SQLSTATE 22012)
 // when the write CTE returned zero rows. Convert that into a typed
 // VersionConflictError with the precise reason so callers see the same
 // shape regardless of how CAS failed.
-function isCasAssertError(e: unknown): boolean {
+export function isCasAssertError(e: unknown): boolean {
   if (!e || typeof e !== "object") return false;
   const err = e as { code?: string; message?: string };
   if (err.code === "22012") return true;
   return /division by zero/i.test(err.message ?? "");
+}
+
+/** A checked caller learns that the object has changed, and nothing about how it is now. */
+export function movedSinceCheck(objectId: string, expectedBaseVersion: number | null): VersionConflictError {
+  return new VersionConflictError({
+    objectId,
+    currentVersion: null,
+    expectedBaseVersion,
+    latestSnapshot: null,
+    conflictingFields: [],
+    reason: "concurrent-mutation",
+  }, `object ${objectId} has changed since the request was checked; try again`);
 }
 
 function casMissToVersionConflict(
@@ -1078,7 +1122,7 @@ export function historyAwareUpsert(
   });
   const batch = buildGuardedOrgWriteBatch(
     { orgId, capability: "content.write", authority: options.authority },
-    [...coCommit, statement],
+    [...checkedScopeStatements(schema, id, options), ...coCommit, statement],
   );
 
   let result: { rows: Array<Record<string, unknown>>; rowCount: number | null } | undefined;
@@ -1091,6 +1135,7 @@ export function historyAwareUpsert(
     result = runGuardedOrgWriteBatchSync(batch).at(-1);
   } catch (e) {
     if (isCasAssertError(e)) {
+      if (options.checkedScope) throw movedSinceCheck(id, options.expectedBaseVersion);
       const current = readObjectRowForSnapshot(schema, id);
       throw casMissToVersionConflict(id, options.expectedBaseVersion, current, isUpdate);
     }
@@ -1303,7 +1348,7 @@ export function historyAwareSoftDelete(
   const softDeleteOrgId = requireGuardOrgId(options.actor);
   const softDeleteBatch = buildGuardedOrgWriteBatch(
     { orgId: softDeleteOrgId, capability: "content.write", authority: options.authority },
-    [statement],
+    [...checkedScopeStatements(schema, input.objectId, options), statement],
   );
 
   let result: { rows: Array<Record<string, unknown>>; rowCount: number | null } | undefined;
@@ -1313,6 +1358,7 @@ export function historyAwareSoftDelete(
     result = runGuardedOrgWriteBatchSync(softDeleteBatch).at(-1);
   } catch (e) {
     if (isCasAssertError(e)) {
+      if (options.checkedScope) throw movedSinceCheck(input.objectId, options.expectedBaseVersion);
       const current = readObjectRowForSnapshot(schema, input.objectId);
       throw new VersionConflictError({
         objectId: input.objectId,
@@ -1485,7 +1531,7 @@ export function historyAwareUndelete(
   const undeleteOrgId = requireGuardOrgId(options.actor);
   const undeleteBatch = buildGuardedOrgWriteBatch(
     { orgId: undeleteOrgId, capability: "content.write", authority: options.authority },
-    [statement],
+    [...checkedScopeStatements(schema, input.objectId, options), statement],
   );
 
   let result: { rows: Array<Record<string, unknown>>; rowCount: number | null } | undefined;
@@ -1495,6 +1541,7 @@ export function historyAwareUndelete(
     result = runGuardedOrgWriteBatchSync(undeleteBatch).at(-1);
   } catch (e) {
     if (isCasAssertError(e)) {
+      if (options.checkedScope) throw movedSinceCheck(input.objectId, options.expectedBaseVersion);
       const current = readObjectRowForSnapshot(schema, input.objectId);
       throw new VersionConflictError({
         objectId: input.objectId,

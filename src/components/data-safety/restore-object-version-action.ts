@@ -5,12 +5,12 @@ import {
   resolveOrgRoleForSession,
 } from "@/lib/auth-session";
 import {
+  readObjectScopeById,
   restoreObjectToVersion,
   type HistoryActor,
   type MutationResult,
 } from "@/lib/object-history";
 import { enforceVersionRestoreAccess, isHidden } from "@/lib/object-history/restore-access";
-import { getObjectById } from "@/lib/objects-store";
 import { AuthzError } from "@/lib/authz/errors";
 import { actorFromSession } from "@/lib/authz/build-actor-context";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
@@ -45,8 +45,9 @@ export async function restoreObjectToVersionAction(input: {
 
   // Org-scoped lookup — id-reuse / cross-tenant safe. A row the actor's org
   // can't see returns null → not-found (hidden, not denied).
-  const target = getObjectById(input.objectId, { orgId });
-  if (!target) {
+  // Read as stored, without defaults: the write compares the same columns again.
+  const target = readObjectScopeById(input.objectId, { orgId });
+  if (!target || target.deletedAt) {
     return { ok: false, error: "object not found" };
   }
 
@@ -55,8 +56,9 @@ export async function restoreObjectToVersionAction(input: {
   const roleHints = orgRole ? { orgRole } : undefined;
 
   // Per-object authz: restoring a prior version is an UPDATE on the object.
+  let checkedScope: Awaited<ReturnType<typeof enforceVersionRestoreAccess>>;
   try {
-    await enforceVersionRestoreAccess(
+    checkedScope = await enforceVersionRestoreAccess(
       { objectId: target.id, targetVersion: input.targetVersion, present: target },
       primitiveActor,
       roleHints,
@@ -86,6 +88,7 @@ export async function restoreObjectToVersionAction(input: {
       targetVersion: input.targetVersion,
       actor,
       authority,
+      checkedScope,
     });
     return {
       ok: true,

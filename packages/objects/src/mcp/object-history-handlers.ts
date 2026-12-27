@@ -78,13 +78,12 @@ function getActorExt(actor: unknown): ActorExt {
 
 const NOT_FOUND = { ok: false as const, reason: "not-found" as const };
 
-/** False when the object is hidden from the actor: the answer is then the one for a missing object. */
-async function isVisible(check: Promise<void>): Promise<boolean> {
+/** Null when the object is hidden from the actor: the answer is then the one for a missing object. */
+async function unlessHidden<T>(check: Promise<T>): Promise<{ checked: T } | null> {
   try {
-    await check;
-    return true;
+    return { checked: await check };
   } catch (error) {
-    if (isHidden(error)) return false;
+    if (isHidden(error)) return null;
     throw error;
   }
 }
@@ -144,14 +143,23 @@ async function partitionEventsForReadAccess(
 
 /**
  * The events of a set for a reader, or null when the reader can read none of
- * them: such a set gets the answer of a missing one.
+ * them (an empty set included): such a set gets the answer of a missing one.
  */
 async function readableEvents(
   events: ObjectChangeEvent[],
   request: PrimitiveInvocationRequest<unknown>,
 ) {
   const partitioned = await partitionEventsForReadAccess(events, request);
-  return partitioned.length > 0 && !partitioned.some((p) => p.canRead) ? null : partitioned;
+  return partitioned.some((p) => p.canRead) ? partitioned : null;
+}
+
+/** Whether a set can be undone, as far as the reader can read its changes. */
+function summarizeReadable(
+  changeSet: LoadedChangeSet["changeSet"],
+  partitioned: Array<{ event: ObjectChangeEvent; canRead: boolean }>,
+) {
+  const events = partitioned.filter((p) => p.canRead).map((p) => p.event);
+  return summarizeChangeSetEligibility({ changeSet, events });
 }
 
 export function createObjectHistoryPrimitiveHandlers() {
@@ -177,9 +185,8 @@ export function createObjectHistoryPrimitiveHandlers() {
 
       // Authz: enforce object.update / create / delete on every affected
       // object via the CURRENT actor. All-or-none.
-      if (!(await isVisible(enforceUndoAccess(loaded.events, request.actor)))) {
-        return NOT_FOUND;
-      }
+      const access = await unlessHidden(enforceUndoAccess(loaded.events, request.actor));
+      if (!access) return NOT_FOUND;
 
       // Resolve external freshness for any CMS-tagged events before
       // starting writes.
@@ -194,6 +201,7 @@ export function createObjectHistoryPrimitiveHandlers() {
         actor: actorFromRequest(request),
         externalFreshness,
         authority: requireFrameAuthority(request),
+        checkedScopes: access.checked,
       });
       return {
         ok: true as const,
@@ -218,16 +226,17 @@ export function createObjectHistoryPrimitiveHandlers() {
       if (!target) {
         return NOT_FOUND;
       }
-      const access = enforceVersionRestoreAccess(
+      const access = await unlessHidden(enforceVersionRestoreAccess(
         { objectId: input.objectId, targetVersion: input.targetVersion, present: target },
         request.actor,
-      );
-      if (!(await isVisible(access))) return NOT_FOUND;
+      ));
+      if (!access) return NOT_FOUND;
       const result = await restoreObjectToVersion({
         objectId: input.objectId,
         targetVersion: input.targetVersion,
         actor: actorFromRequest(request),
         authority: requireFrameAuthority(request),
+        checkedScope: access.checked,
       });
       return {
         ok: true as const,
@@ -262,7 +271,7 @@ export function createObjectHistoryPrimitiveHandlers() {
         events: readable.map((p) => p.event),
       };
       const eligibility = input.includeEligibility
-        ? summarizeChangeSetEligibility(view)
+        ? summarizeReadable(loaded.changeSet, readable)
         : null;
       return {
         ok: true as const,
@@ -317,7 +326,7 @@ export function createObjectHistoryPrimitiveHandlers() {
       if (!target) {
         return NOT_FOUND;
       }
-      if (!(await isVisible(enforceHistoryReadAccess(target.id, target, request.actor)))) {
+      if (!(await unlessHidden(enforceHistoryReadAccess(target.id, target, request.actor)))) {
         return NOT_FOUND;
       }
       const events = listEventsForObject(input.objectId, {
@@ -343,8 +352,9 @@ export function createObjectHistoryPrimitiveHandlers() {
       if (!loaded) {
         return NOT_FOUND;
       }
-      if (!(await readableEvents(loaded.events, request))) return NOT_FOUND;
-      const eligibility = summarizeChangeSetEligibility(loaded);
+      const readable = await readableEvents(loaded.events, request);
+      if (!readable) return NOT_FOUND;
+      const eligibility = summarizeReadable(loaded.changeSet, readable);
       return { ok: true as const, eligibility };
     },
 

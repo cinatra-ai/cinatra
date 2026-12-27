@@ -63,8 +63,9 @@ export async function restoreChangeSetAction(input: {
   // The engine doesn't enforce this; the caller surface MUST. Shared with the
   // deep-link auto-open gate so the same logic decides "can auto-open"
   // and "can confirm" (no auto-open-then-denied modal).
+  let checkedScopes: Awaited<ReturnType<typeof enforceUndoAccess>>;
   try {
-    await enforceUndoAccess(loaded.events, primitiveActor, roleHints);
+    checkedScopes = await enforceUndoAccess(loaded.events, primitiveActor, roleHints);
   } catch (e) {
     if (isHidden(e)) return { ok: false, reason: "change-set not found" };
     if (e instanceof AuthzError) {
@@ -90,6 +91,7 @@ export async function restoreChangeSetAction(input: {
       actor,
       externalFreshness,
       authority,
+      checkedScopes,
     });
     return {
       ok: true,

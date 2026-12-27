@@ -8,6 +8,7 @@ export type {
   ActorKind,
   HistoryActor,
   HistoryWriteOptions,
+  CheckedObjectScope,
   ObjectChangeEvent,
   ChangeSetRecord,
   ChangeSetHandle,

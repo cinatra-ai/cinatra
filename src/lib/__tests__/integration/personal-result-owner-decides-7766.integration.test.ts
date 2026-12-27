@@ -24,8 +24,17 @@ vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: async () => page.session,
   resolveOrgRoleForSession: async () => page.orgRole,
 }));
+// The writer asks this right directly before its transaction, after every check:
+// a case can change the object at that moment.
+const writer = vi.hoisted(() => ({ beforeWrite: undefined as (() => void) | undefined }));
+const can = () => {
+  const change = writer.beforeWrite;
+  writer.beforeWrite = undefined;
+  change?.();
+  return true;
+};
 vi.mock("@/lib/org-write/authority", () => ({
-  verifySessionAuthority: async (_userId: string, orgId: string) => ({ orgId, can: () => true }),
+  verifySessionAuthority: async (_userId: string, orgId: string) => ({ orgId, can: () => can() }),
 }));
 vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
 
@@ -38,7 +47,7 @@ const suffix = randomUUID().replaceAll("-", "");
 const schema = `cinatra_test_7766_${suffix}`;
 const orgId = `org-7766-${suffix}`;
 const type = "@cinatra-ai/artifact:object";
-const authority = { orgId, can: () => true };
+const authority = { orgId, can };
 const owner = { userId: "personal-owner", orgRole: "member" } as const;
 const admin = { userId: "admin", orgRole: "org_admin" } as const;
 const people = [
@@ -53,8 +62,11 @@ const ways = [
   "page restore link", "chat undo chip", "page freshness",
   "tool change set", "tool eligibility", "tool object history", "tool freshness", "tool remote attempts",
 ] as const;
-/** "hidden": the answer for something that does not exist. "refused": the caller can read it, but not do this. */
-type Outcome = "allowed" | "hidden" | "refused";
+/**
+ * "hidden": the answer for something that does not exist. "refused": the caller can read it, but not do this.
+ * "changed": the caller had the right, but the object is another one when the change is written.
+ */
+type Outcome = "allowed" | "hidden" | "refused" | "changed";
 type Case = {
   way: typeof ways[number];
   person: { userId: string; orgRole: "member" | "org_admin" | "org_owner"; teamRoles?: Record<string, string> };
@@ -65,6 +77,12 @@ type Case = {
   run?: boolean;
   limit?: "organization" | "project";
   grant?: "read" | "write";
+  /** The request works in project A. */
+  inProjectA?: boolean;
+  /** The scope that the object gets between the check and the write. */
+  scopeAtWrite?: string;
+  /** The set of changes has no change in it. */
+  empty?: boolean;
 };
 const teamAdmin = { userId: "team-admin", orgRole: "member", teamRoles: { "team-7766": "team_admin" } } as const;
 const cases: Case[] = ways.flatMap((way) =>
@@ -112,6 +130,27 @@ for (const { run, limit, grant, outcome } of [
   cases.push({ way: "tool undo update", person: owner, recorded: "project A", scope: "project", run, limit, grant, outcome });
 }
 cases.push({ way: "page undo update", person: admin, recorded: "project A", scope: "project", outcome: "allowed" });
+// A version restore stores the project the request works in.
+for (const { run, grant, outcome } of [
+  { grant: "write", outcome: "allowed" },
+  { grant: "read", outcome: "refused" },
+  { outcome: "refused" },
+  { run: true, grant: "write", outcome: "allowed" },
+  { run: true, outcome: "refused" },
+] as const satisfies Partial<Case>[]) {
+  cases.push({ way: "tool version restore", person: owner, scope: "private", inProjectA: true, run, grant, outcome });
+}
+// The object changes between the check and the write. Its version stays the same.
+for (const way of ways.filter((name) => /undo (update|creation|deletion)|version restore/.test(name))) {
+  cases.push({ way, person: admin, recorded: "opened", scope: "opened", scopeAtWrite: "private", outcome: "changed" });
+  cases.push({ way, person: owner, scope: "private", scopeAtWrite: "project", outcome: "changed" });
+}
+for (const way of [
+  "tool change set", "tool eligibility", "tool freshness", "tool remote attempts", "tool undo update",
+  "page undo update", "page restore link", "page freshness",
+] as const) {
+  cases.push({ way, person: owner, scope: "private", empty: true, outcome: "hidden" });
+}
 for (const way of ["tool change set", "tool object history"] as const) {
   cases.push({ way, person: people[1], scope: "organization", outcome: "allowed" });
   cases.push({ way, person: people[1], scope: "team", outcome: "hidden" });
@@ -119,6 +158,7 @@ for (const way of ["tool change set", "tool object history"] as const) {
 
 describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
   let client: Client;
+  let history: typeof import("@/lib/object-history");
   const priorSchema = process.env.SUPABASE_SCHEMA;
   const priorInit = globalThis.__cinatraPostgresSchemaInitialized;
 
@@ -130,6 +170,7 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(client, buildCreateStoreSchemaQueries(schema));
     globalThis.__cinatraPostgresSchemaInitialized = true;
+    history = await import("@/lib/object-history");
     // A scratch database may lack the shared organization table, or some of its columns.
     await client.query(`CREATE TABLE IF NOT EXISTS public."organization" (id text PRIMARY KEY, name text)`);
     await client.query(`ALTER TABLE public."organization" ADD COLUMN IF NOT EXISTS slug text,
@@ -174,8 +215,56 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
     return rows[0];
   }
 
-  it.each(cases)("$way / $person.userId / $recorded > $scope / run $run, limit $limit, grant $grant", async (entry) => {
-    const { way, person, recorded = "private", scope, outcome, run, limit, grant } = entry;
+  /** One set with a change of each object. */
+  function openSet(objects: { id: string; ownerLevel: string; ownerId: string; visibility: string }[]) {
+    const actor = { actorId: owner.userId, actorKind: "user" as const, orgId };
+    const changeSet = history.openChangeSet({ actor });
+    for (const scope of objects) {
+      history.historyAwareUpsert(
+        { ...scope, type, orgId, data: { title: scope.id } },
+        { actor, authority, changeSet, expectedBaseVersion: null, historyEffect: "reversible-internal" },
+      );
+    }
+    history.closeChangeSet(changeSet, { closureReason: "test" });
+    return changeSet.changeSetId;
+  }
+
+  it("a set with a readable and a private object: only the readable one is summarized", async () => {
+    const [shared, personal] = [randomUUID(), randomUUID()];
+    const changeSetId = openSet([
+      { id: shared, ownerLevel: "organization", ownerId: orgId, visibility: "organization" },
+      { id: personal, ownerLevel: "user", ownerId: owner.userId, visibility: "private" },
+    ]);
+    const { createObjectHistoryPrimitiveHandlers } = await import(
+      "../../../../packages/objects/src/mcp/object-history-handlers"
+    );
+    const tools = createObjectHistoryPrimitiveHandlers();
+    type Answer = {
+      events: { objectId: string; afterSnapshot: unknown }[];
+      eligibility: { perEvent: { objectId: string }[] };
+    };
+    const ask = (person: typeof people[number]) => {
+      const actor = { actorType: "human", source: "ui", orgId, ...person } as unknown as PrimitiveActorContext;
+      const request = (primitiveName: string, input: unknown) =>
+        ({ primitiveName, actor, mode: "deterministic" as const, input });
+      return Promise.all([
+        tools.change_set_get(request("change_set_get", { changeSetId, includeEligibility: true })),
+        tools.change_set_eligibility_get(request("change_set_eligibility_get", { changeSetId })),
+      ]) as Promise<unknown> as Promise<Answer[]>;
+    };
+    for (const [person, readable] of [[people[1], [shared]], [owner, [shared, personal]]] as const) {
+      const [set, eligibility] = await ask(person);
+      expect(set.events.map((event) => [event.objectId, event.afterSnapshot !== null])).toEqual([
+        [shared, true], [personal, person === owner],
+      ]);
+      for (const answer of [set, eligibility]) {
+        expect(answer.eligibility.perEvent.map((event) => event.objectId)).toEqual(readable);
+      }
+    }
+  });
+
+  it.each(cases)("$way / $person.userId / $recorded > $scope / run $run, limit $limit, grant $grant, in A $inProjectA, then $scopeAtWrite, empty $empty", async (entry) => {
+    const { way, person, recorded = "private", scope, outcome, run, limit, grant, inProjectA, scopeAtWrite, empty } = entry;
     const { handlers, objectIdForIdentity } = await import("@cinatra-ai/objects/mcp-handlers");
     const { upsertObjectAndEnqueue, softDeleteObject } = await import("@/lib/objects-store");
     const ceiling = limit === "project" ? { tier: limit, id: "project-7766" } : { tier: "organization" as const, id: orgId };
@@ -211,10 +300,11 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
       "unknown visibility": ["user", owner.userId, "legacy", null],
     };
     // Sets the scope on the row, independently of the recorded events.
-    const setScope = (name: string) => client.query(
-      `UPDATE "${schema}".objects SET owner_level=$2, owner_id=$3, visibility=$4, project_id=$5 WHERE id=$1`,
-      [objectId, ...scopes[name]],
-    );
+    const scopeUpdate = (name: string) => ({
+      text: `UPDATE "${schema}".objects SET owner_level=$2, owner_id=$3, visibility=$4, project_id=$5 WHERE id=$1`,
+      values: [objectId, ...scopes[name]],
+    });
+    const setScope = (name: string) => client.query(scopeUpdate(name));
     const [ownerLevel, ownerId, visibility] = scopes[recorded];
     let changeSetId = upsertObjectAndEnqueue({
       operation: "upsert",
@@ -230,6 +320,7 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
       changeSetId = seed("changed").changeSetId;
     }
     if (scope !== recorded) await setScope(scope);
+    if (empty) changeSetId = openSet([]);
     const before = await snapshot(objectId);
     expect(before.deleted_at !== null).toBe(way.endsWith("undo deletion"));
 
@@ -295,7 +386,25 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
       }
       return history.change_set_undo(request("change_set_undo", set));
     }
-    const write = () => call({ objectId, changeSetId, runId });
+    const { mcpRequestContextStorage } = await import("@/lib/mcp-request-context");
+    const write = () => inProjectA
+      ? mcpRequestContextStorage.run({ projectContext: { projectId: "project-a" } } as never, () => call({ objectId, changeSetId, runId }))
+      : call({ objectId, changeSetId, runId });
+
+    if (outcome === "changed") {
+      const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+      writer.beforeWrite = () => {
+        runPostgresQueriesSync({ connectionString: DB_URL, queries: [scopeUpdate(scopeAtWrite!)] });
+      };
+      const message = `object ${objectId} has changed since the request was checked; try again`;
+      if (way.startsWith("page")) expect(JSON.stringify(await write())).toContain(message);
+      else await expect(write()).rejects.toMatchObject({ message, latestSnapshot: null });
+      const [ownerLevel, ownerId, visibility, projectId] = scopes[scopeAtWrite!];
+      expect(await snapshot(objectId)).toEqual({
+        ...before, owner_level: ownerLevel, owner_id: ownerId, visibility, project_id: projectId,
+      });
+      return;
+    }
 
     if (outcome === "refused") {
       if (way.startsWith("page")) {
@@ -339,6 +448,6 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
     expect(after.deleted_at !== null).toBe(deleted);
     const title = way === "objects_update" || way === "objects_save" ? "new" : "original";
     expect(after.data).toEqual({ ...data, title });
-    if (recorded === "project A") expect(after.project_id).toBe("project-a");
+    if (recorded === "project A" || inProjectA) expect(after.project_id).toBe("project-a");
   }, 120_000);
 });

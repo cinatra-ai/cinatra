@@ -48,8 +48,19 @@ describe("enforceUndoAccess", () => {
   ])("undoing %s asks a member for the right of the opposite step", async (operation, status) => {
     const check = enforceUndoAccess([event(operation, row(org))], actor("u1"));
     if (status) await expect(check).rejects.toMatchObject({ statusCode: status });
-    else await expect(check).resolves.toBeUndefined();
-    await expect(enforceUndoAccess([event(operation, row(org))], admin)).resolves.toBeUndefined();
+    else await expect(check).resolves.toBeDefined();
+    await expect(enforceUndoAccess([event(operation, row(org))], admin)).resolves.toBeDefined();
+  });
+
+  it("a set without a change is like a missing one", async () => {
+    await expect(enforceUndoAccess([], admin)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it("returns each present object once, as it was before the undo", async () => {
+    const events = [event("update", row(org)), event("update", row(team)), event("create", null, "obj_2")];
+    expect(await enforceUndoAccess(events, admin)).toEqual(new Map([["obj_2", org], ["obj_1", org]]));
+    mocks.readObjectScopeById.mockReturnValue(null);
+    expect((await enforceUndoAccess([event("update", row(org))], admin)).size).toBe(0);
   });
 
   it("asks about the present owner, not about the owner at the time of the change", async () => {
@@ -58,7 +69,7 @@ describe("enforceUndoAccess", () => {
     await expect(enforceUndoAccess([change], actor("u1"))).rejects.toMatchObject({ statusCode: 404 });
     await expect(
       enforceUndoAccess([change], actor("t1", { teamRoles: { team_1: "team_admin" } })),
-    ).resolves.toBeUndefined();
+    ).resolves.toBeDefined();
   });
 
   it("refuses to give an object back to a private place of somebody else", async () => {
@@ -77,7 +88,7 @@ describe("enforceUndoAccess", () => {
     mocks.readObjectScopeById.mockReturnValue({ ...mine, visibility: "organization" });
     await expect(enforceUndoAccess(events, admin)).rejects.toMatchObject({ statusCode: 403 });
     await expect(enforceUndoAccess(events, actor("u1"))).rejects.toMatchObject({ statusCode: 403 });
-    await expect(enforceUndoAccess([events[1]], actor("u1"))).resolves.toBeUndefined();
+    await expect(enforceUndoAccess([events[1]], actor("u1"))).resolves.toBeDefined();
   });
 
   it("asks the project that gets the object back, as a move into it does", async () => {
@@ -108,13 +119,23 @@ describe("enforceVersionRestoreAccess", () => {
     mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine) }]);
     await expect(restore(live)).rejects.toMatchObject({ statusCode: 403 });
     mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(org) }]);
-    await expect(restore(live)).resolves.toBeUndefined();
+    await expect(restore(live)).resolves.toBeDefined();
+  });
+
+  it("asks the project that the request works in, because the writer stores it", async () => {
+    const { mcpRequestContextStorage } = await import("@/lib/mcp-request-context");
+    const live = { ...org, projectId: "p_b", deletedAt: null };
+    mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, objectType: "t", afterSnapshot: row(org) }]);
+    expect(await restore(live)).toEqual(live);
+    expect(mocks.assertProjectWritable).not.toHaveBeenCalled();
+    await mcpRequestContextStorage.run({ projectContext: { projectId: "p_a" } } as never, () => restore(live));
+    expect(mocks.assertProjectWritable).toHaveBeenCalledWith(expect.objectContaining({ userId: "a1" }), "p_a", "write");
   });
 
   it("a deleted object or version keeps its present scope", async () => {
     mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine) }]);
-    await expect(restore({ ...org, deletedAt: "2026-01-01" })).resolves.toBeUndefined();
+    await expect(restore({ ...org, deletedAt: "2026-01-01" })).resolves.toBeDefined();
     mocks.listEventsForObject.mockReturnValue([{ resultVersion: 2, afterSnapshot: row(mine, { deleted_at: "x" }) }]);
-    await expect(restore({ ...org, deletedAt: null })).resolves.toBeUndefined();
+    await expect(restore({ ...org, deletedAt: null })).resolves.toBeDefined();
   });
 });

@@ -49,8 +49,8 @@ const mocks = vi.hoisted(() => {
     restoreChangeSet: vi.fn(() => ({ restoreChangeSetId: "cs_restore_1", appliedEventCount: 2 })),
     resolveExternalFreshness: vi.fn(async () => ({})),
     freshnessCheckForChangeSet: vi.fn(async () => []),
-    enforceUndoAccess: vi.fn(async () => undefined),
-    partitionEventsByReadAccess: vi.fn(async (): Promise<unknown[]> => []),
+    enforceUndoAccess: vi.fn(async (): Promise<unknown> => new Map([["obj_1", "as checked"]])),
+    partitionEventsByReadAccess: vi.fn(async (): Promise<unknown[]> => [{ event: {}, canRead: true }]),
     verifySessionAuthority: vi.fn(async (_userId: string, orgId: string) => ({ orgId })),
     actorFromSession: vi.fn(() => ({ userId: "user_1" })),
     FakeAuthzError,
@@ -119,6 +119,10 @@ describe("cinatra#2700 — restoreChangeSetAction requires the platform-admin se
       appliedEventCount: 2,
     });
     expect(mocks.restoreChangeSet).toHaveBeenCalledTimes(1);
+    // The engine compares the objects that the check was made for.
+    expect(mocks.restoreChangeSet).toHaveBeenCalledWith(
+      expect.objectContaining({ checkedScopes: new Map([["obj_1", "as checked"]]) }),
+    );
   });
 
   it("the admin gate does NOT bypass the per-object authorization (both must pass)", async () => {
@@ -147,9 +151,11 @@ describe("a hidden change set gets the answer of a missing one (cinatra#7766)", 
     expect(await restoreChangeSetAction({ changeSetId: "cs_2" })).toEqual(hidden);
   });
 
-  it("freshnessCheckAction", async () => {
+  it.each([
+    ["without a readable change", [{ event: {}, canRead: false }]], ["without a change", []],
+  ])("freshnessCheckAction, a set %s", async (_name, events) => {
     mocks.requireAdminSession.mockResolvedValue(ADMIN_SESSION);
-    mocks.partitionEventsByReadAccess.mockResolvedValueOnce([{ event: {}, canRead: false }]);
+    mocks.partitionEventsByReadAccess.mockResolvedValueOnce(events);
     const hidden = await freshnessCheckAction({ changeSetId: "cs_1" });
     mocks.loadChangeSet.mockReturnValueOnce(null as never);
     expect(hidden).toEqual({ ok: false, error: "change-set not found" });
