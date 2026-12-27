@@ -90,9 +90,11 @@ describe("the markings of core's metric and dashboard tools", () => {
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const [name, config] of Object.entries(all)) {
       const { annotations: _markings, ...unmarked } = config;
-      expect(planPrimitiveRegistration({ name, config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

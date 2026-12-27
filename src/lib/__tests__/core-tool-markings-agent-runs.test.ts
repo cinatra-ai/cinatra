@@ -83,9 +83,11 @@ describe("the markings of core's agent run and trigger tools", () => {
       const config = seen.get(name);
       expect(config, name).toBeDefined();
       const { annotations: _markings, ...unmarked } = config as Config;
-      expect(planPrimitiveRegistration({ name, config: config as Config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config: config as Config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

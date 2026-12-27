@@ -2027,7 +2027,7 @@ import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
-  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
+  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalModelStep,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
@@ -2127,9 +2127,8 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
  * an extension module or connector wire call made inside an outer tool that
  * the step called. Its source is still proven; its own name is not the step's
- * tool offer. A step's tool list is not read (cinatra#6459), except for a model
- * step inside an optional step: such an outer call is admitted only when the
- * list names its tool.
+ * tool offer. For an optional model step the host must attest that the
+ * outer tool only reads (`onlyReads`, from the registration plan).
  * `outward` (host only): the tool's outward declaration as its registration
  * was planned. When it declares `bind` (cinatra#4860), the host fills the
  * call's arguments from the released decision (`fillBoundRunToolArguments`);
@@ -2138,7 +2137,7 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * The step of the bound flow must itself call this tool (`data.tool`), and the arguments of a "publishing" call are
  * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
-  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null;
+  options?: { readonly inner?: true; readonly onlyReads?: boolean; readonly outward?: PlannedOutwardDeclaration | null;
     readonly passthroughStep?: PlannedPassthroughStep }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
@@ -2165,14 +2164,8 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   }
-  // cinatra#6459: the one list still read. The optional-step check admitted a
-  // model step inside an optional step as read-only on its tool list, so a call
-  // of a tool that list does not name is refused (an empty list: every call).
-  if (options?.inner !== true) {
-    const limit = readTrustedOptionalStepToolLimit(policy.source, proof.stepId);
-    if (limit.kind === "declared" && !limit.tools.includes(toolName)) {
-      throw new RunStepToolPolicyRefusal("step_tool_not_declared");
-    }
+  if (options?.inner !== true && readTrustedOptionalModelStep(policy.source, proof.stepId) && options?.onlyReads !== true) {
+    throw new RunStepToolPolicyRefusal("optional_step_only_reads");
   }
   if (options?.passthroughStep) {
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);

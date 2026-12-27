@@ -99,9 +99,11 @@ describe("core's tools that act outward", () => {
       const config = seen.get(name);
       expect(config, name).toBeDefined();
       const { annotations: _markings, ...unmarked } = config as Config;
-      expect(planPrimitiveRegistration({ name, config: config as never, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked as never, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config: config as never, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked as never, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

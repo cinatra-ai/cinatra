@@ -30,17 +30,10 @@
  *     (src/lib/agent-assigned-skills-injection.ts).
  *     For each, the tool policy
  *     the model bridge applies to that step today, read by its own reader
- *     `readTrustedOptionalStepToolLimit` (packages/agents/src/agent-run-serde.ts,
- *     cinatra#6459) from the flow: a model step inside an optional step
- *     (`metadata.cinatra.optional`) keeps its own tool list (a missing or empty
- *     list: no tool); every other model step gets the default offer, whatever it
- *     lists. A limit the run cannot read is a finding (then the bridge answers
- *     403 and no skill arrives). The step is offered the run's MCP server with
- *     every name of a kept list that it serves (a tool core registers, or a tool
- *     under a declared prefix of a connector the agent declares, read as the step
- *     tools check reads it), whatever the name, and one served action the list
- *     does not name; and the agent's own mounted skill reader. A kept list then
- *     cuts that offer.
+ *     `readTrustedOptionalModelStep` (packages/agents/src/agent-run-serde.ts,
+ *     cinatra#6459) from the flow. Optional model steps get the server's
+ *     marked reads and all built-in kinds. Other steps get the default offer.
+ *     No flow list decides an offer. An unreadable source is a finding.
  *     The assigned skills come from rows at all five scopes, selected by the
  *     run's chain (`resolveEffectiveAssignedSkills`), ranked into the injected
  *     set by the real resolver (`resolveInjectedSkillSet`) beside a declared
@@ -75,9 +68,9 @@
  *     applies the production resolver's project rule and override cut).
  *     Reading the assignment rows from the database is held by the bridge's
  *     own tests (src/app/api/llm-bridge/__tests__/).
- *   - The run's MCP server is a double: it carries the names of a kept list that
- *     the run serves, and one action no list names. A connector's MCP tools are
- *     offered through it, not as tools of their own.
+ *   - The MCP server double models marked reads, including names shared
+ *     with built-ins, and a write. Only application names distinct from
+ *     built-in names enter the optional policy.
  *
  * STAGE 2 adds, in the same form, over every pinned agent:
  *   (c) The SKILLS a person chooses at run start reach every model step on
@@ -178,11 +171,9 @@
  *       tool policy the model bridge applies to the step is applied by the real
  *       model orchestration (`runSkillAwareDeterministicLlmTask`, its last offer
  *       filter `restrictStepToolOffers`), on each provider way. That policy is
- *       read by the bridge's own reader `readTrustedOptionalStepToolLimit`
+ *       read by the bridge's own reader `readTrustedOptionalModelStep`
  *       (packages/agents/src/agent-run-serde.ts, cinatra#6459): a model step
- *       inside an optional step (`metadata.cinatra.optional`) keeps its own
- *       tool list (a missing or empty list: no tool); every other model step
- *       gets the default offer, whatever it lists.
+ *       inside an optional step gets the same policy as in (a).
  *
  * STAGE 3 LIMITS.
  *   - Only model steps are read; a consumer that is not a model step (a
@@ -190,19 +181,14 @@
  *   - A model step whose executed source the bridge cannot verify is offered no
  *     tool at all (src/app/api/llm-bridge/route.ts, `{ kind: "declared", tools:
  *     [] }`); that road is not read here.
- *   - The run's MCP server is the double of (a): it serves every name the step
- *     lists that the run serves, the read tool when the run serves it, and one
- *     action the list does not name.
- *
- * STAGE 4 reads (a) and (c) under the policy the model bridge applies today,
- * the one (f) reads; before it they read the step's list for every model step.
+ *   - The server double includes the context read when served.
  *
  * STAGE 4 LIMITS.
  *   - The bridge's reader is read, not the route that calls it
  *     (src/app/api/llm-bridge/route.ts, `readRunPolicyBeforeProvider`); the
  *     empty offer the route gives a run-bound call whose executed source it
  *     cannot verify is not read as a road of its own.
- *   - Which pinned model steps keep a list depends on the pins; the fleet cases
+ *   - Which pinned model steps are optional depends on the pins; the fleet cases
  *     print how many, and the made-up agents prove both roads whatever the pins.
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
@@ -376,14 +362,14 @@ vi.mock("@/lib/agent-assigned-context-store", () => ({
       .map((r) => ({ ...r, createdBy: "admin-1", createdAt: "" })),
 }));
 
-import { runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
+import { BUILTIN_TOOL_MODEL_FACING_NAMES, runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
 import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
 import { resetAnthropicSkillSyncMap, setAnthropicSkillSyncMap } from "../../../packages/llm/src/tools/anthropic-skill-sync-map";
 import { withActorContext } from "../../../packages/llm/src/actor-context";
 import type { GenerateInput, LlmResponse, LlmTool } from "../../../packages/llm/src/types";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/artifact-binding";
-import { readTrustedOptionalStepToolLimit } from "../../../packages/agents/src/agent-run-serde";
+// red-first-expect: readTrustedOptionalModelStep is not a function
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
 import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
 import { resolveCanonicalAgentPackageFrom, type AgentIdentityCandidate } from "@cinatra-ai/skills/agent-package-resolver";
@@ -515,7 +501,23 @@ const ownMount = () =>
 const UNLISTED_ACTION = "made_up_action_the_list_does_not_name";
 /** Whether the run's MCP server serves a tool of this name to the agent (core's registration or a declared connector's). */
 type Served = (tool: string) => boolean;
-/** The run's MCP server, as the bridge offers it: every tool it serves, the step's list then cuts it. */
+async function modelPolicy(source: string, stepId: string, served: Served) {
+  const { readTrustedOptionalModelStep } = await import("../../../packages/agents/src/agent-run-serde");
+  if (!readTrustedOptionalModelStep(source, stepId)) return { kind: "undeclared" } as const;
+  const builtinTools = ["shell", "container_skills", "web_search", "sandbox_execution"] as const;
+  const reserved = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+  const read = { annotations: { readOnlyHint: true } };
+  const { isMarkedReadOnly } = await import("../../../packages/mcp-server/src/delegated-chat-tool-policy");
+  const registrations = {
+    [CONTEXT_READ_TOOL]: read, made_up_records_list: read, bash: read, skill_file_read: read, container_skills: read,
+    made_up_post_publish: { annotations: { readOnlyHint: false } },
+  };
+  const tools = Object.entries(registrations)
+    .filter(([name, config]) => served(name) && isMarkedReadOnly(config) && !reserved.has(name))
+    .map(([name]) => name);
+  return { kind: "declared", tools, builtinTools } as const;
+}
+
 const mcpServer = (names: string[]) => ({
   type: "mcp" as const,
   serverLabel: "cinatra",
@@ -692,28 +694,22 @@ async function skillFindings(
   flow: unknown,
   served: Served,
   setting: SkillSetting = ASSIGNED_SETTING,
-): Promise<{ findings: string[]; steps: number; keptLists: string[] }> {
+): Promise<{ findings: string[]; steps: number; optionalSteps: string[] }> {
   const findings: string[] = [];
-  const keptLists: string[] = [];
+  const optionalSteps: string[] = [];
   const steps = modelStepIds(flow);
   const source = JSON.stringify(flow);
   for (const stepId of steps) {
-    // The policy the model bridge applies to the step today: only a model step inside an optional
-    // step keeps its list (cinatra#6459).
-    let policy: ReturnType<typeof readTrustedOptionalStepToolLimit>;
+    let policy: Awaited<ReturnType<typeof modelPolicy>>;
     try {
-      policy = readTrustedOptionalStepToolLimit(source, stepId);
+      policy = await modelPolicy(source, stepId, served);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       findings.push(`${name}: ${FLOW_REL} ${stepId}: the run cannot read the step's tool limit (${reason}), so no ${setting.label} skill reaches it`);
       continue;
     }
-    if (policy.kind === "declared") keptLists.push(stepId);
-    // Every name of a kept list that the run's server serves is on the server, whatever the name (a
-    // built-in kind's name too); a built-in kind itself comes from the delivery, as in production.
-    // The names come from the policy the bridge applies, never from a second reading of the flow:
-    // steps that share an id would read other names there. With no kept list nothing is cut.
-    const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
+    if (policy.kind === "declared") optionalSteps.push(stepId);
+    const listed = policy.kind === "declared" ? policy.tools : [];
     for (const { provider, way } of WAYS) {
       captured = undefined;
       const injectedSkills = await setting.injected();
@@ -737,7 +733,7 @@ async function skillFindings(
       }
     }
   }
-  return { findings, steps: steps.length, keptLists };
+  return { findings, steps: steps.length, optionalSteps };
 }
 
 // --- (b) the assigned context reaches its slot -----------------------------
@@ -1121,15 +1117,15 @@ async function contextStepFindings(name: string, flow: unknown, served: Served):
       findings.push(`${name}: ${FLOW_REL} ${stepId}: the run's server does not serve ${CONTEXT_READ_TOOL}, so ${what} does not reach the step`);
       continue;
     }
-    let policy: ReturnType<typeof readTrustedOptionalStepToolLimit>;
+    let policy: Awaited<ReturnType<typeof modelPolicy>>;
     try {
-      policy = readTrustedOptionalStepToolLimit(source, stepId);
+      policy = await modelPolicy(source, stepId, served);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       findings.push(`${name}: ${FLOW_REL} ${stepId}: the run cannot read the step's tool limit (${reason}), so ${what} does not reach it`);
       continue;
     }
-    const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
+    const listed = policy.kind === "declared" ? policy.tools : [];
     for (const { provider, way } of WAYS) {
       captured = undefined;
       const injectedSkills = await injectedSetPromise();
@@ -1227,19 +1223,13 @@ const SKILL_STEP_LISTS: Array<[string, string[] | undefined]> = [
  */
 const outsideOptionalSteps = () => flowOf([...SKILL_STEP_LISTS.map(([id, tools]) => modelStep(id, tools)), modelStep("refused-form", ["Made Up Tool"])]);
 const SERVED_WITH_A_KIND_NAME = (t: string) => MADE_UP_SERVED.has(t) || t === "container_skills";
-/** Model steps inside an optional step: each keeps its list, which cuts the actions and not the skills. */
+/** Model steps inside an optional step: the offer ignores every list. */
 const insideOptionalSteps = () => flowOf(SKILL_STEP_LISTS.map(([id, tools]) => asOptionalStep(modelStep(id, tools))));
-/**
- * A skill a kept list cancels: the step inside an optional step lists `container_skills` while a connector the
- * agent declares serves a tool of that name, so the name selects two tools and the offer filter removes both.
- */
+/** The connector shares a name with the built-in skill delivery tool. */
 const collisionStep = () => flowOf([asOptionalStep(modelStep("collision", ["container_skills"]))]);
 /** A nested flow that holds one model step, as a FlowNode of the parent flow. */
 const partOf = (id: string, step: Record<string, unknown>) => ({ component_type: "FlowNode", id, name: id, subflow: { ...flowOf([step]), id: `${id}-flow` } });
-/**
- * The same cancelled skill where two model steps of separate nested flows share one id: the optional one keeps
- * `container_skills`; the other lists `web_search`, which the bridge does not read.
- */
+/** A shared id is restricted when either occurrence is optional. */
 const sharedIdCollision = () =>
   flowOf([
     partOf("optional-part", asOptionalStep(modelStep("collision", ["container_skills"]))),
@@ -1283,36 +1273,29 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   it("(a) outside an optional step an assigned skill reaches a model step whatever it lists", async () => {
     const r = await skillFindings(MADE_UP, outsideOptionalSteps(), SERVED_WITH_A_KIND_NAME);
     expect(r.steps).toBe(6);
-    expect(r.keptLists).toEqual([]);
+    expect(r.optionalSteps).toEqual([]);
     expect(r.findings).toEqual([]);
   }, 120_000);
 
-  // red-first-pin: (a) inside an optional step an assigned skill reaches a model step under the list it keeps
-  it("(a) inside an optional step an assigned skill reaches a model step under the list it keeps", async () => {
+  it("(a) inside an optional step an assigned skill reaches a model step whatever it lists", async () => {
     const r = await skillFindings(MADE_UP, insideOptionalSteps(), (t) => MADE_UP_SERVED.has(t));
     expect(r.steps).toBe(5);
-    expect(r.keptLists).toHaveLength(5);
+    expect(r.optionalSteps).toHaveLength(5);
     expect(r.findings).toEqual([]);
   }, 120_000);
 
-  // red-first-pin: (a) a kept list that names a built-in kind a served action shares cancels the assigned skill and is a finding
-  it("(a) a kept list that names a built-in kind a served action shares cancels the assigned skill and is a finding", async () => {
+  it("(a) a connector sharing a built-in name leaves the assigned skill available", async () => {
     const r = await skillFindings(MADE_UP, collisionStep(), (t) => t === "container_skills");
-    expect(r.findings).toEqual([
-      `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the assigned skill(s) ${SCOPES.map((s) => `assigned-at-${s}`).join(", ")} do not reach the step`,
-    ]);
+    expect(r.findings).toEqual([]);
   }, 60_000);
 
-  // red-first-pin: (a) (c) two model steps that share an id: the list the bridge keeps still cancels the skill and is a finding
-  it("(a) (c) two model steps that share an id: the list the bridge keeps still cancels the skill and is a finding", async () => {
+  it("(a) (c) two model steps sharing an id retain assigned and chosen skills", async () => {
     const flow = sharedIdCollision();
-    expect(readTrustedOptionalStepToolLimit(JSON.stringify(flow), "collision")).toEqual({ kind: "declared", tools: ["container_skills"] });
+    expect(await modelPolicy(JSON.stringify(flow), "collision", SERVED_WITH_A_KIND_NAME)).toMatchObject({ kind: "declared", tools: ["made_up_records_list"] });
     for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
       const r = await skillFindings(MADE_UP, flow, (t) => t === "container_skills", setting);
       expect(r.steps).toBe(1);
-      expect(r.findings).toEqual([
-        `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the ${setting.label} skill(s) ${setting.expected.map(slugOf).join(", ")} do not reach the step`,
-      ]);
+      expect(r.findings).toEqual([]);
     }
   }, 60_000);
 
@@ -1360,15 +1343,13 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   }, 120_000);
 
-  // red-first-pin: (c) inside an optional step a skill chosen at run start reaches a model step under the list it keeps
-  it("(c) inside an optional step a skill chosen at run start reaches a model step under the list it keeps", async () => {
+  it("(c) inside an optional step a skill chosen at run start reaches a model step whatever it lists", async () => {
     const r = await skillFindings(MADE_UP, insideOptionalSteps(), (t) => MADE_UP_SERVED.has(t), CHOSEN_SETTING);
     expect(r.steps).toBe(5);
     expect(r.findings).toEqual([]);
   }, 120_000);
 
-  // red-first-pin: (c) the chosen set replaces the computed assignment, and a kept list that cancels it is a finding
-  it("(c) the chosen set replaces the computed assignment, and a kept list that cancels it is a finding", async () => {
+  it("(c) the chosen set replaces the computed assignment and survives a connector sharing a built-in name", async () => {
     const set = await chosenSetPromise();
     const ids = JSON.stringify(set);
     for (const id of CHOSEN) expect(ids).toContain(id);
@@ -1377,9 +1358,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const members = injectedSkillMembers(set).filter((m) => CHOSEN.includes(m.skillId));
     expect(members.map((m) => [m.skillId, m.revisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
     const r = await skillFindings(MADE_UP, collisionStep(), (t) => t === "container_skills", CHOSEN_SETTING);
-    expect(r.findings).toEqual([
-      `${MADE_UP}: ${FLOW_REL} collision: on the provider container way the chosen at run start skill(s) ${CHOSEN.map(slugOf).join(", ")} do not reach the step`,
-    ]);
+    expect(r.findings).toEqual([]);
   }, 60_000);
 
   it("(c) a chosen skill revised after the run-start choice reaches the step with its pinned revision's body, on every way", async () => {
@@ -1673,8 +1652,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   }, 60_000);
 
-  // red-first-pin: (f) inside an optional step a list without the read tool cancels the bound context and is a finding
-  it("(f) inside an optional step a list without the read tool cancels the bound context and is a finding", async () => {
+  it("(f) inside an optional step the context read reaches every consuming step whatever it lists", async () => {
     const flow = flowOf(
       [
         optionalConsumerStep("optional-no-list"),
@@ -1686,14 +1664,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     );
     const r = await contextStepFindings(MADE_UP, flow, (t) => CONTEXT_SERVED.has(t));
     expect(r.steps).toBe(4);
-    expect(r.findings).toEqual(
-      ["optional-data-tools", "optional-empty-list", "optional-no-list"].flatMap((step) =>
-        WAYS.map(
-          ({ way }) =>
-            `${MADE_UP}: ${FLOW_REL} ${step}: on the ${way} way the step's tool limit leaves out ${CONTEXT_READ_TOOL}, so the context bound to notes does not reach the step`,
-        ),
-      ),
-    );
+    expect(r.findings).toEqual([]);
   }, 60_000);
 
   // red-first-pin: (f) a run that does not serve the read tool cancels the bound context
@@ -1823,17 +1794,63 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
   it("(a) a skill assigned at any scope reaches every model step of every pinned agent, on every delivery way", async () => {
     const findings: string[] = [];
     let steps = 0;
-    let kept = 0;
+    let optionalCount = 0;
     for (const { name, flow, served } of fleet.agents) {
       const r = await skillFindings(name, flow, served);
       findings.push(...r.findings);
       steps += r.steps;
-      kept += r.keptLists.length;
+      optionalCount += r.optionalSteps.length;
     }
-    console.info(`[lifecycle-settings] (a) ${fleet.agents.length} pinned agents, ${steps} model steps (${kept} under a kept tool list), ${WAYS.length} delivery ways each`);
+    console.info(`[lifecycle-settings] (a) ${fleet.agents.length} pinned agents, ${steps} model steps (${optionalCount} inside optional steps), ${WAYS.length} delivery ways each`);
     // Refuse to pass vacuously: with every pinned pack read, the fleet has model steps.
     if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
     expect(findings).toEqual([]);
+  }, 600_000);
+
+  it("(a) a model step inside an optional step of a pinned agent is offered web search and the reading tools of the run", async () => {
+    const findings: string[] = [];
+    let optionalCount = 0;
+    for (const { name, flow, served } of fleet.agents) {
+      const source = JSON.stringify(flow);
+      for (const stepId of modelStepIds(flow)) {
+        const step = `${name}: ${FLOW_REL} ${stepId}`;
+        let policy: Awaited<ReturnType<typeof modelPolicy>>;
+        try {
+          policy = await modelPolicy(source, stepId, served);
+        } catch (e) {
+          findings.push(`${step}: the run cannot read the step's tool limit (${e instanceof Error ? e.message : String(e)})`);
+          continue;
+        }
+        if (policy.kind !== "declared") continue;
+        optionalCount++;
+        for (const { provider, way } of WAYS) {
+          captured = undefined;
+          try {
+            const injectedSkills = await injectedSetPromise();
+            await withActorContext(actor, () =>
+              runSkillAwareDeterministicLlmTask({
+                provider,
+                system: "BASE",
+                user: "u",
+                injectedSkills,
+                extraTools: [ownMount(), mcpServer([CONTEXT_READ_TOOL, UNLISTED_ACTION]), { type: "web_search" }],
+                stepToolPolicy: policy,
+              } as never),
+            );
+            const call = captured as GenerateInput | undefined;
+            const tools = (call?.tools ?? []) as LlmTool[];
+            expect(tools).toContainEqual(expect.objectContaining({ type: "web_search" }));
+            expect(tools.filter((tool) => tool.type === "mcp")).toEqual([
+              expect.objectContaining(mcpServer([CONTEXT_READ_TOOL])),
+            ]);
+          } catch (e) {
+            findings.push(`${step}: on the ${way} way ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+    }
+    expect(findings).toEqual([]);
+    if (fleet.notRead.length === 0) expect(optionalCount).toBeGreaterThan(0);
   }, 600_000);
 
   it("(b) a context assigned for a slot at any scope reaches that slot of every pinned agent's runs", async () => {
@@ -1853,14 +1870,14 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
   it("(c) the skills chosen at run start reach every model step of every pinned agent, on every delivery way", async () => {
     const findings: string[] = [];
     let steps = 0;
-    let kept = 0;
+    let optionalCount = 0;
     for (const { name, flow, served } of fleet.agents) {
       const r = await skillFindings(name, flow, served, CHOSEN_SETTING);
       findings.push(...r.findings);
       steps += r.steps;
-      kept += r.keptLists.length;
+      optionalCount += r.optionalSteps.length;
     }
-    console.info(`[lifecycle-settings] (c) ${fleet.agents.length} pinned agents, ${steps} model steps (${kept} under a kept tool list), ${WAYS.length} delivery ways each`);
+    console.info(`[lifecycle-settings] (c) ${fleet.agents.length} pinned agents, ${steps} model steps (${optionalCount} inside optional steps), ${WAYS.length} delivery ways each`);
     if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   }, 600_000);

@@ -1,7 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { openModelStepAnswer } from "@cinatra-ai/a2a";
-import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
-import type { StepToolReading } from "@cinatra-ai/agents/store";
+import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalModelStep } from "@cinatra-ai/agents/store";
+import type { StepToolOfferPolicy } from "@cinatra-ai/llm";
 import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import "server-only";
 
@@ -1277,12 +1277,8 @@ function toPersonalDelta(
  * verified executing source is still current: a run re-dispatched since the
  * entry check is refused, and any failure of that read (a refusal, a store
  * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
- * text. Such a call keeps the default offer: a step's tool list in the flow
- * (`metadata.cinatra.tools`) is not read, the agent decides which tools it
- * uses (cinatra#6459). The one exception is a model step inside an optional
- * step: the optional-step check admitted it as read-only on its list, so it is
- * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
- * same statement; a failed read is the same 403). A run-bound call without a
+ * text. Optional model steps get marked reads and built-ins on the text
+ * road. Media calls only verify the source. A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
  * not restricted.
  */
@@ -1290,23 +1286,33 @@ async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
   invocation: string | null | undefined,
+  listTools = false,
 ): Promise<{ refused: Response; stepToolPolicy?: undefined } |
-  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: FiledAnswer }> {
+  { refused: null; stepToolPolicy: StepToolOfferPolicy | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   let source: string;
-  let stepToolPolicy: StepToolReading | undefined;
+  let insideOptionalStep: boolean;
   try {
     ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
-    stepToolPolicy = readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId);
+    insideOptionalStep = readTrustedOptionalModelStep(source, verifiedExecutedSource.stepId);
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
-  if (!filedAnswerOutputs(source, verifiedExecutedSource.stepId).length) return { refused: null, stepToolPolicy };
-  if (!invocation) {
+  const filesAnswer = filedAnswerOutputs(source, verifiedExecutedSource.stepId).length > 0;
+  if (filesAnswer && !invocation) {
     return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
-  return { refused: null, stepToolPolicy, filed: { source, invocation } };
+  let stepToolPolicy: StepToolOfferPolicy = { kind: "undeclared" };
+  if (insideOptionalStep && listTools) {
+    const tools = await import("@/lib/mcp-server")
+      .then((m) => m.listAgentRunServedReadOnlyToolNames(run.id))
+      .catch(() => []);
+    // No step loses web search, code execution or the skill readers (cinatra#6459).
+    // The instance's egress setting controls what the sandbox can reach outside on every step.
+    stepToolPolicy = { kind: "declared", tools, builtinTools: ["shell", "container_skills", "web_search", "sandbox_execution"] };
+  }
+  return filesAnswer && invocation ? { refused: null, stepToolPolicy, filed: { source, invocation } } : { refused: null, stepToolPolicy };
 }
 
 type FiledAnswer = { source: string; invocation: string };
@@ -2270,8 +2276,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // just before the provider is reached (readRunPolicyBeforeProvider; the
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
-    // inside an optional step, which keeps its list (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation);
+    // inside an optional step, which gets marked reads and built-ins (cinatra#6459).
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation, true);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
@@ -2538,15 +2544,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
                   isInAdminCmsContentEditorRun,
-                  // cinatra#4150: a step that keeps a tool list (only a model step
-                  // inside an optional step, cinatra#6459) gets the tool list the
-                  // server serves this run, so the offer filter keeps the server
-                  // with the listed names it serves. A failed read is no tool (fail
-                  // closed); every other step keeps null.
+                  // The offer filter keeps core's server only with a list of tool names.
                   stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
-                    ? await import("@/lib/mcp-server")
-                        .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
-                        .catch(() => [])
+                    ? stepToolPolicy.tools
                     : null,
                   isInAdminCmsContentEditorRun
                     ? await inAdminCmsContentEditorDeclaredTools()

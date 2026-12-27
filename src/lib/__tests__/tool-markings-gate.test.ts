@@ -39,6 +39,12 @@ import { CONDITIONS } from "./helpers/served-connector-tool-statements";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in the
 // tool-name border test; nothing else of the loader is replaced.
+// The root config maps this package to one of its small modules, without the table of the built-in names. A core read
+// stands in it here, so the case below shows that a name of the table is left out although the tool only reads.
+vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  BUILTIN_TOOL_MODEL_FACING_NAMES: { shell: ["artifacts_list"] },
+}));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -208,6 +214,33 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     const result = gate.judge(r.tools, gate.readList(REPO_ROOT), PINS.missing);
     console.log(result.lines.join("\n"));
     expect(result.ok, result.lines.join("\n")).toBe(true);
+  }, 300_000);
+
+  // red-first-expect: listAgentRunServedReadOnlyToolNames is not a function
+  it("offers an agent run only marked reads that neither act outward nor share a built-in name", async () => {
+    await reading();
+    const { listAgentRunServedReadOnlyToolNames, registerAllCapabilities } = await import("@/lib/mcp-server");
+    const { readOutwardStatement } = await import("@cinatra-ai/mcp-server/capability-plan");
+    // No run row to read here: an empty id gives every extension tool at its default version.
+    const verifiedAgentRunId = "";
+    const names = await listAgentRunServedReadOnlyToolNames(verifiedAgentRunId);
+    expect(names).toContain("artifact_representation_get");
+    expect(names).not.toContain("objects_save");
+    expect(names).not.toContain("artifacts_tombstone");
+    expect(names).not.toContain("artifacts_list");
+
+    const outward = new Set<string>();
+    await registerAllCapabilities(
+      recordingServer((config) => config, (name, config) => {
+        if (readOutwardStatement(config).statement === "acts-outward") outward.add(name);
+      }),
+      { verifiedAgentRunId },
+    );
+    expect(names.filter((name) => outward.has(name))).toEqual([]);
+
+    const prefix = `${CORE_OWNER}: `;
+    const unmarked = (await loadGate()).readList(REPO_ROOT).items.find((item) => item.startsWith(prefix));
+    if (unmarked) expect(names).not.toContain(unmarked.slice(prefix.length));
   }, 300_000);
 
   it("the recorded list does not grow against the base branch", async () => {

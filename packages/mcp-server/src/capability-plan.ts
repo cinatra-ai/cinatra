@@ -35,6 +35,7 @@
 
 import {
   normalizeDelegatedChatToolClass,
+  isMarkedReadOnly,
   readDeclaredDelegatedChatClass,
   type DelegatedChatToolClass,
 } from "./delegated-chat-tool-policy";
@@ -580,6 +581,9 @@ export type PlannedPrimitive = {
    * (cinatra#4515). `"acts-outward"` exactly when `declaredOutward` is not null.
    */
   readonly outwardStatement: PlannedOutwardStatement;
+  /** True only when isMarkedReadOnly confirms a read and the tool does not state
+   * that it acts outward. A missing or unclear marking counts as a write. */
+  readonly onlyReads: boolean;
   /**
    * What this registration declared with `passthroughStep` (cinatra#3745), read
    * once with `readDeclaredPassthroughStep` when the registration happened.
@@ -1041,6 +1045,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declarationMalformed,
       declaredOutward,
       outwardStatement,
+      onlyReads: false,
       declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
@@ -1073,6 +1078,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declarationMalformed,
       declaredOutward,
       outwardStatement,
+      onlyReads: false,
       declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
@@ -1128,6 +1134,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declarationMalformed,
     declaredOutward,
     outwardStatement,
+    onlyReads: isMarkedReadOnly(input.config) && outwardStatement !== "acts-outward",
     declaredPassthroughStep,
     declaredChatStep,
     ownerPackage,
