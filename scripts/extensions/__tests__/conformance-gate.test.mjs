@@ -94,6 +94,38 @@ describe("conformance-gate — a conformant connector fixture", () => {
   });
 });
 
+describe("conformance-gate — published files checked for private names", () => {
+  const [repo] = conformanceRules.PRIVATE_ORG_REPO_SLUGS;
+  const host = ["kon", "soleh"].join("");
+  const privateRepo = "hygiene.private-repo-reference";
+  const internalHost = "hygiene.internal-hostname-reference";
+
+  it.each([
+    { file: "dist/index.js", pkg: { files: ["dist"] }, expected: privateRepo },
+    { file: "lib/example.js", pkg: { files: ["lib/*.js"] }, expected: privateRepo },
+    { file: "root.js", pkg: { files: undefined }, name: host, expected: internalHost },
+    { file: "src/ignored.js", pkg: { files: ["src"] }, extra: { "src/.npmignore": "ignored.js\n" }, expected: null },
+    { file: "src/fallback.js", pkg: { bundleDependencies: [] }, expected: privateRepo },
+    { file: "README.md", pkg: { files: ["src"] }, expected: privateRepo },
+  ])("$file yields $expected", ({ file, pkg, name = repo, extra, expected }) => {
+    const files = cleanConnectorFiles({ pkg });
+    const pkgDir = writeFixture({
+      ...files,
+      ...extra,
+      [file]: `${files[file] ?? ""}// ${name}\n`,
+    });
+    try {
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.infra).toBe(false);
+      expect(result.blocking.some((f) => f.rule === "packlist.pack-dry-run-failed")).toBe("bundleDependencies" in pkg);
+      const findings = result.blocking.filter((f) => f.rule.startsWith("hygiene."));
+      expect(findings).toMatchObject(expected ? [{ file, rule: expected }] : []);
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("conformance-gate — seeded violations (the #979 acceptance proof)", () => {
   it("flags a core-internal `@/` import", () => {
     const pkgDir = writeFixture(cleanConnectorFiles({ index: 'import { thing } from "@/lib/thing";\nexport {};\n' }));

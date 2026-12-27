@@ -16,6 +16,11 @@
 // Both modes invoke the identical script against a package directory:
 //   node scripts/extensions/conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict]
 //
+// Private repository and internal host names are checked in npm's published
+// regular source, Markdown and JSON files, plus README.md and package.json.
+// If npm's list is unavailable, the name checks use the same scoped walk as
+// the import checks, including documents, plus those two root files.
+//
 // Exit codes (same convention as scripts/extension-ioc-gate.mjs in
 // cinatra-ai/ci): 0 = conform, 1 = finding(s), 2 = infra/usage error (a
 // broken gate, unreadable package, or a missing SDK source file the rule
@@ -122,19 +127,15 @@ const DEFAULT_SDK_ROOT = resolve(__dirname, "..", "..");
 const BASELINE_PATH = resolve(__dirname, "..", "audit", "extension-conformance-known-findings.json");
 
 const DOC_EXTENSIONS = [".md", ".json"];
-// `dist`/`build` are skipped even on a package that (unusually) publishes
-// pre-built output as its `files` — scanning bundled/minified output for
-// import-boundary source patterns is not generally meaningful (no extension
-// observed in this checker's fleet spot-check ships source-only-via-dist).
-// The packlist check (npm pack, independent of this walk) still covers a
-// published dist/ directory's CONTENTS for the packaging rule.
+const SOURCE_AND_DOC_EXTENSIONS = [...SOURCE_EXTENSIONS, ...DOC_EXTENSIONS];
+// Only the source and document walk skips these directories. The packaging
+// and name checks use npm's list, including published dist/ and build/ files.
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
 
 /** Walk every file under `root` (source + doc/manifest extensions), skipping
  * build/VCS noise dirs. Callers filter by extension/scope as needed. */
 function walkAllFiles(root) {
   const out = [];
-  const allExts = [...SOURCE_EXTENSIONS, ...DOC_EXTENSIONS];
   (function recurse(dir) {
     let entries;
     try {
@@ -147,7 +148,7 @@ function walkAllFiles(root) {
       const full = join(dir, e.name);
       if (e.isDirectory()) {
         recurse(full);
-      } else if (allExts.some((ext) => e.name.endsWith(ext))) {
+      } else if (SOURCE_AND_DOC_EXTENSIONS.some((ext) => e.name.endsWith(ext))) {
         out.push(full);
       }
     }
@@ -557,8 +558,8 @@ function inScopeSourceFiles(pkgDir, pkg) {
 
 /**
  * Class 5 — the connector's source, with the floor. `relFiles` defaults to the
- * package's in-scope source files (the published scope every other source rule
- * reads). Returns `{ findings, floored, stale }`: `findings` are the failing
+ * package's in-scope source files from the walk.
+ * Returns `{ findings, floored, stale }`: `findings` are the failing
  * `border.connector-creates-artifact` and `border.connector-writes-object`
  * findings outside the floors, `floored` the
  * ones on the floor (each carries its `floorKey`), and `stale` one
@@ -1134,15 +1135,23 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   }
   pkg.__dir = packageDir;
   const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
-  // Every check below runs over the PUBLISHED-PACKAGE scope (package.json
-  // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
-  // (eslint.config.mjs, tools/, root-level test configs) is real content but
-  // outside the extension→host boundary this gate polices. See `isInScope`.
+  // The walk approximates publication using literal `files` entries or
+  // src/ and cinatra/ by default. It also provides the fallback for npm.
   const inScope = scopedFiles(allFiles, pkg);
   const inScopeSource = inScope.filter(isSourceFile);
-  // Hygiene additionally covers the always-published root README/LICENSE
-  // even when a narrow `files` allowlist would otherwise exclude them.
-  const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  const isRegularFile = (rel) => {
+    try {
+      return lstatSync(join(packageDir, rel)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  function hygieneScope() {
+    const packed = resolvePacklist(packageDir).files;
+    const candidates = new Set([...(packed ?? inScope), "README.md", "package.json"]);
+    if (packed === null) return [...candidates].filter((rel) => existsSync(join(packageDir, rel)));
+    return [...candidates].filter((rel) => SOURCE_AND_DOC_EXTENSIONS.some((ext) => rel.endsWith(ext)) && isRegularFile(rel));
+  }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
@@ -1158,7 +1167,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     ...checkManifest(packageDir, pkg, rules),
     ...checkCtxPorts(packageDir, rules, pkg),
     ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
-    ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope),
+    ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope()),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
@@ -1171,13 +1180,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
-          try {
-            return lstatSync(join(packageDir, rel)).isFile();
-          } catch {
-            return false;
-          }
-        }),
+        (resolvePacklist(packageDir).files ?? inScope).filter(isRegularFile),
       ),
     ),
     // cinatra#3828, second step: the agent role rule (an agent declares no

@@ -3154,13 +3154,10 @@ export function isFileAt(tree, rel) {
   return tree.isFile(rel);
 }
 
-// The published-package scope: package.json's own `files` allowlist (npm's
-// authoritative "what ships" declaration), or a sane default when absent.
-// This is the boundary EVERY check below runs against — a repo's dev-only
-// tooling (eslint.config.mjs, tools/, a root vitest config) is real content
-// but outside the extension→host boundary #979 polices; the actual shipped
-// runtime tree is what the manifest generator, the install pipeline, and
-// npm's own `pack` all agree on.
+// Approximate publication by matching literal paths in package.json's `files`
+// list (src/ and cinatra/ without one). The gate's import and other source
+// rules read this scope. A rule that needs what really ships reads npm's
+// published list instead and takes this scope only when that is unavailable.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {
