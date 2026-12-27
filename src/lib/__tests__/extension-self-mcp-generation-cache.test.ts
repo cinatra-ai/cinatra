@@ -75,6 +75,7 @@ beforeEach(() => {
   __resetActivationGenerationForTests();
 });
 
+// red-first-expect: instead of rejecting
 describe("callHostPrimitive with a tool that answers with an error", () => {
   const content = [{ type: "text", text: "The mail service refused the message." }];
 
