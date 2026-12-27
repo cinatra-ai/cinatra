@@ -802,15 +802,45 @@ plain name without type arguments. The name must refer to a top-level interface,
 object type literal or function type declared in the same file, even a private one.
 A type parameter of the function itself selects nothing.
 
+#### `unbounded-host-service-object-member` (cinatra#7627)
+
+For the host and wired signatures selected above, this rule asks the TypeScript
+checker for the direct properties of each ordinary parameter. One union
+alternative must contain both a plain `string` and an untyped value (`any`,
+`unknown`, or an unconstrained type parameter declared by the signature).
+The checker follows constraints for object parameters, ignores `null` and
+`undefined`, and compares type parameters by identity. An unresolved type
+fails the check.
+
+| Scope | Read | Not read |
+|---|---|---|
+| Object parameter | Literal, optional union with `null`, intersection, wired service parameter | Nested properties, pair split across union alternatives, library properties such as those of `Map`, arrays and tuples |
+| Named type | Local or merged interface, alias in another SDK file, named re-export, `export *`, local export list | A default of `number` even when the method declares a parameter of the same name |
+| Generic interface | The method's own type parameter passed as a type argument | An unrelated type parameter with the same spelling |
+| Returned service | Literal, imported interface, one layer of `Promise`, function type, member with an object parameter | A class or a service returned by a returned member |
+
+For each returned alternative, the rule checks every call signature of the
+value and its direct repository properties. The pair can also occupy two
+different ordinary parameters. The returning signature's own unconstrained
+type parameters count here too.
+
+The primary key uses the written member as above. A returned key uses
+`<file of the returning member>::<name>: <returning member> => <declaring type>: <returned declaration>`
+with both members written token by token. The returned declaration is the one
+that stands in the returned type: a member that borrows its type, such as
+`write: Ops["run"]`, is recorded under its own name. Each returning overload,
+declaring type and file has its own key. The finding's file and line point to
+the returned property, method or bare call signature.
+
 #### Limits
 
 Every other form passes without a word.
 
 - A setter written as an arrow or a function expression, named in an export list,
   exported under another name or exported from another file.
-- A parameter type that is imported, has type arguments, names a class, or is
+- A setter parameter type that is imported, has type arguments, names a class, or is
   an alias of another name, a union or an intersection.
-- An inline object type, an array or another composed parameter type.
+- An inline object type, an array or another composed setter parameter type.
 - A free name and an untyped value in the parameters of an exported SDK function
   itself, such as `setExtensionConnectorConfig`. The rule reads service types,
   not the functions that wire them.
@@ -822,23 +852,28 @@ A service with the same shape written in any of these forms passes today.
 - A declaration in a `.d.ts` file.
 - A private type, export list such as `export { X }`, or `export default interface`
   that no `set…` function takes.
-- A re-export, a class, a type inside a namespace, or an ambient module.
+- A service selected only by a re-export, a class, a type inside a namespace, or an ambient module.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
-- An inherited member or a service returned by a method.
+- A returned member that a mapped type computes, such as a member of a `Record`.
+- A returned class, a second level of returned services, nested properties,
+  members from external packages, or array and tuple element types.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
-- A rest parameter, a `this` parameter, or one object parameter holding both values.
+- A rest parameter or a `this` parameter.
 - A function property written as a union
   with `undefined` or `null`, a generic service whose default type argument is a function
   type, a value typed by the service's own type parameter, or a property typed by
   a named function type.
-- A name or value whose type is written in another way, such as `string | undefined`, an alias,
-  a bounded type parameter, `object` or a parameter without a type.
+- For the two syntax rules, a name or value written as an alias, a union
+  with `undefined`, a bounded type parameter, `object` or an omitted type.
 
-A stage that uses the type checker must apply a default type argument holding
-such a function when the caller omits the argument. No test file or test declaration
-may reach the program that judges product code.
+A record covers the written signature. Changes inside a named type alone
+leave that signature's key unchanged.
+
+A later stage that moves the two syntax rules to the type checker must apply a
+default type argument holding such a function when the caller omits it. No test
+file or test declaration may reach the program that judges product code.
 
 ### `port-shape` (cinatra#4932, stage 1)
 

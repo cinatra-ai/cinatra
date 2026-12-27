@@ -28,6 +28,7 @@
     "unbounded-port-member",
     "unbounded-host-service-member",
     "unbounded-injected-service-member",
+    "unbounded-host-service-object-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
@@ -1814,6 +1815,41 @@
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
       "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::BlogSystemProvider: buildDraftPayload ( input : BlogDraftBuildInput , opts ? : { connectorId ? : string ; instanceBlogConnectorId ? : string } , ) : Promise < BlogDraftPayload >",
+      "reason": "The blog system provider builds a draft from one input object that holds a free post title and an untyped latest post. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostContentEditorDispatchService: dispatch ( input : { agentUrl : string ; payload : unknown ; timeoutMs : number ; packageName ? : string ; actorOverride ? : WidgetActorOverride ; preCreateAuthorize ? : ( ) => Promise < boolean > ; } ) : Promise < string >",
+      "reason": "The content editor dispatch takes one input object that holds a free agent address and an untyped payload. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostGoogleOAuthService: apiFetch < T = unknown > ( input : { url : string ; method ? : string ; body ? : unknown } , options ? : Record < string , unknown > & { signal ? : AbortSignal } , ) : Promise < T >",
+      "reason": "The Google sign-in service takes one request object that holds a free address and an untyped body. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::LlmProviderSurface: writeLogFile ? ( input : { label : string ; kind : \"request\" | \"response\" ; body : unknown } ) : Promise < void >",
+      "reason": "The model provider surface writes a log file from one object that holds a free label and an untyped body. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::packages/sdk-extensions/src/host-connector-services-contract.ts::HostInstanceWriteAuthorityService: selectForConnector ( kind : InstanceWriteConnectorKind ) : { requireWrite ( input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; } ) : Promise < void > ; requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void > ; } => HostInstanceWriteAuthorityService: requireUse ( resolved : { actor : unknown ; userId : string ; orgId : string } , input : { instanceId : string ; primitiveName : string ; sourceType ? : string ; causation ? : string } , ) : Promise < void >",
+      "reason": "The write authority returns a use check whose first object holds free IDs and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::ObjectsProvider: saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
+      "reason": "The objects provider saves from one object that holds a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read object parameters."
+    },
+    {
+      "rule": "unbounded-host-service-object-member",
+      "key": "packages/sdk-extensions/src/objects-provider-contract.ts::packages/sdk-extensions/src/host-connector-services-contract.ts::HostObjectsIntegrationService: getObjectsProvider ( ) : ObjectsProvider | null => ObjectsProvider: saveObject ( request : { typeHint : string ; rawData : Record < string , unknown > ; actor : unknown ; mode : \"agentic\" ; } ) : Promise < ObjectsSaveResult >",
+      "reason": "The objects integration service returns the objects provider, whose save takes one object with a free type hint and an untyped actor. It stood in the SDK when cinatra#7627 started to read returned services."
     },
     {
       "rule": "unbounded-injected-service-member",
