@@ -17,6 +17,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+import { Textarea } from "@/components/ui/textarea";
 import type { ReactNode } from "react";
 
 import type { LifecycleCardState } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -260,8 +261,7 @@ describe("one renderer, four first-party hosts", () => {
   const HOSTS = ["chat_thread", "run_card", "page_gate_region", "site_widget"] as const;
 
   it("draws the SAME card on every first-party host, differing only in the frame; asserts §I / §V.1 / §VI Note hierarchy before normalization", async () => {
-    const subordinateNoteClass = "flex field-sizing-content w-full resize-none py-2 transition-[color,box-shadow] duration-200 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 min-h-[44px] rounded-none border-0 border-b border-dashed border-line bg-transparent px-0 text-xs text-muted-foreground shadow-none focus-visible:ring-0 disabled:bg-transparent md:text-xs dark:bg-transparent dark:disabled:bg-transparent";
-    const primaryNoteClass = "flex field-sizing-content w-full resize-none transition-[color,box-shadow] duration-200 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 min-h-[44px] rounded-[7px] border border-line bg-surface px-[11px] py-[9px] text-reading shadow-none md:text-reading dark:bg-surface";
+    const sharedClass = render(<Textarea />).container.querySelector("textarea")!.className;
     const drawn: Record<string, string> = {};
     for (const host of HOSTS) {
       mockResolve({ state: "pending", canDecide: true, canComment: true });
@@ -275,14 +275,14 @@ describe("one renderer, four first-party hosts", () => {
       const note = floor.querySelector<HTMLTextAreaElement>('[data-testid="review-rationale"]')!;
       const wrapper = note.parentElement!;
       const subordinate = host === "chat_thread" || host === "site_widget";
-      // Approved lifecycle-cards §I / §V.1: each conversation already has its
-      // primary chatbox; app-artifact-review §VI boxes the run/page Note.
       // Assert every permitted difference BEFORE touching the cloned DOM.
       expect(wrapper.getAttribute("data-conformance-id")).toBe(
         subordinate ? "review-note-field-subordinate" : null,
       );
       expect(wrapper.className).toBe("px-4 pt-3");
-      expect(note.className).toBe(subordinate ? subordinateNoteClass : primaryNoteClass);
+      // red-first-expect: shared gate note
+      expect(note.className, "shared gate note").toBe(sharedClass);
+      expect(wrapper.querySelector('button, [role="button"], input[type="submit"]')).toBeNull();
       expect(note.id).toBe("review-rationale");
       expect(note.getAttribute("data-slot")).toBe("textarea");
       expect(note.getAttribute("placeholder")).toBe("Add a note, or say what to change before Regenerate…");
@@ -298,15 +298,12 @@ describe("one renderer, four first-party hosts", () => {
         { label: "Regenerate", action: "regenerate-review -> successor-gate-opened", disabled: false },
         { label: "Continue", action: "continue-review -> resolved", disabled: false },
       ]);
-      // Keep the original frame normalization, then normalize ONLY the two
-      // exact Note attributes asserted above. Every other card byte, including
-      // Note labels/values and action/permission chrome, remains compared.
+      // Normalize only the frame and the conversation wrapper id.
       const clone = root!.cloneNode(true) as HTMLElement;
       clone.removeAttribute("class");
       clone.removeAttribute("data-lifecycle-card-host");
       const clonedNote = clone.querySelector('[data-testid="review-rationale"]')!;
       clonedNote.parentElement!.removeAttribute("data-conformance-id");
-      clonedNote.setAttribute("class", subordinateNoteClass);
       // The island region is compared by its place: a cookie host frames the
       // island by its ref, and the widget frames it only with its credential,
       // which this answer does not carry (checked per host here).

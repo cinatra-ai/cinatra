@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 // The publish card (cinatra#4150 part 7a-1b): design 635da007, specs/app-lifecycle-cards.html XV and IV.1.
 // Red first: at the base the module under test does not exist, so this file fails at its import.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 
+import { Textarea } from "@/components/ui/textarea";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 const stateMock = vi.fn();
@@ -91,7 +94,58 @@ async function rootOf(mounted: ReturnType<typeof render>): Promise<HTMLElement> 
 const okDoor = (): PublishDecisionDecide => vi.fn(async () => "decided" as const);
 
 describe("the drawn card", () => {
+  it("puts only the two normal-size decisions in the footer", async () => {
+    const root = await rootOf(mountOn("chat_thread", okDoor()));
+    const footer = root.querySelector('[data-slot="publish-footer"]');
+    // red-first-expect: publish footer holds only the decisions
+    expect(Array.from(footer?.childNodes ?? []), "publish footer holds only the decisions").toEqual([
+      root.querySelector('[data-action="decline-publish -> declined"]'),
+      root.querySelector('[data-action="approve-publish -> released"]'),
+    ]);
+    expect(Array.from(footer!.children, (button) => button.getAttribute("data-size"))).toEqual(["default", "default"]);
+    expect(Array.from(root.querySelectorAll("dd"), (value) => value.classList.contains("text-sm"))).toEqual([true, true]);
+  });
+
+  it("uses muted sans labels and a medium question by default", async () => {
+    const root = await rootOf(mountOn("chat_thread", okDoor()));
+    const rows = [...root.querySelectorAll("dt")];
+    const noteLabel = root.querySelector("textarea")!.labels![0]!.querySelector<HTMLElement>("span[data-slot]");
+    const labels = [...rows, noteLabel];
+    // red-first-expect: decision label slots
+    expect(labels.map((label) => label?.dataset.slot), "decision label slots").toEqual([
+      "publish-row-label", "publish-row-label", "decision-note-label",
+    ]);
+    expect(noteLabel?.className).toBe("mb-1.5 block font-sans text-xs normal-case tracking-normal text-muted-foreground");
+    for (const label of rows) {
+      expect(label.className).toContain("font-sans text-xs normal-case tracking-normal text-muted-foreground");
+    }
+    const question = root.querySelector('[data-slot="publish-question"]');
+    expect(question?.textContent).toBe("Allow this change outside Cinatra?");
+    expect(question?.className).toBe("text-sm font-medium text-foreground");
+  });
+
+  it("keeps the retro label faces, spacing and bold question", () => {
+    const css = readFileSync(join(__dirname, "../../../design/src/retro.css"), "utf8");
+    const slot = (name: string) => `:where([data-theme="retro"]) [data-slot="${name}"]`;
+    const note = slot("decision-note-label");
+    // red-first-expect: retro label rules
+    expect(css, "retro label rules").toContain(`${slot("publish-row-label")},
+${note} {
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-2xs);
+  line-height: inherit;
+  text-transform: uppercase;
+  letter-spacing: var(--kicker-tracking);`);
+    expect(css).toContain(`${note} {
+  letter-spacing: var(--tracking-widest, 0.1em);`);
+    expect(css).toContain(`${slot("publish-question")} {
+  font-size: var(--text-row-title);
+  line-height: inherit;
+  font-weight: var(--font-weight-bold, 700);`);
+  });
+
   it("the root carries its identity, host and state, and draws the question, the rows and both controls", async () => {
+    const sharedClass = render(<Textarea />).container.querySelector("textarea")!.className;
     for (const host of HOSTS) {
       const mounted = mountOn(host, okDoor());
       await settle();
@@ -105,7 +159,9 @@ describe("the drawn card", () => {
       const values = Array.from(root.querySelectorAll("dd")).map((el) => el.textContent);
       expect(labels).toEqual(["Title", "Site"]);
       expect(values).toEqual(["Spring launch", "Company blog"]);
-      expect(root.querySelector("textarea")).not.toBeNull();
+      const note = root.querySelector("textarea")!;
+      expect(note.className).toBe(sharedClass);
+      expect(note.parentElement!.querySelector('button, [role="button"], input[type="submit"]')).toBeNull();
       expect(root.textContent).toContain("recorded with Do not allow");
       const decline = root.querySelector<HTMLButtonElement>('[data-action="decline-publish -> declined"]');
       const approve = root.querySelector<HTMLButtonElement>('[data-action="approve-publish -> released"]');
@@ -194,6 +250,7 @@ describe("the drawn card", () => {
     expect(Array.from(root.querySelectorAll("dt")).map((el) => el.textContent)).toEqual(["Title", "Recipients"]);
     const value = root.querySelector('[data-publish-row-kind="list"]');
     expect(value?.tagName).toBe("DD");
+    expect(value!.querySelector("table")!.classList.contains("text-xs")).toBe(false);
     expect(Array.from(value!.querySelectorAll("th")).map((el) => el.textContent)).toEqual(["Name", "Email"]);
     expect(Array.from(value!.querySelectorAll("tbody tr")).map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent))).toEqual([
       ["Ada", "ada@example.test"],
@@ -256,7 +313,7 @@ describe("the drawn card", () => {
       const mounted = mountOn("chat_thread", okDoor());
       await settle();
       const root = await rootOf(mounted);
-      expect(root.querySelector("span.font-bold")?.textContent).toBe("Allow this change outside Cinatra?");
+      expect(root.querySelector("span.font-medium")?.textContent).toBe("Allow this change outside Cinatra?");
       expect(root.querySelector(`[data-conformance-id="publish-card-${answer.state}"]`)?.textContent).toBe(marker);
       expect(root.textContent).not.toMatch(/published|publishing|Publish this/i);
       cleanup();

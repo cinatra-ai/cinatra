@@ -2583,7 +2583,7 @@ function ReviewTargetIsland({
       if (!current || !current.contentWindow || event.source !== current.contentWindow) return;
       const reported = islandReportedHeight(event.data);
       if (reported === null) return;
-      const fits = islandFrameDrawsThePdfFloor(current);
+      const fits = islandCanFitContent(current);
       setMeasured((held) =>
         held.identity === identity && held.height === reported && held.fits === fits
           ? held
@@ -2607,13 +2607,9 @@ function ReviewTargetIsland({
       : load.timedOut
         ? "timed-out"
         : "loading";
-  // A document that draws the pdf floor is exactly as tall as it reports: the
-  // floor is a short block that ends the panel, and the box below it would be a
-  // blank plate. Every other document keeps the floor height beneath it.
-  const height =
-    measured.fits && measured.height !== null
-      ? measured.height
-      : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
+  const height = measured.fits && measured.height !== null
+    ? measured.height
+    : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
   // The host learns ONE bit: the island stands settled empty, or it does not.
   // The empty document is the same element for every denial and every absence,
   // so this tells the host nothing about why.
@@ -2839,26 +2835,15 @@ export function islandFrameServedTheDenial(frame: HTMLIFrameElement | null): boo
   }
 }
 
-/**
- * Does the frame's own document draw the shared pdf shell's DOWNLOAD FLOOR?
- *
- * The review island never runs the browser's PDF viewer (its frame is
- * sandboxed), so a pdf target there is always the floor: a sentence and a
- * download, a short block that ends the panel (specs/app-artifact-review.html
- * §XI preamble: "only an embedded viewer takes its height from the surface",
- * and "never a blank plate"). Such a document is sized to exactly the height it
- * reports instead of the frame's floor height.
- *
- * The same one-marker question as the denial reading above, and the same
- * failure direction: anything unreadable answers `false` and keeps the frame's
- * floor height.
- */
-function islandFrameDrawsThePdfFloor(frame: HTMLIFrameElement | null): boolean {
+// A viewport-sized view can shrink again each time its frame shrinks.
+function islandCanFitContent(frame: HTMLIFrameElement): boolean {
   try {
-    const doc = frame?.contentDocument;
+    const doc = frame.contentDocument;
     if (!doc) return false;
-    // Single-quoted: this READS the shell's marker; it renders no anchor of this card.
-    return doc.querySelector("[data-artifact-renderer='pdf-shell'][data-floor]") !== null;
+    if (doc.querySelector("[data-artifact-renderer='pdf-shell'][data-floor]")) return true;
+    if (doc.querySelector("[data-artifact-renderer='pdf-shell']")) return false;
+    const slot = doc.querySelector("[data-review-representation-slot]");
+    return !slot?.querySelector("[class*='h-'][class*='vh'], [class*='h-screen'], [style*='height'][style*='vh']");
   } catch {
     return false;
   }

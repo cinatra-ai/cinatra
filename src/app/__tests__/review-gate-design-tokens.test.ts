@@ -41,6 +41,7 @@ const GLOBALS_CSS = [
 
 const REVIEW_GATE_SOURCES = [
   "packages/agents/src/review-gate-card.tsx",
+  "src/components/ui/textarea.tsx",
   "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel.tsx",
 ] as const;
 
@@ -180,6 +181,14 @@ function radiusUtilityOf(classes: string): string | null {
 // ---------------------------------------------------------------------------
 
 describe("#3141 items 2-4 — the drawing's colours are REGISTERED colours", () => {
+  it("leaves the review note tokens to the shared Textarea", () => {
+    const bar = readFileSync(join(ROOT, "packages/agents/src/review-decision-bar.tsx"), "utf8");
+    const note = bar.match(/<Textarea\s+id="review-rationale"[\s\S]*?\/>/)?.[0];
+    expect(note).toBeDefined();
+    // red-first-expect: no review note class override
+    expect(note, "no review note class override").not.toContain("className");
+  });
+
   it("every colour utility the review-gate components ask for resolves to a registered theme colour", () => {
     const unregistered: string[] = [];
     for (const source of REVIEW_GATE_SOURCES) {

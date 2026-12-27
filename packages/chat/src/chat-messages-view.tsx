@@ -866,6 +866,8 @@ function AgentRunTurnSlot({
   const publishDecisionIsOpen = publishGateIsOpen(publishRead);
   const turnOwesTheReaderAReview =
     !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
+  const hideRunPanel =
+    publishDecisionIsOpen || ((turnCarriesSettledSchedule || decided) && !turnOwesTheReaderAReview);
 
   const turn = (
     // THE REGISTER THIS CONTAINER LISTENS ON (cinatra#3174), around the whole
@@ -1070,18 +1072,14 @@ function AgentRunTurnSlot({
           reports no result" and is "replaced, in place, by the review", and a
           run's steps and what each did are read on the run page (Agent run &
           review §I). */}
-      {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule || decided ? (
+      {runCardWaits || runCardStandsDown ? null : (
         <div
-          hidden={!turnOwesTheReaderAReview}
-          aria-hidden={turnOwesTheReaderAReview ? undefined : true}
-          data-inline-run-panel-stood-down={
-            turnOwesTheReaderAReview ? undefined : runId
-          }
+          hidden={hideRunPanel}
+          aria-hidden={hideRunPanel ? true : undefined}
+          data-inline-run-panel-stood-down={hideRunPanel ? runId : undefined}
         >
           {runPanel}
         </div>
-      ) : (
-        runPanel
       )}
       {/* Inline undo for a recent restorable change-set produced by this run. */}
       <UndoActionChip runId={runId} />

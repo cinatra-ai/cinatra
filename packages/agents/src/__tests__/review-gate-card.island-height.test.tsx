@@ -194,13 +194,34 @@ describe("each frame's height is its own island document's reported height", () 
     for (const frame of frames) expect(frame.style.height).toBe(`${ISLAND_MIN_HEIGHT}px`);
   });
 
-  it("keeps the floor when the island reports less than it", async () => {
+  it("fits one line and then fifty paragraphs as the document grows", async () => {
     paintHost("light");
     mockResolve(headers(1));
     const { container } = mountCard();
     await settle();
-    await islandReports(frameIn(container), 120);
-    expect(frameIn(container).style.height).toBe(`${ISLAND_MIN_HEIGHT}px`);
+    const frame = frameIn(container);
+    await islandReports(frame, 20);
+    // red-first-expect: one line
+    expect(frame.style.height, "one line").toBe("20px");
+    await islandReports(frame, 50 * 24);
+    expect(frame.style.height, "fifty paragraphs").toBe("1200px");
+  });
+
+  it("keeps the minimum only while the view depends on the viewport", async () => {
+    paintHost("light");
+    mockResolve(headers(1));
+    const { container } = mountCard();
+    await settle();
+    const frame = frameIn(container);
+    const doc = frame.contentDocument!;
+    const root = doc.body ?? doc.documentElement ?? doc.appendChild(doc.createElement("html"));
+    root.innerHTML = '<div data-review-representation-slot><video class="max-h-[60vh]"></video></div>';
+    await islandReports(frame, 240);
+    expect(frame.style.height).toBe("380px");
+    root.querySelector("video")!.removeAttribute("class");
+    await islandReports(frame, 240);
+    // red-first-expect: natural height
+    expect(frame.style.height, "natural height").toBe("240px");
   });
 
   it("ignores a height that did not come from this frame's own document", async () => {

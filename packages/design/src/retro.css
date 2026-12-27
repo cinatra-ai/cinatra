@@ -2523,6 +2523,83 @@
   font-size: 15px;
 }
 
+/* The decision cards: mono kickers and a bold question. */
+:where([data-theme="retro"]) [data-slot="publish-row-label"],
+:where([data-theme="retro"]) [data-slot="decision-note-label"] {
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-2xs);
+  line-height: inherit;
+  text-transform: uppercase;
+  letter-spacing: var(--kicker-tracking);
+}
+:where([data-theme="retro"]) [data-slot="decision-note-label"] {
+  letter-spacing: var(--tracking-widest, 0.1em);
+}
+:where([data-theme="retro"]) [data-slot="publish-question"] {
+  font-size: var(--text-row-title);
+  line-height: inherit;
+  font-weight: var(--font-weight-bold, 700);
+}
+
+:where([data-theme="retro"]) {
+  & [data-slot="publish-row-label"] { margin-bottom: 0; }
+  & [data-slot="publish-row-value"] {
+    font-size: var(--text-reading);
+    line-height: inherit;
+  }
+  & [data-slot="publish-agent"] {
+    font-size: var(--text-fact-line);
+    letter-spacing: var(--text-fact-line--letter-spacing);
+    line-height: inherit;
+  }
+  & [data-slot="publish-table"] [data-slot="table"],
+  & [data-slot="publish-decision"] > p,
+  & [data-slot="publish-closed"] > p + p {
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+  & [data-lifecycle-card="publish_decision"] [data-slot^="publish-"].rounded-2xl {
+    border-radius: var(--r-card);
+  }
+  & [data-slot="publish-marker"] { padding-block: 0.5rem; }
+  & [data-slot="publish-header"] {
+    padding-block: 0.625rem;
+    border-bottom: 1px solid var(--line);
+  }
+  & [data-slot="publish-rows"] { gap: 0.5rem; padding-block: 0.75rem; }
+  & [data-slot="publish-decision"] {
+    padding-bottom: 0.75rem;
+    & > label { padding-bottom: 0; }
+    & > p { margin-top: 0.625rem; padding-bottom: 0; }
+    & strong { color: inherit; font-weight: inherit; }
+  }
+  & [data-slot="publish-footer"] { margin-top: 0.75rem; padding-bottom: 0; }
+  & [data-slot="publish-loading"] {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.875rem;
+    & > div { display: contents; }
+    & > div:last-child > div:first-child { width: 60%; }
+    & > div:last-child > div:last-child { display: none; }
+  }
+  & [data-slot="publish-closed"] {
+    padding-block: 1rem;
+    & > p:first-child { font-size: var(--text-row-title); line-height: inherit; font-weight: 600; }
+    & > p + p { margin-top: 0.25rem; }
+    & [data-slot="button"] { height: auto; padding: 0; border-radius: var(--radius-lg); }
+  }
+
+  & [data-slot="publish-footer"] [data-slot="button"],
+  & [data-conformance-id="review-decision-bar"] [data-slot="button"][data-size="default"] {
+    height: 1.75rem;
+    gap: 0.25rem;
+    border-radius: min(var(--radius-md), 12px);
+    font-size: 0.8rem;
+    line-height: inherit;
+    & svg { width: 0.875rem; height: 0.875rem; }
+  }
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */

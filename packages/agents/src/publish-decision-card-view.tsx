@@ -288,8 +288,9 @@ export function publishDecisionIsSettled(read: PublishDecisionCardRead): boolean
   return state === "approved" || state === "declined" || state === "expired";
 }
 
-const FRAME = "w-full min-w-0 overflow-hidden rounded-card border border-line bg-surface-strong";
-const KICK = "font-mono text-badge-2xs uppercase tracking-kicker text-muted-foreground";
+const FRAME = "w-full min-w-0 overflow-hidden rounded-2xl border border-line bg-surface-strong";
+const LABEL = "font-sans text-xs normal-case tracking-normal text-muted-foreground";
+const ROW_LABEL = `mb-0.5 ${LABEL}`;
 const MARKERS = {
   approved: ["publish-card-approved", "approved", "Allowed"],
   declined: ["publish-card-declined", "idle", "Not allowed"],
@@ -327,14 +328,14 @@ function PublishRow({
     case "text":
       return (
         <div className="min-w-0" data-conformance-id="publish-row-text">
-          <dt className={KICK}>{row.label}</dt>
-          <dd className="text-reading text-foreground">{(row as PublishDecisionCardTextRow).value}</dd>
+          <dt data-slot="publish-row-label" className={ROW_LABEL}>{row.label}</dt>
+          <dd data-slot="publish-row-value" className="text-sm text-foreground">{(row as PublishDecisionCardTextRow).value}</dd>
         </div>
       );
     case "list":
       return (
         <div className="min-w-0" data-conformance-id="publish-row-list">
-          <dt className={KICK}>{row.label}</dt>
+          <dt data-slot="publish-row-label" className={ROW_LABEL}>{row.label}</dt>
           {listRowValue(row as PublishDecisionCardListRow)}
         </div>
       );
@@ -353,8 +354,8 @@ function listRowValue(row: PublishDecisionCardListRow): ReactElement {
   const more = row.total - row.items.length;
   return (
     <dd className="min-w-0" data-publish-row-kind="list">
-      <div className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-card border border-line">
-        <Table className="text-xs">
+      <div data-slot="publish-table" className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-2xl border border-line">
+        <Table>
           <TableHeader>
             <TableRow>
               {row.columns.map((column, c) => (
@@ -530,7 +531,7 @@ function ArtifactsRow({
   if (row.ref === null || src === null) {
     return (
       <div className="min-w-0" data-conformance-id="publish-row-items-refused">
-        <dt className={KICK}>{row.label}</dt>
+        <dt data-slot="publish-row-label" className={ROW_LABEL}>{row.label}</dt>
         <dd className="text-xs text-muted-foreground" data-publish-row-kind="artifacts" data-publish-row-unavailable="">
           These items could not be shown.
         </dd>
@@ -539,7 +540,7 @@ function ArtifactsRow({
   }
   return (
     <div className="min-w-0" data-conformance-id={empty ? "publish-row-items-empty" : "publish-row-items"}>
-      <dt className={KICK}>{row.label}</dt>
+      <dt data-slot="publish-row-label" className={ROW_LABEL}>{row.label}</dt>
       <dd className="mt-1 min-w-0 max-w-full" data-publish-row-kind="artifacts">
         <ReviewTargetFrame
           headers={null}
@@ -567,7 +568,7 @@ function settledMarker(state: PublishDecisionCardState): ReactElement | null {
         ? `${by("Declined", state.deciderName)} ${ended}${state.reason ? ` Reason: \u201c${state.reason}\u201d` : ""}`
         : `No one decided before this request expired. ${ended}`;
   return (
-    <div data-conformance-id={id} className="flex flex-wrap items-center gap-2 rounded-card border border-line bg-surface px-3 py-2">
+    <div data-slot="publish-marker" data-conformance-id={id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-3 py-2.25">
       <StatusPill status={pill} glyph="dot">{label}</StatusPill>
       <span className="text-xs text-muted-foreground">{line}</span>
     </div>
@@ -696,10 +697,15 @@ export function PublishDecisionCard({
   if (refreshing) {
     // IV.1 loading: the frame and placeholder lines, no control. Each IV.1 state the card draws carries its spec anchor.
     body = (
-      <div className={`${FRAME} grid gap-2 p-3.5`} aria-busy="true" data-conformance-id="publish-state-loading">
-        <div className="h-2 w-2/5 rounded-sm bg-surface-muted" />
-        <div className="h-1.5 w-[30%] rounded-sm bg-surface-muted" />
-        <div className="h-1.5 w-3/5 rounded-sm bg-surface-muted" />
+      <div data-slot="publish-loading" className={FRAME} aria-busy="true" data-conformance-id="publish-state-loading">
+        <div className="grid gap-1.5 border-b border-line px-3.5 py-2.75">
+          <div className="h-2 w-2/5 rounded-sm bg-surface-muted" />
+          <div className="h-1.5 w-[30%] rounded-sm bg-surface-muted" />
+        </div>
+        <div className="grid gap-1.75 p-3.5">
+          <div className="h-1.5 w-[70%] rounded-sm bg-surface-muted" />
+          <div className="h-1.5 w-[55%] rounded-sm bg-surface-muted" />
+        </div>
       </div>
     );
   } else if (noLongerOpen) {
@@ -708,11 +714,11 @@ export function PublishDecisionCard({
       reload(true);
     };
     body = (
-      <div className={`${FRAME} px-4 py-4 text-center`} data-conformance-id="publish-state-no-longer-open">
-        <p className="text-row-title font-semibold text-foreground">This request is no longer open</p>
-        <p className="mt-1 text-xs text-muted-foreground">
+      <div data-slot="publish-closed" className={`${FRAME} px-4 py-4.5 text-center`} data-conformance-id="publish-state-no-longer-open">
+        <p className="text-sm font-medium text-foreground">This request is no longer open</p>
+        <p className="mt-1.25 text-xs leading-normal text-muted-foreground">
           It was already answered, it expired, or the run moved on.{" "}
-          <Button type="button" variant="link" className="h-auto p-0 text-xs" onClick={refresh}>
+          <Button type="button" variant="link" size="xs" onClick={refresh}>
             Refresh
           </Button>
         </p>
@@ -722,25 +728,25 @@ export function PublishDecisionCard({
     // The whole card: the question, the rows and the controls. The rows anchor (XV.1) is on the frame only when rows are drawn.
     const card = (
       <>
-        <div className="border-b border-line px-3.5 py-2.5">
-          <span className="text-row-title font-bold text-foreground">Allow this change outside Cinatra?</span>
-          <p className="mt-1 font-mono text-fact-line text-muted-foreground">
+        <div data-slot="publish-header" className={restricted ? "px-3.5 pt-3 pb-2.5" : "border-b border-line px-3.5 py-2.75"}>
+          <span data-slot="publish-question" className="text-sm font-medium text-foreground">Allow this change outside Cinatra?</span>
+          <p data-slot="publish-agent" className="mt-1 font-mono text-xs text-muted-foreground">
             {state.agentName}
             {pending ? " · nothing outside Cinatra has changed yet" : null}
           </p>
         </div>
         {state.rows.length > 0 ? (
-          <dl className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
+          <dl data-slot="publish-rows" className={`grid grid-cols-[minmax(0,1fr)] gap-2.25 px-3.5 ${restricted ? "pb-3" : "py-3"}`}>
             {state.rows.map((row, i) => (
               <PublishRow key={`${i}-${row.label}`} readingKey={`${i}-${row.label}`} onReading={reportReading} row={row} onRetry={reload} />
             ))}
           </dl>
         ) : null}
         {pending ? (
-          <div className="px-3.5 pb-3">
+          <div data-slot="publish-decision">
             {restricted || resumeOnly ? null : (
-              <label className="block">
-                <span className={`mb-1.5 block ${KICK}`}>
+              <label className="block px-3.5 pb-3">
+                <span data-slot="decision-note-label" className={`mb-1.5 block ${LABEL}`}>
                   Note <span className="normal-case tracking-normal">(optional &middot; recorded with Do not allow)</span>
                 </span>
                 <Textarea
@@ -752,39 +758,39 @@ export function PublishDecisionCard({
                 />
               </label>
             )}
-            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            <div data-slot="publish-footer" className={`flex flex-wrap items-center justify-end gap-2 px-3.5 ${restricted || resumeOnly ? "" : "pb-3.25"}`}>
               {resumeOnly ? null : (
-                <Button type="button" variant="outline" size="sm" data-action="decline-publish -> declined"
+                <Button type="button" variant="outline" data-action="decline-publish -> declined"
                   disabled={disabled} onClick={() => void send("decline")}>
                   Do not allow
                 </Button>
               )}
-              <Button type="button" size="sm" data-action="approve-publish -> released"
+              <Button type="button" data-action="approve-publish -> released"
                 disabled={disabled || itemsWait} aria-describedby={itemsWait ? waitsLineId : undefined}
                 onClick={() => void send("approve")}>
                 Allow
               </Button>
             </div>
             {itemsWaitLine ? (
-              <p id={waitsLineId} data-conformance-id={itemsWaitAnchor} className="mt-2.5 text-right text-xs text-muted-foreground">
+              <p id={waitsLineId} data-conformance-id={itemsWaitAnchor} className="px-3.5 pb-3.25 text-right text-xs leading-normal text-muted-foreground">
                 {ALLOW_WAITS}
               </p>
             ) : itemsWait ? (
               <span id={waitsLineId} className="sr-only">{ALLOW_WAITS}</span>
             ) : null}
             {resumeOnly && !restricted ? (
-              <p className="mt-2.5 text-xs text-muted-foreground">
+              <p className="mt-2.5 px-3.5 pb-3.25 text-xs leading-normal text-muted-foreground">
                 This change was allowed, but the run did not go on. Allow again to let it go on.
               </p>
             ) : null}
             {pending && !restricted && failed ? (
-              <p role="status" className="mt-2.5 text-xs text-destructive">
+              <p role="status" className="px-3.5 pb-3.25 text-xs text-destructive">
                 The decision could not be sent.
               </p>
             ) : null}
             {restricted ? (
-              <p className="mt-2.5 text-xs text-muted-foreground">
-                Deciding whether this change is made needs approve access on the run, so Do not allow and Allow stay disabled with the reason shown.
+              <p className="mt-2.5 px-3.5 pb-3 text-xs leading-normal text-muted-foreground">
+                Deciding whether this change is made needs approve access on the run, so <strong className="text-foreground">Do not allow</strong> and <strong className="text-foreground">Allow</strong> stay disabled with the reason shown.
               </p>
             ) : null}
           </div>
@@ -796,7 +802,7 @@ export function PublishDecisionCard({
     const frameAnchor = restricted ? "publish-state-restricted" : resumeOnly ? "publish-card-allow-again" : undefined;
     body = (
       <>
-        <div className={FRAME} data-conformance-id={frameAnchor ?? (state.rows.length > 0 ? "publish-card-rows" : undefined)}>
+        <div data-slot="publish-frame" className={FRAME} data-conformance-id={frameAnchor ?? (state.rows.length > 0 ? "publish-card-rows" : undefined)}>
           {frameAnchor !== undefined && state.rows.length > 0 ? <div data-conformance-id="publish-card-rows">{card}</div> : card}
         </div>
         {settledMarker(state)}

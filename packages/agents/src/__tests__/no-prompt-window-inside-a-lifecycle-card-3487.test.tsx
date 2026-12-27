@@ -24,6 +24,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 
+import { Textarea } from "@/components/ui/textarea";
 import type { LifecycleCardState } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 vi.mock("next/navigation", () => ({
@@ -115,14 +116,7 @@ function windowPartsInside(root: ParentNode): {
   return { fields, sendControls, anchors };
 }
 
-/** The floor the drawing DOES put inside the card, so its absence is a defect too.
- *
- * THE NOTE FIELD IN EITHER WEIGHT (cinatra#4054). Where the host has a chat box
- * the note is drawn subordinate (`review-note-field-subordinate`,
- * app-lifecycle-cards §I); on the run and review page hosts, which have none, it
- * is the boxed primary note of app-artifact-review §VI and carries no
- * subordinate id. Either way it is the one `review-rationale` textarea, and a
- * selector list counts that node once. */
+/** Count the shared note once, including when its wrapper identifies a conversation. */
 function noteFieldsInside(root: ParentNode): number {
   let n = 0;
   for (const card of root.querySelectorAll("[data-lifecycle-card-host]")) {
@@ -166,9 +160,14 @@ describe("E3 — a lifecycle card carries no prompt window, on any host", () => 
         await waitFor(() => expect(container.firstChild).not.toBeNull());
         const parts = windowPartsInside(container);
         expect(parts).toEqual({ fields: 0, sendControls: 0, anchors: 0 });
-        // And the floor the drawing DOES draw is untouched by the removal: on
-        // the reading that carries a note field it is still there.
-        if (label === "review") expect(noteFieldsInside(container)).toBe(1);
+        if (label === "review") {
+          expect(noteFieldsInside(container)).toBe(1);
+          const note = container.querySelector('textarea[data-testid="review-rationale"]')!;
+          const sharedClass = render(<Textarea />).container.querySelector("textarea")!.className;
+          // red-first-expect: shared note inside the card
+          expect(note.className, "shared note inside the card").toBe(sharedClass);
+          expect(note.parentElement!.querySelector('button, [role="button"], input[type="submit"]')).toBeNull();
+        }
       });
     }
   }

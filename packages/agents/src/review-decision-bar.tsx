@@ -208,18 +208,13 @@ export function ReviewDecisionBar({
           } accepted — they ride this decision.`}
         </p>
       ) : null}
-      {/* app-lifecycle-cards §I: a conversation's chat box is primary, so
-          its card Note stays subordinate, including nested run cards.
-          Without a chat box, the run/review page Note is the primary input
-          and uses the boxed app-artifact-review §VI drawing. The host's
-          validated conversation frame remains authoritative before the
-          optional focus binding mounts, including nested run cards.
-          Outside it, an actual composer binding also declares a chatbox;
-          the reader's permission to submit never chooses input weight. */}
+      {/* app-lifecycle-cards §I: one filled field in every place; beside a chat
+          box the host names it subordinate, and it never carries a send control. */}
       <div data-conformance-id={hasPrimaryChatInput ? "review-note-field-subordinate" : undefined} className="px-4 pt-3">
         <label
           htmlFor="review-rationale"
-          className="mb-1.5 block font-mono text-badge-2xs uppercase tracking-widest text-muted-foreground"
+          data-slot="decision-note-label"
+          className="mb-1.5 block font-sans text-xs normal-case tracking-normal text-muted-foreground"
         >
           Note{" "}
           <span className="normal-case tracking-normal">(optional on Continue · the words a Regenerate works from)</span>
@@ -231,9 +226,6 @@ export function ReviewDecisionBar({
           onChange={(e) => { setComment(e.target.value); setNoteEdited(true); }}
           disabled={pending || settled}
           placeholder="Add a note, or say what to change before Regenerate…"
-          className={hasPrimaryChatInput
-            ? "min-h-[44px] rounded-none border-0 border-b border-dashed border-line bg-transparent px-0 text-xs text-muted-foreground shadow-none focus-visible:ring-0 disabled:bg-transparent md:text-xs dark:bg-transparent dark:disabled:bg-transparent"
-            : "min-h-[44px] rounded-[7px] border border-line bg-surface px-[11px] py-[9px] text-reading shadow-none md:text-reading dark:bg-surface"}
         />
       </div>
 
@@ -252,7 +244,6 @@ export function ReviewDecisionBar({
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               className="text-muted-foreground"
               data-action="comment-review -> annotated"
               disabled={!permissions.canComment || pending}
@@ -275,7 +266,6 @@ export function ReviewDecisionBar({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 className="border-input bg-surface text-foreground dark:bg-surface"
                 data-action="regenerate-review -> successor-gate-opened"
                 disabled={!permissions.canDecide || regenerateRefused || pending}
@@ -290,7 +280,6 @@ export function ReviewDecisionBar({
               <Button
                 type="button"
                 variant="default"
-                size="sm"
                 className="border-primary"
                 data-action="continue-review -> resolved"
                 disabled={!permissions.canDecide || pending}

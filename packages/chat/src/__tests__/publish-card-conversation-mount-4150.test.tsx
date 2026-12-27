@@ -217,6 +217,9 @@ describe("the publish card on the conversation hosts (cinatra#4150)", () => {
     async (surface) => {
       const root = await mountArm(surface, false, true);
       expect(root.querySelector(CARD)).toBeNull();
+      const selector = `[data-inline-run-card="${HELD_RUN_ID}"]`;
+      const panel = root.querySelector<HTMLElement>(selector)!;
+      expect(panel.closest("[hidden]")).toBeNull();
       // The run, still working at the first read, now parks at its publish gate; the tab keeps its focus.
       publishStateMock.mockImplementation(async () => PENDING);
       stub?.restore();
@@ -234,6 +237,21 @@ describe("the publish card on the conversation hosts (cinatra#4150)", () => {
       expect(cards[0]!.getAttribute("data-lifecycle-card-state")).toBe("pending");
       // The panel decides its approval banner from the SAME read the card drew, so the two cannot disagree.
       expect(panelReads.get(HELD_RUN_ID)?.state?.state).toBe("pending");
+      expect(root.querySelector(selector)).toBe(panel);
+      // red-first-expect: hidden during publish
+      expect(panel.closest("[hidden]")?.getAttribute("data-inline-run-panel-stood-down"), "hidden during publish").toBe(HELD_RUN_ID);
+      expect(panel.closest("[hidden]")?.getAttribute("aria-hidden")).toBe("true");
+
+      publishStateMock.mockImplementation(async () => ({ state: "none" }));
+      stub.restore();
+      stub = installWidgetServiceStub({ publishDecision: () => ({ state: "none" }), ...NO_HOLD });
+      await act(async () => {
+        report!(HELD_RUN_ID, "running");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(root.querySelector(CARD)).toBeNull();
+      expect(root.querySelector(selector)).toBe(panel);
+      expect(panel.closest("[hidden], [aria-hidden=true], [data-inline-run-panel-stood-down]")).toBeNull();
     },
   );
 
