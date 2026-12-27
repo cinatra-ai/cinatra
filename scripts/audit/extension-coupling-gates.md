@@ -2588,6 +2588,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
+| `marketplace-service-functions-gate.mjs` | `marketplace-service-functions-gate.recorded.json` | a new entry in `leaving`, `places` or an `onlyIn`, or a function moved from `leaving` to `functions` (cinatra#7998; see `marketplace-service-functions-gate.md`) | `MARKETPLACE_SERVICE_FUNCTIONS_BASE` |
 
 The rules the helper holds for every gate:
 

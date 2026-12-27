@@ -225,6 +225,9 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // proof) in a shrink-only list; no import. The entry leaves with the vendored
   // package.
   "scripts/ci/required-only-packages-suite.list.json",
+  // The check of the functions this package offers, with its tests (cinatra#7998).
+  "scripts/audit/marketplace-service-functions-gate.mjs",
+  "scripts/audit/__tests__/marketplace-service-functions-gate.test.mjs",
 ]);
 
 /** Files / directories the scanner skips entirely (perf + accuracy).

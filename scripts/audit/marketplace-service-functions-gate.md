@@ -1,0 +1,96 @@
+# Core talks to the marketplace only through a recorded list of functions
+
+Check: `scripts/audit/marketplace-service-functions-gate.mjs` (cinatra#7998, part of cinatra#7956).
+Record: `scripts/audit/marketplace-service-functions-gate.recorded.json`.
+Tests: `scripts/audit/__tests__/marketplace-service-functions-gate.test.mjs`.
+
+Prices, products and the approval of an extension belong on the marketplace.
+Core submits an extension and then shows the state, the date and a link. It
+holds no page, form field or call that sets a price, describes a product or
+approves an extension. The approval of an agent run or of a permission inside
+Cinatra is not meant.
+
+Reasons for the check: such places stand in core today, a decided rule needs a
+check, and they must not come back once they are removed.
+
+```
+node scripts/audit/marketplace-service-functions-gate.mjs            # check (exit 0 clean, 1 findings)
+node scripts/audit/marketplace-service-functions-gate.mjs --census   # print what it finds
+```
+
+It runs in the root unit suite (`pnpm test:root`) through its tests.
+
+## What it reads
+
+1. **What the client package offers.** Core reaches the marketplace through one
+   package, `packages/marketplace-mcp-client`; that no other file imports it is
+   held by `marketplace-mcp-client-banned.mjs`. TypeScript reads the types of
+   every entry of its `package.json`: each exported value, each function that an
+   export holds or returns (the functions of the client), and the input fields
+   of each function, also inside other fields and lists.
+2. **Which service each function calls.** Every call goes through
+   `callMarketplaceTool`; its first argument names the service.
+3. **Who uses a function that has to leave.** The code files under `src/` and
+   `packages/*/src/`, without tests, stories and `.d.ts`. TypeScript resolves
+   each import with the repository's `tsconfig.json`. A function or component
+   that uses such a function is followed to the files that import it, up to the
+   page. A value that is no function, for example a list of sources, ends the
+   way: the file with the list is a place, the readers of the list are not.
+4. **Who uses the address of the marketplace**: the exports with `onlyIn` in the
+   record.
+
+It reads no words. A name is compared only with the names of the client's own
+functions.
+
+| Written form | Read |
+|---|---|
+| a new function in the client | yes |
+| a new exported function of the package, or one in an exported object | yes |
+| a new entry in `exports` of its `package.json` | yes |
+| a new input field, inside another field, or of a list's entries | yes |
+| an input field of any content (`Record<string, …>`, `unknown`) | yes |
+| a recorded function that calls another service | yes |
+| `callMarketplaceTool("…")` in a function that is not offered | yes |
+| the service named by a constant | yes |
+| the service named by a parameter | yes, refused |
+| `callTool(…)` past `callMarketplaceTool` | yes, refused |
+| `client.approve(…)`, `client["approve"](…)` | yes |
+| `const { approve } = client`, also renamed | yes |
+| `import { action }`, also renamed, default or `import * as` | yes |
+| `await import(…)`, `import(…).then(…)`, `lazy(() => import(…))` | yes |
+| `export { x } from`, also renamed, `export * from` | yes |
+| a component that uses the action, in another page | yes |
+| through a helper of the same file, `memo(…)`, an export list | yes |
+| a page in a folder named `test`; a package of core | yes |
+| the address of the marketplace in another file | yes |
+| a type (`import type`, `ReturnType<typeof …>`) | no, a type calls nothing |
+| a comment or a text with such a name | no |
+| the given answers of the client's stand-in for tests | no, it sends nothing |
+
+## The record
+
+- `functions`: what stays, with the input fields and the reason core needs it.
+  `onlyIn` names the only files that may use it.
+- `leaving`: the functions that belong on the marketplace, each with the issue
+  that removes it.
+- `places`: each file that uses one of them, and what it uses. A second use of
+  the same function in the same file is no new place.
+
+A finding is something that is not recorded, and an entry whose code is gone.
+Against the base branch `leaving`, `places` and `onlyIn` only shrink, and a
+function cannot move from `leaving` to `functions`. A new function that stays is
+added to `functions` with its reason; one that sets a price or a product or
+decides an approval is never added.
+
+## What it does not read
+
+- Whether the reason of a new entry is true. A person reads that in the review.
+- A page or form field that sends nothing to the marketplace.
+- What a function of the package does beside its call of a service, and what is
+  sent inside a field that is recorded already.
+- Other ways to the marketplace: an address written into a file of core is held
+  by `core-outside-system-gate.mjs`; an address read from the environment is not
+  read here.
+- A function that reaches a page as a value, through a list, a parameter or a
+  field, and `import * as` that is passed on.
+- Another repository, and scripts and tests of this one.
