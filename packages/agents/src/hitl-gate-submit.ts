@@ -413,8 +413,6 @@ export function withContextSelectorEnvelope(
  */
 export function liftRendererApprovalNote(
   xRenderer: string,
-  buffered: Record<string, unknown>,
-  now: string = new Date().toISOString(),
 ): { approvalNote: string } | null {
   // A step whose binding declares the setup form kind (cinatra#5445). Its note
   // is empty: core names no field of an agent's form (cinatra#5700).

@@ -234,7 +234,8 @@ describe("agent-run resume + WayFlow text-only envelope", () => {
 
 // cinatra#5291: the resume payload is not rewritten by the name of one pack's step.
 describe("a gate under the former list step's name", () => {
-  it("gets no approval note built from its values", () => {
-    expect(liftRendererApprovalNote("@cinatra-test/pack-agent:list-picker", { listIds: ["L1"] })).toBeNull();
+  // red-first-pin: gets no approval note
+  it("gets no approval note", () => {
+    expect(liftRendererApprovalNote("@cinatra-test/pack-agent:list-picker")).toBeNull();
   });
 });

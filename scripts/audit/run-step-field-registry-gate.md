@@ -319,9 +319,9 @@ items is new.
 The last two are components that the registry itself returns. Their resolutions are reached
 only through a resolution of the first three files. They are recorded so that a new
 resolution there is seen as well. Every item names cinatra#5851. The list is empty when
-every run screen draws these inputs through the surface renderer (cinatra#5649).
+every run screen draws these inputs through the surface renderer (cinatra#7716).
 
-The rule `mounts` starts with these items (seeded by stage 3), each naming cinatra#5649, the
+The rule `mounts` starts with these items (seeded by stage 3), each naming cinatra#7716, the
 issue that removes them:
 
 | File | Mounts | Forms |

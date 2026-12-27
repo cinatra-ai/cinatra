@@ -271,29 +271,25 @@ describe("liftRendererApprovalNote", () => {
       senderName: undefined,
     });
     expect(none).toBe("{}");
-    expect(liftRendererApprovalNote(DECLARED_SETUP, {}, NOW)).toEqual({ approvalNote: none });
-    expect(liftRendererApprovalNote(DECLARED_SETUP, { accountScope: "all" }, NOW)).toEqual({ approvalNote: none });
-    // A form with fields of the three once-named names gets the same.
-    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
-    expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toEqual({ approvalNote: "{}" });
+    expect(liftRendererApprovalNote(DECLARED_SETUP)).toEqual({ approvalNote: none });
     // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
-    expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
-    expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
+    expect(liftRendererApprovalNote(UNDECLARED_SUFFIX)).toBeNull();
+    expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX)).toBeNull();
   });
 
   it.each(["scrape-schema-review", "final-list-review"])(
     "a renderer id ending in :%s lifts no approval note",
     (suffix) => {
       const id = `@example-org/review-agent:${suffix}`;
-      expect(liftRendererApprovalNote(id, { instructions: "Review", listName: "Spring" }, NOW)).toBeNull();
+      expect(liftRendererApprovalNote(id)).toBeNull();
     },
   );
 
   it("returns null for renderers without a lift", () => {
-    expect(liftRendererApprovalNote("@cinatra-ai/x:output", { a: 1 }, NOW)).toBeNull();
+    expect(liftRendererApprovalNote("@cinatra-ai/x:output")).toBeNull();
     // Core knows no list step by its name any more (cinatra#5291): the declared choice answers in its own words.
-    expect(liftRendererApprovalNote("@cinatra-ai/x:list-picker", { listIds: ["l1"], listNames: ["One"] }, NOW)).toBeNull();
-    expect(liftRendererApprovalNote(GROUPED_SETUP_FORM_RENDERER_ID, {}, NOW)).toBeNull();
+    expect(liftRendererApprovalNote("@cinatra-ai/x:list-picker")).toBeNull();
+    expect(liftRendererApprovalNote(GROUPED_SETUP_FORM_RENDERER_ID)).toBeNull();
   });
 });
 

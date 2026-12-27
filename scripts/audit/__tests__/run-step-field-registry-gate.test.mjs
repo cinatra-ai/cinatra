@@ -704,7 +704,7 @@ const KIT_FILES = {
   [STEP_A]: `import { PretendWrapper } from "./pretend-wrapper";\nexport function StepA({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`,
 };
 const KIT_ITEMS = { [DECLARING]: entry("PretendExpr#1", "PretendWrapper#1", "pickPretendEntry#1"), [NEIGHBOURS]: entry("PretendCore#1") };
-const mountEntry = (...items) => ({ issue: "cinatra#5649", count: items.length, items });
+const mountEntry = (...items) => ({ issue: "cinatra#7716", count: items.length, items });
 const KIT_MOUNTS = { [STEP_A]: mountEntry("StepA:PretendWrapper#1") };
 const writeBothRules = (m, root, mounts = KIT_MOUNTS) => writeFile(join(root, m.LIST_REL), m.listDocument(KIT_ITEMS, {}, mounts));
 const readText = (m, root) => readFileSync(join(root, m.LIST_REL), "utf8");

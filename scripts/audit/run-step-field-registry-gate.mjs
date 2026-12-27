@@ -118,7 +118,7 @@
 //     name such a component, the first side in source order is the one recorded.
 // Each such mount is an item of the mounting file, `<scope>:<component>#<n>`
 // (`<component>` the imported name), under the list's `mounts`, with the same
-// judgment as the items. Its seed names cinatra#5649. The mounts are read in
+// judgment as the items. Its seed names cinatra#7716. The mounts are read in
 // the same files as the items.
 //
 // THE FORMS AGAINST THE BASE. The list names the forms its mounts were read in
@@ -242,12 +242,12 @@ export const GATE_REL = "scripts/audit/run-step-field-registry-gate.mjs";
 export const LIST_BASE_VAR = "RUN_STEP_FIELD_REGISTRY_BASE";
 export const ISSUE = "cinatra#5851";
 /** The issue that removes the items of the rule `mounts` (every run screen draws through the surface renderer). */
-export const MOUNTS_ISSUE = "cinatra#5649";
+export const MOUNTS_ISSUE = "cinatra#7716";
 const GATE = "run-step-field-registry";
 const NOTE =
   "Run step field registry gate (cinatra#5851): per file, each call that resolves an input the agent asks for through " +
   "the field renderer registry instead of the surface renderer, recorded as <scope>#<n> (items); and per file, each mount of a " +
-  "component in another file whose own code resolves through it, recorded as <scope>:<component>#<n> (mounts, cinatra#5649); a list that may only shrink. " +
+  "component in another file whose own code resolves through it, recorded as <scope>:<component>#<n> (mounts, cinatra#7716); a list that may only shrink. " +
   "Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.";
 
 /**
