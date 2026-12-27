@@ -265,6 +265,8 @@
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
 //
+// MODULE CONSTANTS (cinatra#7326): read top-level constant names and plain string values.
+//
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
@@ -5235,11 +5237,12 @@ function plainStringValue(node) {
 
 /** The module-level `const` declarations of a source file with an identifier name (top-level
  *  `const` and `export const` statements, not `declare const`, which declares no value of the
- *  module), as { decl, exported } (`exported`: the statement carries an inline `export`). */
+ *  module), as { decl, exported } (`exported`: the statement carries an inline `export`). `await using`
+ *  shares a flag bit with `const`, so the whole block-scope kind is compared. */
 function moduleLevelConsts(sf) {
   const out = [];
   for (const st of sf.statements) {
-    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+    if (!ts.isVariableStatement(st) || (st.declarationList.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) continue;
     const mods = ts.getModifiers(st) ?? [];
     if (mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) continue;
     const exported = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
@@ -5564,6 +5567,7 @@ export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
+export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5595,12 +5599,36 @@ function positionFinding({ rule, file, line, label, message, suffix = "" }, name
   return candidates[0].f;
 }
 
+// With a scheme or without one: `https://…`, `wss://…`, `//…`.
+const WEB_LINK_RE = /^(?:[a-z][a-z\d+.-]*:)?\/\//i;
+
+/** One finding for a constant's name and one for its value, whatever another rule reports there. */
+function moduleConstantFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  for (const { decl } of moduleLevelConsts(sf)) {
+    const init = unwrap(decl.initializer);
+    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) continue;
+    const name = decl.name.text;
+    const line = sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1;
+    const add = (label, text) => {
+      const names = positionMatches(text, combined);
+      if (names.length) out.push(positionFinding({
+        rule: VENDOR_MODULE_CONSTANT_RULE, file, line, label, message: "core names a constant after an outside vendor",
+      }, names, baselineKeys));
+    };
+    add(`constant ${name}`, name);
+    const value = plainStringValue(init);
+    if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value);
+  }
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
-  const out = [];
+  const out = moduleConstantFindings(file, sf, combined, baselineKeys);
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -5958,6 +5986,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
+  "vendor-name-in-module-constant",
   // cinatra#7328, stages 1 through 3.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
