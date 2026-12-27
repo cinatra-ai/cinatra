@@ -404,15 +404,17 @@ export function createScriptedChatSelfMcpDispatch(params: {
   orgId: string | null;
   /** The session's platform role, unfloored and uninvented. */
   platformRole: "platform_admin" | "member";
+  /** The run of this answer, which the real token names too (cinatra#7964). */
+  turnRunId?: string;
   onDispatched?: OnDispatched;
 }): ScriptedSelfMcpDispatch {
-  const { userId, orgId, platformRole, onDispatched } = params;
+  const { userId, orgId, platformRole, turnRunId, onDispatched } = params;
   return createDispatchWithBearer({
     mintToken: (mcpUrl) =>
       issueChatMcpActorToken(
         { delegation: "chat", userId, orgId, platformRole },
         // Signed for the URL this dispatch calls (see createDispatchWithBearer).
-        { audience: mcpUrl },
+        { audience: mcpUrl, turnRunId },
       ),
     clientName: "cinatra-scripted-chat-turn",
     onDispatched,

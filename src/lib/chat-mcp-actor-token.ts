@@ -53,6 +53,8 @@ type ChatMcpActorTokenClaims = {
   org: string | null;
   prole: ChatMcpPlatformRole;
   scope: "mcp:connect";
+  /** The run of the answer that this token was made for (cinatra#7964). */
+  run?: string;
   aud: string;
   iss: string;
   iat: number;
@@ -104,6 +106,13 @@ const TOKEN_TTL_SECONDS = 30 * 60;
  * the rotating credential out of the cache-sensitive part of the request, which
  * is a provider-transport question, not a mint-clock one. The honest claim is
  * therefore: a large reduction in avoidable misses, not "caching is now on".
+ *
+ * SINCE cinatra#7964 THE TOKEN OF AN ANSWER NAMES ITS RUN, so each answer has its
+ * own bytes; only tokens without a run still repeat. The one measurement there is
+ * (cinatra#2847) says that this costs nothing at OpenAI: both builds it compared
+ * made a new token every second, and 9,600 of 9,893 input tokens were still read
+ * from the cache. The Anthropic adapter sends the token beside the tools, in
+ * `mcp_servers`; no measurement exists there.
  */
 const TOKEN_ISSUE_BUCKET_SECONDS = 5 * 60;
 const AUTH_BASE_PATH = "/api/auth";
@@ -157,9 +166,12 @@ function issueIssuer(audience: string): string {
  * origin. The token is still checked by the same verifier against THIS
  * request's own origin: an override cannot make a token valid anywhere other
  * than the URL it names, and the claims that carry authority are unchanged.
- * The real-model path passes no options and keeps the default audience.
+ * The real-model path keeps the default audience.
+ *
+ * `turnRunId` names the run of the answer that makes the token. Pass it only for a
+ * run that has an answer row: the token of any other run is refused.
  */
-export type ChatMcpActorTokenOptions = { audience?: string };
+export type ChatMcpActorTokenOptions = { audience?: string; turnRunId?: string };
 
 /**
  * The floored mint instant, in whole seconds. Exported so the byte-stability
@@ -186,6 +198,7 @@ export function issueChatMcpActorToken(
     org: input.orgId,
     prole: input.platformRole,
     scope: TOKEN_SCOPE,
+    ...(options.turnRunId !== undefined ? { run: options.turnRunId } : {}),
     aud: audience,
     iss: issueIssuer(audience),
     iat: issuedAt,
@@ -232,12 +245,14 @@ function isPlatformRole(value: unknown): value is ChatMcpPlatformRole {
   return value === "platform_admin" || value === "member";
 }
 
+/** Signature and claims only. Whether the answer of `turnRunId` still runs is asked
+ *  by the one caller, `chat-mcp-actor-authorization.ts`. */
 export function verifyChatMcpActorToken(input: {
   authHeader: string | null;
   request: Request;
   expectedAudience: string;
   expectedIssuer: string;
-}): ChatMcpActor | null {
+}): (ChatMcpActor & { turnRunId?: string }) | null {
   try {
     const { authHeader, expectedAudience, expectedIssuer } = input;
     const token = readBearer(authHeader);
@@ -264,6 +279,8 @@ export function verifyChatMcpActorToken(input: {
     if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
     if (!(typeof payload.org === "string" || payload.org === null)) return null;
     if (!isPlatformRole(payload.prole)) return null;
+    // A run that is there but names nothing is a defect, and no token from before.
+    if (payload.run !== undefined && (typeof payload.run !== "string" || !payload.run)) return null;
     // Exact aud + iss binding to THIS request's canonical
     // origin (passed by the MCP transport). Membership-in-trusted-set is
     // NOT enough: it would let a token minted for the public funnel URL be
@@ -294,6 +311,7 @@ export function verifyChatMcpActorToken(input: {
       userId: payload.sub,
       orgId: payload.org,
       platformRole: payload.prole,
+      ...(payload.run !== undefined ? { turnRunId: payload.run } : {}),
     };
   } catch {
     return null;

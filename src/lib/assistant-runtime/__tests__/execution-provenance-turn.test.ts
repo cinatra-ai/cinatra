@@ -358,6 +358,18 @@ describe("cinatra#7964: a tool asks before it starts", () => {
     expect(beforeTool).toHaveBeenCalledTimes(2);
     expect(await turn()).toEqual(["skill", "sandbox"]);
   });
+
+  it("names its run in the token for the provider's tools only when the run has an answer", async () => {
+    const { issueChatMcpActorToken } = await import("@/lib/chat-mcp-actor-token");
+    const named = async (beforeTool?: () => Promise<void>) => {
+      vi.mocked(issueChatMcpActorToken).mockClear();
+      await turn(beforeTool);
+      return vi.mocked(issueChatMcpActorToken).mock.calls.map(([, options]) => options?.turnRunId);
+    };
+    expect(await named(async () => {})).toEqual(["run-provenance"]);
+    // The box under a run has no answer row, so a token with a run would never work.
+    expect(await named()).toEqual([undefined]);
+  });
 });
 
 describe("a REAL execution stays visible in the transcript", () => {

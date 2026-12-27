@@ -1565,8 +1565,8 @@ export function findChatConversationPathForAgentRun(
  * IS THIS TURN STILL RUNNING — and if not, is that a fact or an outage?
  *
  *   active   — the row is there and its status is still `running`;
- *   ended    — no run id was named, no row carries it, or the turn reached
- *              `completed`/`error`;
+ *   ended    — no run id was named, no row carries it, the turn reached
+ *              `completed`/`error`, or somebody asked it to stop (cinatra#7964);
  *   unknown  — the store could not answer at all.
  *
  * THREE answers, not two, and for the same reason the widget session predicate
@@ -1582,7 +1582,8 @@ export function findChatConversationPathForAgentRun(
  * ITS CALLER (cinatra#2687) is the widget OBO token's authorization layer: the
  * token seals the run id of the turn that minted it, and a turn that has reached
  * a terminal status can no longer authorize a CMS write — even inside the
- * token's own 120 seconds.
+ * token's own 120 seconds. Since cinatra#7964 the token of the signed-in chat asks
+ * the same question (`chat-mcp-actor-authorization.ts`).
  *
  * WHAT "ENDED" IS PRECISELY (codex round 0, MEDIUM 1). The revocation instant is
  * the terminal STATUS COMMIT, which `streamAgUiChatTurn` performs AFTER the
@@ -1608,7 +1609,7 @@ export function readAssistantTurnActivityByRunId(runId: unknown): AssistantTurnA
       connectionString: getPostgresConnectionString(),
       queries: [
         {
-          text: `SELECT status
+          text: `SELECT status, stop_requested_at
                  FROM "${schemaIdent()}"."assistant_turns"
                  WHERE run_id = $1
                  ORDER BY created_at DESC, id
@@ -1622,7 +1623,7 @@ export function readAssistantTurnActivityByRunId(runId: unknown): AssistantTurnA
     return "unknown";
   }
   if (!row) return "ended";
-  return row.status === "running" ? "active" : "ended";
+  return row.status === "running" && !row.stop_requested_at ? "active" : "ended";
 }
 
 /** List a thread's turns in creation order (uses the per-thread index). */
