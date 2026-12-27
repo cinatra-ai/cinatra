@@ -85,12 +85,36 @@ it.each(["account.json", "tests/account.json"])("judges the key block of a servi
   expect(await scan(path, account(tooShort))).toEqual([]);
 });
 
-it.each(["README.md", "docs/readme", "__tests__/data", "tests/a", "x/test/b", "a.test.ts", "b.spec.js"])(
+it.each(["README.md", "docs/readme", "__tests__/data", "src/__tests__/account.json", "a.test.ts", "b.spec.js"])(
   "exempts only marked matches in %s",
   async (path) => {
     expect(await scan(path, [token("DuMMy"), "example: " + token()].join("\n"))).toEqual([secret(path, 2)]);
   },
 );
+
+it.each(["openapi.spec.json", "config.test.yaml", "tests/a", "x/test/b"])(
+  "reports a marked match in %s, which is no test file by the recorded rule",
+  async (path) => {
+    expect(await scan(path, token("DuMMy"))).toEqual([secret(path, 1)]);
+  },
+);
+
+// A run of backslashes this long took minutes when each start read it again.
+it("reads a key block with a long run of backslashes in linear time", async () => {
+  const data = block(plain, "\\".repeat(200_000) + "x");
+  const start = performance.now();
+  expect(await scan("data", data)).toEqual([]);
+  expect(performance.now() - start).toBeLessThan(5000);
+});
+
+it.each([
+  ["line breaks", "\n", "\\\\n"],
+  ["slashes", "/", "\\\\/"],
+])("reads %s written with two backslashes in a key block", async (_, plainForm, writtenForm) => {
+  const data = block(plain, wrap(body)).replaceAll(plainForm, writtenForm);
+  expect(data).toContain(writtenForm);
+  expect(await scan("data", data)).toEqual([secret("data", 1)]);
+});
 
 it.each(["example", "fake", "sample", "placeholder", "XxXx", "7".repeat(8)])("limits the %s exemption to examples", async (mark) => {
   expect(await scan("README", token(mark))).toEqual([]);
@@ -158,7 +182,6 @@ pe.writeUInt32LE(128, 0x3c);
 pe.write("PE", 128);
 it.each([
   ["src/binding.gyp", "{}"],
-  ["addon.NoDe", "text"],
   ["elf", Buffer.from("7f454c46", "hex")],
   ...["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf"].map((hex) => [hex, Buffer.from(hex, "hex")]),
   ["module", Buffer.from("0061736d01000000", "hex")],
@@ -174,6 +197,7 @@ it.each([
   ["text", "MZ" + "a".repeat(120)],
   ["truncated", pe.subarray(0, 130)],
   ["image", Buffer.from("89504e470d0a1a0a", "hex")],
+  ["addon.node", "text"],
 ])("ignores %s without a program signature", async (path, bytes) => {
   expect(await scan(path, bytes)).toEqual([]);
 });

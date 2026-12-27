@@ -11,7 +11,10 @@
 //   mark.
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json.
-// - machine code: the name and the leading bytes of every file.
+// - machine code: `binding.gyp` by its name, a compiled program by the leading
+//   bytes of the file, whatever it is called.
+// A test file is one by the recorded rule of this package: a code file named
+// `*.test.*` or `*.spec.*`, or a file under `__tests__`.
 // Not read yet: PGP private key blocks, and native build files other than
 // `binding.gyp`.
 // Nothing is unpacked, decoded further or run. A finding names the file, the
@@ -21,7 +24,7 @@
 import { posix } from "node:path";
 import { lintSource } from "@secretlint/core";
 import { getBuiltinRule, recommendedRules } from "@secretlint/core/builtin";
-import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
+import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES, TEST_CODE_FILE_RE, TESTS_FOLDER_RE } from "./conformance-rules.mjs";
 
 // A private key block is what its format says: a header line, what stands
 // between, and an end line. This one pattern finds it and `isKey` alone says
@@ -34,15 +37,33 @@ const keyBlock = `${marker("BEGIN")}([^-]*(?:-{1,4}[^-]+)*)${marker("END")}`;
 // The shortest private keys in use (Ed25519, X25519) have a body of 64.
 const shortestKeyBody = 64;
 
+// A line break or a slash written with backslashes, as in a text inside another,
+// is read as itself. The text is read once, part by part between backslashes, so
+// a long run of them costs no more than any other text.
+function written(text) {
+  const [first, ...parts] = text.split("\\");
+  const out = [first];
+  let run = 0;
+  for (const part of parts) {
+    run++;
+    if (!part) continue;
+    if (part[0] === "r" || part[0] === "n") out.push("\n", part.slice(1));
+    else if (part[0] === "/") out.push(part);
+    else out.push("\\".repeat(run), part);
+    run = 0;
+  }
+  out.push("\\".repeat(run));
+  return out.join("");
+}
+
 // Header lines (`Name: value`) are cut off first. What is left, without its
 // line breaks, written or escaped, has to be base64 as the platform writes it,
 // of at least the length above. A block is read as it stands: nothing is put
 // together from pieces.
 function isKey(between) {
-  const lines = between.replace(/\\+[rn]/g, "\n").replace(/\\+\//g, "/")
-    .split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
-  while (lines.length && lines[0].includes(":")) lines.shift();
-  const body = lines.join("");
+  const lines = written(between).split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
+  const start = lines.findIndex((line) => !line.includes(":"));
+  const body = start === -1 ? "" : lines.slice(start).join("");
   return body.length >= shortestKeyBody && Buffer.from(body, "base64").toString("base64") === body;
 }
 
@@ -80,7 +101,7 @@ function decode(bytes) {
 const magic = new Set([0x0061736d, 0x7f454c46, 0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf]);
 
 function machineCode(name, bytes) {
-  if (name === "binding.gyp" || /\.node$/i.test(name)) return true;
+  if (name === "binding.gyp") return true;
   if (bytes.length >= 4 && magic.has(bytes.readUInt32BE(0))) return true;
   if (bytes.length < 64 || bytes.readUInt16BE(0) !== 0x4d5a) return false;
   const offset = bytes.readUInt32LE(0x3c);
@@ -88,10 +109,7 @@ function machineCode(name, bytes) {
 }
 
 function exampleFile(file) {
-  const name = posix.basename(file);
-  return /^readme(?:\.|$)/i.test(name) ||
-    /(?:^|\/)(?:__tests__|tests?)\//.test(file) ||
-    /.\.(?:test|spec)\..+/.test(name);
+  return /^readme(?:\.|$)/i.test(posix.basename(file)) || TEST_CODE_FILE_RE.test(file) || TESTS_FOLDER_RE.test(file);
 }
 
 function example(content, [start, stop]) {
