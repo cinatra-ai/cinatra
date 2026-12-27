@@ -35,7 +35,6 @@ describe("passthrough step failure text", () => {
     ["action_release_on_earlier_reviews", "This release rests on a review of an earlier run, so a flow step cannot write with it."],
   ])("reads the host sentence for %s", (code, sentence) => {
     expect(passthroughStepRefusalText(code)).toBe(sentence);
-    // red-first-expect: is not a function
     expect(readPassthroughStepRefusal(prefix + JSON.stringify({ error: sentence, code }))).toEqual({ code, sentence });
   });
 
@@ -59,7 +58,6 @@ describe("passthrough step failure text", () => {
     ["words after", failure + " after"],
     ["a line break after", failure + "\n"],
   ])("leaves a text with %s unchanged", (_what, text) => {
-    // red-first-expect: is not a function
     expect(readPassthroughStepRefusal(text)).toBeNull();
   });
 });
