@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
 
@@ -14,8 +15,8 @@ import * as path from "node:path";
 // refusing stage is a measurement rather than a hypothesis.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
-//   SUPABASE_DB_URL=<your scratch-database DSN> pnpm test:widget-schedule-grant
+// includes exactly one file. Every run needs scratch Postgres and its own Redis.
+//   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<dedicated Redis URL> pnpm test:widget-schedule-grant
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #2935 tier's shape and reasoning.
 // The REPOSITORY ROOT. This config lives in `vitest/integration/`, so `__dirname`
@@ -24,7 +25,9 @@ import * as path from "node:path";
 const root = path.resolve(__dirname, "..", "..");
 
 /** The throwaway schema this tier builds and drops. */
-const TEST_SCHEMA = "cinatra_x3052";
+const TEST_SCHEMA = `cinatra_x3052_${randomUUID().replaceAll("-", "")}`;
+// globalSetup runs in the config process, before test.env reaches workers.
+process.env.CINATRA_X3052_SCHEMA = TEST_SCHEMA;
 
 export default defineConfig({
   resolve: {
@@ -45,6 +48,7 @@ export default defineConfig({
     // The widget graph reads the Better Auth tables at IMPORT time, so the
     // scratch schema and the public floor have to exist before the suite is
     // loaded at all — which is what a global setup is and a hook is not.
+    setupFiles: ["src/lib/test-support/own-queue.ts"],
     globalSetup: ["src/lib/lifecycle/__tests__/widget-schedule-grant.setup.ts"],
     include: [
       "src/lib/lifecycle/__tests__/widget-schedule-grant.integration.test.ts",
@@ -56,6 +60,7 @@ export default defineConfig({
       // says "you are in the lane that exists to run these", turning a missing
       // SUPABASE_DB_URL from a quiet skip into a hard, self-describing throw.
       CINATRA_WIDGET_SCHEDULE_GRANT_REALDB: "1",
+      CINATRA_X3052_SCHEMA: TEST_SCHEMA,
       SUPABASE_SCHEMA: TEST_SCHEMA,
       // The audience and issuer the widget OBO token is minted and verified
       // against in this tier. A fixed local origin, so the exact-match binding

@@ -313,6 +313,10 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
   ],
+  "2026-12-26": [
+    "connector.calls-chat-route",
+    "connector.starts-agent",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -1171,6 +1175,45 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+// Collect declarations before reading uses, so a parameter or a later local
+// declaration hides an outer constant throughout its scope.
+function localBindings(ts) {
+  const declared = new Map();
+  const declare = (scope, name, value) => {
+    if (!declared.has(scope)) declared.set(scope, new Map());
+    declared.get(scope).set(name, value);
+  };
+  const scopeOf = (node) => {
+    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
+    const list = node.parent;
+    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
+    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+    return scope;
+  };
+  const collect = (node) => {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      const scope = scopeOf(node);
+      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      const bind = (name) => {
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
+      };
+      bind(node.name);
+    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+      declare(node.parent, node.name.text, null);
+    }
+  };
+  const lookup = (identifier) => {
+    for (let scope = identifier.parent; scope; scope = scope.parent) {
+      const names = declared.get(scope);
+      if (names?.has(identifier.text)) return names.get(identifier.text);
+    }
+    return undefined;
+  };
+  return { collect, lookup };
+}
+
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
@@ -1197,35 +1240,12 @@ export function objectWriteLines(rel, text, label = rel) {
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
     return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
   };
-  // Scope node -> name -> the value of a plain `const`, else null (every other
-  // binding of the name hides an outer one).
-  const declared = new Map();
+  const bindings = localBindings(ts);
   // The names whose object gets a `typeHint`, or unread properties, after it is built.
   const completed = new Set();
-  const declare = (scope, name, value) => {
-    if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, value);
-  };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
   const collect = (node) => {
-    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const scope = scopeOf(node);
-      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? unwrap(node.initializer) : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
-      };
-      bind(node.name);
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, null);
-    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    bindings.collect(node);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
       const target = unwrap(node.expression);
       if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
@@ -1256,9 +1276,7 @@ export function objectWriteLines(rel, text, label = rel) {
     if (value && ts.isIdentifier(value)) {
       const { text: name } = value;
       if (completed.has(name)) return false;
-      let scope = value.parent;
-      while (scope && !declared.get(scope)?.has(name)) scope = scope.parent;
-      value = scope ? declared.get(scope).get(name) : null;
+      value = unwrap(bindings.lookup(value));
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;
     return value.properties.every((p) => {
@@ -1359,6 +1377,74 @@ export function uiImportFindings(pkg, files, readText) {
     for (const spec of uiImportSpecifiers(rel, readText(rel))) {
       // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
       found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
+    }
+  }
+  return found;
+}
+
+/**
+ * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
+ * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
+ * type imports), also read contentEditorDispatch as any identifier or whole string.
+ * Read /api/chat or /api/assistants/chat only as the first argument of
+ * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
+ *
+ * Ignore comments and escaped spellings. Do not follow constants, wrapped,
+ * built or longer routes, or SDK imports via import(), require or another module.
+ */
+export const CONNECTOR_WORK_RULES = Object.freeze({
+  startsAgent: "connector.starts-agent",
+  callsChatRoute: "connector.calls-chat-route",
+});
+
+const DISPATCH_ID = "@cinatra-ai/host:content-editor-dispatch";
+const DISPATCH_KEY = "contentEditorDispatch";
+const CHAT_ROUTES = ["/api/chat", "/api/assistants/chat"];
+
+function connectorWorkInFile(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
+  const sdk = "@cinatra-ai/sdk-extensions";
+  const importsSdk = sf.statements.some((statement) => {
+    if (!ts.isImportDeclaration(statement)) return false;
+    const source = literal(statement.moduleSpecifier);
+    return source === sdk || source?.startsWith(sdk + "/");
+  });
+  const isFetch = (callee) =>
+    (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
+    (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
+    (ts.isElementAccessExpression(callee) && literal(callee.argumentExpression) === "fetch");
+
+  const found = new Set();
+  const visit = (node) => {
+    const value = literal(node);
+    if (value === DISPATCH_ID || (importsSdk && (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY)) {
+      found.add(CONNECTOR_WORK_RULES.startsAgent);
+    }
+    if (ts.isCallExpression(node) && node.arguments.length &&
+      CHAT_ROUTES.includes(literal(node.arguments[0])) && isFetch(node.expression)) {
+      found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+export function connectorWorkFindings(pkg, files, readText) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const found = [];
+  for (const rel of [...new Set(files)].sort()) {
+    if (!isUiImportFile(rel) || /(?:^|\/)(?:__tests__|node_modules)\//.test(rel)) continue;
+    const text = readText(rel);
+    // Only files that spell a capability or a chat path need the parser.
+    if (!text.includes(DISPATCH_ID) && !text.includes(DISPATCH_KEY) && !CHAT_ROUTES.some((route) => text.includes(route))) continue;
+    for (const rule of connectorWorkInFile(rel, text)) {
+      const detail = rule === CONNECTOR_WORK_RULES.startsAgent
+        ? "This file references content editor dispatch. Leave agent starts to the platform."
+        : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
+      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
     }
   }
   return found;

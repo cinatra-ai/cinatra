@@ -1627,7 +1627,7 @@
       "@cinatra-ai/github-connector": 12,
       "@cinatra-ai/google-appointment-schedules-connector": 1,
       "@cinatra-ai/google-calendar-connector": 2,
-      "@cinatra-ai/google-oauth-connector": 4
+      "@cinatra-ai/google-oauth-connector": 3
     },
     "src/lib/__tests__/connector-access-config-host.test.ts": {
       "@cinatra-ai/anthropic-connector": 1,
