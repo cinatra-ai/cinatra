@@ -296,7 +296,7 @@ export default defineConfig({
       // builders / semver compare — no pacote chain), mapped to the REAL
       // modules and listed BEFORE the barrel stub (first match wins) so the
       // deep-path consumers (extension-auto-update,
-      // extension-update-read-model-store, marketplace-sync-deps) get the
+      // extension-update-read-model-store, extension-newest-versions-deps) get the
       // genuine implementations.
       {
         find: "@cinatra-ai/registries/src/update-read-model",

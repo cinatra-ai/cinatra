@@ -29,10 +29,6 @@ describe("CURRENT_ALLOWLIST", () => {
     // published contract package. The list shrinks as the swap PR
     // migrates each one.
     expect([...CURRENT_ALLOWLIST]).toContain("src/app/configuration/environment/marketplace-publish-actions.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/src/sync-worker.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/src/package-mapper.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/tests/sync-worker.test.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/package.json");
   });
 });
 

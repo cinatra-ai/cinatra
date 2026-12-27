@@ -16,7 +16,7 @@ import "server-only";
  *     "applied"`. Multi-instance / cm-side admin-queue iteration is a
  *     follow-up (would require admin-bearer access from the worker).
  *
- * Resolution / failure modes mirror `buildMarketplaceSyncDeps`:
+ * Resolution / failure modes:
  *   - Returns null when the marketplace sync-worker bearer is unavailable
  *     so the dispatcher can log + still re-delay the loop (catching this
  *     null inside the handler is what keeps the perpetual-loop doctrine).

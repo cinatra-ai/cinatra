@@ -227,7 +227,7 @@ export function buildExtensionAutoUpdateActor(): Actor {
 
 /**
  * Read-model freshness window. The read model is refreshed per-package by the
- * hourly marketplace catalog-sync loop; an entry older than this reads STALE
+ * hourly newest-versions loop; an entry older than this reads STALE
  * and the row is skipped (fail-quiet — a neglected/stopped sync never drives
  * an update from an untrusted verdict). Mirrors the indicator slice's TTL.
  */

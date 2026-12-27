@@ -1,17 +1,7 @@
 export {
-  mapPackageMetadata,
-  type RawPackageJson,
-  type MappedMetadataResult,
-} from "./package-mapper";
-export {
-  checkScopeOwnership,
-  type ScopeOwnershipCheckInput,
-  type ScopeOwnershipCheckResult,
-} from "./scope-ownership";
-export {
-  runMarketplaceSync,
-  type PackageSourceInputs,
-  type PerPackageResult,
-  type SyncRunSummary,
-  type SyncWorkerDeps,
+  refreshNewestVersions,
+  type NewestVersionEntry,
+  type NewestVersionsDeps,
+  type NewestVersionsSummary,
+  type PublishedManifest,
 } from "./sync-worker";

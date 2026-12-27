@@ -6,7 +6,7 @@
 //   registry versions live (listExtensionPackages / getPublishedExtensionSummary).
 //   On GATEKEPT deployments the app process cannot reach the registry to
 //   enumerate versions at render time — only the server-side hourly
-//   catalog-sync loop (packages/marketplace-sync) can. This module is the
+//   newest-versions loop (packages/marketplace-sync) can. This module is the
 //   cached bridge: the sync loop WRITES a small per-package entry
 //   ({ latestVersion, latestSdkAbiRange, refreshedAt }) as it sweeps, and the
 //   installed-screen path READS those cached entries — no live enumeration.

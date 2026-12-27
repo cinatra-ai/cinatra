@@ -111,13 +111,10 @@ export const BACKGROUND_JOB_NAMES = {
   // LITELLM_PRICING_SYNC pattern. Seeded once at boot in
   // instrumentation.node.ts (jobId "audit-retention-daily" dedups restarts).
   AUDIT_RETENTION_ENFORCE: "audit-retention-enforce",
-  // Periodic Verdaccio → Cinatra Marketplace
-  // catalog reconciliation. Pulls `/-/all` from the configured Verdaccio
-  // registry, normalises each package's metadata + extracts the README
-  // (via `getPackageReadme` from `@cinatra-ai/registries`, size-capped),
-  // and POSTs `marketplace_package_sync_from_registry` per package to the
-  // marketplace MCP endpoint. Idempotent — re-runs converge.
-  MARKETPLACE_CATALOG_SYNC: "marketplace-catalog-sync",
+  // Stores the newest version of each package of the registry with the SDK range
+  // that it needs, for the update notice and the automatic updates. Sends
+  // nothing to the marketplace (cinatra#8007).
+  EXTENSION_NEWEST_VERSIONS_REFRESH: "extension-newest-versions-refresh",
   // Vendor-application lifecycle. Periodic recovery
   // sweep for namespace-reservation rows stuck in the `applied` state on the
   // cm side — broker (Verdaccio user) + WP cap-grant succeeded marketplace-
@@ -237,16 +234,11 @@ export const ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID =
   "artifact-provider-cache-evict-loop";
 export const AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID = "audit-retention-daily";
 export const LITELLM_PRICING_SYNC_LOOP_JOB_ID = "litellm-pricing-sync-weekly";
-/**
- * Canonical loop-job id for the marketplace catalog sync's periodic full
- * sweep. Per-promotion single-package reconciles are queued with their own
- * per-package id (`marketplace-catalog-sync:<package>@<version>`) so they
- * don't collide with the recurring loop's stable id.
- */
-export const MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID = "marketplace-catalog-sync-loop";
+/** Loop-job id of the hourly run that stores the newest version of each package. */
+export const EXTENSION_NEWEST_VERSIONS_REFRESH_LOOP_JOB_ID = "extension-newest-versions-refresh-loop";
 /**
  * Canonical loop-job id for the vendor-application state reconcile sweep.
- * Same contract as `MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID`: the boot seed
+ * Same contract as `EXTENSION_NEWEST_VERSIONS_REFRESH_LOOP_JOB_ID`: the boot seed
  * (instrumentation.node.ts) creates the job under this id and the handler
  * re-delays THIS job via moveToDelayed each cycle; any other id is a
  * legacy anonymous duplicate that runs once WITHOUT rescheduling. Drift

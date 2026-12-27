@@ -31,7 +31,7 @@ const TABLE = "extension_update_read_model";
 
 /**
  * Read-model freshness window. The read model is refreshed per-package by the
- * hourly marketplace catalog-sync loop; an entry older than this reads STALE
+ * hourly newest-versions loop; an entry older than this reads STALE
  * (→ fail-quiet, no chip) so a neglected/stopped sync never surfaces a wrong
  * "update available" verdict. Lenient (a full day) so a single missed hourly
  * sweep does not blank every chip.

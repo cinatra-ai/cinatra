@@ -1,7 +1,7 @@
 /**
  * Vendor-application state reconcile worker.
  *
- * Sibling to `@cinatra-ai/marketplace-sync`'s `runMarketplaceSync`. Drives the
+ * Drives the
  * `vendor_application_complete_recovery` ability on the cm side for every
  * namespace-reservation row this cinatra instance considers "stuck": the
  * broker (Verdaccio user) + WP cap-grant (CAP_VENDOR_PUBLISH) have already

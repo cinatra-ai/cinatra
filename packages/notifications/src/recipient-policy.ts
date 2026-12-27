@@ -162,10 +162,9 @@ const SYSTEM_JOBS = new Set<string>([
   "agent-run-trigger-release",
   "skill-match-batch-submit",
   "skill-match-batch-poll",
-  // Marketplace catalog Verdaccio→catalog reconciliation. Two modes:
-  // hourly full-sweep loop (canonical-id re-delay) + on-approval
-  // single-package one-shot. Both are system-initiated.
-  "marketplace-catalog-sync",
+  // Hourly loop that stores the newest version of each package of the registry
+  // (cinatra#8007). System-initiated.
+  "extension-newest-versions-refresh",
   // Vendor-application state reconciliation. 5-minute self-rescheduling
   // loop that finishes broker-OK-but-DB-failed approval transitions via the
   // sync-worker-only complete-recovery ability. System-initiated.

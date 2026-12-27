@@ -67,7 +67,8 @@ surface. Grouped overview:
   `connectors-catalog` (dependency-free built-in connector descriptors),
   `google-oauth-connection` (Google OAuth runtime facade).
 - **Marketplace & registries** — `registries` (registry client + dependency
-  resolution with lockfiles and integrity checks), `marketplace-sync`,
+  resolution with lockfiles and integrity checks), `marketplace-sync` (stores the
+  newest version of each package),
   `marketplace-mcp-client`, `marketplace-application-reconcile`.
 - **Extensions** — `extensions` (host-side lifecycle dispatcher, installed
   manifest, runtime capability discovery, safety gates), `extension-types`,

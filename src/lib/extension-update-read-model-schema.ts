@@ -1,6 +1,6 @@
 // Bootstrap DDL for extension_update_read_model (cinatra#1041 outcome 3) — the
 // cached per-package update read model (latest registry version + declared
-// sdkAbiRange) the hourly catalog-sync loop refreshes and the §III installed
+// sdkAbiRange) the hourly newest-versions loop refreshes and the §III installed
 // screen reads. Purely ADDITIVE new table → bootstrap DDL, no numbered
 // migration (migrations/README.md: the idempotent bootstrap owns additive
 // evolution; node-pg-migrate is for transformational change to populated

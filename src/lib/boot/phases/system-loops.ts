@@ -124,28 +124,28 @@ export function systemLoopPhases(): BootPhase[] {
       },
     },
     {
-      name: "seed-marketplace-catalog-sync",
+      name: "seed-extension-newest-versions-refresh",
       policy: "retryable",
       run: async () => {
-        // Seed the marketplace catalog sync's hourly full-sweep loop. The handler
-        // self-reschedules at 1h cadence after each run via moveToDelayed.
+        // Seed the hourly run that stores the newest version of each package. The
+        // handler self-reschedules at 1h cadence after each run via moveToDelayed.
         const {
           enqueueBackgroundJob,
           BACKGROUND_JOB_NAMES,
-          MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID,
+          EXTENSION_NEWEST_VERSIONS_REFRESH_LOOP_JOB_ID,
         } = await import("@/lib/background-jobs");
         await enqueueBackgroundJob(
-          BACKGROUND_JOB_NAMES.MARKETPLACE_CATALOG_SYNC,
+          BACKGROUND_JOB_NAMES.EXTENSION_NEWEST_VERSIONS_REFRESH,
           {},
           {
-            jobId: MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID,
+            jobId: EXTENSION_NEWEST_VERSIONS_REFRESH_LOOP_JOB_ID,
             delay: 60 * 60 * 1000, // 1h
             overwriteIfStale: true,
             skipWorker: true,
             inheritActorContext: false,
           },
         );
-        console.log("[marketplace-catalog-sync] hourly full-sweep loop scheduled (1h delay)");
+        console.log("[extension-newest-versions-refresh] hourly loop scheduled (1h delay)");
       },
     },
     {
@@ -327,7 +327,7 @@ export function systemLoopPhases(): BootPhase[] {
           {},
           {
             jobId: EXTENSION_AUTO_UPDATE_LOOP_JOB_ID,
-            delay: 60 * 60 * 1000, // 1h initial (post-boot settle + one catalog-sync sweep first); 24h cadence thereafter
+            delay: 60 * 60 * 1000, // 1h initial (post-boot settle + one run of the newest-versions loop first); 24h cadence thereafter
             overwriteIfStale: true,
             skipWorker: true,
             inheritActorContext: false,
