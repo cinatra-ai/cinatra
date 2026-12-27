@@ -111,7 +111,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
@@ -567,20 +567,21 @@ function lookupBinding(name, node) {
   return null;
 }
 
-/** The core file a relative or `@/` import names, or null. */
-function resolveImport(repoRoot, fromRel, spec) {
-  let base;
-  if (/^\.\.?(?:\/|$)/.test(spec)) base = join(dirname(fromRel), spec).split("\\").join("/");
-  else if (spec.startsWith("@/")) base = `src/${spec.slice(2)}`;
-  else return null;
-  base = base.replace(/\/+$/, ""); // `./kites/` names the folder.
-  const stem = base.replace(/\.(?:m?jsx?)$/, "");
-  const ends = [".ts", ".tsx", ".mts", ".js", ".mjs"];
-  const candidates = [base, ...ends.map((end) => stem + end), ...ends.map((end) => `${base}/index${end}`)];
-  for (const c of candidates) {
-    if (isHostScanFile(c) && existsSync(join(repoRoot, c))) return c;
-  }
-  return null;
+/** Finds the core file that a relative or `@/` import names, as TypeScript resolves it, or null. */
+function makeImportResolver(repoRoot) {
+  const root = resolve(repoRoot);
+  const options = {
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true,
+    baseUrl: root, paths: { "@/*": ["./src/*"] },
+  };
+  const cache = ts.createModuleResolutionCache(root, (name) => name, options);
+  return (fromRel, spec) => {
+    if (!/^(?:\.\.?(?:\/|$)|@\/)/.test(spec)) return null;
+    const found = ts.resolveModuleName(spec, join(root, fromRel), options, ts.sys, cache).resolvedModule;
+    if (!found) return null;
+    const rel = relative(root, found.resolvedFileName).split("\\").join("/");
+    return isHostScanFile(rel) ? rel : null;
+  };
 }
 
 /** The name of the function (or method) around `node`, or "(module)". */
@@ -763,7 +764,7 @@ function resolveUrl(expr, ctx, rel, depth = 0) {
   }
   if (b.kind === "default") return resolveUrl(b.init, ctx, rel, depth + 1);
   // An import: one hop to an exported const with a string-literal initializer.
-  const target = resolveImport(ctx.repoRoot, rel, b.module);
+  const target = ctx.resolveImport(rel, b.module);
   const tsf = target ? ctx.read(target) : null;
   if (!tsf) return null;
   for (const st of tsf.statements) {
@@ -820,9 +821,11 @@ export function outsideHostOf(text, hostComplete = true) {
  * `findings` are `{ file, name, host, line }`, one per call; `exempted` counts
  * the calls whose URL is a const of a first-party endpoint file.
  */
-export function scanHosts(repoRoot, { endpointFiles = {}, files, read = makeReader(repoRoot) } = {}) {
+export function scanHosts(repoRoot, {
+  endpointFiles = {}, files, read = makeReader(repoRoot), resolveImport = makeImportResolver(repoRoot),
+} = {}) {
   const scan = files ?? listHostScanFiles(repoRoot);
-  const ctx = { repoRoot, read };
+  const ctx = { read, resolveImport };
   const texts = new Map();
   for (const rel of scan) {
     try {
@@ -890,14 +893,15 @@ export const hostKey = (name, file) => `${name} @ ${file}`;
 function scanCode(repoRoot, endpointFiles) {
   const files = listHostScanFiles(repoRoot);
   const read = makeReader(repoRoot);
-  const hosts = scanHosts(repoRoot, { endpointFiles, files, read });
+  const resolveImport = makeImportResolver(repoRoot);
+  const hosts = scanHosts(repoRoot, { endpointFiles, files, read, resolveImport });
   const sources = files.map(read).filter((sf) => sf && !isUseClient(sf));
   const serves = coreRoutes(files);
   // A record type names its addresses in its own file and in each file that imports from it.
   const scanned = sources.filter((sf) => !Object.hasOwn(endpointFiles, sf.fileName));
   const recordNames = new Map(scanned.map((sf) => [sf.fileName, recordAddressNames(sf)]));
   const namesFor = (sf) => [sf.fileName, ...sf.statements.filter(ts.isImportDeclaration)
-    .map((d) => resolveImport(repoRoot, sf.fileName, d.moduleSpecifier.text))]
+    .map((d) => resolveImport(sf.fileName, d.moduleSpecifier.text))]
     .flatMap((file) => [...(recordNames.get(file) ?? [])]);
   const paths = scanned.flatMap((sf) => readPaths(sf, serves, unwrap, enclosingName, namesFor(sf)));
   return { hosts, paths };

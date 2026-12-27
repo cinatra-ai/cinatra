@@ -52,6 +52,7 @@ const recordMark = /(?:connectionId|apiKey)$/i;
 
 function isText(type) {
   if (!type) return false;
+  if (ts.isParenthesizedTypeNode(type)) return isText(type.type);
   if (ts.isUnionTypeNode(type)) {
     return type.types.some(isText) && type.types.every((t) => isText(t) || t.kind === K.UndefinedKeyword ||
       (ts.isLiteralTypeNode(t) && t.literal.kind === K.NullKeyword));

@@ -88,6 +88,7 @@ describe("address names from record types", () => {
   it.each([
     ["an object type with a connection", "type Kite = { nangoConnectionId?: string; kiteUrl: string };"],
     ["an interface with a key", 'interface Kite { "apiKey": string; "kiteUrl"?: string | null | undefined }'],
+    ["a type in parentheses", "type Kite = { connectionId: string; kiteUrl?: (string | null) };"],
     ["a type inside a parameter", "function save(input: { connectionId: string; kiteUrl: string }) {}"],
   ])("reads %s", (_, type) => {
     expectFound(check({ "src/read.ts": `${type} ${join}` }), ["src/read.ts:1 open /kites/view"]);
@@ -103,15 +104,31 @@ describe("address names from record types", () => {
     expectFound(r, ["src/kites/near.ts:1 open /kites/view", "src/lib/far.ts:1 open /kites/view"]);
   });
 
+  // Both files exist. Each declares another name, so the finding shows which file was read.
   it.each([
-    ["the folder above", "src/kites/index.ts", ".."],
-    ["the folder above with a slash", "src/kites/index.ts", "../"],
-    ["its own folder", "src/kites/air/index.ts", "."],
-    ["a folder with a slash", "src/kites/air/store/index.ts", "./store/"],
-  ])("reads the name through an import of %s", (_, file, specifier) => {
+    ["./store", "src/kites/air/store.ts", "src/kites/air/store/index.ts"],
+    ["./store.js", "src/kites/air/store.ts", "src/kites/air/store/index.ts"],
+    ["@/kites/air/store", "src/kites/air/store.ts", "src/kites/air/store/index.ts"],
+    ["./store/", "src/kites/air/store/index.ts", "src/kites/air/store.ts"],
+    ["@/kites/air/store/", "src/kites/air/store/index.ts", "src/kites/air/store.ts"],
+    [".", "src/kites/air/index.ts", "src/kites/air.ts"],
+    ["./", "src/kites/air/index.ts", "src/kites/air.ts"],
+    ["..", "src/kites/index.ts", "src/kites.ts"],
+    ["../", "src/kites/index.ts", "src/kites.ts"],
+  ])("an import of %s names %s and not %s", (specifier, named, other) => {
     const r = check({
-      [file]: "export type Kite = { connectionId: string; kiteUrl: string };",
-      "src/kites/air/read.ts": `import type { Kite } from "${specifier}"; ${join}`,
+      [named]: "export type Kite = { connectionId: string; kiteUrl: string };",
+      [other]: "export type Yacht = { connectionId: string; yachtUrl: string };",
+      "src/kites/air/read.ts": `import type { Any } from "${specifier}"; ${join}
+        export const sail = (yacht) => yacht.yachtUrl + "/yachts/open";`,
+    });
+    expectFound(r, ["src/kites/air/read.ts:1 open /kites/view"]);
+  });
+
+  it("an import without a slash names the folder's index when no such file exists", () => {
+    const r = check({
+      "src/kites/air/store/index.ts": "export type Kite = { connectionId: string; kiteUrl: string };",
+      "src/kites/air/read.ts": `import type { Kite } from "./store"; ${join}`,
     });
     expectFound(r, ["src/kites/air/read.ts:1 open /kites/view"]);
   });

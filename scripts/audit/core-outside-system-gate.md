@@ -157,7 +157,18 @@ a file that this rule scans.
 |---|---|---|
 | An interface or an object type with a property whose name ends in `connectionId` or `apiKey` (upper or lower case). Each property of it that ends in `Url` and has the type `string`, also with `null` or `undefined`, names an address. | `type Kite = { connectionId: string; kiteUrl: string \| null }` | `type Kite = { id: string; kiteUrl: string }` |
 | The name counts in the file that declares the type. | `kite.kiteUrl + "/kites/view"` | |
-| The name also counts in a file with an `import` declaration for that file, by a relative specifier (`.` and `..` included) or one that starts with `@/`. It does not matter what is imported. | `import { readKite } from "./kite"` | a file without that import |
+| The name also counts in a file with an `import` declaration for that file, by a relative specifier or one that starts with `@/`. TypeScript resolves it, with `moduleResolution: "bundler"`, so the table below follows the compiler. It does not matter what is imported. | `import { readKite } from "./kite"` | a file without that import |
+
+In these examples a file in `src/kites/air` has the import, and both files exist.
+
+| Import | The file it names | Not |
+|---|---|---|
+| `"./store"`, `"./store.js"`, `"@/kites/air/store"` | `src/kites/air/store.ts` | `src/kites/air/store/index.ts` |
+| `"./store/"`, `"@/kites/air/store/"` | `src/kites/air/store/index.ts` | `src/kites/air/store.ts` |
+| `"."`, `"./"` | `src/kites/air/index.ts` | `src/kites/air.ts` |
+| `".."`, `"../"` | `src/kites/index.ts` | `src/kites.ts` |
+
+With no `store.ts`, `"./store"` names the index of the folder.
 
 The rule also follows these values in the same file.
 
