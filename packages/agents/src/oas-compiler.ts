@@ -71,6 +71,7 @@ import {
   readContextFlows,
   readContextMarker,
   readFlowControlTopology,
+  checkRewriteSteps,
   resolveHeldComponent,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
@@ -2281,6 +2282,10 @@ export async function compileOasAgentJson(opts: {
     };
   }
 
+  const globalRegistry = await loadGlobalRegistry(opts.registryPath);
+  const rewrite = checkRewriteSteps(parsed, globalRegistry);
+  if (!rewrite.ok) return rewrite;
+
   // cinatra#4150: read the publishing-step declaration before any pass mutates
   // the document. A malformed or misplaced flag, or a reserved node id, fails
   // the compile here; it is never ignored.
@@ -2292,8 +2297,6 @@ export async function compileOasAgentJson(opts: {
   if (!publishRows.ok) {
     return { ok: false, error: publishRows.error };
   }
-  // The route check resolves references against the same global registry the compile reads below.
-  const globalRegistry = await loadGlobalRegistry(opts.registryPath);
   const publishRoutes = checkPublishingCallRoutes(parsed, publishing.steps, globalRegistry);
   if (!publishRoutes.ok) {
     return { ok: false, error: publishRoutes.error };

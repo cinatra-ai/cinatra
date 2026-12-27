@@ -1,0 +1,171 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { checkRewriteSteps, HOST_PASSTHROUGH_URL } from "../artifact-binding";
+import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
+
+const ref = ($component_ref: string) => ({ $component_ref });
+const node = (id: string, component_type: string, cinatra = {}) => ({
+  id, name: id, component_type, metadata: { cinatra }, inputs: [], outputs: [],
+});
+const edge = (from: string, to: string, input = "body", output = "text") => ({
+  component_type: "DataFlowEdge", name: `${from}_${to}_${input}`,
+  source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input,
+});
+const extension = "@paper-town/sheets";
+const produces = [{ extension, objectTypeId: "@paper-town/sheets:sheet" }];
+const draft = node("draft", "LlmNode");
+const file = {
+  ...node("file", "ApiNode", { rewriteStep: "draft" }),
+  url: HOST_PASSTHROUGH_URL, http_method: "POST",
+  inputs: [{ title: "body", type: "string" }],
+  data: { tool: "artifact_materialize", input: {
+    extension, node_id: "file", declaredMime: "text/markdown", title: "Sheet", content: "{{ body }}",
+  } },
+};
+const direct = edge("draft", "file");
+function flow(steps: { id: string; [key: string]: unknown }[], edges = [direct]) {
+  const nodes = [node("start", "StartNode"), ...steps, node("end", "EndNode")];
+  return {
+    component_type: "Flow", id: "sheets", name: "Sheets", agentspec_version: "26.1.0",
+    metadata: { cinatra: { type: "leaf", produces } }, inputs: [], outputs: [],
+    nodes: nodes.map(({ id }) => ref(id)), start_node: ref("start"),
+    $referenced_components: Object.fromEntries(nodes.map((n) => [n.id, n])),
+    data_flow_connections: edges,
+    control_flow_connections: nodes.slice(1).map(({ id }, i) => ({
+      component_type: "ControlFlowEdge", name: `to_${id}`, from_node: ref(nodes[i].id), to_node: ref(id),
+    })),
+  };
+}
+const invalid = { ok: false, error: expect.stringMatching(/^REWRITE_STEP_INVALID: .+ \(node "file"\)$/) };
+const read = node("check", "ApiNode");
+const via = [edge("draft", "check"), edge("check", "file")];
+const bridge = {
+  ...node("draft", "ApiNode", { requiresApproval: true }),
+  url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {},
+  outputs: [{ title: "text", type: "string" }],
+};
+const branch = { ...node("branch", "FlowNode"), subflow: flow([], [edge("start", "end", "text", "body")]) };
+
+describe("rewriteStep", () => {
+  it("accepts a direct edge", () => {
+    expect(checkRewriteSteps(flow([draft, file]))).toEqual({ ok: true });
+  });
+  it("accepts a check between writing and filing", () => {
+    expect(checkRewriteSteps(flow([draft, read, file], via))).toEqual({ ok: true });
+  });
+  it("crosses both boundaries only on the matching ports", () => {
+    const build = (input: string) => flow([draft, branch, file], [
+      edge("draft", "branch", input), edge("branch", "file"),
+    ]);
+    expect(checkRewriteSteps(build("body"))).toEqual({ ok: true });
+    expect(checkRewriteSteps(build("other"))).toEqual(invalid);
+  });
+  it("reads a list from the first name of a filtered expression", () => {
+    const input = { content: "{{ bundle.items | tojson }}", memberContentField: "text", memberTitleField: "heading" };
+    expect(checkRewriteSteps(flow([draft, { ...file, data: { ...file.data, input } }], [
+      edge("draft", "file", "bundle"),
+    ]))).toEqual({ ok: true });
+  });
+  it("reads the image prompt and ignores commented hints", () => {
+    const build = (prompt: string) => flow([draft, {
+      ...file, data: { tool: "artifact_image_generate", input: { prompt } },
+    }], [edge("draft", "file", "image")]);
+    expect(checkRewriteSteps(build("{# hint: {{ image }} #}{{ image.prompt }}"))).toEqual({ ok: true });
+    expect(checkRewriteSteps(build("{# hint: {{ image }} #}fixed"))).toEqual(invalid);
+  });
+  it("reads the page URL", () => {
+    const page = { ...file, data: { tool: "artifact_page_capture", input: { url: "{{ body }}" } } };
+    expect(checkRewriteSteps(flow([draft, page]))).toEqual({ ok: true });
+  });
+  it("refuses a declaration on a non-filing node", () => {
+    expect(checkRewriteSteps(flow([draft, { ...file, data: { tool: "read_sheet" } }]))).toEqual(invalid);
+  });
+  it.each(["missing", " ", 42, null])("refuses invalid rewriteStep %j", (rewriteStep) => {
+    expect(checkRewriteSteps(flow([draft, { ...file, metadata: { cinatra: { rewriteStep } } }]))).toEqual(invalid);
+  });
+  it("refuses a read step", () => {
+    expect(checkRewriteSteps(flow([node("draft", "ApiNode"), file]))).toEqual(invalid);
+  });
+  it("refuses a publishing writer", () => {
+    expect(checkRewriteSteps(flow([node("draft", "LlmNode", { publishes: true }), file]))).toEqual(invalid);
+  });
+  it("refuses a writer feeding only the title", () => {
+    const input = { ...file.data.input, title: "{{ heading }}" };
+    expect(checkRewriteSteps(flow([draft, { ...file, data: { ...file.data, input } }], [
+      edge("draft", "file", "heading"),
+    ]))).toEqual(invalid);
+  });
+  it("refuses literal content", () => {
+    const input = { ...file.data.input, content: "fixed" };
+    expect(checkRewriteSteps(flow([draft, { ...file, data: { ...file.data, input } }]))).toEqual(invalid);
+  });
+  it("refuses an intervening publisher even with another direct path", () => {
+    const publish = node("check", "ApiNode", { publishes: true });
+    expect(checkRewriteSteps(flow([draft, publish, file], [direct, ...via]))).toEqual(invalid);
+  });
+  it("finds a nested declaration and resolves its writer from the enclosing flow", () => {
+    const child = flow([draft, file]);
+    Reflect.deleteProperty(child.$referenced_components, "draft");
+    const doc = flow([{ ...branch, subflow: child }], []);
+    Object.assign(doc.$referenced_components, { draft });
+    expect(checkRewriteSteps(doc)).toEqual({ ok: true });
+    Object.assign(doc.$referenced_components, { draft: node("draft", "ApiNode") });
+    expect(checkRewriteSteps(doc)).toEqual(invalid);
+  });
+  it("refuses a shared sub-flow", () => {
+    const call = { ...branch, subflow: ref("shared") };
+    const doc = flow([draft, file, call, { ...call, id: "again" }]);
+    Object.assign(doc.$referenced_components, { shared: branch.subflow });
+    expect(checkRewriteSteps(doc)).toEqual(invalid);
+  });
+  it("defers unresolved sub-flow errors until a declaration opts in", () => {
+    const call = { ...branch, subflow: ref("missing") };
+    expect(checkRewriteSteps(flow([call], []))).toEqual({ ok: true });
+    expect(checkRewriteSteps(flow([draft, file, call]))).toEqual(invalid);
+  });
+  it("refuses an ambiguous name across flows", () => {
+    const nested = { ...branch, subflow: flow([draft], []) };
+    expect(checkRewriteSteps(flow([draft, file, nested]))).toEqual(invalid);
+  });
+  it("refuses an unresolved node elsewhere in the graph", () => {
+    const doc = flow([draft, file]);
+    doc.nodes.push(ref("missing"));
+    expect(checkRewriteSteps(doc)).toEqual(invalid);
+  });
+});
+
+async function compile(doc: ReturnType<typeof flow>, components = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "rewrite-step-"));
+  try {
+    const packageName = "@paper-town/scribe";
+    const oasSourcePath = join(dir, "cinatra", "oas.json");
+    const registryPath = join(dir, "components.json");
+    mkdirSync(join(dir, "cinatra"));
+    writeFileSync(oasSourcePath, JSON.stringify(doc));
+    writeFileSync(registryPath, JSON.stringify({ components }));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: packageName, version: "1.0.0", cinatra: { produces } }));
+    return await compileOasAgentJson({ packageName, oasSourcePath, registryPath });
+  } finally {
+    __resetRegistryCacheForTests();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("compileOasAgentJson", () => {
+  it("accepts later approval of a bridge result", async () => {
+    const result = await compile(flow([bridge, file]));
+    expect(result.ok ? "ok" : result.error).toBe("ok");
+  });
+  it("refuses a writer whose registry agent alone asks a person", async () => {
+    const writer = { ...node("draft", "AgentNode"), agent: ref("scribe") };
+    const result = await compile(flow([writer, file]), { scribe: node("scribe", "Agent", { requiresApproval: true }) });
+    expect(result).toMatchObject(invalid);
+    expect(result.ok ? "" : result.error).toContain("human input");
+  });
+  it("leaves a filing without a declaration alone", async () => {
+    const result = await compile(flow([bridge, { ...file, metadata: { cinatra: {} } }]));
+    expect(result.ok ? "ok" : result.error).toBe("ok");
+  });
+});

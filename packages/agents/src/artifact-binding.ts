@@ -979,6 +979,172 @@ export function resolveHeldComponent(value: unknown, scopes: readonly Record<str
   return isPlainObject(held) ? held : null;
 }
 
+/** Check rewriteStep against the graph of node occurrences. A shared flow has
+ * no unique enclosing input mapping, so never expand it a second time. */
+export function checkRewriteSteps(
+  document: Record<string, unknown>,
+  registry: Record<string, unknown> = {},
+): { ok: true } | { ok: false; error: string } {
+  type Component = Record<string, unknown>;
+  type Step = {
+    id: string;
+    node: Component;
+    flags: Component;
+    publishes: boolean;
+    asks: boolean;
+    inputs: Map<string, { source: Step; output: string }[]>;
+    boundary: Step[];
+  };
+  const flagsOf = (node: Component | null): Component =>
+    isPlainObject(node?.metadata) && isPlainObject(node.metadata.cinatra) ? node.metadata.cinatra : {};
+  const declarations: Step[] = [];
+  const byId = new Map<string, Step | null>();
+  const seen = new Set([document]);
+  // Maintain the nearest visible definition during depth-first traversal.
+  // Copying or searching every ancestor per flow would cost quadratic time.
+  const visible: Component = Object.create(null);
+  const scopes = [visible, registry];
+  const pending: ({ flow: Component; parent?: Step } | (() => void))[] = [{ flow: document }];
+  // Defer graph errors until we know that some node actually opted in.
+  let problem: string | undefined;
+  while (pending.length) {
+    const task = pending.pop()!;
+    if (typeof task === "function") {
+      task();
+      continue;
+    }
+    const { flow, parent } = task;
+    const own = flow.$referenced_components;
+    if (isPlainObject(own)) {
+      const shadowed = new Map<string, unknown>();
+      for (const [key, value] of Object.entries(own)) {
+        if (Object.hasOwn(visible, key)) shadowed.set(key, visible[key]);
+        visible[key] = value;
+      }
+      pending.push(() => {
+        for (const key of Object.keys(own)) delete visible[key];
+        for (const [key, value] of shadowed) visible[key] = value;
+      });
+    }
+    const local = new Map<string, Step>();
+    for (const held of Array.isArray(flow.nodes) ? flow.nodes : []) {
+      const node = resolveHeldComponent(held, scopes);
+      const key = componentRefId(held) ?? node?.id;
+      if (!node || typeof key !== "string") {
+        problem ??= "unresolved node";
+        continue;
+      }
+      if (typeof node.component_type !== "string") problem ??= "unresolved node type";
+      const flags = flagsOf(node);
+      const agent = node.component_type === "AgentNode" ? resolveHeldComponent(node.agent, scopes) : null;
+      if (node.component_type === "AgentNode" && node.agent != null && !agent) problem ??= "unresolved agent";
+      // A step is named by its own id, as the runtime names it; edges name the reference.
+      const id = typeof node.id === "string" ? node.id : key;
+      const metadata = [flags, flagsOf(agent)];
+      const step: Step = {
+        id, node, flags, inputs: new Map(), boundary: [],
+        publishes: metadata.some((m) => m.publishes === true),
+        asks: metadata.some((m) => m.requiresApproval === true || m.hitlOwnedBy === "childAgent"),
+      };
+      local.set(key, step);
+      byId.set(id, byId.has(id) ? null : step);
+      if (Object.hasOwn(flags, "rewriteStep")) declarations.push(step);
+      if (parent && node.component_type === "StartNode") step.boundary.push(parent);
+      if (parent && node.component_type === "EndNode") parent.boundary.push(step);
+      if (node.component_type === "FlowNode") {
+        const child = resolveHeldComponent(node.subflow, scopes);
+        if (!child || !Array.isArray(child.nodes)) problem ??= "unresolved sub-flow";
+        else if (seen.has(child)) problem ??= "sub-flow used more than once";
+        else {
+          seen.add(child);
+          pending.push({ flow: child, parent: step });
+        }
+      }
+    }
+    const lookup = (held: unknown) => local.get(componentRefId(held) ?? "");
+    for (const edge of Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : []) {
+      const source = lookup(edge?.source_node);
+      const dest = lookup(edge?.destination_node);
+      if (!source || !dest) {
+        problem ??= "unresolved data edge node";
+        continue;
+      }
+      const edges = dest.inputs.get(edge.destination_input) ?? [];
+      edges.push({ source, output: edge.source_output });
+      dest.inputs.set(edge.destination_input, edges);
+    }
+  }
+
+  for (const filing of declarations) {
+    const refuse = (why: string) => ({
+      ok: false as const, error: `REWRITE_STEP_INVALID: ${why} (node ${JSON.stringify(filing.id)})`,
+    });
+    if (problem) return refuse(problem);
+    let data = filing.node.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return refuse("invalid filing data");
+      }
+    }
+    if (filing.node.component_type !== "ApiNode" || !isHostPassthroughUrl(filing.node.url) || !isPlainObject(data)) {
+      return refuse("rewriteStep requires a filing step");
+    }
+    const field = data.tool === ARTIFACT_MATERIALIZE_TOOL ? "content"
+      : data.tool === ARTIFACT_IMAGE_TOOL ? "prompt"
+      : data.tool === ARTIFACT_PAGE_CAPTURE_TOOL ? "url" : null;
+    if (!field) return refuse("rewriteStep requires a filing tool");
+    const id = filing.flags.rewriteStep;
+    if (typeof id !== "string" || !id.trim()) return refuse("rewriteStep must be a non-empty string");
+    const writer = byId.get(id);
+    if (!writer) return refuse(writer === null ? "ambiguous rewriteStep" : "unknown rewriteStep");
+    const kind = writer.node.component_type;
+    if (kind !== "LlmNode" && kind !== "AgentNode" &&
+        !(kind === "ApiNode" && writer.node.url === "{{CINATRA_BASE_URL}}/api/llm-bridge")) {
+      return refuse("rewriteStep must name a model step");
+    }
+    if (writer.publishes) return refuse("rewriteStep publishes");
+    if (kind === "AgentNode" && writer.asks) return refuse("rewriteStep asks for human input");
+
+    // Walk input ports backwards. Keep paths through publishers separate so
+    // a clean path cannot mask a second, publishing path to the same writer.
+    const stack: [Step, string, boolean][] = [];
+    const content = isPlainObject(data.input) ? data.input[field] : undefined;
+    if (typeof content === "string") {
+      const template = content.replace(/{#[\s\S]*?#}/g, "");
+      for (const match of template.matchAll(/{{-?\s*([A-Za-z_]\w*)[\s\S]*?}}/g)) {
+        stack.push([filing, match[1], false]);
+      }
+    }
+    // Each incoming edge list identifies one (step, input) port. Ordinary
+    // steps depend on all inputs, so expand them only once per path state.
+    const clean = new Set<object>();
+    const published = new Set<object>();
+    let reached = false;
+    while (stack.length) {
+      const [step, port, dirty] = stack.pop()!;
+      const incoming = step.inputs.get(port);
+      const visited = dirty ? published : clean;
+      if (!incoming || visited.has(incoming)) continue;
+      visited.add(incoming);
+      for (const { source, output } of incoming) {
+        if (source === writer) {
+          if (dirty) return refuse("a step between rewriteStep and filing publishes");
+          reached = true;
+        } else if (source.node.component_type === "FlowNode" || source.node.component_type === "StartNode") {
+          for (const next of source.boundary) stack.push([next, output, dirty || source.publishes || next.publishes]);
+        } else if (!visited.has(source)) {
+          visited.add(source);
+          for (const input of source.inputs.keys()) stack.push([source, input, dirty || source.publishes]);
+        }
+      }
+    }
+    if (!reached) return refuse(`rewriteStep does not feed input.${field}`);
+  }
+  return { ok: true };
+}
+
 /** The marker this one object carries, or null. A marker names its slot: a
  *  bare prefix is none. */
 export function readContextMarker(value: unknown): ContextMarker | null {
