@@ -369,7 +369,7 @@
           "function": "context",
           "item": "text-of-the-item",
           "open": "cinatra#7126",
-          "note": "The declared list replaces the default toolbox of every model step (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). With or without cinatra-mcp in it, the step gets only the ids of the item a person picked: no tool of that server returns the item's text. For optional model steps the lifecycle test flags any toolbox other than cinatra-mcp and web_search."
+          "note": "The declared list replaces the default toolbox of every model step (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). With or without cinatra-mcp in it, the step gets only the ids of the item a person picked: no tool of that server returns the item's text. A list written on the step itself (data.toolbox_ids) acts the same and is a next stage."
         }
       ]
     },

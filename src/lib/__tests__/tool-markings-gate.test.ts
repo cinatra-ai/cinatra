@@ -282,33 +282,43 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
   it("offers an agent run only marked reads that neither act outward nor share a built-in name", async () => {
     const booted = await reading();
     const { listAgentRunServedReadOnlyToolNames, registerAllCapabilities } = await import("@/lib/mcp-server");
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
     const { readOutwardStatement } = await import("@cinatra-ai/mcp-server/capability-plan");
     const { BUILTIN_TOOL_MODEL_FACING_NAMES } = await import("@cinatra-ai/llm");
     // No run row to read here: an empty id gives every extension tool at its default version.
     const verifiedAgentRunId = "";
-    const offered = await listAgentRunServedReadOnlyToolNames(verifiedAgentRunId);
+    // Today no installed tool is marked as reading and states that it acts outward, so a made-up pack brings one.
+    const pack = "@example-org/offer-connector";
+    const read = { inputSchema: z.object({}), annotations: { readOnlyHint: true }, handler: async () => ({}) };
+    registerExtensionMcpTool(pack, { ...read, name: "example_org_looks_up" });
+    registerExtensionMcpTool(pack, { ...read, name: "example_org_sends", outward: {} });
+    try {
+      const offered = await listAgentRunServedReadOnlyToolNames(verifiedAgentRunId);
 
-    // The same run's registrations, recorded apart from the plan that the offer is made from.
-    const { snapshotMarkings } = await loadGate();
-    const recorded = new Map<string, unknown[]>();
-    const record = (name: string, config: unknown) => recorded.set(name, [...(recorded.get(name) ?? []), config]);
-    await registerAllCapabilities(
-      recordingServer((config) => Object.assign({ statement: readOutwardStatement(config).statement }, snapshotMarkings(config)), record),
-      { verifiedAgentRunId },
-    );
-    // The runtime server brings its own tools beside the registration pass.
-    for (const { owner, name, config } of booted.tools) if (owner === CORE_OWNER && BUILTIN_TOOLS.includes(name)) record(name, config);
-    const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
-    const reads = [...recorded].filter(([name, configs]) => !builtinNames.has(name) && configs.every((config) => {
-      const { annotations, statement } = config as { annotations?: { readOnlyHint?: unknown }; statement?: string };
-      return annotations?.readOnlyHint === true && statement !== "acts-outward";
-    }));
-    expect(offered).toEqual(reads.map(([name]) => name).sort());
-    // Both sides hold reads, and the recording holds the kinds that must stay out.
-    expect(offered).toContain("artifact_representation_get");
-    for (const left of ["objects_save", "objects_delete", "artifacts_tombstone", "artifacts_list"]) {
-      expect([...recorded.keys()], left).toContain(left);
-      expect(offered).not.toContain(left);
+      // The same run's registrations, recorded apart from the plan that the offer is made from.
+      const { snapshotMarkings } = await loadGate();
+      const recorded = new Map<string, unknown[]>();
+      const record = (name: string, config: unknown) => recorded.set(name, [...(recorded.get(name) ?? []), config]);
+      await registerAllCapabilities(
+        recordingServer((config) => Object.assign({ statement: readOutwardStatement(config).statement }, snapshotMarkings(config)), record),
+        { verifiedAgentRunId },
+      );
+      // The runtime server brings its own tools beside the registration pass.
+      for (const { owner, name, config } of booted.tools) if (owner === CORE_OWNER && BUILTIN_TOOLS.includes(name)) record(name, config);
+      const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+      const reads = [...recorded].filter(([name, configs]) => !builtinNames.has(name) && configs.every((config) => {
+        const { annotations, statement } = config as { annotations?: { readOnlyHint?: unknown }; statement?: string };
+        return annotations?.readOnlyHint === true && statement !== "acts-outward";
+      }));
+      expect(offered).toEqual(reads.map(([name]) => name).sort());
+      // Both sides hold reads of core and of an extension, and the recording holds each kind that must stay out.
+      expect(offered).toEqual(expect.arrayContaining(["artifact_representation_get", "example_org_looks_up"]));
+      for (const left of ["objects_save", "objects_delete", "artifacts_tombstone", "artifacts_list", "example_org_sends"]) {
+        expect([...recorded.keys()], left).toContain(left);
+        expect(offered).not.toContain(left);
+      }
+    } finally {
+      removeExtensionMcpToolsForPackage(pack);
     }
   }, 300_000);
 
