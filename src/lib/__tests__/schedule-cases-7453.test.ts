@@ -51,6 +51,18 @@ const cases: [string, Partial<RecurringConfig>, string, string, string[]][] = [
 // red-first-pin: queue starts 7453 quarterly date 7453
 // red-first-pin: queue starts 7453 yearly date 7453
 // red-first-pin: queue starts 7453 leap day 7453
+// red-first-pin: queue starts 7453 the queue reads */15 * * * * 7453
+// red-first-pin: queue starts 7453 the queue reads 0 * * * * 7453
+// red-first-pin: queue starts 7453 the queue reads 0 9 1,15 * * 7453
+// red-first-pin: queue starts 7453 the queue reads 0 9 L * * 7453
+// red-first-pin: queue starts 7453 the queue reads 30 0 9 * * * 7453
+// red-first-pin: queue starts 7453 the queue reads 0 9 15 * 2 7453
+// red-first-pin: queue starts 7453 the queue reads 0 9 8-14 * 2 7453
+// red-first-pin: queue starts 7453 the queue reads 0 9 * * 5L 7453
+// red-first-pin: queue starts 7453 the queue reads @hourly 7453
+// red-first-pin: queue starts 7453 the queue cannot read H 9 * * * 7453
+// red-first-pin: queue starts 7453 the queue cannot read @minutely 7453
+// red-first-pin: queue starts 7453 the queue cannot read @secondly 7453
 describe("queue starts 7453", () => {
   it.each(cases)("%s 7453", (_, fields, tz, from, expected) => {
     const selection = { ...DEFAULT_RECURRING_CONFIG, ...fields };
@@ -66,5 +78,17 @@ describe("queue starts 7453", () => {
   it("refuses a fifth weekday 7453", () => {
     expect(recurringRefusal({ ...DEFAULT_RECURRING_CONFIG, ...sunday, nthWeek: 5 as 4 }, "UTC"))
       .toBe("The schedule has no valid week of the month.");
+  });
+
+  // The cron texts the server check keeps as sent, and those it refuses because of this reader.
+  it.each([
+    "*/15 * * * *", "0 * * * *", "0 9 1,15 * *", "0 9 L * *",
+    "30 0 9 * * *", "0 9 15 * 2", "0 9 8-14 * 2", "0 9 * * 5L", "@hourly",
+  ])("the queue reads %s 7453", (pattern) => {
+    expect(defaultRepeatStrategy(Date.parse(start), { pattern, tz: "UTC" })).toBeGreaterThan(Date.parse(start));
+  });
+
+  it.each(["H 9 * * *", "@minutely", "@secondly"])("the queue cannot read %s 7453", (pattern) => {
+    expect(() => defaultRepeatStrategy(Date.parse(start), { pattern, tz: "UTC" })).toThrow();
   });
 });

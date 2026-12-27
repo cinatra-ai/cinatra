@@ -787,6 +787,9 @@ export async function setRunTriggerForActor(
       if (noSuchWeek) return { ok: false, error: noSuchWeek };
       parsed.next();
       const rebuilt = formCron(args.cronExpression, parser, parsed.fields);
+      // cron-parser reads these here; the older reader in the queue does not.
+      const unread = rebuilt ? null : /\bH\b|^@(?:minutely|secondly)$/.exec(args.cronExpression.trim());
+      if (unread) return { ok: false, error: `invalid cron expression: ${unread[0]} is not supported` };
       if (rebuilt) args = { ...args, cronExpression: rebuilt };
     } catch (err) {
       // The parser rejects an impossible single month before returning its fields.

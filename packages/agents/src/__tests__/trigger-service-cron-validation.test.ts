@@ -260,10 +260,21 @@ async function expectBlockedSave() {
 
 it.each([
   "*/15 * * * *", "0 * * * *", "0 9 1,15 * *", "0 9 L * *",
-  "30 0 9 * * *", "0 9 15 * 2", "0 9 8-14 * 2", "H 9 * * *",
+  "30 0 9 * * *", "0 9 15 * 2", "0 9 8-14 * 2", "0 9 * * 5L", "@hourly",
 ])("keeps %s verbatim and refuses a form save 7453", async (cron) => {
   await install(cron, cron);
   await expectBlockedSave();
+});
+
+it.each([
+  ["H 9 * * *", "H"], ["H/15 * * * *", "H"], ["0 9 * * H", "H"],
+  ["@minutely", "@minutely"], ["@secondly", "@secondly"],
+])("refuses %s, which the queue cannot read 7453", async (cron, part) => {
+  expect(await armRecurring(cron)).toEqual({
+    ok: false, error: `invalid cron expression: ${part} is not supported`,
+  });
+  expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
+  expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
 });
 
 it("checks the schedule again under the claim 7453", async () => {
