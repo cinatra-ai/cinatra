@@ -108,7 +108,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     annotations: { title: "Write a personal skill from prompts", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_installed_upsert": {
-    description: "Update the content of an existing installed system skill (e.g. '@cinatra-ai/agent-builder:agent-builder-compiler-agentic'). Only updates skills that already exist in the catalog — use this to sync a SKILL.md change from disk into the running server without a restart.",
+    description: "Update the content of an existing installed system skill (e.g. '@cinatra-ai/agent-builder:agent-builder-compiler-agentic'). Only updates skills that already exist in the catalog — use this to sync a SKILL.md change from disk into the running server without a restart. When called from a run, it changes only a skill that its owner alone reads.",
     inputSchema: upsertInstalledSkillSchema,
     annotations: { title: "Update an installed skill", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
