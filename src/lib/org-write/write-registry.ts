@@ -1523,6 +1523,58 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
 
+  {
+    // cinatra#7964 — the running answer of a conversation: its claim, its lease,
+    // its end and the request to stop it. One module, so that every write to a
+    // running answer registers here and no other writer can hide beside it.
+    // Nothing calls these yet, so nobody may: each caller is named when it comes.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "claimAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "checkAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped renewal of the lease; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "endAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "requestAnswerStop",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread- and run-scoped UPDATE; the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
   // — chat thread persistence facade (same sweep, same chat family):
   //   src/lib/database.ts composes its OWN raw-SQL transactions for the chat
   //   thread lifecycle (builders live in project-inheritance.ts /

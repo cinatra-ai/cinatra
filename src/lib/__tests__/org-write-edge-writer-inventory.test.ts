@@ -181,6 +181,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-thread-store.ts",
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
+    "src/lib/assistant-answer-store.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -226,6 +227,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
+      // cinatra#7964: close a lost answer, take its message, insert the new one,
+      // renew, end, ask to stop.
+      "src/lib/assistant-answer-store.ts": 6,
     });
   });
 
@@ -339,6 +343,17 @@ describe("newly registered stores — writer-set lockstep", () => {
       .sort();
     expect(detected).toEqual(["buildSupersedeRunBoundTurnsQuery"]);
     expect(registryWriters("src/lib/assistant-turn-supersede.ts")).toEqual(detected);
+  });
+
+  it("the running answer of a conversation: every DML export stays registered (cinatra#7964)", () => {
+    const pinned: Record<string, string[]> = {
+      "src/lib/assistant-answer-store.ts": ["checkAnswer", "claimAnswer", "endAnswer", "requestAnswerStop"],
+    };
+    for (const [file, writers] of Object.entries(pinned)) {
+      const detected = exportedSegments(file).filter((s) => RAW_VERBS.test(s.body)).map((s) => s.name).sort();
+      expect(detected).toEqual(writers);
+      expect(registryWriters(file)).toEqual(detected);
+    }
   });
 
   it("assistant-thread-dormant-content-purge: the migration purge is its module's only DML export and stays registered", () => {
