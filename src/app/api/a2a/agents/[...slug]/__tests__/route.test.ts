@@ -68,7 +68,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
     const body =
       '{"jsonrpc":"2.0","method":"tasks/send","params":{"id":"task-X"}}';
     const req = new Request(
-      "http://localhost:3000/api/a2a/agents/cinatra/email-outreach-agent",
+      "http://localhost:3000/api/a2a/agents/example/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
@@ -76,10 +76,10 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(undiciFetchMock).toHaveBeenCalledWith(
-      "http://localhost:3010/agents/cinatra/email-outreach-agent/",
+      "http://localhost:3010/agents/example/outreach-agent/",
       expect.objectContaining({ method: "POST", body }),
     );
     expect(res.status).toBe(200);
@@ -90,19 +90,19 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
     undiciFetchMock.mockResolvedValueOnce({
       status: 200,
       headers: { get: () => "application/json" },
-      text: async () => '{"name":"email-outreach-agent"}',
+      text: async () => '{"name":"outreach-agent"}',
     });
     const req = new Request(
-      "http://localhost:3000/api/a2a/agents/cinatra/email-outreach-agent/.well-known/agent-card.json",
+      "http://localhost:3000/api/a2a/agents/example/outreach-agent/.well-known/agent-card.json",
       { headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" } },
     );
     await GET(req, {
       params: Promise.resolve({
-        slug: ["cinatra", "email-outreach-agent", ".well-known", "agent-card.json"],
+        slug: ["example", "outreach-agent", ".well-known", "agent-card.json"],
       }),
     });
     expect(undiciFetchMock).toHaveBeenCalledWith(
-      "http://localhost:3010/agents/cinatra/email-outreach-agent/.well-known/agent-card.json",
+      "http://localhost:3010/agents/example/outreach-agent/.well-known/agent-card.json",
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -129,7 +129,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
 
   it("returns 502 for malformed segments (uppercase rejected by strict regex)", async () => {
     const req = new Request(
-      "http://localhost:3000/api/a2a/agents/CINATRA/email-outreach-agent",
+      "http://localhost:3000/api/a2a/agents/EXAMPLE/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
@@ -137,7 +137,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["CINATRA", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["EXAMPLE", "outreach-agent"] }),
     });
     expect(res.status).toBe(502);
     const body = await res.json();
@@ -147,7 +147,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
   it("returns 502 when upstream throws", async () => {
     undiciFetchMock.mockRejectedValueOnce(new Error("ECONNREFUSED"));
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
@@ -155,7 +155,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(502);
   });
@@ -164,21 +164,21 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
     undiciFetchMock.mockResolvedValueOnce({
       status: 200,
       headers: { get: () => "application/json" },
-      text: async () => '{"name":"email-outreach-agent"}',
+      text: async () => '{"name":"outreach-agent"}',
     });
     const req = new Request(
-      "http://localhost:3000/api/a2a/agents/cinatra/email-outreach-agent/.well-known/agent-card.json",
+      "http://localhost:3000/api/a2a/agents/example/outreach-agent/.well-known/agent-card.json",
       { headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" } },
     );
     const res = await GET(req, {
       params: Promise.resolve({
-        slug: ["cinatra", "email-outreach-agent", ".well-known", "agent-card.json"],
+        slug: ["example", "outreach-agent", ".well-known", "agent-card.json"],
       }),
     });
     expect(res.status).toBe(200);
     // Upstream call MUST hit the bare /.well-known/agent-card.json path.
     expect(undiciFetchMock).toHaveBeenCalledWith(
-      "http://localhost:3010/agents/cinatra/email-outreach-agent/.well-known/agent-card.json",
+      "http://localhost:3010/agents/example/outreach-agent/.well-known/agent-card.json",
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -189,7 +189,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
 
   it("returns 413 when Content-Length exceeds 1 MB", async () => {
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
         headers: {
@@ -200,7 +200,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(413);
     const body = await res.json();
@@ -216,7 +216,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       text: async () => "{}",
     });
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
         headers: {
@@ -227,7 +227,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(200);
     expect(undiciFetchMock).toHaveBeenCalled();

@@ -84,7 +84,7 @@ describe("registerAgentBuilderDiscovery", () => {
   it("a2ui resource queries readAllTemplateHitlSurfaces and lists surfaces", async () => {
     const store = await import("../../store");
     (store.readAllTemplateHitlSurfaces as any).mockResolvedValue([
-      { packageName: "@cinatra-ai/email-outreach-agent", templateName: "Email Outreach", hitlScreens: ["email-sender:step-1:output"] },
+      { packageName: "@example/outreach-agent", templateName: "Email Outreach", hitlScreens: ["email-sender:step-1:output"] },
     ]);
     const { registerAgentBuilderDiscovery } = await import("../discovery");
     registerAgentBuilderDiscovery(makeMockServer());
@@ -92,7 +92,7 @@ describe("registerAgentBuilderDiscovery", () => {
     expect(r.uriOrTemplate).toBe("cinatra://protocols/a2ui");
     const out = await r.cb();
     expect(store.readAllTemplateHitlSurfaces).toHaveBeenCalled();
-    expect(out.contents[0].text).toMatch(/email-outreach/);
+    expect(out.contents[0].text).toMatch(/outreach-agent/);
     expect(out.contents[0].text).toMatch(/email-sender:step-1:output/);
   });
 
