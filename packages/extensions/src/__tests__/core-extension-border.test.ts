@@ -6864,6 +6864,10 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     ["an asserted literal", 'const r = { inner: { quill: 1, relay: 2 } }; r.inner["quill" as keyof typeof r.inner];'],
     ["a compound write", "const r = { inner: { quill: 1 } }; r.inner[id] += 1;"],
     ["an increment", "const r = { inner: { quill: 1 } }; r.inner[id]++;"],
+    ["an element access behind an asserted receiver", "const r = { inner: { quill: 1 } }; (r.inner as Table)[id];"],
+    ["an element access behind a non-null receiver", "const r = { inner: { quill: 1 } }; r!.inner![id];"],
+    ["a negative number", "const r = { inner: { quill: 1 } }; r.inner[-1];"],
+    ["a called member", "const r = { inner: { quill: 1 } }; r.inner[id]();"],
   ])("reports a read by %s", (_label, text) => {
     expect(read(text)).toEqual([`${RULE} 1 quill vs r.inner (object key)`]);
   });
@@ -6893,6 +6897,10 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     ["an imported object", 'import { r } from "./r"; r.inner[id];'],
     ["an alias", "const r = { inner: { quill: 1 } }; const a = r.inner; a[id];"],
     ["a get or find call", "const r = { inner: { quill: 1 } }; r.inner.get(id); r.inner.find(id);"],
+    ["computed destructuring", "const r = { inner: { quill: 1 } }; const { [id]: value } = r.inner;"],
+    ["a computed member name", 'const r = { ["inner"]: { quill: 1 } }; r.inner[id];'],
+    ["a computed number name", "const r = { [0]: { quill: 1 } }; r[0][id];"],
+    ["a negative member name", "const r = { [-1]: { quill: 1 } }; r[-1][id];"],
   ])("does not yet read through %s", (_label, text) => {
     expect(read(text)).toEqual([]);
   });

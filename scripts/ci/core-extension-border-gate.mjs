@@ -3213,25 +3213,28 @@ function objectLiteralPlaces(sf, resolve = null) {
   return places;
 }
 
-/** The name a property is written with: memberKey, or a number literal, plain or bracketed. */
+/** The name of a property written as a plain identifier, string or number; a computed name
+ *  (`["a"]`, `[-1]`) is not read (next stage). */
 function writtenMemberName(member) {
   const name = member.name;
-  const n = name && ts.isComputedPropertyName(name) ? name.expression : name;
-  return n && ts.isNumericLiteral(n) ? n.text : memberKey(member);
+  return name && (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) ? name.text : null;
 }
 
 /** The member a computed lookup's receiver names, one written level deep (#7325): `NAME.inner`,
  *  `NAME["inner"]` or `NAME[0]`, where NAME is a variable without a declared type whose initializer is
  *  an object literal as written, and the member is written in it as an object literal as written.
- *  Anything else (a wrapper, a declared type, a deeper path) is null. */
-function plainLiteralMember(node, checker) {
+ *  Anything else (a wrapper, a declared type, a deeper path) is null. The receiver may stand behind
+ *  parentheses, an assertion or `!`, as on a table read by its own name. */
+function plainLiteralMember(receiver, checker) {
+  const node = unwrap(receiver);
   let name = null;
   if (ts.isPropertyAccessExpression(node)) name = node.name.text;
   else if (ts.isElementAccessExpression(node)) {
     name = ts.isNumericLiteral(node.argumentExpression) ? node.argumentExpression.text : stringValue(node.argumentExpression);
   }
-  if (name === null || !ts.isIdentifier(node.expression)) return null;
-  const decl = checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
+  const table = name === null ? null : unwrap(node.expression);
+  if (!table || !ts.isIdentifier(table)) return null;
+  const decl = checker.getSymbolAtLocation(table)?.valueDeclaration;
   if (!decl || !ts.isVariableDeclaration(decl) || decl.type || !decl.initializer || !ts.isObjectLiteralExpression(decl.initializer)) return null;
   const member = [...decl.initializer.properties].reverse().find((m) => writtenMemberName(m) === name);
   return member && ts.isPropertyAssignment(member) && ts.isObjectLiteralExpression(member.initializer) ? member : null;

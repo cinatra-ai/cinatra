@@ -118,20 +118,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `vendor-short-name-key-in-core` reads vendor keys in declared identity
      tables. Without a declared table type, it looks for a computed read in
      the same file, such as `NAME[id]` or `this.table[id]`, and for one member
-     level: `NAME.inner[id]` or `NAME["inner"][id]`, where NAME is a variable
-     without a declared type, its initializer is an object literal as written,
-     and the member is written there as an object literal as written. The
+     level: the element access `NAME.inner[id]` or `NAME["inner"][id]` in reading
+     position, where NAME is a variable without a declared type, its initializer
+     is an object literal as written, and the member is written there under a
+     plain identifier, string or number name as an object literal as written. The
      table is named `NAME.inner`. On a table read by its own name, string
      literal indices and tag operands do not establish a vendor lookup. On the
      member form only what is written at the place counts: one bare string or
      number literal is a fixed key, every other key (a tag operand, a name of a
-     number or literal type, an asserted literal, a calculation) is computed. A
+     number or literal type, an asserted literal, a negative number, a
+     calculation) is computed. A
      plain write and a delete are no read; `+=` and `++` are. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
      reading for connection keys with its own tag handling.
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
      deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
-     literal keys in type arguments.
+     literal keys in type arguments, computed destructuring
+     (`const { [id]: value } = NAME.inner`) and computed member names
+     (`["inner"]`, `[-1]`).
 
      Its tests run in the job "Canonical
      extension invariants".
