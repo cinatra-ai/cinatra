@@ -2515,23 +2515,6 @@
   box-shadow: var(--shadow-md);
 }
 
-/* Page title: the retro h1 is the display face, italic 800. The page header
-   and the shell title draw the title of the default theme (sans 600, upright).
-   The tight title tracking is the same in both themes: it comes with the
-   text-page-title-* sizes. cinatra#6724. */
-[data-theme="retro"] [data-slot="page-title"] {
-  font-family: var(--font-display);
-  font-style: italic;
-  font-weight: 800;
-}
-
-/* Page title lift: the retro display face takes an 8px optical lift on a lg
-   title with no label above it, in a top-aligned header. PageHeader marks
-   that title with `data-optical-lift`; the default title has no top margin. */
-[data-theme="retro"] [data-slot="page-title"][data-optical-lift] {
-  margin-top: -0.5rem;
-}
-
 /* The same letter on the connector tiles: 26/56 of the 40px and of the 32px tile. */
 :where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="card"] {
   font-size: 19px;

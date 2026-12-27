@@ -43,11 +43,7 @@ interface PageHeaderProps {
  * one-line token edit in `@cinatra-ai/design/tokens.css`.
  */
 export const pageTitleVariants = cva(
-  // The default theme draws the page header of its design: the sans face,
-  // upright, weight 600. The retro theme draws the display face, italic 800:
-  // retro.css holds that rule on the `page-title` slot (cinatra#6724). The
-  // text-page-title-* sizes give both themes the tight title tracking.
-  "font-sans font-semibold text-balance",
+  "font-display italic font-extrabold text-balance",
   {
     variants: {
       size: {
@@ -65,9 +61,9 @@ export const pageTitleVariants = cva(
 /**
  * PageHeader — canonical page chrome h1 for Cinatra-design-strict surfaces.
  *
- * Owns the spec h1 typography (`-0.018em` tracking, `text-balance`; default
- * theme: sans 600, upright; retro theme: Archivo italic 800, from retro.css)
- * end-to-end so consumer pages never roll their own. Use the `tone` prop to opt into the brand-mustard treatment on top-level pages.
+ * Owns the spec h1 typography (Archivo italic 800, `-0.018em` tracking,
+ * `text-balance`) end-to-end so consumer pages never roll their own. Use the
+ * `tone` prop to opt into the brand-mustard treatment on top-level pages.
  *
  * The divider is the `.divider-etched` utility class shipped by
  * `@cinatra-ai/design/utilities.css`. Consumers must import that stylesheet
@@ -98,13 +94,9 @@ export function PageHeader({
             </p>
           )}
           <h1
-            data-slot="page-title"
-            // The neutral title has no top margin. The retro display face takes
-            // an 8px optical lift on a lg title with no label above it; retro.css
-            // reads this attribute for that lift (cinatra#6724).
-            data-optical-lift={size === "lg" && !label ? "" : undefined}
             className={cn(
               pageTitleVariants({ size }),
+              size === "lg" && !label && "-mt-2",
               tone === "mustard" && "text-brand-mustard",
               tone === "ink" && "text-foreground",
               label && "mt-2",
