@@ -25,7 +25,7 @@
 // schedule** → **End state: stopped** (the scheduler then non-editable)".
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import type { LifecycleCardState } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type {
@@ -316,9 +316,12 @@ describe("point 2 — a fired recurring schedule stays editable", () => {
     const sent: Record<string, unknown>[] = [];
     const { container } = mount(BODIES.recurringFired, "run_card", (p) => sent.push(p));
     await waitFor(() => expect(rows(container)).not.toBeNull());
-    fireEvent.change(container.querySelector('[data-field="recurring-timezone"]')!, {
+    fireEvent.input(container.querySelector('[data-field="recurring-timezone"]')!, {
+      inputType: "insertText",
       target: { value: "Europe/Lisbon" },
     });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     await waitFor(() => expect(disabled(save(container))).toBe(false));
     fireEvent.click(save(container)!);
     await waitFor(() => expect(sent.length).toBe(1));

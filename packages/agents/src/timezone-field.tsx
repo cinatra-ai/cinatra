@@ -50,6 +50,9 @@ export function TimezoneField({
   field,
   onValueChange,
   className = "w-56",
+  disabled = false,
+  dataField,
+  label,
 }: {
   /** The control's id, which its Label points at. */
   id: string;
@@ -57,13 +60,21 @@ export function TimezoneField({
   field: TimezoneFieldResolution;
   onValueChange: (value: string) => void;
   className?: string;
+  /** The reader may see the zone but not change it. */
+  disabled?: boolean;
+  /** The `data-field` the control is found by, on the schedule card. */
+  dataField?: string;
+  /** The control's name, where no Label points at its id. */
+  label?: string;
 }) {
+  const named = { id, "data-field": dataField, "aria-label": label };
   return (
     <>
       {field.control === "combobox" ? (
         <Combobox
           items={field.options}
           autoHighlight
+          disabled={disabled}
           value={field.value === "" ? null : field.value}
           onValueChange={(next) => {
             // The field never goes empty: a cleared search keeps the zone.
@@ -71,7 +82,8 @@ export function TimezoneField({
           }}
         >
           <ComboboxInput
-            id={id}
+            {...named}
+            disabled={disabled}
             placeholder={TIMEZONE_PLACEHOLDER}
             className={className}
           />
@@ -87,8 +99,8 @@ export function TimezoneField({
           </ComboboxContent>
         </Combobox>
       ) : (
-        <Select value={field.value} onValueChange={onValueChange}>
-          <SelectTrigger id={id} className={className}>
+        <Select disabled={disabled} value={field.value} onValueChange={onValueChange}>
+          <SelectTrigger {...named} className={className}>
             <SelectValue placeholder={TIMEZONE_PLACEHOLDER} />
           </SelectTrigger>
           <BoundedSelectContent>

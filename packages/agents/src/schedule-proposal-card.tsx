@@ -154,6 +154,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -223,6 +224,12 @@ import {
   // (cinatra#2934), from the leaf both sides already share — so this card draws
   // the words the write guard answers with and no second wording exists.
 } from "./trigger-recurrence";
+import { TimezoneField } from "./timezone-field";
+import {
+  readBrowserTimezone,
+  readSupportedTimezones,
+  resolveTimezoneField,
+} from "./trigger-timezone";
 
 /**
  * A FILL THE WINDOW UNDER THIS CARD PLACED (cinatra#2934, the armed-trigger
@@ -1467,15 +1474,6 @@ const DEFAULT_RECURRING: RecurringSelection = {
   minute: 0,
 };
 
-/** The reader's own zone, for a row that has to name one and has none yet. */
-function browserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
 /**
  * "When should this run?" over the three rows, the chosen one taking the indigo
  * edge and tint and owning its fields, then Estimated run duration.
@@ -1531,7 +1529,13 @@ function ScheduleOptionRows({
   };
   const recurring = schedule.kind === "recurring" ? schedule.selection : DEFAULT_RECURRING;
   const timezone =
-    schedule.kind === "immediate" ? browserTimezone() : schedule.timezone;
+    schedule.kind === "immediate" ? readBrowserTimezone() : schedule.timezone;
+  const fieldId = useId();
+  const supportedTimezones = useMemo(() => readSupportedTimezones(), []);
+  const timezoneField = useMemo(
+    () => resolveTimezoneField({ bound: timezone, supported: supportedTimezones }),
+    [timezone, supportedTimezones],
+  );
   const updateRecurring = (patch: Partial<RecurringSelection>) =>
     pick({ kind: "recurring", selection: { ...recurring, ...patch }, timezone });
 
@@ -1598,17 +1602,17 @@ function ScheduleOptionRows({
             {readOnly ? (
               <ReadOnlyValue field="schedule-timezone">{timezone}</ReadOnlyValue>
             ) : (
-              <Input
-                type="text"
-                data-field="schedule-timezone"
-                className="w-56"
+              <TimezoneField
+                id={`${fieldId}-schedule-timezone`}
+                dataField="schedule-timezone"
+                label="Timezone"
                 disabled={!editable}
-                value={timezone}
-                onChange={(e) =>
+                field={timezoneField}
+                onValueChange={(next) =>
                   pick({
                     kind: "scheduled",
                     runAt: schedule.kind === "scheduled" ? schedule.runAt : defaultRunAt(),
-                    timezone: e.target.value,
+                    timezone: next,
                   })
                 }
               />
@@ -1815,17 +1819,17 @@ function ScheduleOptionRows({
             {readOnly ? (
               <ReadOnlyValue field="recurring-timezone">{timezone}</ReadOnlyValue>
             ) : (
-              <Input
-                type="text"
-                data-field="recurring-timezone"
-                className="w-56"
+              <TimezoneField
+                id={`${fieldId}-recurring-timezone`}
+                dataField="recurring-timezone"
+                label="Timezone"
                 disabled={!editable}
-                value={timezone}
-                onChange={(e) =>
+                field={timezoneField}
+                onValueChange={(next) =>
                   pick({
                     kind: "recurring",
                     selection: recurring,
-                    timezone: e.target.value,
+                    timezone: next,
                   })
                 }
               />
