@@ -15,7 +15,7 @@
         "scripts/**/*.{ts,mjs,mts,js}"
       ],
       "project": [
-        "src/**/*.{ts,tsx}!",
+        "src/**/*.{ts,tsx,mts}!",
         "scripts/**/*.{ts,mjs,mts,js}"
       ]
     },

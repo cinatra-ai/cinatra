@@ -44,15 +44,19 @@ function scanCards() {
     write("src/instrumentation.node.ts",
       'import { lantern } from "./lib/lifecycle/lantern";',
       'export async function register() { await import("./lib/lifecycle/flame"); return lantern; }');
-    write("src/ember.test.ts",
-      'import { ember } from "../packages/agents/src/ember";',
-      'import { spark } from "../packages/agents/src/__tests__/spark";',
-      'import { soot } from "./lib/soot"; export const seen = [ember, spark, soot];');
+    write("packages/agents/src/tests/glow.ts", "export const glow = 1;");
+    write("src/lib/artifacts/card.mts", "export const card = 1;");
+    // The configuration names this path as an entry, so the ordinary scan reaches what it imports.
+    write("packages/agents/src/__tests__/ember.test.ts",
+      'import { ember } from "../ember";',
+      'import { glow } from "../tests/glow";',
+      'import { spark } from "./spark";',
+      'import { soot } from "../../../../src/lib/soot"; export const seen = [ember, glow, spark, soot];');
     const knip = join(root, "node_modules/knip");
     const { bin } = JSON.parse(readFileSync(join(knip, "package.json"), "utf8"));
     const findings = scan((args) => spawnSync(process.execPath,
       [join(knip, bin.knip ?? bin), "--directory", dir, ...args], { encoding: "utf8" }));
-    cards = [...findings].map((key) => JSON.parse(key)).filter(([kind]) => kind === "unreachedModules");
+    cards = [...findings].map((key) => JSON.parse(key));
     return cards;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -62,13 +66,20 @@ function scanCards() {
 test.each([
   ["a module that only a test imports", "packages/agents/src/ember.ts", true],
   ["a module that nothing imports", "src/lib/artifacts/ash.ts", true],
+  ["a .mts module that nothing imports", "src/lib/artifacts/card.mts", true],
+  ["a module in a folder named tests", "packages/agents/src/tests/glow.ts", false],
   ["a module that product code imports", "src/lib/lifecycle/lantern.ts", false],
   ["a module that product code imports dynamically", "src/lib/lifecycle/flame.ts", false],
   ["a module in a test folder", "packages/agents/src/__tests__/spark.ts", false],
   ["a test file", "src/lib/artifacts/coal.test.ts", false],
   ["a module outside the card folders", "src/lib/soot.ts", false],
 ])("production reach: %s", (_, path, reported) => {
-  expect(scanCards().filter(([, name]) => name === path)).toEqual(reported ? [unreached(path)] : []);
+  expect(scanCards().filter(([kind, name]) => kind === "unreachedModules" && name === path))
+    .toEqual(reported ? [unreached(path)] : []);
+});
+
+test("the ordinary scan reaches the module that only a test imports", () => {
+  expect(scanCards().filter(([kind, name]) => kind === "files" && name === "packages/agents/src/ember.ts")).toEqual([]);
 });
 
 test("a base without the reason for unreached modules still guards against growth", () => {

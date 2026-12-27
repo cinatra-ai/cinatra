@@ -13,6 +13,8 @@ import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { parse as parseYaml } from "yaml";
+// The repository's reading of a test folder or test file.
+import { isTestRel } from "./tool-handler-boundary-gate.mjs";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
 const kinds = [
@@ -28,7 +30,6 @@ function runKnip(args) {
 }
 
 const inScope = (file) => /^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(file);
-const isTestFile = (file) => /(^|\/)__tests__\/|\.(test|spec)\./.test(file);
 
 export function scan(source = runKnip) {
   const json = ["--no-exit-code", "--reporter", "json"];
@@ -51,7 +52,7 @@ function collect({ status, signal, error, stdout, stderr }, keys, production) {
     if (!nonempty(file)) throw new Error("Invalid unused file");
     if (!production) {
       keys.add(JSON.stringify(["files", file, basename(file)]));
-    } else if (inScope(file) && !isTestFile(file)) {
+    } else if (inScope(file) && !isTestRel(file)) {
       // The finding is the file: nothing in it is read.
       keys.add(JSON.stringify(["unreachedModules", file, "no product code reaches it"]));
     }
