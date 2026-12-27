@@ -23,6 +23,12 @@ vi.mock("@cinatra-ai/objects/graphiti-rebuild", () => ({
   processGraphitiProjectionCycle: processGraphitiProjectionCycleMock,
 }));
 
+const { registerAllObjectTypesMock } = vi.hoisted(() => ({ registerAllObjectTypesMock: vi.fn() }));
+
+vi.mock("@/lib/register-all-object-types", () => ({
+  registerAllObjectTypes: registerAllObjectTypesMock,
+}));
+
 // cinatra#1429: the GRAPHITI_PROJECTION_REPAIR cycle also drains the
 // binding-reconcile queue. Mock the app-layer sweep the run closure lazy-imports.
 const { processBindingReconcileQueueMock } = vi.hoisted(() => ({
@@ -116,6 +122,19 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
       ),
     ).resolves.toBeUndefined();
     expect(processGraphitiProjectionCycleMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("registers the object types before the outbox cycle reads them", async () => {
+    const calls: string[] = [];
+    registerAllObjectTypesMock.mockImplementationOnce(() => calls.push("types"));
+    processGraphitiProjectionCycleMock.mockImplementationOnce(async () => {
+      calls.push("outbox");
+      return { processed: 0, failed: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
+    });
+    await dispatchBackgroundJob(
+      makeJob(BACKGROUND_JOB_NAMES.GRAPHITI_PROJECTION_REPAIR, {}, "anonymous-duplicate"),
+    );
+    expect(calls).toEqual(["types", "outbox"]);
   });
 
   it("never invokes a provider registered under the retired crm-sync-bootstrap capability: the cycle copies no CRM record into the graph", async () => {

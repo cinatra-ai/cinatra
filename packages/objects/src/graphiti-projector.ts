@@ -248,6 +248,15 @@ export function projectArtifactSafe(
   };
 }
 
+// A type that nobody registers has no declared projection, so nothing says that
+// its row data may leave the row: only these fields of it are projected.
+const UNREGISTERED_TYPE_FIELDS = ["artifactType", "originKind", "mime", "title"] as const;
+function projectUnregisteredType(data: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    UNREGISTERED_TYPE_FIELDS.filter((k) => typeof data?.[k] === "string").map((k) => [k, data[k]]),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Claimed-row faceted projection (#1427 AC-3). Rows whose `objects.type`
 // carries a WINNING artifact-type claim leave the raw-data projection path:
@@ -900,11 +909,13 @@ export async function projectObjectToGraphiti(input: {
       : undefined;
   // Precedence: claimed faceted body > claimed explicit-raw opt-in >
   // memory-concept capped body (#1379 AC3) > generic-artifact safe projection >
-  // raw data (unclaimed non-artifact rows — unchanged pre-#1427 behavior).
+  // for a type nobody registers its selected fields, else raw data (unclaimed
+  // non-artifact rows — unchanged pre-#1427 behavior).
   // Memory rows are never claimed (claims are artifact-type claims), so the
   // capped branch sits just after the claim branches: it replaces the raw-data
   // default those rows previously fell through to (which leaked the full 64 KiB
   // envelope — frontmatter, links, bundleId).
+  const unregistered = objectTypeRegistry.resolve(row.type) == null;
   const projectionData =
     claimedProjection?.kind === "faceted"
       ? claimedProjection.body
@@ -912,7 +923,8 @@ export async function projectObjectToGraphiti(input: {
         ? row.data
         : isMemory
           ? projectMemoryConceptCapped(row.data)
-          : (projectArtifactSafe(row.data, semanticIdentity) ?? row.data);
+          : (projectArtifactSafe(row.data, semanticIdentity) ??
+            (unregistered ? projectUnregisteredType(row.data) : row.data));
   const episodeBody = JSON.stringify({
     ...projectionData,
     cinatra_object_id: row.id,
@@ -925,7 +937,7 @@ export async function projectObjectToGraphiti(input: {
     },
   });
 
-  const entityName = deriveEntityName(row.data, row.type);
+  const entityName = deriveEntityName(unregistered ? projectionData : row.data, row.type);
 
   await addEpisode({
     name: `${entityName} [oid:${row.id}]`,
