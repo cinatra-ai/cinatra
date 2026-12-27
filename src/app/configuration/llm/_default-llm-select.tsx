@@ -74,8 +74,11 @@ export function DefaultProvidersCard({
   // its own "Change provider" submit posting `setDefaultLlmProviderAction`
   // (the transactional Administration transition) — and the combined
   // "Save defaults" below never submits the provider.
-  const llmOptions =
+  const offeredProviders =
     defaultCapableProviders.length > 0 ? defaultCapableProviders : ["openai"];
+  // A stored provider outside the offer stays the select's value, like any other choice.
+  const storedIsOffered = offeredProviders.includes(defaultLlmProvider);
+  const llmOptions = storedIsOffered ? offeredProviders : [...offeredProviders, defaultLlmProvider];
 
   // Image generation provider — Anthropic deactivated; to re-enable: add "anthropic" back to the filter array and SelectItem below
   const imageConnected = { openai: openaiConnected, anthropic: anthropicConnected, gemini: geminiConnected };
@@ -83,9 +86,7 @@ export function DefaultProvidersCard({
   const imageLocked = imageConnectedProviders.length <= 1;
   const imageLockedValue = imageConnectedProviders[0] ?? "openai";
 
-  const [llmValue, setLlmValue] = useState(
-    llmOptions.includes(defaultLlmProvider) ? defaultLlmProvider : "",
-  );
+  const [llmValue, setLlmValue] = useState(defaultLlmProvider);
   const [imageValue, setImageValue] = useState(imageLocked ? imageLockedValue : defaultImageProvider);
 
   // Agent-creation per-purpose override.
@@ -145,7 +146,7 @@ export function DefaultProvidersCard({
   };
   const IMAGE_PROVIDER_LABELS = PROVIDER_LABELS;
 
-  const providerDirty = llmValue !== "" && llmValue !== defaultLlmProvider;
+  const providerDirty = llmValue !== defaultLlmProvider;
 
   return (
     <>
@@ -162,12 +163,12 @@ export function DefaultProvidersCard({
         <div className="flex items-center gap-2">
           <Select value={llmValue} onValueChange={setLlmValue}>
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
-              <SelectValue placeholder={defaultLlmProviderName ?? defaultLlmProvider} />
+              <SelectValue />
             </SelectTrigger>
             <BoundedSelectContent>
               {llmOptions.map((p) => (
                 <SelectItem key={p} value={p}>
-                  {PROVIDER_LABELS[p] ?? p}
+                  {storedIsOffered || p !== defaultLlmProvider ? (PROVIDER_LABELS[p] ?? p) : (defaultLlmProviderName ?? p)}
                 </SelectItem>
               ))}
             </BoundedSelectContent>

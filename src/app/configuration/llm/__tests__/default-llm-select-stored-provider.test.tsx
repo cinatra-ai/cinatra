@@ -38,6 +38,8 @@ it.each([
     const select = container.querySelector('[data-testid="default-llm-provider-select"]');
     const change = container.querySelector<HTMLButtonElement>('[data-testid="default-llm-provider-change"]');
     expect(select?.textContent).toBe(shown);
+    // It is drawn as a choice, not as the grey text of an empty field.
+    expect(select?.hasAttribute("data-placeholder")).toBe(false);
     expect(change?.disabled).toBe(true);
   } finally {
     React.act(() => root.unmount());
