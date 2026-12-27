@@ -1859,15 +1859,35 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 
 ### `vendor-named-module-import` (cinatra#7326)
 
-An import is judged when the TypeScript compiler, with the options of `tsconfig.json`, resolves
-it to a file this rule reads. It reads the product code in `src/` and `packages/<name>/src/`:
-no test or tooling file, no declaration file, no generated map and nothing in a folder the walk
-skips. The rule resolves no path itself, and the compiler also says whether a place takes the
-`import` or the `require` branch of a package.
+The rule judges an import when TypeScript resolves it to product code in `src/` or
+`packages/<name>/src/` with the options of `tsconfig.json`. The product walk excludes tests,
+tooling, declaration files, generated maps and skipped folders. A served route entry under
+`src/app/` in a skipped folder such as `build/` still counts as an importer. It cannot be a target.
 
 It takes the import forms the app rules read: `import … from`, `import type`, an import without
 names, `import x = require("…")`, `export … from`, and `import("…")` with a string or a template
 without a substitution, also as a type.
+The compiler chooses the package branch for each of these forms.
+
+The rule also reads calls to a loader and its `.resolve` method. The first argument must be a
+string literal or a template without a substitution. Parentheses, `as`, `satisfies` and `!`
+are transparent. TypeScript resolves every loader call in CommonJS mode.
+
+- `require` resolves from the importing file when it has no declaration there or only ambient
+  declarations. So does `module.require` when `module` has no declaration there.
+- `createRequire(base)` supplies a loader directly or through a `const` initialized with that
+  call. The constant may be named `require`. The factory must come from `node:module` or
+  `module` as a named import (including a renamed one) or a member of a default or namespace import.
+
+The base sets the file from which the compiler resolves the address. It need not exist.
+A trailing slash denotes a folder.
+
+- `import.meta.url`, `import.meta.filename` and `__filename` name the importing file.
+- `new URL("<text>", import.meta.url)` resolves relative to that file. Its `.href` also counts.
+- `join(process.cwd(), "<text>", ...)` and `resolve(process.cwd(), "<text>", ...)` start at
+  the repository root. Each path part after `process.cwd()` must be literal. Both functions
+  also work as members of a path import. The result may be wrapped in `pathToFileURL(...)`
+  with or without `.href`.
 
 A file records an imported file once. The rule checks the imported file, its folders and the
 core package folder for the same whole word parts as above and skips names on the importer's
@@ -1875,9 +1895,10 @@ own path. A recorded match anywhere on the path wins, then the part nearest the 
 longest name, then plain string order. A place that another rule also records stands in both
 lists, and goes from both when it is removed.
 
-What the compiler does not resolve is not read. The next stage covers an address in brackets,
-`require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
-`new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
+Unresolved addresses are outside the rule. The next stage covers `import.meta.resolve`,
+`new URL` as an address, an address of `import(…)` in brackets, computed addresses, other bases,
+a loader passed on to another name or function, `declare module`, triple-slash references,
+JSDoc imports and imports past the first step.
 
 ### `vendor-name-in-module-constant`
 
