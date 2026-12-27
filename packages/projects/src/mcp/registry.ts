@@ -1,46 +1,22 @@
 import { z } from "zod";
 import type { McpRequestContext, McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerPlatformRole } from "@cinatra-ai/agents/frame-role-hints";
-import { readTeamsForUser, readProjectGrantsForUser } from "@/lib/better-auth-db";
+import { resolveCallerRights } from "@cinatra-ai/agents/frame-role-hints";
 import { createProjectsPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
 
 async function resolveActorRoleExtension(frame?: McpRequestContext) {
-  const { userId, orgId, delegatedActor } = frame ?? {};
-  const platformRole = await resolveCallerPlatformRole({ userId, platformRole: frame?.platformRole });
-  const base = {
+  const { platformRole, roleNames, teamIds, projectGrants } = await resolveCallerRights(frame ?? {});
+  const roles = new Set<string>();
+  if (platformRole === "platform_admin") roles.add(platformRole);
+  for (const role of roleNames ?? []) roles.add(role);
+  return {
     ...(platformRole && { platformRole }),
-    ...(platformRole === "platform_admin" && { roles: [platformRole] }),
+    ...(roles.size && { roles: [...roles] }),
+    ...(teamIds?.length && { teamIds }),
+    ...(projectGrants?.length && { projectIds: projectGrants.map((grant) => grant.projectId) }),
+    ...(projectGrants && { projectGrants }),
   };
-
-  // Only a person calling directly or through chat gets their memberships.
-  if (
-    !userId || !orgId || frame?.userIsCaller === false || frame?.a2aActorContext ||
-    frame?.runId || frame?.runAttempt || frame?.oboCeiling ||
-    (delegatedActor && delegatedActor.delegation !== "chat")
-  ) return base;
-
-  try {
-    const teamIds = (await readTeamsForUser(userId, orgId)).map((t) => t.id);
-    const projectGrants = await readProjectGrantsForUser(userId, orgId, { teamIds });
-    const roles = new Set<string>(base.roles);
-    try {
-      const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
-      for (const role of await resolveEffectiveRoleNamesForUser(userId, orgId)) roles.add(role);
-    } catch {
-      // Older schemas may lack the role_grant table.
-    }
-    return {
-      ...base,
-      ...(roles.size && { roles: [...roles] }),
-      ...(teamIds.length && { teamIds }),
-      ...(projectGrants.length && { projectIds: projectGrants.map((g) => g.projectId) }),
-      projectGrants,
-    };
-  } catch {
-    return base;
-  }
 }
 
 const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {

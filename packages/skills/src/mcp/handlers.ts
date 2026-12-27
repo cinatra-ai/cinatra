@@ -76,7 +76,7 @@ import { readAgentsForSkillMatching } from "@/lib/agents-store";
 // google-oauth-connection module graph.
 import { requireResourceAccess, actorContextFromMcpRequest, buildSkillResourceRef } from "@cinatra-ai/agents/auth-policy";
 import { AuthzError } from "@/lib/authz";
-import { getAuthSession } from "@/lib/auth-session";
+import { resolveCallerOrganization } from "@cinatra-ai/agents/frame-role-hints";
 
 // Owner-only fragment schema. ownerUserId is optional everywhere; the actor's
 // principalId fills it in when absent. Exported first so introspecting callers
@@ -103,36 +103,6 @@ function isMcpSkillRuntimeDeliverable(skillId: string): boolean {
     r.ok &&
     isRuntimeDeliverableLifecycleState(r.states.has(skillId) ? r.states.get(skillId) : undefined)
   );
-}
-
-// ---------------------------------------------------------------------------
-// Session helpers shared with the agent-builder MCP handler pattern.
-// ---------------------------------------------------------------------------
-
-async function resolveOrgIdFromSession(
-  /**
-   * For delegated / cookieless hosted MCP (chat → OpenAI relay → /api/mcp
-   * under the chat user's OBO token) there is NO Better Auth cookie session,
-   * but the MCP transport stamps the delegated user's `orgId` onto the actor
-   * envelope. Prefer that authoritative, transport-verified org BEFORE the
-   * session lookup; otherwise org is `undefined` here and a widened workspace
-   * read gate can let chat users enumerate workspace-level skill bodies
-   * cross-org. The envelope is server-only and unforgeable.
-   */
-  actor: PrimitiveActorContext,
-): Promise<string | undefined> {
-  try {
-    const actorOrgId = actor.orgId;
-    if (typeof actorOrgId === "string" && actorOrgId.length > 0) {
-      return actorOrgId;
-    }
-    if (!actor.userId) return undefined;
-    const session = await getAuthSession();
-    if (session?.user?.id === actor.userId) return session.session?.activeOrganizationId ?? undefined;
-    return undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export const skillIdSchema = z.object({
@@ -322,7 +292,7 @@ export function createSkillsPrimitiveHandlers() {
     "skills_catalog_list": async (request: PrimitiveInvocationRequest<unknown>) => {
       try {
         const catalog = await readSkillsCatalogSnapshot();
-        const orgId = await resolveOrgIdFromSession(request.actor);
+        const orgId = await resolveCallerOrganization(request.actor);
         const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
         const visibleSkills = catalog.skills.filter((skill) => {
           try {
@@ -418,7 +388,7 @@ export function createSkillsPrimitiveHandlers() {
       // each package's embedded skills through the same per-skill access gate
       // used by the read handlers; drop unauthorized skills. Preserves API
       // shape for authorized rows.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(
         request.actor as PrimitiveActorContext,
         orgId,
@@ -638,7 +608,7 @@ export function createSkillsPrimitiveHandlers() {
       // Apply the same per-row visibility filter as skills_installed_list.
       // System-level skills are hidden from non-admin callers even in the
       // library catalog.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
       skills = skills.filter((s) => {
         try {
@@ -677,7 +647,7 @@ export function createSkillsPrimitiveHandlers() {
 
       // Gate on actor visibility before returning content.
       try {
-        const orgId = await resolveOrgIdFromSession(request.actor);
+        const orgId = await resolveCallerOrganization(request.actor);
         const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
         // Stamp whether this is an unauthenticated in-CMS widget-chat skill —
         // the AUTHORITATIVE flag (derived from the active extensions'
@@ -749,7 +719,7 @@ export function createSkillsPrimitiveHandlers() {
       const offset = decodeCursor(cursor);
 
       // Resolve actor context and filter rows by visibility.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
 
       const allSkills = await listInstalledSkills({ snapshot: true });
@@ -832,7 +802,7 @@ export function createSkillsPrimitiveHandlers() {
       // Thread actor context so custom + workspace skill assignments resolve;
       // getAssignedSkillIdsForAgent only unions custom_skill_assignments when
       // an actor is supplied.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(
         request.actor as PrimitiveActorContext,
         orgId,
@@ -914,7 +884,7 @@ export function createSkillsPrimitiveHandlers() {
       // gated by requireResourceAccess. Without this, admin-hidden `system`
       // skill content leaks into the LLM generation prompt and the persisted
       // `basedOnSkillIds`.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(
         request.actor as PrimitiveActorContext,
         orgId,
@@ -968,7 +938,7 @@ export function createSkillsPrimitiveHandlers() {
       // project, workspace). WRITE path uses mode "manage". Workspace skills
       // are READABLE by every workspace user, but only org_admin/org_owner (or
       // platform_admin) may MUTATE them.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
       try {
         // Use the builder so the org-scoped manage check uses the SKILL's
@@ -1230,7 +1200,7 @@ export function createSkillsPrimitiveHandlers() {
       const runContext = await mintSkillMatchRunContext();
       // Same active-org resolution as the other actor-building handlers in
       // this file, so the actor frame carries org-scoped team/project grants.
-      const orgId = await resolveOrgIdFromSession(request.actor);
+      const orgId = await resolveCallerOrganization(request.actor);
       const actorCtx = await actorContextFromMcpRequest(
         request.actor as PrimitiveActorContext,
         orgId,
