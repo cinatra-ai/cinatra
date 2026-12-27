@@ -22,7 +22,6 @@
 // `allowJs`, and tests).
 
 export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
-  "campaign-recipients-review",
   "context-selector",
   "final-list-review",
   "scrape-schema-review",

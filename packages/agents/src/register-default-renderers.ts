@@ -31,7 +31,6 @@ import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
-import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -101,10 +100,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     drawsOwnSubmit?: true;
   }
 >> = {
-  "campaign-recipients-review": {
-    renderer: CampaignRecipientsReviewRenderer,
-    bareAliases: ["campaign-recipients-review"],
-  },
   "context-selector": {
     renderer: ContextSelectorRenderer,
     bareAliases: ["context-selector"],
