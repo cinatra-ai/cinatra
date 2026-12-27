@@ -1346,6 +1346,7 @@ import {
 } from "../../../packages/agents/src/agent-run-serde";
 import {
   CINATRA_ENDNODE_OUTPUTS_SENTINEL,
+  CINATRA_ENDNODE_OUTPUT_NAMES,
   compileMountedPauseSteps,
   handleWayflowTaskState,
 } from "../../../packages/agents/src/execution";
@@ -4201,7 +4202,10 @@ const POINTS: Record<string, () => Promise<void>> = {
             status: { state: "completed", message: { parts: [] } },
             history: [
               { role: "agent", parts: [{ kind: "text", text: "done" }] },
-              { role: "agent", parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { answer: response.answer } } }] },
+              { role: "agent", parts: [{ kind: "data", data: {
+                [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { answer: response.answer },
+                [CINATRA_ENDNODE_OUTPUT_NAMES]: ["answer"],
+              } }] },
             ],
           } as Parameters<typeof handleWayflowTaskState>[0]["task"],
         });

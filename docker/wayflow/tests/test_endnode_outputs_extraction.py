@@ -20,8 +20,10 @@ from typing import Any, Dict, Optional
 import pytest
 
 from agent_loader import (
+    CINATRA_ENDNODE_OUTPUT_NAMES,
     CINATRA_ENDNODE_OUTPUTS_SENTINEL,
     _extract_endnode_outputs,
+    _extract_endnode_outputs_with_names,
     _is_jsonable,
 )
 
@@ -63,6 +65,7 @@ class _FakeFlow:
 
 def test_sentinel_constant_value() -> None:
     assert CINATRA_ENDNODE_OUTPUTS_SENTINEL == "__cinatra_endnode_outputs__"
+    assert CINATRA_ENDNODE_OUTPUT_NAMES == "__cinatra_endnode_output_names__"
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +79,21 @@ def test_extracts_from_status_output_values_canonical() -> None:
     flow = _FakeFlow(output_descriptors_dict={"transcript": None, "kind": None})
     result = _extract_endnode_outputs(status, conversation, flow)
     assert result == {"transcript": "Hello", "kind": "audio"}
+
+
+def test_names_include_unserializable_and_missing_outputs() -> None:
+    status = _FakeStatus(output_values={"result": object(), "id": "42", "internal": True})
+    flow = _FakeFlow(output_descriptors_dict={"result": None, "missing": None, "id": None})
+    outputs, names = _extract_endnode_outputs_with_names(status, _FakeConversation(), flow)
+    assert outputs == {"id": "42"}
+    assert names == ["id", "missing", "result"]
+
+
+def test_names_without_descriptors_come_from_raw_values() -> None:
+    conversation = _FakeConversation(flow_run=_FakeFlowRun(output_values={"result": object(), "id": "42"}))
+    outputs, names = _extract_endnode_outputs_with_names(_FakeStatus(), conversation, _FakeFlow())
+    assert outputs == {"id": "42"}
+    assert names == ["id", "result"]
 
 
 def test_extracts_when_no_output_descriptors_dict_available() -> None:

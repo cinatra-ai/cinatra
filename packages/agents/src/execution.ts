@@ -714,6 +714,7 @@ export function formatWayflowInterruptLog(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
+export const CINATRA_ENDNODE_OUTPUT_NAMES = "__cinatra_endnode_output_names__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
 
@@ -763,8 +764,14 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
 export function extractCinatraEndNodeOutputs(
   history: ReadonlyArray<HistoryMessage> | undefined,
 ): Record<string, unknown> | null {
+  return readEndNodePart(history)?.outputs ?? null;
+}
+
+type EndNodePart = { outputs: Record<string, unknown>; names: unknown };
+
+function readEndNodePart(history: ReadonlyArray<HistoryMessage> | undefined): EndNodePart | null {
   if (!history || history.length === 0) return null;
-  let found: Record<string, unknown> | null = null;
+  let found: EndNodePart | null = null;
   for (const message of history) {
     const parts = message?.parts as ReadonlyArray<{ kind?: string; data?: unknown }> | undefined;
     // Defensive hardening: guard against non-array parts shapes
@@ -776,7 +783,10 @@ export function extractCinatraEndNodeOutputs(
       if (!data || typeof data !== "object") continue;
       const candidate = data[CINATRA_ENDNODE_OUTPUTS_SENTINEL];
       if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
-        found = candidate as Record<string, unknown>;
+        found = {
+          outputs: candidate as Record<string, unknown>,
+          names: data[CINATRA_ENDNODE_OUTPUT_NAMES],
+        };
       }
     }
   }
@@ -2367,20 +2377,22 @@ export function declaredOutputsResponseText(
 
 /**
  * With the end node message removed, take the first non-blank answer:
- * 1. The sole declared output if it is text.
+ * 1. If the end node declares exactly one output, use it if it is text.
  * 2. The last agent text after the last user message.
  * 3. The only populated output among several declarations if it is text.
  * 4. Otherwise return "" and write no receipt.
  *
+ * The runtime supplies the declared names because values can be left out.
  * Closing words address the reader. Among several outputs, the only
  * populated field may be an ID or a side note.
  */
 export function runAnswerText(
   history: ReadonlyArray<HistoryMessage> | undefined,
   endNodeOutputs: Record<string, unknown> | null,
+  names: unknown,
 ): string {
   const declared = declaredOutputsResponseText(endNodeOutputs);
-  if (declared && endNodeOutputs && Object.keys(endNodeOutputs).length === 1) return declared;
+  if (declared && Array.isArray(names) && names.length === 1 && typeof names[0] === "string") return declared;
   return lastAgentResponseText(history) || declared;
 }
 
@@ -3707,7 +3719,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // and strip the sentinel from the working history so it cannot shadow
   // the real last-assistant text message (`lastAgentMessage` below) or
   // leak into the persisted `scrubbedHistory` payload.
-  const endNodeOutputs = extractCinatraEndNodeOutputs(rawHistory);
+  const endNodePart = readEndNodePart(rawHistory);
+  const endNodeOutputs = endNodePart?.outputs ?? null;
   // The pause claims (cinatra#3745) are recorded at their interrupts; the
   // stored history keeps its messages and drops only the claims.
   // cinatra#4264: the step snapshots live in agent_run_step_snapshots only.
@@ -4050,7 +4063,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
 
   // Write after the materialization gate and before the terminal status.
   // A failed receipt write must never fail the run.
-  const finalResponseText = runAnswerText(history, endNodeOutputs);
+  const finalResponseText = runAnswerText(history, endNodeOutputs, endNodePart?.names);
   if (finalResponseText.length > 0) {
     try {
       await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });

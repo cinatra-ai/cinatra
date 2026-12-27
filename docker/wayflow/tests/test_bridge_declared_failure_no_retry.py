@@ -1487,13 +1487,15 @@ def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
     import agent_loader
 
     found = [
-        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+        part["data"]
         for message in result.get("history", [])
         for part in message.get("parts", [])
         if part.get("kind") == "data" and agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL in part.get("data", {})
     ]
     assert len(found) == 1, result
-    return found[0]
+    outputs = found[0][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+    assert found[0][agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES] == sorted(outputs)
+    return outputs
 
 
 def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(

@@ -107,7 +107,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 const enqueueBackgroundJobSpy = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: enqueueBackgroundJobSpy }));
 
-import { handleWayflowTaskState, registerDefaultRoadPickupRunner, CINATRA_ENDNODE_OUTPUTS_SENTINEL } from "../execution";
+import { handleWayflowTaskState, registerDefaultRoadPickupRunner, CINATRA_ENDNODE_OUTPUTS_SENTINEL, CINATRA_ENDNODE_OUTPUT_NAMES } from "../execution";
 import type { AgentRunRecord } from "../store";
 
 const TEST_AUTHORITY = { orgId: "org-road", can: () => true };
@@ -160,7 +160,10 @@ function completedTask(outputs: Record<string, unknown> | null) {
             {
               role: "agent",
               parts: [
-                { kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: outputs } },
+                { kind: "data", data: {
+                  [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: outputs,
+                  [CINATRA_ENDNODE_OUTPUT_NAMES]: Object.keys(outputs),
+                } },
               ],
             },
           ]),

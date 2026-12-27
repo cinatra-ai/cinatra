@@ -641,6 +641,7 @@ def _scrub_run_token_from_message_for_storage(
 
 
 CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__"
+CINATRA_ENDNODE_OUTPUT_NAMES = "__cinatra_endnode_output_names__"
 
 
 def _is_jsonable(value: Any) -> bool:
@@ -661,6 +662,10 @@ def _is_jsonable(value: Any) -> bool:
 
 
 def _extract_endnode_outputs(status: Any, conversation: Any, assistant: Any) -> Dict[str, Any]:
+    return _extract_endnode_outputs_with_names(status, conversation, assistant)[0]
+
+
+def _raw_endnode_outputs(status: Any, conversation: Any) -> Dict[str, Any]:
     """Pull EndNode declared output values out of a FinishedStatus.
 
     Canonical path (wayflowcore 26.1.x): ``FinishedStatus.output_values``
@@ -675,54 +680,37 @@ def _extract_endnode_outputs(status: Any, conversation: Any, assistant: Any) -> 
          (pre-26.1 internal name)
       3. ``getattr(getattr(conversation, 'flow_run', None), 'output_values', None)``
       4. ``{}`` (no extraction — caller skips sentinel append)
-
-    Filtered to ``assistant.output_descriptors_dict.keys()`` when
-    available so we never leak internal flow state. Non-JSONable values
-    are dropped (logged once per task on the caller side).
     """
-    candidates: List[Optional[Dict[str, Any]]] = []
+    for candidate in (
+        getattr(status, "output_values", None),
+        getattr(getattr(status, "complete_step", None), "values", None),
+        getattr(getattr(conversation, "flow_run", None), "output_values", None),
+    ):
+        if isinstance(candidate, dict) and candidate:
+            return candidate
+    return {}
 
-    output_values = getattr(status, "output_values", None)
-    if isinstance(output_values, dict):
-        candidates.append(output_values)
 
-    complete_step = getattr(status, "complete_step", None)
-    if complete_step is not None:
-        cs_values = getattr(complete_step, "values", None)
-        if isinstance(cs_values, dict):
-            candidates.append(cs_values)
-
-    flow_run = getattr(conversation, "flow_run", None)
-    if flow_run is not None:
-        fr_outputs = getattr(flow_run, "output_values", None)
-        if isinstance(fr_outputs, dict):
-            candidates.append(fr_outputs)
-
-    raw: Dict[str, Any] = {}
-    for candidate in candidates:
-        if candidate:
-            raw = candidate
-            break
-
-    if not raw:
-        return {}
-
-    declared_keys: Optional[set] = None
+def _extract_endnode_outputs_with_names(
+    status: Any, conversation: Any, assistant: Any
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Keep declared names even when a value is missing or cannot travel as JSON."""
+    raw = _raw_endnode_outputs(status, conversation)
     descriptors = getattr(assistant, "output_descriptors_dict", None)
-    if isinstance(descriptors, dict):
-        declared_keys = set(descriptors.keys())
+    declared_keys = descriptors if isinstance(descriptors, dict) else raw
+    names = sorted(key for key in declared_keys if isinstance(key, str))
 
     filtered: Dict[str, Any] = {}
     for key, value in raw.items():
         if not isinstance(key, str):
             continue
-        if declared_keys is not None and key not in declared_keys:
+        if key not in declared_keys:
             continue
         if not _is_jsonable(value):
             continue
         filtered[key] = value
 
-    return filtered
+    return filtered, names
 
 
 # The step that paused a run (cinatra#3745).
@@ -2558,7 +2546,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     # are swallowed so a missing/renamed wayflowcore
                     # attribute can't destabilize the completion path.
                     try:
-                        end_outputs = _extract_endnode_outputs(
+                        end_outputs, output_names = _extract_endnode_outputs_with_names(
                             status, conversation, self.assistant
                         )
                         if end_outputs:
@@ -2573,6 +2561,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                                             "kind": "data",
                                             "data": {
                                                 CINATRA_ENDNODE_OUTPUTS_SENTINEL: end_outputs,
+                                                CINATRA_ENDNODE_OUTPUT_NAMES: output_names,
                                             },
                                         }
                                     ],

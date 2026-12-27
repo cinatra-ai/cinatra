@@ -423,10 +423,16 @@ describe("cinatra#3002 — the runtime run's transcript receipt", () => {
    *  carrying the EndNode's declared output values. Stripped from the persisted
    *  history before any text extraction reads it — which is exactly why nothing
    *  on this path could see the run's answer before this leg. */
-  function endNodeOutputsMessage(outputs: Record<string, unknown>) {
+  function endNodeOutputsMessage(outputs: Record<string, unknown>, names: string[] | null = Object.keys(outputs)) {
     return {
       role: "agent",
-      parts: [{ kind: "data", data: { __cinatra_endnode_outputs__: outputs } }],
+      parts: [{
+        kind: "data",
+        data: {
+          __cinatra_endnode_outputs__: outputs,
+          ...(names === null ? {} : { __cinatra_endnode_output_names__: names }),
+        },
+      }],
     };
   }
 
@@ -551,6 +557,7 @@ describe("cinatra#3002 — the runtime run's transcript receipt", () => {
   const closing = { role: "agent", parts: [{ kind: "text", text: closingText }] };
   const blank = { role: "agent", parts: [{ kind: "text", text: " \n " }] };
   const declared = endNodeOutputsMessage({ findings: `  ${REVIEW_FINDINGS}  ` });
+  const idOnly = endNodeOutputsMessage({ id: "42" }, ["id", "result"]);
 
   async function complete(history: Parameters<typeof completedTaskWithHistory>[0]) {
     await handleWayflowTaskState({
@@ -564,6 +571,16 @@ describe("cinatra#3002 — the runtime run's transcript receipt", () => {
 
   // red-first-expect: The receipt must use the sole declared text or the final turn only
   it.each([
+    {
+      name: "keeps closing words when only the ID of two declared outputs arrives",
+      history: [closing, idOnly],
+      expected: closingText,
+    },
+    {
+      name: "keeps closing words when the last part omits the declared names",
+      history: [declared, closing, endNodeOutputsMessage({ id: "42" }, null)],
+      expected: closingText,
+    },
     {
       name: "uses the sole declared text after a user reply",
       history: [question, reply, declared],
@@ -603,6 +620,11 @@ describe("cinatra#3002 — the runtime run's transcript receipt", () => {
   });
 
   it.each([
+    {
+      name: "uses the ID when the other output is missing and the agent says nothing",
+      history: [reply, idOnly],
+      expected: "42",
+    },
     {
       name: "prefers closing words when only an ID is populated",
       history: [closing, endNodeOutputsMessage({ id: "42", findings: "" })],
