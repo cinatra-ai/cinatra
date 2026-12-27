@@ -77,6 +77,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
 }));
 
 vi.mock("../run-actions", () => ({

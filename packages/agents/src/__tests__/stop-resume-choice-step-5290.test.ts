@@ -2,12 +2,11 @@
  * cinatra#5290 — the resume of a stopped run does not answer a paused choice step.
  *
  * A run stopped while it waited at a step that declares a choice still sits at
- * that step in its context, and the resume after a stop sends its fixed text
+ * that step in its context. The former resume sent its fixed text
  * into that context, which would answer the step with no pick. The resume reads
  * the paused step the way every answer road does and, as the publish gate's
- * refusal on the same road, puts the run back to stopped and sends nothing. A
- * run stopped at a step with no choice, or not at a recorded pause, is resumed
- * as before. Setup follows answer-marker-orchestrator-resume-5989.test.ts; the
+ * refusal on the same road, leaves the run stopped and sends nothing. A
+ * run with no recorded pause cannot reopen one. Setup follows answer-marker-orchestrator-resume-5989.test.ts; the
  * flow and its step are made up.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -22,11 +21,11 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  readAgentRunsByParent: vi.fn(async () => []),
+  readAgentRunsByParent: vi.fn(async (): Promise<{ status: string }[]> => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
-  transitionRunStatus: vi.fn(async () => undefined),
+  resumeStoppedRun: vi.fn(async () => true),
   setAgentRunTokenHash: vi.fn(async () => undefined),
   RunTransitionError: class RunTransitionError extends Error {
     code = "stale_from_status";
@@ -47,7 +46,7 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("../run-transition", () => ({ resumeStoppedRun: storeMock.resumeStoppedRun }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -63,14 +62,24 @@ vi.mock("../publish-decision-store", () => ({
   readUnusedReleasedDecisionId: async () => null,
 }));
 /** The gate the run's paused task recorded, or none. */
-const pause = vi.hoisted(() => ({ gate: null as { values: Record<string, unknown> } | null, answered: false }));
+const pause = vi.hoisted(() => ({ gate: null as { values: Record<string, unknown>; inputSchema?: Record<string, unknown> } | null, answered: false }));
 vi.mock("../agent-run-hitl-prompts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  readDurableHitlGateForContinue: async () => pause.gate,
+  readDurableHitlGateForContinue: async () => pause.gate && ({
+    reviewTaskId: "wayflow-task-1", xRenderer: "question", inputSchema: {}, ...pause.gate,
+  }),
   hasHitlPromptForStep: async () => pause.answered,
 }));
 
-import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: vi.fn(), assertResumeBindingCurrent: vi.fn() }));
+vi.mock("../artifact-review-gate-store", () => ({ listReviewGatesForRun: vi.fn(async () => []) }));
+vi.mock("@/lib/lifecycle/lifecycle-card-ref", () => ({ encodeLifecycleGateRef: vi.fn(() => crypto.randomUUID()) }));
+import { assertAgentRunDispatchAuthorized } from "../agent-run-serde";
+import { listReviewGatesForRun } from "../artifact-review-gate-store";
+import { readLatestDecisionForRun } from "../publish-decision-store";
+import { createExternalA2AClient } from "@cinatra-ai/a2a";
+import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
+import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 
 function useSteps(steps: unknown[]) {
   storeMock.readAgentTemplateById.mockResolvedValue({
@@ -98,15 +107,9 @@ function choiceStep(stepNumber: number) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  const row = { status: "stopped", executionAttemptId: null as string | null };
-  storeMock.transitionRunStatus.mockImplementation((async (_id: string, _from: string, to: string, meta?: { dispatch?: { attemptId?: string } }) => {
-    row.status = to;
-    if (meta?.dispatch?.attemptId) row.executionAttemptId = meta.dispatch.attemptId;
-    return undefined;
-  }) as never);
   storeMock.readAgentRunById.mockImplementation(async () => ({
-    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: row.status, a2aContextId: "ctx-1",
-    a2aTaskId: "task-1", error: "stopped by operator", executionAttemptId: row.executionAttemptId,
+    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1",
+    a2aTaskId: "task-1", error: "stopped by operator", executionAttemptId: "attempt-1",
   }));
   storeMock.readRunPauseSteps.mockResolvedValue(null);
   pause.gate = null;
@@ -114,7 +117,7 @@ beforeEach(() => {
 });
 
 describe("cinatra#5290 — the resume after a stop and a paused choice step", () => {
-  it("refuses a run stopped at a step that asks for at least one pick, puts it back to stopped and sends nothing", async () => {
+  it("refuses a run stopped at a step that asks for at least one pick, leaves it stopped and sends nothing", async () => {
     useSteps([choiceStep(2)]);
     pause.gate = { values: { stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
@@ -123,29 +126,92 @@ describe("cinatra#5290 — the resume after a stop and a paused choice step", ()
       "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.",
     );
     expect(sendTask).not.toHaveBeenCalled();
-    const moves = storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 3));
-    expect(moves.at(-1)).toEqual(["queued", "stopped"]);
+    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
   });
 
-  it("resumes a run stopped after its choice step was answered (its last task is still the answered gate's)", async () => {
+  it("refuses a run stopped after its choice step was answered (its last task is still the answered gate's)", async () => {
     useSteps([choiceStep(2)]);
     pause.gate = { values: { stepNumber: 2 } };
     pause.answered = true;
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("resumes a run stopped at a step that declares no choice", async () => {
     useSteps([choiceStep(2), { stepNumber: 3 }]);
     pause.gate = { values: { stepNumber: 3 } };
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
-  it("resumes a run whose task recorded no pause", async () => {
+  it("refuses a run whose task recorded no pause", async () => {
     useSteps([choiceStep(2)]);
     pause.gate = null;
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("7462 stopped flow eligibility", () => {
+  it.each([
+    ["a question", true], ["b choice", false], ["b decision", false],
+    ["c review", true], ["d parked", false], ["d declined", false],
+    ["d missing review", false], ["e armed then stopped", false],
+    ["f working", false], ["f already answered", false], ["g stopped child", false],
+    ["unauthorized", false], ["outside scope", false],
+  ] as const)("%s — button and action agree", async (kind, allowed) => {
+    const question = {
+      runId: "run-1", reviewTaskId: "wayflow-task-1", xRenderer: "question",
+      inputSchema: { type: "object", title: "Which colour?" }, values: { stepNumber: 2 },
+    };
+    const reviews = [
+      { reviewTaskId: "wayflow-task-1", status: "resolved", disposition: "approved" },
+      { reviewTaskId: "wayflow-task-1#2", status: "pending", pinnedTargets: [{ representationRevisionId: "rev-2" }] },
+    ];
+    const original = structuredClone(reviews);
+    useSteps(kind === "b choice" ? [choiceStep(2)] : []);
+    pause.gate = kind === "f working" || kind === "c review" ? null : question;
+    pause.answered = kind === "f already answered";
+    if (kind === "b decision") {
+      const schema = { type: "object", properties: { verdict: { type: "string", "x-required": true,
+        oneOf: [{ const: "yes", title: "Yes" }, { const: "no", title: "No" }] } } };
+      useSteps([{ stepNumber: 2, schema }]);
+      pause.gate = { ...question, inputSchema: schema };
+    }
+    vi.mocked(listReviewGatesForRun).mockResolvedValue(kind === "c review" ? reviews as never : []);
+    vi.mocked(readLatestDecisionForRun).mockResolvedValue(
+      kind === "d parked" || kind === "d declined" ? { status: kind.slice(2) } as never : null);
+    storeMock.readAgentRunsByParent.mockResolvedValue(kind === "g stopped child" ? [{ status: "stopped" }] : []);
+    const run = await storeMock.readAgentRunById();
+    if (kind === "e armed then stopped") {
+      const { __LEGAL_TRANSITIONS__ } = await import("../run-status");
+      expect(__LEGAL_TRANSITIONS__.has("armed->stopped")).toBe(true);
+      Object.assign(run, { executionAttemptId: null, startedAt: null });
+    }
+    if (kind === "unauthorized") run.runBy = "another-user";
+    if (kind === "outside scope") {
+      const denied = { code: "AGENT_TEMPLATE_SCOPE_DENIED" };
+      vi.mocked(assertAgentRunDispatchAuthorized).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+    }
+    if (kind === "d missing review") run.error = "No approved review came before this change outside Cinatra.";
+    storeMock.readAgentRunById.mockResolvedValue(run);
+    const shown = await canResumeStoppedOrchestratorAction(run.id);
+    expect(shown).toBe(allowed);
+    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
+    expect((await resumeStoppedOrchestratorAction(run.id)).ok).toBe(shown);
+    expect(createExternalA2AClient).not.toHaveBeenCalled();
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(storeMock.setAgentRunTokenHash).not.toHaveBeenCalled();
+    expect(storeMock.resumeStoppedRun).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    if (!allowed) return;
+    const [, gate, , actor, readQuestion] = storeMock.resumeStoppedRun.mock.calls[0]! as unknown as
+      Parameters<typeof import("../run-transition").resumeStoppedRun>;
+    expect(gate).toEqual({ a2aTaskId: "task-1", executionAttemptId: "attempt-1" });
+    expect(actor).toBe("user-a");
+    expect(await readQuestion({} as never)).toMatchObject(kind === "c review"
+      ? { reviewTaskId: "wayflow-task-1#2", xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
+          values: { lifecycleCardRef: expect.any(String), reviewTaskId: "wayflow-task-1#2" } }
+      : { reviewTaskId: question.reviewTaskId, schema: question.inputSchema, values: question.values, xRenderer: question.xRenderer });
+    expect(reviews).toEqual(original);
   });
 });

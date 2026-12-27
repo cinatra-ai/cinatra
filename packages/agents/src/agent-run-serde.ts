@@ -1025,6 +1025,30 @@ export async function bindRunStepToolPolicy(input: {
     if (moved.length !== 1) throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
   });
 }
+// The button reads the same binding the dispatch must carry. The locked
+// transaction below remains authoritative if it changes after this read.
+function assertMatchingResumeBinding(
+  run: { orgId: string; executionAttemptId: string | null; a2aContextId: string | null },
+  bound: typeof agentRunOutwardActionPolicies.$inferSelect,
+): string {
+  const prior = run.executionAttemptId;
+  if (bound.orgId !== run.orgId || !prior || bound.executionAttemptId !== prior ||
+      run.a2aContextId !== parseRunStepToolPolicy(bound.policy).contextId) {
+    throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
+  }
+  return prior;
+}
+
+export async function assertResumeBindingCurrent(runId: string, orgId: string): Promise<void> {
+  const [row] = await db.select({
+    orgId: agentRuns.orgId, executionAttemptId: agentRuns.executionAttemptId,
+    a2aContextId: agentRuns.a2aContextId, bound: agentRunOutwardActionPolicies,
+  }).from(agentRuns)
+    .innerJoin(agentRunOutwardActionPolicies, eq(agentRunOutwardActionPolicies.runId, agentRuns.id))
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)));
+  if (row) assertMatchingResumeBinding(row, row.bound);
+}
+
 /** A resumed run dispatches under a FRESH attempt (a stopped run's queued->running
  * claim mints one). This carries the run's ONE bound graph forward to that attempt
  * INSIDE the dispatch transaction (cinatra#3745): transitionRunStatus calls it
@@ -1043,13 +1067,11 @@ export async function carryRunStepToolPolicyInTx(txLike: unknown, input: {
   // Not queued any more: the CAS that follows goes stale and rolls this tx back.
   if (!run || run.status !== "queued") return;
   if (!input.executionAttemptId) throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
-  const prior = run.executionAttemptId ?? null;
   const [bound] = await tx.select().from(agentRunOutwardActionPolicies)
     .where(eq(agentRunOutwardActionPolicies.runId, input.runId)).for("update");
   if (!bound) return;
-  const policy = parseRunStepToolPolicy(bound.policy);
-  if (bound.orgId !== input.orgId || !prior || prior === input.executionAttemptId ||
-      bound.executionAttemptId !== prior || run.a2aContextId !== policy.contextId) {
+  const prior = assertMatchingResumeBinding(run, bound);
+  if (prior === input.executionAttemptId) {
     throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
   }
   const moved = await tx.update(agentRunOutwardActionPolicies).set({ executionAttemptId: input.executionAttemptId })

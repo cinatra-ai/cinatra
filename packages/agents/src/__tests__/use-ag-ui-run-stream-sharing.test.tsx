@@ -117,7 +117,12 @@ describe("run stream sharing", () => {
     source.emit(event);
     expect(watcher.container.querySelector('[data-testid="status"]')?.textContent).toBe(status);
     expect(panel.container.querySelector('[data-testid="status"]')?.textContent).toBe(status);
-    expect(source.close).toHaveBeenCalledTimes(1);
+    expect(source.close).toHaveBeenCalledTimes(status === "stopped" ? 0 : 1);
+    if (status === "stopped") {
+      source.emit({ type: "INTERRUPT", schema: {}, values: {}, reviewTaskId: "wayflow-task-1" });
+      expect(panel.container.textContent).toContain("pending_approval");
+      expect(watcher.container.textContent).toContain("wayflow-task-1");
+    }
 
     const latePanel = render(<Probe />);
     expect(EventSourceStub.sources).toHaveLength(1);

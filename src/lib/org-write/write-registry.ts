@@ -302,6 +302,16 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
 
   // — agent-run lifecycle (canonical CAS entry point + delegated meta writer) —
   {
+    module: "packages/agents/src/run-transition.ts",
+    exportName: "resumeStoppedRun",
+    capability: "run.execute",
+    orgIdExtractor: "authority.orgId (org-scoped run CAS)",
+    storageReferences: ["agent_runs", "agent_run_outward_action_policies", "artifact_review_resume_outbox"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/orchestrator-actions.ts"],
+  },
+  {
     module: "packages/agents/src/store.ts",
     exportName: "transitionRunStatus",
     // The writer's DEFINING capability is dispatch (run.execute); terminal edges
@@ -330,7 +340,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       "packages/agents/src/execution.ts",
       "packages/agents/src/index.ts",
       "packages/agents/src/run-resume-under-claim.ts",
-      "packages/agents/src/orchestrator-actions.ts",
       "packages/agents/src/orchestrator-execution.ts",
       "packages/agents/src/run-actions.ts",
       // cinatra#2790 (epic #2784 S9f) — the run-START dispatcher itself. The

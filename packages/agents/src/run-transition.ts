@@ -16,6 +16,7 @@
 // erased at build) — there is no runtime import of ./store, so no module-init
 // cycle. Every other dependency is imported from its SOURCE module.
 // ---------------------------------------------------------------------------
+import type { InterruptEvent } from "@cinatra-ai/agent-ui-protocol";
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { expireRunStream } from "@cinatra-ai/a2a";
@@ -622,12 +623,19 @@ async function settleLeaseInTx(
   tx: GuardedRunTx,
   orgId: string,
   runId: string,
+  keepPausedTask = false,
 ): Promise<void> {
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
-  // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
-  await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+  // A stopped human wait can reopen. Retain only its exact encrypted
+  // conversation until the real answer consumes it or retention expires.
+  const schema = sql.identifier(orgWriteLeaseSchemaName());
+  const stale = keepPausedTask ? sql`AND NOT EXISTS (
+    SELECT 1 FROM ${schema}.agent_runs r WHERE r.id = w.run_id
+      AND r.a2a_task_id = w.task_id AND r.a2a_context_id = w.context_id
+  )` : sql``;
+  await tx.execute(sql`DELETE FROM ${schema}.agent_run_waiting_conversations w WHERE run_id = ${runId} ${stale}`);
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
@@ -1282,7 +1290,7 @@ export async function transitionRunStatus(
     // lease in the SAME guarded tx as the CAS + meta — status and lease
     // settlement commit atomically (order: CAS → meta → lease DELETE).
     if (isTerminal) {
-      await settleLeaseInTx(guardedTx, orgId, runId);
+      await settleLeaseInTx(guardedTx, orgId, runId, to === "stopped" && from === "pending_approval");
     }
   });
 
@@ -1293,6 +1301,69 @@ export async function transitionRunStatus(
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
   if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
   await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
+}
+
+/** Reopen a recorded human wait. No intermediate status is visible to Stop or a worker. */
+export async function resumeStoppedRun(
+  runId: string, gate: ResumeGateIdentity, authority: OrgWriteAuthority, actingUserId: string,
+  readQuestion: (tx: typeof db) => Promise<Pick<InterruptEvent, "schema" | "values" | "xRenderer" | "reviewTaskId" | "fieldName"> | null>,
+): Promise<boolean> {
+  const { orgId } = authority;
+  const { assertAgentRunDispatchAuthorized, carryRunStepToolPolicyInTx } = await import("./agent-run-serde");
+  await assertAgentRunDispatchAuthorized({ runId, stage: "dispatch", actingUserId });
+  const attemptId = crypto.randomUUID();
+  const edges = [["stopped", "queued"], ["queued", "running"], ["running", "pending_approval"]] as const;
+  const question = await guardedRunWrite(authority, { orgId, runId, capability: "run.execute" }, async tx => {
+    const record = await readQuestion(tx as unknown as typeof db);
+    if (!record) return null;
+    for (const [from, to] of edges) {
+      if (!LEGAL_TRANSITIONS.has(`${from}->${to}` as const)) {
+        throw new RunTransitionError({ code: "illegal_transition", runId, from, to });
+      }
+      if (to === "running") {
+        await carryRunStepToolPolicyInTx(tx, { orgId, runId, executionAttemptId: attemptId });
+      }
+      const won = await updateAgentRunStatusConditional(
+        runId, from, to, to === "running" ? { attemptId, carryBoundStepToolPolicy: true } : undefined,
+        orgId, tx, to === "pending_approval" ? { pauseTaskId: gate.a2aTaskId } : undefined,
+        from === "running" ? { ...gate, executionAttemptId: attemptId } : gate,
+      );
+      if (!won) throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+      if (to === "running") await clearOtherResumeClaimsInTx(tx, { runId, keepGateId: null });
+    }
+    return record;
+  });
+  if (!question) return false;
+  for (const [from, to] of edges) {
+    await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: false });
+  }
+
+  // Serialize the question with Stop. A failed live delivery leaves the durable
+  // question available on reload. Never hold the run lock indefinitely for Redis.
+  try {
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    await db.transaction(async tx => {
+      const [waiting] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(
+        eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.status, "pending_approval"),
+        eq(agentRuns.a2aTaskId, gate.a2aTaskId), eq(agentRuns.executionAttemptId, attemptId),
+      )).for("update");
+      if (!waiting) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          publishAgUiEvent(runId, { type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...question }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Question publication timed out")), 5000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  } catch (error) {
+    console.error("[resumeStoppedRun] Question publication failed", runId, error);
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
