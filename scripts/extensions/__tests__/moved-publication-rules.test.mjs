@@ -135,13 +135,6 @@ const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
 }));
 
-// Pin the two address patterns so the reference detects changes to their limits.
-const referenceHostPatterns = [
-  ...INTERNAL_HOSTNAME_PATTERNS.slice(0, 3),
-  /\b10(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){3}\b/,
-  /\b192\.168(?:\.(?:[01]?\d?\d|2[0-4]\d|25[0-5])){2}\b/,
-];
-
 function checkHygiene(readText, allRelFiles) {
   const findings = [];
   for (const rel of allRelFiles) {
@@ -160,7 +153,7 @@ function checkHygiene(readText, allRelFiles) {
         });
       }
     }
-    for (const pattern of referenceHostPatterns) {
+    for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
       if (pattern.test(text)) {
         findings.push({
           rule: "hygiene.internal-hostname-reference",
@@ -337,15 +330,6 @@ it.each([
   hygiene("panel near miss", panel.slice(0, -1)),
   hygiene("deployment", deploy.toUpperCase()),
   hygiene("deployment near miss", deploy.slice(0, -1)),
-  hygiene("first range", [10, 1, 2, 3].join(".")),
-  hygiene("outside first range", [110, 1, 2, 3].join(".")),
-  hygiene("second range", [192, 168, 1, 2].join(".")),
-  hygiene("outside second range", [192, 169, 1, 2].join(".")),
-  hygiene("four-part version", [10, 2, 3, 999].join(".")),
-  hygiene("first range over limit", [10, 256, 2, 3].join(".")),
-  hygiene("first range limit", [10, 255, 2, 3].join(".")),
-  hygiene("second range over limit", [192, 168, 256, 2].join(".")),
-  hygiene("second range limit", [192, 168, 255, 2].join(".")),
   ["ordered findings across unreadable file", "checkHygiene", [(file) => {
     if (file === "missing") throw new Error("unreadable");
     return file === "a" ? [deploy, ...PRIVATE_ORG_REPO_SLUGS].reverse().join(" ") : host;
@@ -369,4 +353,19 @@ it.each([
   const moved = await rules();
   const expected = reference[rule](...args);
   expect(moved[rule](...args)).toEqual(expected);
+});
+
+it.each([
+  [[10, 1, 2, 3], true],
+  [[10, 255, 2, 3], true],
+  [[10, 256, 2, 3], false],
+  [[10, 2, 3, 999], false],
+  [[110, 1, 2, 3], false],
+  [[192, 168, 1, 2], true],
+  [[192, 168, 255, 2], true],
+  [[192, 168, 256, 2], false],
+  [[192, 169, 1, 2], false],
+])("reads %s as a private address: %s", async (parts, found) => {
+  const { checkHygiene } = await rules();
+  expect(checkHygiene(() => parts.join("."), ["README.md"])).toHaveLength(found ? 1 : 0);
 });

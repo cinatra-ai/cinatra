@@ -108,12 +108,14 @@ describe("conformance-gate — published files checked for private names", () =>
     { file: "src/fallback.js", pkg: { bundleDependencies: [] }, expected: privateRepo },
     { file: "README.md", pkg: { files: ["src"] }, expected: privateRepo },
     { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
-  ])("$file yields $expected", ({ file, pkg, name = repo, extra, expected }) => {
+    { file: "NOTICE", pkg: { files: ["src", "NOTICE*"] }, expected: privateRepo },
+    { file: "src/blob.bin", pkg: { files: ["src"] }, lead: "\0", expected: null },
+  ])("$file yields $expected", ({ file, pkg, name = repo, extra, lead = "", expected }) => {
     const files = cleanConnectorFiles({ pkg });
     const pkgDir = writeFixture({
       ...files,
       ...extra,
-      [file]: `${files[file] ?? ""}// ${name}\n`,
+      [file]: `${lead}${files[file] ?? ""}// ${name}\n`,
     });
     try {
       const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
