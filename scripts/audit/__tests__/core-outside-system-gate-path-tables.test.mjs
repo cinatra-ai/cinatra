@@ -4,12 +4,12 @@ import { envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const rule = "connected-address-path";
 
-function check(files, paths = []) {
+function check(files, paths = [], endpoints = {}) {
   const tree = {
     "package.json": { name: "core", dependencies: {} },
     [GATE_REL]: "// fixture",
     [ALLOW_REL]: {
-      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {},
+      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": endpoints,
       "project-tooling-calls": [], "install-scripts": [],
     },
     [RECORDED_REL]: {
@@ -46,6 +46,7 @@ describe("path tables", () => {
     ["type wrappers", 'const PAGES = ({ open: ("/kites/view" as const) } as const) satisfies object;', ["PAGES /kites/view"]],
     ["a frozen table", 'const PAGES = Object.freeze({ open: "/kites/view" });', ["PAGES /kites/view"]],
     ["a query and a dot segment", 'const PAGES = { open: "/kites/./view?id=1#top" };', ["PAGES /kites/view"]],
+    ["a path that leaves an operating system folder", 'const PAGES = { open: "/tmp/../kites/view" };', ["PAGES /kites/view"]],
     ["a new path below core's own", 'const PAGES = { open: "/api/kites" };', ["PAGES /api/kites"]],
   ])("refuses %s", (_, source, found) => {
     expectFound(check({ "src/read.ts": source }), found.map((f) => `src/read.ts:1 ${f}`));
@@ -56,7 +57,7 @@ describe("path tables", () => {
     ["the beginning of a route", 'const PAGES = { base: "/api/data" , next: "/api/data/v1" };'],
     ["one segment", 'const PAGES = { open: "/kites", home: "/" };'],
     ["a text that is no path", 'const TEXT = { help: "/clear or /open/new", host: "//kites.example/view", rel: "kites/view" };'],
-    ["a file path", 'const FILES = { out: "/tmp/kites/view", lib: "/usr/lib/kites" };'],
+    ["a file path", 'const FILES = { out: "/tmp/kites/view", lib: "/usr/lib/kites", up: "/kites/../tmp/view" };'],
     ["another declaration", `
       let a = { open: "/kites/view" }; var b = { open: "/kites/view" };
       const { open } = { open: "/kites/view" };
@@ -100,6 +101,26 @@ describe("address names from record types", () => {
       "src/lib/apart.ts": `import { near } from "@/kites/near"; ${join}`,
     });
     expectFound(r, ["src/kites/near.ts:1 open /kites/view", "src/lib/far.ts:1 open /kites/view"]);
+  });
+
+  it.each([
+    ["the folder above", "src/kites/index.ts", ".."],
+    ["the folder above with a slash", "src/kites/index.ts", "../"],
+    ["its own folder", "src/kites/air/index.ts", "."],
+    ["a folder with a slash", "src/kites/air/store/index.ts", "./store/"],
+  ])("reads the name through an import of %s", (_, file, specifier) => {
+    const r = check({
+      [file]: "export type Kite = { connectionId: string; kiteUrl: string };",
+      "src/kites/air/read.ts": `import type { Kite } from "${specifier}"; ${join}`,
+    });
+    expectFound(r, ["src/kites/air/read.ts:1 open /kites/view"]);
+  });
+
+  it("takes no name from a first-party endpoint file", () => {
+    const type = "export type Kite = { apiKey: string; kiteUrl: string };";
+    const files = { "src/own.ts": type, "src/read.ts": `import type { Kite } from "./own"; ${join}` };
+    expectFound(check(files, [], { "src/own.ts": "core itself" }), []);
+    expectFound(check(files), ["src/read.ts:1 open /kites/view"]);
   });
 
   it.each([

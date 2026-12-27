@@ -570,11 +570,13 @@ function lookupBinding(name, node) {
 /** The core file a relative or `@/` import names, or null. */
 function resolveImport(repoRoot, fromRel, spec) {
   let base;
-  if (spec.startsWith("./") || spec.startsWith("../")) base = join(dirname(fromRel), spec).split("\\").join("/");
+  if (/^\.\.?(?:\/|$)/.test(spec)) base = join(dirname(fromRel), spec).split("\\").join("/");
   else if (spec.startsWith("@/")) base = `src/${spec.slice(2)}`;
   else return null;
-  const stem = base.replace(/\.(?:m?js)$/, "");
-  const candidates = [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.js`, `${stem}.mjs`, `${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`];
+  base = base.replace(/\/+$/, ""); // `./kites/` names the folder.
+  const stem = base.replace(/\.(?:m?jsx?)$/, "");
+  const ends = [".ts", ".tsx", ".mts", ".js", ".mjs"];
+  const candidates = [base, ...ends.map((end) => stem + end), ...ends.map((end) => `${base}/index${end}`)];
   for (const c of candidates) {
     if (isHostScanFile(c) && existsSync(join(repoRoot, c))) return c;
   }
@@ -892,12 +894,12 @@ function scanCode(repoRoot, endpointFiles) {
   const sources = files.map(read).filter((sf) => sf && !isUseClient(sf));
   const serves = coreRoutes(files);
   // A record type names its addresses in its own file and in each file that imports from it.
-  const recordNames = new Map(sources.map((sf) => [sf.fileName, recordAddressNames(sf)]));
+  const scanned = sources.filter((sf) => !Object.hasOwn(endpointFiles, sf.fileName));
+  const recordNames = new Map(scanned.map((sf) => [sf.fileName, recordAddressNames(sf)]));
   const namesFor = (sf) => [sf.fileName, ...sf.statements.filter(ts.isImportDeclaration)
     .map((d) => resolveImport(repoRoot, sf.fileName, d.moduleSpecifier.text))]
     .flatMap((file) => [...(recordNames.get(file) ?? [])]);
-  const paths = sources.flatMap((sf) => Object.hasOwn(endpointFiles, sf.fileName)
-    ? [] : readPaths(sf, serves, unwrap, enclosingName, namesFor(sf)));
+  const paths = scanned.flatMap((sf) => readPaths(sf, serves, unwrap, enclosingName, namesFor(sf)));
   return { hosts, paths };
 }
 

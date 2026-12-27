@@ -157,7 +157,7 @@ a file that this rule scans.
 |---|---|---|
 | An interface or an object type with a property whose name ends in `connectionId` or `apiKey` (upper or lower case). Each property of it that ends in `Url` and has the type `string`, also with `null` or `undefined`, names an address. | `type Kite = { connectionId: string; kiteUrl: string \| null }` | `type Kite = { id: string; kiteUrl: string }` |
 | The name counts in the file that declares the type. | `kite.kiteUrl + "/kites/view"` | |
-| The name also counts in a file with an `import` declaration for that file, by a relative or `@/` specifier. It does not matter what is imported. | `import { readKite } from "./kite"` | a file without that import |
+| The name also counts in a file with an `import` declaration for that file, by a relative specifier (`.` and `..` included) or one that starts with `@/`. It does not matter what is imported. | `import { readKite } from "./kite"` | a file without that import |
 
 The rule also follows these values in the same file.
 
@@ -198,7 +198,7 @@ or as the argument of `Object.freeze`. No address has to be near it.
 |---|---|---|---|
 | D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
 | D, core's own path | A path that a route serves, or that is the beginning of a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
-| D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below an operating system folder (`/dev`, `/etc`, `/home`, `/opt`, `/proc`, `/root`, `/run`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`) is a file path. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
+| D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below an operating system folder (`/dev`, `/etc`, `/home`, `/opt`, `/proc`, `/root`, `/run`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`) is a file path; `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
 
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
@@ -245,6 +245,7 @@ that core does not serve.
 - Paths in lists, in `new Map` or `new Set`, in an object literal that is passed
   to another call, returned or exported as default, and in a `let`, a `var`, a
   `using` declaration or a destructured declaration.
+- `Object.freeze` around an object literal that is a value inside the table.
 - Shorthand, spread and method properties in D, and a path there that is not a
   text or has one segment only.
 - The columns of database tables.

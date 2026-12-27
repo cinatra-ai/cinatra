@@ -183,9 +183,9 @@ function tablePaths(n, unwrap) {
       return;
     }
     const text = literal(e);
-    if (!text?.startsWith("/") || /\s/.test(text) || systemFolder.test(text)) return;
+    if (!text?.startsWith("/") || /\s/.test(text)) return;
     const path = pathname(text, false);
-    if (path && segments(path).length > 1) found.push([e, n.name.text, path]);
+    if (path && !systemFolder.test(path) && segments(path).length > 1) found.push([e, n.name.text, path]);
   };
   const init = unwrap(n.initializer);
   const frozen = init && ts.isCallExpression(init) && nameOf(init.expression, unwrap) === "freeze" &&
