@@ -11,7 +11,12 @@ vi.mock("../publish-decision-card-actions", () => ({
   getPublishDecisionCardStateAction: (input: { runId: string }) => stateMock(input),
 }));
 
-import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import {
+  createComposerFocusStore,
+  LifecycleCardSurfaceProvider,
+  LifecycleComposerFocusProvider,
+} from "../lifecycle-card-runtime";
+import { createRunWindowScreenStore, RunWindowScreenProvider } from "../run-window-screen-context";
 import { REVIEW_ISLAND_EMPTY_MARKER } from "../review-gate-card";
 import {
   PublishDecisionCard,
@@ -89,6 +94,58 @@ async function rootOf(mounted: ReturnType<typeof render>): Promise<HTMLElement> 
 }
 
 const okDoor = (): PublishDecisionDecide => vi.fn(async () => "decided" as const);
+
+function expectNoteTreatment(root: HTMLElement, subordinate: boolean) {
+  const note = root.querySelector("textarea")!;
+  const classes = Array.from(note.classList);
+  const expected = subordinate
+    ? ["border-0", "border-b", "border-dashed", "border-line", "rounded-none", "bg-transparent", "focus-visible:ring-0"]
+    : ["border", "border-line", "rounded-[7px]", "bg-surface"];
+  // red-first-expect: publish note treatment
+  expect(classes, "publish note treatment").toEqual(expect.arrayContaining(expected));
+  expect(classes).not.toContain("bg-input/50");
+  expect(classes).not.toContain(subordinate ? "border" : "border-0");
+  expect(!!note.closest('[data-conformance-id="review-note-field-subordinate"]')).toBe(subordinate);
+  expect(note.labels?.[0]?.textContent).toBe("Note (optional · recorded with Do not allow)");
+}
+
+describe("publish note hierarchy", () => {
+  it.each(HOSTS)("follows the chat input on %s", async (host) => {
+    const root = await rootOf(mountOn(host, okDoor()));
+    expectNoteTreatment(root, host === "chat_thread" || host === "site_widget");
+  });
+
+  it("defers to a bound composer even outside a conversation", async () => {
+    const mounted = render(
+      <LifecycleComposerFocusProvider store={createComposerFocusStore()}>
+        <LifecycleCardSurfaceProvider host="run_card">
+          <PublishDecisionCard runId={RUN_ID} decide={okDoor()} />
+        </LifecycleCardSurfaceProvider>
+      </LifecycleComposerFocusProvider>,
+    );
+    expectNoteTreatment(await rootOf(mounted), true);
+  });
+
+  it("follows the run window as it opens and closes", async () => {
+    const store = createRunWindowScreenStore();
+    const mounted = render(
+      <RunWindowScreenProvider store={store}>
+        <LifecycleCardSurfaceProvider host="run_card">
+          <PublishDecisionCard runId={RUN_ID} decide={okDoor()} />
+        </LifecycleCardSurfaceProvider>
+      </RunWindowScreenProvider>,
+    );
+    const root = await rootOf(mounted);
+    const token = { id: Symbol() };
+    act(() => store.publish(token, {
+      surface: "run-page", runId: RUN_ID, canManipulate: true, storageKey: RUN_ID,
+      conversation: [], promptPending: false, onSubmit: async () => {},
+    }));
+    expectNoteTreatment(root, true);
+    act(() => store.retract(token));
+    expectNoteTreatment(root, false);
+  });
+});
 
 describe("the drawn card", () => {
   it("the root carries its identity, host and state, and draws the question, the rows and both controls", async () => {

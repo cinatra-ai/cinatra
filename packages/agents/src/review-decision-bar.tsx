@@ -6,7 +6,6 @@ import { ArrowRight, CheckCheck, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
-import { Textarea } from "@/components/ui/textarea";
 import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
 import {
   REVIEW_FLOOR_LABELS,
@@ -18,7 +17,7 @@ import {
 } from "@/lib/artifacts/review-surface-model";
 
 import { ReviewGateBlocked } from "./review-gate-states";
-import { useComposerFocusStore, useInsideConversation, useLifecycleCardHost } from "./lifecycle-card-runtime";
+import { DecisionNoteTextarea } from "./decision-note-textarea";
 
 export type SubmitReviewDecisionAction = (input: {
   /**
@@ -123,10 +122,6 @@ export function ReviewDecisionBar({
   regenerateRefusal?: string | null;
 }) {
   const router = useRouter();
-  const insideConversation = useInsideConversation();
-  const hasComposerBinding = useComposerFocusStore() !== null;
-  const validatedHost = useLifecycleCardHost();
-  const hasPrimaryChatInput = insideConversation || validatedHost === "site_widget" || hasComposerBinding;
   const [comment, setComment] = useState(recordedPrompt ?? "");
   const [noteEdited, setNoteEdited] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -208,34 +203,16 @@ export function ReviewDecisionBar({
           } accepted — they ride this decision.`}
         </p>
       ) : null}
-      {/* app-lifecycle-cards §I: a conversation's chat box is primary, so
-          its card Note stays subordinate, including nested run cards.
-          Without a chat box, the run/review page Note is the primary input
-          and uses the boxed app-artifact-review §VI drawing. The host's
-          validated conversation frame remains authoritative before the
-          optional focus binding mounts, including nested run cards.
-          Outside it, an actual composer binding also declares a chatbox;
-          the reader's permission to submit never chooses input weight. */}
-      <div data-conformance-id={hasPrimaryChatInput ? "review-note-field-subordinate" : undefined} className="px-4 pt-3">
-        <label
-          htmlFor="review-rationale"
-          className="mb-1.5 block font-mono text-badge-2xs uppercase tracking-widest text-muted-foreground"
-        >
-          Note{" "}
-          <span className="normal-case tracking-normal">(optional on Continue · the words a Regenerate works from)</span>
-        </label>
-        <Textarea
-          id="review-rationale"
-          data-testid="review-rationale"
-          value={comment}
-          onChange={(e) => { setComment(e.target.value); setNoteEdited(true); }}
-          disabled={pending || settled}
-          placeholder="Add a note, or say what to change before Regenerate…"
-          className={hasPrimaryChatInput
-            ? "min-h-[44px] rounded-none border-0 border-b border-dashed border-line bg-transparent px-0 text-xs text-muted-foreground shadow-none focus-visible:ring-0 disabled:bg-transparent md:text-xs dark:bg-transparent dark:disabled:bg-transparent"
-            : "min-h-[44px] rounded-[7px] border border-line bg-surface px-[11px] py-[9px] text-reading shadow-none md:text-reading dark:bg-surface"}
-        />
-      </div>
+      <DecisionNoteTextarea
+        className="px-4 pt-3"
+        id="review-rationale"
+        testId="review-rationale"
+        hint="(optional on Continue · the words a Regenerate works from)"
+        value={comment}
+        onChange={(e) => { setComment(e.target.value); setNoteEdited(true); }}
+        disabled={pending || settled}
+        placeholder="Add a note, or say what to change before Regenerate…"
+      />
 
       {settled ? (
         outcome.kind === "decided" ? (

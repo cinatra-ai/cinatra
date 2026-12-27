@@ -189,6 +189,7 @@ import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 
 import { projectConversationMessage } from "../ag-ui-chat-client";
 import { reduceAgUiEvents } from "../renderer/ag-ui-reducer";
+import { Textarea } from "@/components/ui/textarea";
 import { fieldRendererRegistry } from "../../../agents/src/field-renderer-registry";
 import { mountSurface } from "./conversation-column-harness";
 import type { UiMessage } from "../types";
@@ -571,6 +572,63 @@ afterEach(() => {
   resolveStub.restore();
   cleanup();
   vi.clearAllMocks();
+});
+
+describe("card fields inside a conversation", () => {
+  // A null selector still checks every text field the fixture draws.
+  const requiredField: Record<LifecycleCardKind, string | null> = {
+    artifact_review_gate: "textarea",
+    verification_summary: null,
+    recommendation_hold: null,
+    trigger_schedule_proposal: 'input[data-field="recurring-timezone"]',
+    agent_hitl_screen: "textarea",
+    publish_decision: "textarea",
+  };
+
+  // The schedule card is the scheduling form itself: its drawing
+  // (specs/shadcn-neutral/app-lifecycle-cards.html, VI) boxes its option fields in the turn.
+  const boxedByItsOwnDrawing: readonly LifecycleCardKind[] = ["trigger_schedule_proposal"];
+
+  it("leaves the chat box as the only boxed text input", async () => {
+    expect(Object.keys(requiredField).sort()).toEqual([...LIFECYCLE_CARD_KINDS].sort());
+    fieldRendererRegistry.register({
+      id: "@test/card:answer",
+      priority: 90,
+      condition: (_field, _schema, context) => context.xRenderer === HITL_SCREEN_ASKING.gate.xRenderer,
+      renderer: () => <Textarea />,
+      credentialSafe: true,
+    });
+    const violations: string[] = [];
+    for (const kind of LIFECYCLE_CARD_KINDS) {
+      const { mounted, root } = await mountKind(kind);
+      const cards = Array.from(root.querySelectorAll(`[data-lifecycle-card="${kind}"]`));
+      expect(cards.length, kind).toBeGreaterThan(0);
+      const selector = requiredField[kind];
+      if (selector) expect(cards.some((card) => card.querySelector(selector)), kind).toBe(true);
+      for (const card of boxedByItsOwnDrawing.includes(kind) ? [] : cards) {
+        const fields = card.querySelectorAll(
+          'textarea, [contenteditable="true"], [role="textbox"], [data-slot="input-group"], ' +
+          'input:not([type]), input:is([type="text"], [type="email"], [type="url"], [type="search"], [type="tel"], [type="password"])',
+        );
+        for (const field of fields) {
+          if (field.closest(".lifecycle-fields-subordinate")) continue;
+          const classes = Array.from(field.classList);
+          const boxed = classes.some((c) =>
+            /(^|:)border(-[1-9]\d*)?$/.test(c) ||
+            /(^|:)bg-(?!transparent$)/.test(c) ||
+            /(^|:)rounded(?!-none$)/.test(c) ||
+            /^(focus-visible:)?ring-[1-9]/.test(c),
+          );
+          if (boxed || !classes.includes("border-0") || !classes.includes("bg-transparent")) {
+            violations.push(`${kind}: ${field.className}`);
+          }
+        }
+      }
+      mounted.unmount();
+    }
+    // red-first-expect: boxed or filled card fields
+    expect(violations, "boxed or filled card fields").toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------

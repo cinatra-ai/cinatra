@@ -28,7 +28,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
+import { DecisionNoteTextarea } from "./decision-note-textarea";
+import { useRunWindowShown } from "./run-window-screen-context";
 
 import {
   LIFECYCLE_PUBLISH_DECISION_DECIDE_PATH,
@@ -626,6 +627,8 @@ export function PublishDecisionCard({
     });
   }, []);
   const waitsLineId = useId();
+  const noteId = useId();
+  const runWindowShown = useRunWindowShown();
   const [local, setLocal] = useState<DecisionLocal>(() => blankLocal(shownId, shownResumeOnly));
   if (shownId !== null && (shownId !== local.decisionId || shownResumeOnly !== local.resumeOnly)) {
     setLocal(blankLocal(shownId, shownResumeOnly));
@@ -739,18 +742,17 @@ export function PublishDecisionCard({
         {pending ? (
           <div className="px-3.5 pb-3">
             {restricted || resumeOnly ? null : (
-              <label className="block">
-                <span className={`mb-1.5 block ${KICK}`}>
-                  Note <span className="normal-case tracking-normal">(optional &middot; recorded with Do not allow)</span>
-                </span>
-                <Textarea
-                  value={note}
-                  onChange={(event) => onDecision(state.decisionId, { note: event.target.value })}
-                  placeholder={"Say why, if you do not allow this…"}
-                  maxLength={PUBLISH_DECISION_MAX_NOTE_LENGTH}
-                  disabled={disabled}
-                />
-              </label>
+              <DecisionNoteTextarea
+                id={noteId}
+                testId="publish-decision-note"
+                hint="(optional · recorded with Do not allow)"
+                runWindowShown={runWindowShown}
+                value={note}
+                onChange={(event) => onDecision(state.decisionId, { note: event.target.value })}
+                placeholder="Say why, if you do not allow this…"
+                maxLength={PUBLISH_DECISION_MAX_NOTE_LENGTH}
+                disabled={disabled}
+              />
             )}
             <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
               {resumeOnly ? null : (
