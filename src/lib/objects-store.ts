@@ -1,4 +1,5 @@
 import "server-only";
+import { AuthzError } from "@/lib/authz/errors";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -1057,13 +1058,8 @@ export function upsertObjectAndEnqueue(
     input.upsertInput.type,
   );
 
-  // Archive gate. When the resolved projectId is non-NULL, this row is being
-  // tagged to the frame's project, not substrate, so assert the project is not
-  // archived. The sync gate is a partial-indexed SELECT on projects.archived_at
-  // and throws AuthzError(403) when blocked. Substrate writes
-  // (projectIdForRow === null) skip the gate because substrate is pan-project
-  // and never owned by an archived project even when the run's frame is
-  // project-scoped.
+  // Check the incoming project here. On conflict the row can keep its own
+  // project, so the update also checks the project it would retain.
   if (projectIdForRow !== null) {
     assertProjectWritableSync(projectIdForRow);
   }
@@ -1093,7 +1089,7 @@ export function upsertObjectAndEnqueue(
     queries: [
       {
         text: `WITH base_row AS (
-                 SELECT version, type AS prev_type, row_to_json(o.*)::jsonb AS payload
+                 SELECT version, org_id, project_id, type AS prev_type, row_to_json(o.*)::jsonb AS payload
                  FROM "${schema}"."objects" o WHERE id = $1
                ),
                upserted AS (
@@ -1128,6 +1124,11 @@ export function upsertObjectAndEnqueue(
                  WHERE ("${schema}"."objects".org_id = EXCLUDED.org_id
                         OR "${schema}"."objects".org_id IS NULL
                         OR EXCLUDED.org_id IS NULL)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM "${schema}"."projects" p
+                     WHERE p.id = COALESCE(EXCLUDED.project_id, "${schema}"."objects".project_id)
+                       AND p.archived_at IS NOT NULL
+                   )
                    -- Optimistic-concurrency guard (cinatra#1377). Inert unless
                    -- the caller armed it. Armed with a NULL expectedVersion the
                    -- arm is blocked outright: the caller authorized a CREATE, so
@@ -1226,7 +1227,18 @@ export function upsertObjectAndEnqueue(
                          AND sa.assertion_basis = 'binding' AND sa.eligibility <> 'archived')
                    )
                )
-               SELECT * FROM upserted`,
+               SELECT upserted.*, NULL::text AS archived_project_id FROM upserted
+               UNION ALL
+               -- Report the archive only when the other guards admitted this row.
+               SELECT u.*, p.id AS archived_project_id
+               FROM base_row b
+               JOIN "${schema}"."projects" p ON p.id = COALESCE($18, b.project_id)
+               LEFT JOIN upserted u ON TRUE
+               WHERE NOT EXISTS (SELECT 1 FROM upserted)
+                 AND p.archived_at IS NOT NULL
+                 AND (b.org_id = $7 OR b.org_id IS NULL OR $7 IS NULL)
+                 AND ($25::boolean IS NOT TRUE OR
+                      (b.version = $26::int AND b.project_id IS NOT DISTINCT FROM $27::text))`,
         values: [
           id,
           input.upsertInput.type,
@@ -1261,19 +1273,15 @@ export function upsertObjectAndEnqueue(
   });
 
   const row = upsertResult?.rows[0];
+  if (typeof row?.archived_project_id === "string") {
+    throw new AuthzError({
+      statusCode: 403,
+      reason: "forbidden",
+      message: `Project is archived; new writes rejected (${row.archived_project_id})`,
+    });
+  }
   if (!row) {
-    // TWO predicates can block the DO UPDATE arm: the cross-tenant `org_id`
-    // guard and, when the caller armed it, the collision guard. An empty
-    // RETURNING cannot tell them apart, and nothing outside the failed statement
-    // can either — a later re-read sees a newer snapshot, so it would answer
-    // about a different moment than the one that blocked the write.
-    //
-    // So do not guess. Both causes mean the same thing to the caller — the
-    // precondition this write required did not hold and NOTHING was written —
-    // and both are reported TERMINALLY. A caller that wants to try again re-reads
-    // the row and re-authorizes against what is actually there, which is a fresh
-    // save, not a retry of this one. Auto-retrying a write whose authorization
-    // could not be confirmed is exactly what this guard exists to prevent.
+    // A tenant mismatch and a stale authorization both fail the precondition.
     if (input.collisionGuard) {
       const err = new Error(
         `upsertObjectAndEnqueue: refused for id=${id} — the write precondition did not hold: the row changed between the caller's authorization probe and this write, or a cross-tenant collision blocked it`,

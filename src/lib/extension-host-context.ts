@@ -1431,11 +1431,11 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       const agentRun = packageJobAgentRunAtEnqueue();
       // Only an admitted core job keeps its original name.
       const isCore = fullName === jobName;
-      const chain = isCore ? mcpRequestContextStorage.getStore()?.oboCeiling : undefined;
+      const area = isCore ? resolveRunArea(mcpRequestContextStorage.getStore()) : undefined;
       const queued = {
         ...data,
         ...(!isCore && agentRun ? { __agentRun: agentRun } : {}),
-        ...(chain ? { __runArea: chain } : {}),
+        ...(area?.oboCeiling || area?.projectId ? { __runArea: area } : {}),
       };
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
@@ -2035,6 +2035,7 @@ export function createNonDefaultVersionHostContext(
 // source must still be current, and the step's bound source must declare the tool.
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import { resolveRunArea } from "@/lib/run-area";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,

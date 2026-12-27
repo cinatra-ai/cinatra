@@ -319,7 +319,7 @@ node /tmp/test-graphiti-crud.mjs
 
 - **Write-time inheritance** — `upsertObject` + `upsertObjectAndEnqueue` read `mcpRequestContextStorage.projectContext.projectId`, propagate to the INSERT unless the type is in `SUBSTRATE_OBJECT_TYPES_NEVER_PROJECT_SCOPED` (skills and extensions). Contacts and accounts written by a project run belong to that project. Helper: `src/lib/project-inheritance.ts`.
 - **Sealed-room re-filter** — `listObjectsByFilter` accepts `projectId?: string|null` and adds `AND project_id = $projectId` at the data layer. Non-bypassable from any handler — including the `ids = ANY(...)` semantic-search candidate path (Graphiti returns from P+Q+ambient → re-filtered to P only).
-- **Write-block** — both writers call `assertProjectWritableSync(projectIdForRow)` when the resolved inheritance projectId is non-NULL → archived targets reject at the writer layer.
+- **Write-block** — both writers call `assertProjectWritableSync` for an incoming project. On conflict, `upsertObjectAndEnqueue` also rejects an archived project the row would keep.
 - **Move** — `objects_update` accepts optional `project_id` change with source+target authz + transactional cascade via `runResourceProjectMove`.
 - **Explicit binding (external callers)** — `objects_save` accepts optional `projectId` for a caller with no ambient frame. See the section below.
 
@@ -422,14 +422,11 @@ handler arms `upsertObjectAndEnqueue`'s `collisionGuard` with the exact row stat
 authorized (`expectedVersion` + `expectedProjectId`; a `null` version means "the
 probe saw no row", which blocks the `DO UPDATE` arm outright).
 
-The code and its message are **cause-neutral on purpose**. Two predicates block that
-arm — the collision guard and the cross-tenant `org_id` guard — and they produce the
-same empty result. Nothing outside the failed statement can tell them apart: a later
-re-read answers about a newer snapshot than the one that blocked the write. So neither
-the code nor its message names a cause; both state only what is certain, that the
-precondition did not hold and nothing was written.
+The collision guard and the cross-tenant `org_id` guard produce the same empty
+result. A later read sees a newer snapshot, so the precondition error does not
+name a cause. An archived project that alone blocks the update returns a 403.
 
-It is **terminal** for the same reason. Neither cause permits replaying the invocation
+The precondition error is **terminal**. Neither cause permits replaying the invocation
 under the authorization it already carries. A caller that wants to try again re-reads
 the row and re-authorizes against what is actually there, which is a fresh save rather
 than a retry. Auto-retrying a write whose authorization could not be confirmed is the

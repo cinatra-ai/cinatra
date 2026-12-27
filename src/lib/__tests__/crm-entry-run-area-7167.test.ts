@@ -48,11 +48,10 @@ vi.mock("@/lib/objects-store", () => ({
       ? frames.getStore()?.projectContext?.projectId
       : explicitProjectBinding;
     const bound = resolveProjectInheritanceForType(binding, input.type);
-    // The store refuses a write into an archived project by the binding it is given.
-    if (bound !== null && archivedProjects.has(bound)) {
+    const projectId = bound ?? prior?.projectId ?? null;
+    if (projectId !== null && archivedProjects.has(projectId)) {
       throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "archived" });
     }
-    const projectId = bound ?? prior?.projectId ?? null;
     const row = {
       ...(prior ?? input), data: input.data, projectId, version: (prior?.version ?? 0) + 1,
     };
@@ -73,7 +72,7 @@ const team: OboCeilingChain = [{ tier: "team", id: "team" }, ...org];
 const personal: OboCeilingChain = [{ tier: "user", id: actor.userId }, ...org];
 const project = { tier: "project", id: "project" } as const;
 const entry = {
-  external_id: "723", external_source: "@example/crm-one", external_workspace: "office", name: "Ada",
+  external_id: "723", external_source: "@example/source-one", external_workspace: "office", name: "Original",
 };
 const privateArea = { ownerLevel: "user", ownerId: "person", visibility: "private", projectId: null };
 const teamArea = { ownerLevel: "team", ownerId: "team", visibility: "team", projectId: null };
@@ -103,9 +102,10 @@ beforeEach(() => {
 });
 
 describe("entry ownership at the objects provider", () => {
+  // red-first-expect: team ownership missing
   it("shares a team run's contact only with the team", async () => {
     await frames.run({ oboCeiling: team }, () => save());
-    expect(row()).toMatchObject(teamArea);
+    expect(row(), "team ownership missing").toMatchObject(teamArea);
     expect(visible({ teamIds: ["team"] })).toBe(true);
     expect(visible()).toBe(false);
   });
@@ -115,26 +115,28 @@ describe("entry ownership at the objects provider", () => {
     await frames.run({ oboCeiling: team }, () => save());
     const original = structuredClone(row());
     const otherTeam: OboCeilingChain = [{ tier: "team", id: "other-team" }, ...org];
-    await expect(frames.run({ oboCeiling: otherTeam }, () => save(contact, actor, { ...entry, name: "Ada A" })))
+    await expect(frames.run({ oboCeiling: otherTeam }, () => save(contact, actor, { ...entry, name: "Revised" })))
       .rejects.toMatchObject({ name: "AuthzError", statusCode: 403 });
     expect(row()).toEqual(original);
   });
 
+  // red-first-expect: project ownership missing
   it.each([
     { run: "project installation", chain: [project, ...org], type: contact },
     { run: "organization installation launched in a project", chain: [...org, project], type: account },
   ])("shares a $run entry with the project", async ({ chain, type }) => {
     await frames.run({ oboCeiling: chain }, () => save(type));
-    expect(row()).toMatchObject({
+    expect(row(), "project ownership missing").toMatchObject({
       ownerLevel: "organization", ownerId: "org", visibility: "private", projectId: project.id,
     });
     expect(visible({ projectIds: [project.id] })).toBe(true);
     expect(visible()).toBe(false);
   });
 
+  // red-first-expect: organization ownership missing
   it("shares an organization run's account within the organization", async () => {
     await frames.run({ oboCeiling: org }, () => save(account));
-    expect(row()).toMatchObject({ ownerLevel: "organization", ownerId: "org", visibility: "organization" });
+    expect(row(), "organization ownership missing").toMatchObject({ ownerLevel: "organization", ownerId: "org", visibility: "organization" });
     expect(visible()).toBe(true);
     expect(visible({ organizationId: "elsewhere" })).toBe(false);
   });
@@ -154,28 +156,31 @@ describe("entry ownership at the objects provider", () => {
     expect(visible()).toBe(false);
   });
 
+  // red-first-expect: team ownership missing
   it("uses the frame's area when the supplied actor names another", async () => {
     await frames.run({ oboCeiling: team }, () => save(contact, { ...actor, oboCeiling: org }));
-    expect(row()).toMatchObject(teamArea);
+    expect(row(), "team ownership missing").toMatchObject(teamArea);
   });
 
+  // red-first-expect: actor supplied a ceiling
   it("ignores an actor's area outside a run", async () => {
     await save(contact, { ...actor, oboCeiling: team });
-    expect(row()).toMatchObject(privateArea);
+    expect(row(), "actor supplied a ceiling").toMatchObject(privateArea);
   });
 
   // red-first-pin: an organization run can refresh
   it("an organization run can refresh the person's entry without adding an ambient project", async () => {
     await frames.run({ oboCeiling: personal }, () => save());
     await frames.run({ oboCeiling: org, projectContext: { projectId: "ambient" } },
-      () => save(contact, actor, { ...entry, name: "Ada A" }));
-    expect(row()).toMatchObject({ ...privateArea, version: 2, data: { name: "Ada A" } });
+      () => save(contact, actor, { ...entry, name: "Revised" }));
+    expect(row()).toMatchObject({ ...privateArea, version: 2, data: { name: "Revised" } });
   });
 
+  // red-first-expect: sourced identity inherited the project
   it("keeps an unbound sourced identity out of a later project for other record types", async () => {
     await save(record);
     await frames.run({ oboCeiling: org, projectContext: { projectId: "ambient" } }, () => save(record));
-    expect(row()).toMatchObject({ ...privateArea, version: 2 });
+    expect(row(), "sourced identity inherited the project").toMatchObject({ ...privateArea, version: 2 });
   });
 
   // red-first-pin: an id without a source still inherits
@@ -193,9 +198,10 @@ describe("entry ownership at the objects provider", () => {
     expect(row()).toMatchObject({ projectId: "first", version: 2 });
   });
 
-  // red-first-expect: promise resolved
+  // red-first-pin: a record of another source with the same id
+  // red-first-pin: a record of another workspace with the same id
   it.each([
-    ["source", { external_source: "@example/crm-two" }],
+    ["source", { external_source: "@example/source-two" }],
     ["workspace", { external_workspace: "branch" }],
   ])("a record of another %s with the same id is refused across projects", async (_part, other) => {
     await frames.run({ projectContext: { projectId: "first" } }, () => save(record));
@@ -206,21 +212,23 @@ describe("entry ownership at the objects provider", () => {
     expect(row()).toEqual(original);
   });
 
-  // red-first-expect: promise resolved
+  // red-first-pin: ambient project undefined
+  // red-first-expect: wrong archived project refusal
   it.each([undefined, "second"])("a sourced record of an archived project is not saved again (ambient project %s)", async (ambient) => {
     await frames.run({ projectContext: { projectId: "first" } }, () => save(record));
     const original = structuredClone(row());
     archivedProjects.add("first");
     await expect(frames.run(ambient ? { projectContext: { projectId: ambient } } : {},
-      () => save(record, actor, { ...entry, name: "Ada A" })))
+      () => save(record, actor, { ...entry, name: "Revised" })), "wrong archived project refusal")
       .rejects.toMatchObject({ name: "AuthzError", statusCode: 403 });
     expect(row()).toEqual(original);
   });
 
+  // red-first-expect: original project missing
   it("a later ambient project leaves the original project in place", async () => {
     await frames.run({ oboCeiling: [...personal, project] }, () => save());
     await frames.run({ oboCeiling: org, projectContext: { projectId: "another" } }, () => save());
-    expect(row()).toMatchObject({ ...privateArea, projectId: project.id, version: 2 });
+    expect(row(), "original project missing").toMatchObject({ ...privateArea, projectId: project.id, version: 2 });
   });
 
   // red-first-expect: promise resolved
@@ -267,6 +275,7 @@ describe("deferred entry repair", () => {
     };
   });
 
+  // red-first-expect: team ownership missing
   it("restores the team's area when dispatched outside the original request", async () => {
     const { jobs } = createExtensionHostContext(entry.external_source, ["jobs"]);
     await frames.run({ oboCeiling: team, orgId: actor.orgId, userId: actor.userId },
@@ -275,24 +284,46 @@ describe("deferred entry repair", () => {
     expect(enqueue.mock.calls[0]![0]).toBe(jobName);
     await dispatch(enqueue.mock.calls[0]![1]);
     expect(writePointer).toHaveBeenCalledWith(payload);
-    expect(row()).toMatchObject(teamArea);
+    expect(row(), "team ownership missing").toMatchObject(teamArea);
   });
 
+  // red-first-expect: missing project on repair
+  it("restores only the surrounding project without a ceiling", async () => {
+    const { jobs } = createExtensionHostContext(entry.external_source, ["jobs"]);
+    await frames.run({ projectContext: { projectId: "ambient" }, orgId: actor.orgId, userId: actor.userId },
+      () => jobs.enqueue(jobName, payload));
+    writePointer.mockImplementationOnce(async () => {
+      expect(frames.getStore(), "missing project on repair").toEqual({ projectContext: { projectId: "ambient" } });
+    });
+    await dispatch(enqueue.mock.calls[0]![1]);
+    expect(writePointer).toHaveBeenCalledOnce();
+  });
+
+  // red-first-expect: repair inherited the dispatch frame
   it("a repair without a recorded area runs in a fresh frame", async () => {
     const seen = vi.fn();
     writePointer.mockImplementationOnce(async () => { seen(frames.getStore()); });
     await frames.run({ oboCeiling: team }, () => dispatch(payload));
-    expect(seen).toHaveBeenCalledWith({});
+    expect(seen, "repair inherited the dispatch frame").toHaveBeenCalledWith({});
   });
 
+  // red-first-expect: only the entry payload should reach the writer
   it("passes only the entry payload to the writer", async () => {
-    await dispatch({ ...payload, __runArea: team });
-    expect(writePointer).toHaveBeenCalledWith(payload);
+    const message = "only the entry payload should reach the writer";
+    await expect(dispatch({ ...payload, __runArea: { oboCeiling: team, projectId: null } }), message)
+      .resolves.toBeUndefined();
+    expect(writePointer, message).toHaveBeenCalledWith(payload);
   });
 
   // red-first-expect: promise resolved
   it("rejects an invalid recorded area before writing", async () => {
-    for (const __runArea of [null, undefined, [], [{ tier: "team", id: "" }]]) {
+    for (const __runArea of [
+      null, undefined, [], team, {}, { oboCeiling: null, projectId: null },
+      { oboCeiling: [{ tier: "team", id: "" }], projectId: null },
+      { oboCeiling: team, projectId: " " },
+      { oboCeiling: [project, ...org], projectId: "other" },
+      { oboCeiling: team, projectId: null, userId: "extra" },
+    ]) {
       await expect(dispatch({ ...payload, __runArea })).rejects.toThrow(/__runArea/);
     }
     expect(writePointer).not.toHaveBeenCalled();
@@ -307,7 +338,7 @@ describe("deferred entry repair", () => {
   ])("completes an access refusal ($statusCode, case %#) with one data-free warning", async (error) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     writePointer.mockRejectedValueOnce(error);
-    await expect(dispatch({ ...payload, __runArea: team })).resolves.toBeUndefined();
+    await expect(dispatch({ ...payload, __runArea: { oboCeiling: team, projectId: null } })).resolves.toBeUndefined();
     expect(warn.mock.calls).toEqual([[`[${jobName}] id=job-1: the area of this write may not change the entry`]]);
   });
 
@@ -315,6 +346,6 @@ describe("deferred entry repair", () => {
   it("propagates other failures for retry", async () => {
     const error = new Error("store unavailable");
     writePointer.mockRejectedValueOnce(error);
-    await expect(dispatch({ ...payload, __runArea: team })).rejects.toBe(error);
+    await expect(dispatch(payload)).rejects.toBe(error);
   });
 });

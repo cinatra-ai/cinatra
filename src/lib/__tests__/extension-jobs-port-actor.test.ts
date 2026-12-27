@@ -307,13 +307,14 @@ describe("extension jobs port — a package queues only its own job names (cinat
 
   const oboCeiling = [{ tier: "team" as const, id: "t" }, { tier: "organization" as const, id: "org-host" }];
 
+  // red-first-expect: missing run project on the queue
   it("records the frame's area on an opted-in core job", async () => {
     alsCurrent = hostActor;
     provide(PKG);
-    await mcpRequestContextStorage.run({ oboCeiling }, () =>
+    await mcpRequestContextStorage.run({ oboCeiling, projectContext: { projectId: "ambient" } }, () =>
       jobs().enqueue(OPTED_IN, { orgId: "org-host", userId: "u-host-frame" }),
     );
-    expect(wire()?.__runArea).toEqual(oboCeiling);
+    expect(wire()?.__runArea, "missing run project on the queue").toEqual({ oboCeiling, projectId: "ambient" });
   });
 
   // red-first-expect: promise resolved

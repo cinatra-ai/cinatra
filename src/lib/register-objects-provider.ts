@@ -22,7 +22,7 @@ import "server-only";
 // projector / pointer-repair worker paths resolve the slot too).
 // ---------------------------------------------------------------------------
 
-import { scopeOwnershipFromCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { resolveRunArea } from "@/lib/run-area";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { setObjectsProvider } from "@cinatra-ai/sdk-extensions";
 import type { ObjectSyncAdapter, ObjectTypeDefinition } from "@cinatra-ai/sdk-extensions";
@@ -95,7 +95,7 @@ setObjectsProvider({
     const frame = mcpRequestContextStorage.getStore();
     const actor = { ...(request.actor as Record<string, unknown>) };
     delete actor.oboCeiling;
-    const chain = frame?.oboCeiling;
+    const { oboCeiling: chain, projectId } = resolveRunArea(frame);
     if (chain) actor.oboCeiling = chain;
 
     const save = () => createObjectsPrimitiveHandlers().objects_save({
@@ -104,11 +104,7 @@ setObjectsProvider({
       actor: actor as never,
       mode: request.mode,
     });
-    const orgId = actor.orgId ?? actor.organizationId;
-    const projectId = chain && typeof orgId === "string"
-      ? scopeOwnershipFromCeilingChain(chain, orgId).projectId
-      : null;
-    const result = await (projectId
+    const result = await (chain && projectId
       ? mcpRequestContextStorage.run({ ...frame, projectContext: { projectId } }, save)
       : save());
     return result as {
