@@ -1894,11 +1894,13 @@ The gate reads the vendor rules' product files with the TypeScript parser, in th
 | JSX text that is all its element holds | `<code>/connectors/quill</code>` | yes |
 | Literal type | `type Link = "/connectors/quill"` | yes |
 | Fixed parts of a template literal type | `` type Link = `/connectors/quill/${string}` `` | yes |
-| Module name | `import`, `export … from`, `import()`, `require`, `module.require`, their `resolve`, `declare module` | no |
+| Module name of a declaration | `import x from "/connectors/quill"`, `export * from`, `import x = require()`, `import().X` as a type, `declare module` | no |
+| Module name of a loader | `require("/connectors/quill")`, `import()`, `module.require()`, `require.resolve()`, `module.require.resolve()`, `import.meta.resolve()` | no |
+| Loader in brackets, in a cast or with `!` | `(require as NodeRequire)("/connectors/quill")` | no |
+| Module name in brackets, in a cast or with `!` | `require("/connectors/quill" as string)` | no |
+| Module name in a branch of `?:`, `??`, `\|\|` or `&&` | `import(debug ? "/connectors/quill" : "/plain")` | no |
 
-A module name stays one in brackets, in a cast and in a branch of `?:`, `??`, `||` or `&&`.
-
-An address starts with one slash. A template may put an origin substitution
+An address starts with one slash. A template may put one substitution, the origin,
 before that slash. The gate stops at `#`. It compares whole path segments and
 whole query values by exact spelling. It skips query names and any segment or
 value that touches a substitution. For example, `/connectors/quill/${tab}`

@@ -150,6 +150,71 @@ describe("connector short names in core addresses", () => {
     expect(scan(text).findings.map((f) => f.detail)).toEqual(expected);
   });
 
+  // One entry per row of the border document's table: what the rule reports, and what it leaves alone.
+  const Q = '"/connectors/quill"';
+  const LOADERS = ["require", "module.require", "require.resolve", "module.require.resolve", "import.meta.resolve"];
+  const WRAPS = [(x: string) => `(${x})`, (x: string) => `(${x} as any)`, (x: string) => `(${x} satisfies unknown)`, (x: string) => `(${x})!`];
+  const SCOPE: Record<string, { reported: string[]; passed: string[] }> = {
+    "String, in any place of the code": {
+      reported: [`const a = ${Q};`, `go(${Q});`, `const o = { a: [${Q}] };`, `<a href={${Q}} />`, `enum E { A = ${Q} }`, `(${Q} as string)`],
+      passed: ['"/connectors/quilled"', '"https://example.com/connectors/quill"'],
+    },
+    "Template without a substitution": { reported: ["`/connectors/quill`"], passed: ["`/connectors/quilled`"] },
+    "Fixed parts of a template": {
+      reported: ["`/connectors/quill/${tab}`", "`${tab}${`/connectors/quill`}`"],
+      passed: ["`/connectors/quill${tab}`", "`${host}${port}/connectors/quill`"],
+    },
+    "JSX attribute string": { reported: [`<a href=${Q} />`], passed: ['<a href="/connectors/quilled" />'] },
+    "JSX text that is all its element holds": {
+      reported: ["<code>/connectors/quill</code>", "<>/connectors/quill</>"],
+      passed: ["<code>/connectors/quilled</code>", "<code>/connectors/quill <b /></code>"],
+    },
+    "Literal type": { reported: [`type A = ${Q};`, `type A = "/plain" | ${Q};`], passed: ['type A = "/connectors/quilled";'] },
+    "Fixed parts of a template literal type": {
+      reported: ["type A = `/connectors/quill/${string}`;"],
+      passed: ["type A = `/connectors/quill${string}`;"],
+    },
+    "Module name of a declaration": {
+      reported: [`const x = ${Q};`],
+      passed: [`import x from ${Q};`, `import ${Q};`, `import type { X } from ${Q};`, `export * from ${Q};`, `export { x } from ${Q};`, `import x = require(${Q});`, `type X = import(${Q}).X;`, `declare module ${Q} {}`],
+    },
+    "Module name of a loader": {
+      reported: [`load(${Q})`, `router.resolve(${Q})`, `loader.require(${Q})`, `require("a", ${Q})`],
+      passed: [`import(${Q})`, ...LOADERS.map((l) => `${l}(${Q})`)],
+    },
+    "Loader in brackets, in a cast or with `!`": {
+      reported: WRAPS.map((w) => `${w("load")}(${Q})`),
+      passed: [
+        ...LOADERS.flatMap((l) => WRAPS.map((w) => `${w(l)}(${Q})`)),
+        ...["require", "module.require", "import.meta"].flatMap((l) => WRAPS.map((w) => `${w(l)}.resolve(${Q})`)),
+        ...WRAPS.map((w) => `${w("module")}.require(${Q})`),
+      ],
+    },
+    "Module name in brackets, in a cast or with `!`": {
+      reported: WRAPS.map((w) => `load(${w(Q)})`),
+      passed: ["import", ...LOADERS].flatMap((l) => WRAPS.map((w) => `${l}(${w(Q)})`)),
+    },
+    "Module name in a branch of `?:`, `??`, `||` or `&&`": {
+      reported: [`load(a ? ${Q} : "/plain")`, `load(a ?? ${Q})`, `require(a === ${Q} ? "a" : "b")`],
+      passed: ["import", ...LOADERS].flatMap((l) => [`a ? ${Q} : "/plain"`, `a ? "/plain" : ${Q}`, `a ?? ${Q}`, `a || ${Q}`, `a && ${Q}`].map((x) => `${l}(${x})`)),
+    },
+  };
+
+  it("has one entry here for each written form the border document names", () => {
+    const doc = readFileSync(path.join(ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
+    const section = doc.split(`### \`${RULE}\``)[1].split("\n### ")[0];
+    const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2);
+    expect(rows.map((row) => row.replaceAll("\\|", "¦").split("|")[1].replaceAll("¦", "|").trim())).toEqual(Object.keys(SCOPE));
+  });
+
+  it.each(Object.entries(SCOPE))("written form: %s", (_form, { reported, passed }) => {
+    // One text per line of one file, so a finding's line names its text.
+    const found = (texts: string[]) => scan(texts.map((text) => `;${text}`).join("\n")).findings.map((f) => texts[f.line - 1]);
+    expect(reported.length * passed.length).toBeGreaterThan(0);
+    expect(found(reported)).toEqual(reported);
+    expect(found(passed)).toEqual([]);
+  });
+
   it("refuses a new address, passes a recorded one and marks a removed one stale", () => {
     const text = '\n"/connectors/quill";';
     expect(scan(text).violations).toMatchObject([{ file: FILE, line: 2, detail: QUILL }]);

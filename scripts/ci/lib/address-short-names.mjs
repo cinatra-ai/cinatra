@@ -5,7 +5,7 @@ const ts = typescript;
 
 export const ADDRESS_SHORT_NAME_RULE = "connector-short-name-in-core-address";
 
-export function addressContext({ literals, shortNames, routes, occurrenceDetail }) {
+export function addressContext({ literals, shortNames, routes, occurrenceDetail, unwrap }) {
   const names = new Set(literals.keys());
   for (const [name, owners] of shortNames) {
     if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(name) && owners.some((p) => p.endsWith("-connector"))) names.add(name);
@@ -14,7 +14,7 @@ export function addressContext({ literals, shortNames, routes, occurrenceDetail 
   const folders = routes
     .filter((file) => /\/(?:page|route)\.[^.]+$/.test(file))
     .map((file) => file.split("/").slice(2, -1).filter((part) => !part.startsWith("@") && !/^\(.*\)$/.test(part)));
-  return { names, folders, occurrenceDetail };
+  return { names, folders, occurrenceDetail, unwrap };
 }
 
 function served(folders, segments, index) {
@@ -25,11 +25,15 @@ function served(folders, segments, index) {
 }
 
 // The loaders of a module by its name: import(), require, module.require and each `.resolve`.
-function isLoader(callee) {
-  const load = ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve" ? callee.expression : callee;
+// The gate's `unwrap` takes brackets, casts and `!` off each part of the callee.
+function isLoader(expression, unwrap) {
+  const callee = unwrap(expression);
+  const load = ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve" ? unwrap(callee.expression) : callee;
   if (load.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(load) && load.text === "require")) return true;
   if (ts.isMetaProperty(load)) return load !== callee;
-  return ts.isPropertyAccessExpression(load) && load.name.text === "require" && ts.isIdentifier(load.expression) && load.expression.text === "module";
+  if (!ts.isPropertyAccessExpression(load) || load.name.text !== "require") return false;
+  const owner = unwrap(load.expression);
+  return ts.isIdentifier(owner) && owner.text === "module";
 }
 
 const CHOICES = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken]);
@@ -42,7 +46,7 @@ function passesOn(parent, node) {
     ts.isTypeAssertionExpression(parent) || ts.isNonNullExpression(parent);
 }
 
-function isModuleName(literal) {
+function isModuleName(literal, unwrap) {
   let node = literal;
   while (passesOn(node.parent, node)) node = node.parent;
   const { parent } = node;
@@ -50,13 +54,13 @@ function isModuleName(literal) {
   if (ts.isExternalModuleReference(parent)) return true;
   if (ts.isModuleDeclaration(parent)) return parent.name === node;
   if (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent)) return parent.parent.argument === parent;
-  return ts.isCallExpression(parent) && parent.arguments[0] === node && isLoader(parent.expression);
+  return ts.isCallExpression(parent) && parent.arguments[0] === node && isLoader(parent.expression, unwrap);
 }
 
 // Every written form the rule reads. JSX text counts only when it is all its element holds.
-function isRead(node) {
+function isRead(node, unwrap) {
   if (ts.isJsxText(node)) return node.parent.children.length === 1;
-  return (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node)) && !isModuleName(node);
+  return (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node)) && !isModuleName(node, unwrap);
 }
 
 // Keep a substitution inside the segment or value it touches. Its spelling can never
@@ -74,7 +78,7 @@ function address(node) {
   return { path, origin, segments, query: mark < 0 ? "" : whole.slice(mark + 1) };
 }
 
-export function scanAddressShortNames(source, { names, folders, occurrenceDetail }) {
+export function scanAddressShortNames(source, { names, folders, occurrenceDetail, unwrap }) {
   const rule = ADDRESS_SHORT_NAME_RULE;
   const counts = new Map();
   const findings = [];
@@ -104,7 +108,7 @@ export function scanAddressShortNames(source, { names, folders, occurrenceDetail
     }
   }
   function visit(node) {
-    if (isRead(node)) read(node);
+    if (isRead(node, unwrap)) read(node);
     ts.forEachChild(node, visit);
   }
   visit(source);
