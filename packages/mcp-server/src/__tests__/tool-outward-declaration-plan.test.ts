@@ -228,7 +228,6 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
       .toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: BIND.fromRow, revisionText: null } });
   });
 
-  // red-first-expect: expected undefined to be 'reference'
   it("plans belongsTo as a frozen copy of the input name", () => {
     const belongsTo = { input: "reference" };
     const bind = readDeclaredOutward({ outward: { subject: SUBJECT_FIELDS, bind: { ...BIND, belongsTo } } })?.bind;
