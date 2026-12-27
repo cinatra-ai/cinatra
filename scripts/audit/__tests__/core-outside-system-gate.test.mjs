@@ -201,6 +201,8 @@ https://api.example.com`, true],
     [" /items", true],
     ["http://localhost.", true],
     ["http://app.localhost.", true],
+    ["http://app.invalid", true],
+    ["http://app.internal/a", false],
     ["http://192.168.1.1.", true],
     ["https://api.example.com", false],
   ])("accepts %j (complete %s)", (text, complete) => {
@@ -336,7 +338,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
       'export const a = () => fetch("/api/items");\nexport const b = () => fetch("http://localhost:3000/x");\n' +
         'export const c = () => fetch("http://127.0.0.1:4873/x");\nexport const d = () => fetch("http://10.1.2.3/x");\n' +
         'export const e = () => fetch("http://192.168.0.9/x");\nexport const f = () => fetch("http://registry:4873/x");\n' +
-        'export const g = () => fetch("http://[::1]:8080/x");\nexport const h = () => fetch("http://0.0.0.0:80/x");\n',
+        'export const g = () => fetch("http://[::1]:8080/x");\nexport const h = () => fetch("http://0.0.0.0:80/x");\n' +
+        'export const i = () => fetch("http://host.docker.internal:3000/x");\n',
     );
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);

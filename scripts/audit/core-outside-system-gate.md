@@ -289,6 +289,7 @@ Everything outside the listed forms is a next stage for the script rule.
 The rule reads every line of the `.sh` files under `scripts/` except a line that starts with `#` after its indentation.
 Every `http://` or `https://` address there whose host is written out and is an outside system is a finding, whatever command or text it stands in.
 
+The reserved endings `.localhost`, `.invalid` and `.internal` are left out for every rule.
 The file list is that of the script rule. The key is the file and the address as written, without a user part and up to the first variable.
 
 | File | Address | Issue |
