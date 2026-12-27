@@ -18,8 +18,9 @@ import { readRunContextAnswers } from "./run-context-selections-store";
 //
 // A person picks context for a run; the run's agent reads it by the item's
 // short name. What was picked, and in which version, is the run's own recorded
-// answer (`run_context_answers`). An agent inside another agent works in the
-// same run, so it reads the items of the outer one by the same names.
+// answer (`run_context_answers`). An agent that is part of another agent's flow
+// works in the same run, so it reads the items of the outer one by the same
+// names. A child started as a run of its own has its own answers, and only those.
 //
 // At every reading: the item is one the run picked, the person the run works
 // for may still see it, and the reading is recorded before anything is given.
@@ -144,7 +145,7 @@ function titleOf(data: unknown): string | null {
  * `runId` comes from a verified source; this function judges the run's rights,
  * it does not prove that the call belongs to the run. `at` is a start position
  * in characters or a word to find; without it the text starts at its beginning.
- * For a file it has no meaning.
+ * For a file it has no meaning. The stored file is loaded whole at each reading.
  */
 export async function readPickedContextItem(input: {
   runId: string;
@@ -170,8 +171,10 @@ export async function readPickedContextItem(input: {
 
   const actor = await deriveContextActorForRun(run, await readAgentTemplateById(run.templateId));
   if (!actor) return notAllowed();
-  // The rule the choosing uses (`./context-resolver`): the ownership filter with
-  // the run's scope limit in it. A deleted row is read to say that it is deleted.
+  // May this person still see the item: the ownership filter, with the run's
+  // scope limit in it. What else the choosing looks at (the project and the types
+  // of the slot) was decided when the item was picked, and is not asked again.
+  // A deleted row is read to say that it is deleted.
   const row = getObjectById(artifactId, { orgId }, actor, { allowDeleted: true });
   if (!row) return notAllowed();
   if (row.deletedAt) return unavailable("deleted", "This item was deleted.");

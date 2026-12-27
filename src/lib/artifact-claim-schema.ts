@@ -450,10 +450,10 @@ export const RUN_CONTEXT_ANSWERS_TABLE = "run_context_answers";
 // audit rows and the retention pins, so a committed answer always has both.
 //
 // "The latest answer" is the row with the greatest `answer_seq` for (org, run,
-// slot). The sequence is assigned inside that transaction, under a
-// transaction-scoped advisory lock on (org, run, slot), and is UNIQUE per
-// (org, run, slot): two finalizes of one slot are ordered by the order they
-// committed in, never by a clock. `answered_at` is recorded for people and is
+// slot). The sequence counts the answers of the whole RUN: it is assigned inside
+// that transaction, under a transaction-scoped advisory lock on (org, run), so
+// two finalizes of a run, of one slot or of two, are ordered by the order they
+// committed in, never by a clock (UNIQUE per (org, run, slot) besides). `answered_at` is recorded for people and is
 // never read to order answers.
 //
 // Append-only like the audit table: never UPDATE or DELETE (the BEFORE trigger

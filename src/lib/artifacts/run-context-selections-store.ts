@@ -436,8 +436,8 @@ export type RunContextAnswerRef = {
 export type RunContextAnswer = {
   parentPackageName: string;
   slotId: string;
-  /** The answer's place among the slot's answers: 1 for the first finalize,
-   *  one more for each later one, in commit order. */
+  /** The answer's place among all answers of the run: 1 for the first
+   *  finalize, one more for each later one, in commit order. */
   answerSeq: number;
   /** The complete ordered ref set; `[]` for an answer of nothing; `null` when
    *  the stored value is not a list of refs (never inherited from). */
@@ -534,10 +534,10 @@ LIMIT 1`,
 }
 
 /**
- * EVERY answer a run recorded, of every slot, in the order the slots were
- * answered (cinatra#7745). The rows of one finalize carry one time, so the slot
- * and its `answer_seq` make the order total. Rows are only ever added, so an
- * item keeps its place in this list when a slot is answered again.
+ * EVERY answer a run recorded, of every slot, in the order they were committed
+ * (cinatra#7745). A later answer always comes last: `answer_seq` counts through
+ * the run under finalize's lock, never by a clock. So an item keeps its place
+ * in this list, whatever is answered afterwards.
  */
 export function readRunContextAnswers(input: {
   orgId: string;
@@ -552,7 +552,7 @@ export function readRunContextAnswers(input: {
         text: `SELECT parent_package_name, slot_id, answer_seq, refs, selected_by, selection_mode
 FROM "${schema}"."run_context_answers"
 WHERE org_id = $1 AND parent_run_id = $2
-ORDER BY answered_at ASC, slot_id ASC, answer_seq ASC`,
+ORDER BY answer_seq ASC`,
         values: [input.orgId, input.parentRunId],
       },
     ],

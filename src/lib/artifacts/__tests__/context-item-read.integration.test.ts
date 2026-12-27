@@ -26,6 +26,23 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readProjectGrantsForUser: async () => [],
 }));
 
+/** When set, a finalize is not run: its statements are kept here, so that a
+ *  test can run them in a transaction of its own. */
+const held = vi.hoisted(() => ({ statements: null as { text: string; values?: unknown[] }[] | null }));
+vi.mock("@/lib/postgres-sync", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/postgres-sync")>();
+  return {
+    ...real,
+    runPostgresQueriesSync: (input: Parameters<typeof real.runPostgresQueriesSync>[0]) => {
+      if (held.statements && input.transaction) {
+        held.statements.push(...input.queries);
+        throw new Error("held");
+      }
+      return real.runPostgresQueriesSync(input);
+    },
+  };
+});
+
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 if (process.env.CINATRA_EXTENSION_TABLES_REALDB === "1" && !HAS_DB) {
@@ -38,7 +55,6 @@ const S = `"${SCHEMA.replaceAll('"', '""')}"`;
 const PACK = "@example/reader-note-artifact";
 const TYPE = `${PACK}:note`;
 const OUTER_AGENT = "@example/outer-agent";
-const INNER_AGENT = "@example/inner-agent";
 const ORG = `org-${randomUUID()}`;
 const PERSON = `usr-${randomUUID()}`;
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -105,12 +121,12 @@ async function seedRun(): Promise<string> {
 }
 
 /** Record what a slot was answered with, through the product's own finalize. */
-async function choose(runId: string, picks: Pick[], slotId = "sources", packageName = OUTER_AGENT) {
+async function choose(runId: string, picks: Pick[], slotId = "sources") {
   const { finalizeContextSelectionPinsAtomic } = await import("../context-selection-finalize");
   const answer = {
     orgId: ORG,
     parentRunId: runId,
-    parentPackageName: packageName,
+    parentPackageName: OUTER_AGENT,
     slotId,
     selectedBy: "user" as const,
     selectionMode: "interactive" as const,
@@ -130,6 +146,29 @@ async function choose(runId: string, picks: Pick[], slotId = "sources", packageN
     })),
     answer,
   );
+}
+
+/** The statements of the finalize that `choose` would run. */
+async function statementsOf(runId: string, picks: Pick[], slotId: string) {
+  const statements: { text: string; values?: unknown[] }[] = [];
+  held.statements = statements;
+  try {
+    await expect(choose(runId, picks, slotId)).rejects.toThrow("held");
+  } finally {
+    held.statements = null;
+  }
+  return statements;
+}
+
+async function connect() {
+  const client = new Client({ connectionString: DB_URL });
+  await client.connect();
+  return client;
+}
+
+async function namesOf(runId: string) {
+  const { listPickedContextItems } = await import("../context-item-read");
+  return listPickedContextItems({ orgId: ORG, runId }).map((i) => [i.item, i.artifactId]);
 }
 
 async function recordsOf(runId: string) {
@@ -325,17 +364,69 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     ]);
   });
 
+  it("keeps a given name when a slot that was started earlier is committed later", async () => {
+    const early = await seedItem("Early", "started first");
+    const late = await seedItem("Late", "committed first");
+    const runId = await seedRun();
+    const client = await connect();
+    try {
+      const statements = await statementsOf(runId, [early], "earlySlot");
+      await client.query("BEGIN");
+      await choose(runId, [late], "lateSlot");
+      expect(await namesOf(runId)).toEqual([["c1", late.artifactId]]);
+      for (const statement of statements) await client.query(statement.text, statement.values);
+      await client.query("COMMIT");
+      expect(await namesOf(runId)).toEqual([
+        ["c1", late.artifactId],
+        ["c2", early.artifactId],
+      ]);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it("lets the answers of two slots of a run commit only one after the other", async () => {
+    const first = await seedItem("First", "first");
+    const second = await seedItem("Second", "second");
+    const runId = await seedRun();
+    const firstStatements = await statementsOf(runId, [first], "zSlot");
+    const secondStatements = await statementsOf(runId, [second], "aSlot");
+    const [one, two] = [await connect(), await connect()];
+    try {
+      await one.query("BEGIN");
+      for (const statement of firstStatements) await one.query(statement.text, statement.values);
+      let done = false;
+      const following = (async () => {
+        await two.query("BEGIN");
+        for (const statement of secondStatements) await two.query(statement.text, statement.values);
+        await two.query("COMMIT");
+        done = true;
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(done).toBe(false);
+      await one.query("COMMIT");
+      await following;
+      expect(await namesOf(runId)).toEqual([
+        ["c1", first.artifactId],
+        ["c2", second.artifactId],
+      ]);
+    } finally {
+      await one.end();
+      await two.end();
+    }
+  });
+
   it("reads the items of the outer agent and of the inner one by one list of names", async () => {
     const outer = await seedItem("Outer", "chosen for the outer agent");
     const inner = await seedItem("Inner", "chosen for the inner agent");
     const runId = await seedRun();
-    await choose(runId, [outer], "outerSources", OUTER_AGENT);
-    await choose(runId, [inner, outer], "innerSources", INNER_AGENT);
+    await choose(runId, [outer], "outerSources");
+    await choose(runId, [inner, outer], "innerSources");
     expect(await read(runId, "c1")).toMatchObject({ title: "Outer", text: "chosen for the outer agent" });
     expect(await read(runId, "c2")).toMatchObject({ title: "Inner", text: "chosen for the inner agent" });
     expect(await read(runId, "c3")).toMatchObject({ reason: "not-picked" });
 
-    await choose(runId, [outer], "innerSources", INNER_AGENT);
+    await choose(runId, [outer], "innerSources");
     expect(await read(runId, "c2")).toMatchObject({ reason: "not-picked" });
     expect(await read(runId, "c1")).toMatchObject({ status: "text" });
   });
