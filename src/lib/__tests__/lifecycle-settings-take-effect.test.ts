@@ -137,8 +137,9 @@
  *       upload made from the pinned revision. The container's upload mirror is
  *       a double that binds each upload to the revision it was made from, as
  *       the byte-bound sync records it; the uploaded bytes themselves are not
- *       read. A skill's reference files are read from the installed skill, not
- *       from the pinned revision.
+ *       read. A chosen skill's reference file is read of the pinned revision on
+ *       the instruction text and the hosted reader (cinatra#6966), through a
+ *       double of core's read of a revision's stored files.
  *   - (c) The selection store is a double; the route's own port reads it.
  *   - (d) The run binding, the slot loading (it reads the slots with the real
  *     `readAgentContextSlotsFromOas`), the finalize write and the artifact type
@@ -229,7 +230,6 @@
  *   - System, matched and an agent's own catalogue skills competing for the cap.
  *   - The confirmation card's consent ("do not ask me again"), the optional step
  *     and limits.
- *   - Reference files at the revision pinned at run start.
  *   - Skill and context delivery to a config-only assistant (an agent pack
  *     without a flow). (a) reads its identity and (e) its produced types.
  *
@@ -618,6 +618,12 @@ const pinnedRevOf = (id: string) => `${slugOf(id)}-rev-1`;
 const laterRevOf = (id: string) => `${slugOf(id)}-rev-2`;
 /** (c) The pinned revision's body; the installed (later) revision's body is `bodyOf`. */
 const pinnedBodyOf = (id: string) => `CHOSEN-REVISION-TEXT-${slugOf(id)}`;
+/** (c) The reference file a chosen skill names, and its text at a revision. */
+const GUIDE = "references/guide.md";
+const guideOf = (id: string, rev: string) => `GUIDE-TEXT-${slugOf(id)}-AT-${rev}`;
+/** (c) Core's read of the files stored with a revision, over the revision table. */
+const readRevisionFiles = (id: string, rev: string) =>
+  revisionStore.content.has(`${id}@${rev}`) ? { files: [{ path: GUIDE, bytes: Buffer.from(guideOf(id, rev)) }] } : null;
 /** The provider container's upload made from a revision. */
 const uploadOf = (rev: string) => `upload-of-${rev}`;
 const BRIDGE_TOKEN = "made-up-bridge-token-0123456789";
@@ -931,7 +937,13 @@ async function runChosen(
   captured = undefined;
   const injectedSkills = await set();
   await withActorContext(actor, () =>
-    runSkillAwareDeterministicLlmTask({ provider, system: "BASE", user: "u", injectedSkills } as never),
+    runSkillAwareDeterministicLlmTask({
+      provider,
+      system: "BASE",
+      user: "u",
+      injectedSkills,
+      readSkillRevisionFiles: readRevisionFiles,
+    } as never),
   );
   return captured;
 }
@@ -1009,6 +1021,7 @@ async function skillFindings(
             system: "BASE",
             user: "u",
             injectedSkills,
+            readSkillRevisionFiles: readRevisionFiles,
             extraTools: [...(mounts.length > 0 ? mounts : [ownMount()]), mcpServer([...listed, UNLISTED_ACTION])],
             stepToolPolicy: policy as never,
           } as never),
@@ -1763,6 +1776,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
       }
     }
+  });
+
+  it("(c) a chosen skill revised after the run-start choice brings its pinned revision's reference file, not the one on disk", async () => {
+    const id = CHOSEN[0]!;
+    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, `# ${slugOf(id)}\n${pinnedBodyOf(id)}\nRead \`${GUIDE}\`.\n`);
+    mkdirSync(path.join(dirOf(id), "references"), { recursive: true });
+    writeFileSync(path.join(dirOf(id), GUIDE), guideOf(id, laterRevOf(id)), "utf8");
+    const asText = await runChosen("gemini");
+    expect(asText!.system).toContain(guideOf(id, pinnedRevOf(id)));
+    expect(asText!.system).not.toContain(guideOf(id, laterRevOf(id)));
+    const reader = ((await runChosen("openai"))!.tools as LlmTool[]).find((t) => t.type === "shell") as unknown as SkillReader;
+    const [read] = await reader.execute({ commands: [`cat /skills/${slugOf(id)}/${GUIDE}`] });
+    expect(read!.stdout).toBe(guideOf(id, pinnedRevOf(id)));
   });
 
   it("(c) a pinned revision that cannot be read fails the step on every way instead of delivering the later revision", async () => {
