@@ -126,7 +126,6 @@ vi.mock("../run-actions", () => ({
   })),
 }));
 
-import { runAnswerMessage } from "../run-status";
 import { SetupCompletionWatcher } from "../setup-completion-watcher";
 import type { SerializedAgentRunMessage } from "../agentic-run-panel";
 
@@ -234,7 +233,8 @@ afterEach(() => {
 
 async function renderRunPage(overrides: Partial<WatcherProps> = {}) {
   const props = runPageProps(overrides);
-  hookState.finalResponse = runAnswerMessage(props.initialMessages.map(({ body }) => body))?.text ?? "";
+  const last = props.initialMessages.findLast(({ body }) => body.messageType === "final")?.body;
+  hookState.finalResponse = last?.messageType === "final" ? last.text.trim() : "";
   render(<SetupCompletionWatcher {...props} />);
   await waitFor(() =>
     expect(document.querySelector("[data-run-completion]")).not.toBeNull(),
