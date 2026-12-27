@@ -8,6 +8,9 @@
     },
     "context-selector :: packages/agents/src/context-selector-renderer.tsx": {
       "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
+    },
+    "wayflow-setup-form :: packages/agents/src/grouped-setup-form-renderer.tsx": {
+      "owner": "application generic setup form"
     }
   },
   "ceilings": {
@@ -40,6 +43,24 @@
         "src/components/ui/separator"
       ],
       "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
+    },
+    "packages/agents/src/grouped-setup-form-renderer.tsx": {
+      "topLevel": 2,
+      "imports": [
+        "@hookform/resolvers/zod",
+        "lucide-react",
+        "packages/agents/src/agent-builder-ids",
+        "packages/agents/src/field-renderer-registry",
+        "packages/agents/src/humanize-field-name",
+        "packages/agents/src/json-schema-to-zod",
+        "packages/agents/src/schema-field-renderer",
+        "react",
+        "react-hook-form",
+        "src/components/ui/button",
+        "src/components/ui/form",
+        "src/components/ui/separator"
+      ],
+      "owner": "application generic setup form"
     }
   },
   "mimeConstructions": {},
@@ -67,26 +88,14 @@
     "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":context-selector\"": {
       "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
     },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":list-picker\"": {
-      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
-    },
     "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":final-list-review\"": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":list-picker\"": {
-      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
-    },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":list-picker\" #2": {
-      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
     "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":scrape-schema-review\"": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
     },
     "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":final-list-review\"": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":list-picker\"": {
-      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
     "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":scrape-schema-review\"": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
@@ -121,17 +130,11 @@
     "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :final-list-review": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
     },
-    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :list-picker": {
-      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
-    },
     "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :scrape-schema-review": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
     },
     "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :final-list-review": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :list-picker": {
-      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
     "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :scrape-schema-review": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"

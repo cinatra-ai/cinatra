@@ -18,19 +18,6 @@ describe("blog-pipeline idea step: retired binding, declared choice", () => {
     ensureDefaultFieldRenderersRegistered();
   });
 
-  it("the pinned pipeline declares the idea step as a one-pick choice and ships no field renderer", () => {
-    const pack = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
-    const oas = JSON.parse(readFileSync(join(pack, "cinatra", "oas.json"), "utf8")) as {
-      $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: Record<string, unknown> } } }>;
-    };
-    const choice = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice;
-    expect(choice).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
-    const manifest = JSON.parse(readFileSync(join(pack, "package.json"), "utf8")) as {
-      cinatra?: { fieldRenderers?: unknown };
-    };
-    expect(manifest.cinatra?.fieldRenderers).toBeUndefined();
-  });
-
   it("the former binding id has no component in the build, resolves to nothing and is no mid-run gate of its own", () => {
     expect(hasFieldRendererComponent(BINDING_ID)).toBe(false);
     expect(

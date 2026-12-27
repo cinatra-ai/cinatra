@@ -11,6 +11,7 @@ import {
   type OrgWriteTx,
 } from "@cinatra-ai/org-write-kernel";
 
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { resolveOrganizationLifecycleEligibility } from "@/lib/organization-lifecycle";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -59,7 +60,8 @@ import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
  * PARKED RUNS — TOTAL FREEZE (owner-ruled): the archive
  * transaction writes NO run rows. Parked/non-terminal runs stay exactly as
  * they are under archive; the documented drain path is unarchive → settle →
- * re-archive. Live runs get an `org_archive_lease` window instead (the kernel
+ * re-archive. A run that waits for a person is parked too and gets no lease.
+ * Live runs get an `org_archive_lease` window instead (the kernel
  * `snapshotLeasesQuery` shape, executed verbatim in-fence, keyed to the NEW
  * epoch — Decision 2b), so an in-flight attempt can land its outputs while
  * everything else is frozen.
@@ -292,14 +294,14 @@ async function assertActorStillOwner(
   organizationId: string,
   actorUserId: string,
 ): Promise<void> {
-  const ownerRow = await tx.execute(sql`
-    SELECT 1 AS is_owner FROM public."member"
+  const membership = await tx.execute(sql`
+    SELECT role AS actor_role FROM public."member"
     WHERE "organizationId" = ${organizationId}
       AND "userId" = ${actorUserId}
-      AND role = 'owner'
     LIMIT 1
   `);
-  if (ownerRow.rows.length === 0) throw new ArchiveDeniedError();
+  const { actor_role: stored } = (membership.rows[0] ?? {}) as { actor_role?: string | null };
+  if (!storedMembershipRoles(stored).includes("owner")) throw new ArchiveDeniedError();
 }
 
 function mapTransitionError(err: unknown): OrganizationArchiveResult {
@@ -413,7 +415,8 @@ export async function archiveOrganization(
             `);
             // Decision 2b: the lease snapshot runs INSIDE the fence, keyed to
             // the NEW epoch, so every run passing the kernel's live-attempt
-            // predicate at this instant gets a window and none can escape
+            // predicate at this instant gets a window (but for one that waits
+            // for a person) and none can escape
             // (the exclusive fence blocks any interleaving run write).
             await tx.execute(
               kernelQueryToSql(

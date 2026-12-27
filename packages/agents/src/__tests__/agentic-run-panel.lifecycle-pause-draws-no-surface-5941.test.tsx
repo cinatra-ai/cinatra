@@ -20,7 +20,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 
-import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
 vi.mock("@cinatra-ai/sdk-ui", () => ({
@@ -138,7 +139,7 @@ async function pickAndContinue(title: string) {
 
 beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
-  registerFieldRendererBindings([{ id: CONTEXT_KIND_RENDERER, kind: "context-selector", priority: 90 }]);
+  noteFieldRendererBindingKinds([{ id: CONTEXT_KIND_RENDERER, kind: "context-selector" }]);
   publishState.mockImplementation(async () => ({ state: "none" }));
   stream.current = null;
 });

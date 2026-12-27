@@ -70,7 +70,7 @@ vi.mock("@/lib/org-write/authority", () => ({
 vi.mock("@/lib/org-write/run-creation-authority", () => ({
   resolveRunCreationAuthority: vi.fn(async () => ({ kind: "system" })),
 }));
-vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null) }));
+vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null), agentStartRefusalSentence: () => null }));
 vi.mock("../recommendation-hold", () => ({
   maybeHoldRunForRecommendation: vi.fn(async () => ({ held: false })),
   readRecommendationParkForRun: vi.fn(async () => null),

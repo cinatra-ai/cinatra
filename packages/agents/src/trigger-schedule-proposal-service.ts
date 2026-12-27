@@ -39,6 +39,7 @@ import "server-only";
 // window where a one-shot fire can be lost. The drain arms first.
 // ---------------------------------------------------------------------------
 
+import { agentStartRefusalSentence } from "./auth-policy";
 import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
@@ -235,10 +236,9 @@ export async function confirmTriggerScheduleProposal(
     return { ok: false, error: PROPOSAL_REFUSALS.past };
   }
 
-  const authority = await verifySessionAuthority(actor.userId, actor.orgId);
-
   let runId: string;
   try {
+    const authority = await verifySessionAuthority(actor.userId, actor.orgId);
     // CONFIRM IS LAUNCH, NOT ADVANCE (cinatra#2928). Until this moment there is
     // no run: the carrier is the schedule the person stated, held in its signed
     // reference, and nothing has been written. Confirm consumes that reference
@@ -390,8 +390,8 @@ function installedOnAnotherSchedule(
  * again is genuinely the right advice.
  */
 function refusalForCreateFailure(err: unknown): string {
-  const code = (err as { code?: unknown } | null)?.code;
-  if (code === "AGENT_TEMPLATE_SCOPE_DENIED") {
+  // A person outside the organization, the scope or the access setting: trying again does not help.
+  if (agentStartRefusalSentence(err) !== null) {
     return "This agent's scope does not include you, so it can't be scheduled from here.";
   }
   console.warn(

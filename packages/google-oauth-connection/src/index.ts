@@ -336,7 +336,7 @@ export async function getGoogleOAuthSettings(): Promise<GoogleOAuthSettings> {
 
 export async function getGoogleOAuthStatus() {
   const { settings, marker, nangoIsStale } = await resolveGoogleOAuthSettings();
-  const savedConnection = getPrimarySavedNangoConnection("googleOAuth");
+  const savedConnection = getPrimarySavedNangoConnection("googleOAuth", { scope: "app" });
 
   // cinatra#2545 — reconcile the sync marker BEFORE any "connected" return,
   // including the saved-connection one (Codex round 1): an install that already
@@ -604,7 +604,10 @@ export async function refreshGoogleOAuthAccessTokenIfNeeded(input?: { userId?: s
         scope: "user",
         userId: input.userId,
       })
-    : getPrimarySavedNangoConnection(connectorKey) ?? getPrimarySavedNangoConnection("googleOAuth");
+    // Without a person only the installation-wide connection counts, never a
+    // person's own (cinatra#7095).
+    : getPrimarySavedNangoConnection(connectorKey, { scope: "app" }) ??
+      getPrimarySavedNangoConnection("googleOAuth", { scope: "app" });
   if (!savedConnection) {
     throw new Error("Google OAuth is not connected.");
   }
@@ -647,6 +650,7 @@ export async function refreshGoogleOAuthAccessTokenIfNeeded(input?: { userId?: s
  * limits its own work in time can cancel it (cinatra#5169). An already aborted
  * signal starts neither the token refresh nor the request. Without a signal the
  * request is unchanged.
+ * A non-OK response throws an error with the numeric HTTP status in `status`.
  */
 export async function googleApiFetch<T>(input: {
   url: string;
@@ -669,7 +673,8 @@ export async function googleApiFetch<T>(input: {
   // An abort while the body was being read must not look like an empty answer.
   options?.signal?.throwIfAborted();
   if (!response.ok) {
-    throw new Error(payload?.error?.message ?? "Google API request failed.");
+    const error = new Error(payload?.error?.message ?? "Google API request failed.");
+    throw Object.assign(error, { status: response.status });
   }
   return payload;
 }

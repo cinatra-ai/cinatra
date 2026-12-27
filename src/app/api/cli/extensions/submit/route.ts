@@ -12,9 +12,9 @@
 // without a marketplace token in the operator's shell.
 //
 // The login never leaves the instance: the response carries only the
-// documented fields of the marketplace's answer, and a failure carries only
-// its HTTP status, never remote text (which may echo a request header). The
-// body is read with a byte limit enforced while reading. The marketplace client
+// documented fields of the marketplace's answer, and a failure uses local
+// wording with checked dependency names. The body is read with a byte
+// limit enforced while reading. The marketplace client
 // comes from the one shared factory, so this route adds no import of the
 // vendored client.
 //
@@ -85,15 +85,7 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     const failure = describeSubmitFailure(error);
     console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
-    return NextResponse.json(
-      {
-        error:
-          failure.status === null
-            ? "The marketplace submit failed."
-            : `The marketplace refused the submission (HTTP ${failure.status}).`,
-      },
-      { status: 502 },
-    );
+    return NextResponse.json({ error: failure.message }, { status: 502 });
   }
 
   const result = projectSubmitResult(raw);

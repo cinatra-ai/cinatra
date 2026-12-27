@@ -97,12 +97,12 @@
 //   node scripts/ci/design-select.mjs --run       # run Playwright on the plan
 //   node scripts/ci/design-select.mjs --out f.json
 //   node scripts/ci/design-select.mjs --changed src/app/x.tsx   # dry run only
-//   node scripts/ci/design-select.mjs --run --plan f.json  # run a PUBLISHED plan
+//   node scripts/ci/design-select.mjs --run --plan f.json [--shard i/n]  # run a published plan
 //   DESIGN_SELECT=all node scripts/ci/design-select.mjs --run
 //
 // The workflow boundary (cinatra#3268): a cheap job in front of the suite takes
 // the decision ONCE (`--out design-select.json`, bound to the event's frozen
-// pull_request.base.sha) and publishes it; the expensive job runs `--plan` on
+// pull_request.base.sha) and publishes it. Both shards run `--plan` on
 // that same file, so the install, the build and the boot are paid only when the
 // published mode is not "none". `--plan` never re-decides, and a plan it cannot
 // trust is a hard failure rather than a silent skip.
@@ -1786,8 +1786,8 @@ export function discoverSpecFiles({ io = defaultIo, root = DESIGN_SUITE_DIR } = 
  * filter (identical to the command this script replaced), a subset carries the
  * selected spec paths as positional filters.
  */
-export function playwrightArgs(result) {
-  return ["test", "-c", DESIGN_CONFIG, ...(result.mode === "all" ? [] : result.specs)];
+export function playwrightArgs(result, shard) {
+  return ["test", "-c", DESIGN_CONFIG, ...(shard ? [`--shard=${shard}`] : []), ...(result.mode === "all" ? [] : result.specs)];
 }
 
 const PLAN_MODES = new Set(["all", "subset", "none"]);
@@ -1853,8 +1853,8 @@ export function parsePlan(source, { knownSpecs = null } = {}) {
   };
 }
 
-function runPlaywright(result) {
-  const args = playwrightArgs(result);
+function runPlaywright(result, shard) {
+  const args = playwrightArgs(result, shard);
   console.log(`  playwright ${args.join(" ")}`);
   const local = join(REPO_ROOT, "node_modules", ".bin", "playwright");
   const bin = existsSync(local) ? local : "playwright";
@@ -1885,7 +1885,7 @@ export function workersLine(plan, env = process.env) {
 }
 
 /** Run (or just show) the plan a previous job published. Never re-decides. */
-function runPublishedPlan(planPath, shouldRun, env) {
+function runPublishedPlan(planPath, shouldRun, env, shard) {
   let source;
   try {
     source = readFileSync(resolve(REPO_ROOT, planPath), "utf8");
@@ -1912,7 +1912,7 @@ function runPublishedPlan(planPath, shouldRun, env) {
     console.log("  the published plan skips the suite — Playwright not started");
     return 0;
   }
-  return runPlaywright(plan);
+  return runPlaywright(plan, shard);
 }
 
 function printPlan(result, diff, env) {
@@ -1930,6 +1930,20 @@ function printPlan(result, diff, env) {
 
 export function main(argv = process.argv.slice(2), env = process.env) {
   const shouldRun = argv.includes("--run");
+  const shardIndex = argv.indexOf("--shard");
+  const shard = shardIndex < 0 ? undefined : argv[shardIndex + 1];
+  const [index, count] = (shard ?? "").split("/").map(Number);
+  if (
+    argv.some((arg) => arg.startsWith("--shard=")) ||
+    shardIndex !== argv.lastIndexOf("--shard") ||
+    (shardIndex >= 0 && (
+      !/^[1-9][0-9]*\/[1-9][0-9]*$/.test(shard) ||
+      !Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index > count
+    ))
+  ) {
+    console.error("design suite: --shard needs i/n with 1 <= i <= n");
+    return 1;
+  }
   const outIndex = argv.indexOf("--out");
   const outPath = outIndex >= 0 ? argv[outIndex + 1] : null;
   // --plan CONSUMES a decision instead of taking one: the cheap job in front
@@ -1954,7 +1968,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       console.error("design suite: --plan consumes a published decision; --changed invents one");
       return 1;
     }
-    return runPublishedPlan(planPath, shouldRun, env);
+    return runPublishedPlan(planPath, shouldRun, env, shard);
   }
   // A dry-run aid: classify a hypothetical change list instead of the real
   // diff, so the selection can be shown for a change that is not checked out.
@@ -2002,7 +2016,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (!shouldRun) return 0;
   if (result.mode === "none") return 0;
 
-  return runPlaywright(result);
+  return runPlaywright(result, shard);
 }
 
 const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

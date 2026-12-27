@@ -122,6 +122,7 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
   "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
+  "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
 };
 
 /** Pinned by the kind-vocabulary set-equality test. */

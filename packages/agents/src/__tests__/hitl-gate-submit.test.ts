@@ -8,7 +8,7 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/hitl-gate-submit.test.ts
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import * as gateSubmit from "../hitl-gate-submit";
@@ -16,7 +16,6 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
   createGateValidityStore,
-  hasUsableListPick,
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
@@ -27,6 +26,7 @@ import {
   setupFieldRendererValue,
 } from "../hitl-gate-submit";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "../agent-builder-ids";
+import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import {
   GENERIC_FIELD_LABEL,
   HITL_PLACEHOLDER_FIELD_NAME,
@@ -35,8 +35,18 @@ import {
 
 const NOW = "2026-01-02T03:04:05.000Z";
 
+// A made-up agent whose binding declares the setup form kind on an id that does
+// not end in `:setup-form`, noted on the road a runtime binding takes
+// (cinatra#5445). An id that only ends in `:setup-form` declares nothing here.
+const DECLARED_SETUP = "@example-org/intake-agent:intake";
 const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
 const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
+beforeEach(() => {
+  noteFieldRendererBindingKinds([
+    { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
+    { id: OTHER_KIND_SUFFIX, kind: "context-selector" },
+  ]);
+});
 
 const ATTACHMENT: LlmAttachmentRef = {
   artifactId: "art-1",
@@ -61,9 +71,20 @@ describe("gate classification", () => {
     expect(isGroupedSetupRenderer("@cinatra-ai/other:setup-form")).toBe(false);
   });
 
-  it("isGroupedSetupRenderer ignores a setup-form suffix", () => {
-    expect(isGroupedSetupRenderer(UNDECLARED_SUFFIX)).toBe(false);
-    expect(isGroupedSetupRenderer(OTHER_KIND_SUFFIX)).toBe(false);
+  it("isGroupedSetupRenderer includes a declared setup form binding only when opted in (orchestrator semantics)", () => {
+    expect(isGroupedSetupRenderer(DECLARED_SETUP, { includeSetupFormSuffix: true })).toBe(true);
+    expect(isGroupedSetupRenderer(DECLARED_SETUP)).toBe(false);
+    // The end of the id decides nothing (cinatra#5445): undeclared, or declared
+    // with another kind, a `:setup-form` id is no grouped setup form.
+    expect(isGroupedSetupRenderer(UNDECLARED_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
+    expect(isGroupedSetupRenderer(OTHER_KIND_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
+    // The base grouped-setup id must NOT be treated as a `:setup-form`
+    // suffix match (its own last segment merely CONTAINS "setup-form").
+    expect(
+      isGroupedSetupRenderer(GROUPED_SETUP_FORM_RENDERER_ID, {
+        includeSetupFormSuffix: true,
+      }),
+    ).toBe(true);
   });
 
   it("isAlreadyResolvedError is case-insensitive substring match", () => {
@@ -242,133 +263,20 @@ describe("withContextSelectorEnvelope (#817)", () => {
 });
 
 describe("liftRendererApprovalNote", () => {
-  it(":list-picker lifts the selected list with defaults + snapshotAt", () => {
-    const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      { listId: "l1", listName: "My list", memberCount: 5 },
-      NOW,
-    );
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      type: "list",
-      listId: "l1",
-      listName: "My list",
-      memberCount: 5,
-      snapshotAt: NOW,
+  it("a declared setup form lifts an empty note: core names no field of it (cinatra#5700)", () => {
+    // The bytes a form that holds none of the three once-named fields always sent.
+    const none = JSON.stringify({
+      offeringCompanyWebsite: undefined,
+      callToAction: undefined,
+      senderName: undefined,
     });
-    const empty = liftRendererApprovalNote("@cinatra-ai/x:list-picker", {}, NOW);
-    expect(JSON.parse(empty!.approvalNote)).toEqual({
-      type: "list",
-      listId: "",
-      listName: "",
-      memberCount: 0,
-      snapshotAt: NOW,
-    });
-  });
-
-  it(":list-picker with several picks lifts every ticked id in tick order, each once, with its name (cinatra#3562)", () => {
-    const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      {
-        type: "list",
-        listIds: ["v2", "v1", "v2", "", 7],
-        listNames: ["Second view", "First list", "Second view", "Blank", "Number"],
-      },
-      NOW,
-    );
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      type: "list",
-      listIds: ["v2", "v1"],
-      listNames: ["Second view", "First list"],
-      snapshotAt: NOW,
-    });
-    const unnamed = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      { listIds: ["v3"] },
-      NOW,
-    );
-    expect(JSON.parse(unnamed!.approvalNote)).toEqual({
-      type: "list",
-      listIds: ["v3"],
-      listNames: [""],
-      snapshotAt: NOW,
-    });
-  });
-
-  it(":list-picker with an empty pick array keeps the one-pick snapshot (cinatra#3562)", () => {
-    const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      { listIds: [], listId: "l1", listName: "My list", memberCount: 5 },
-      NOW,
-    );
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      type: "list",
-      listId: "l1",
-      listName: "My list",
-      memberCount: 5,
-      snapshotAt: NOW,
-    });
-  });
-
-  it(":list-picker whose picks are all unusable keeps the one-pick snapshot (cinatra#3562)", () => {
-    for (const listIds of [[7, ""], "v1"]) {
-      const lift = liftRendererApprovalNote(
-        "@cinatra-ai/x:list-picker",
-        { listIds, listId: "l1", listName: "My list", memberCount: 5 },
-        NOW,
-      );
-      expect(JSON.parse(lift!.approvalNote)).toEqual({
-        type: "list",
-        listId: "l1",
-        listName: "My list",
-        memberCount: 5,
-        snapshotAt: NOW,
-      });
-    }
-  });
-
-  it(":list-picker takes a blank (whitespace-only) id for no pick (cinatra#3562)", () => {
-    // Only blank picks: the one-pick snapshot stays.
-    const blank = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      { listIds: ["   ", "\t\n"], listId: "l1", listName: "My list", memberCount: 5 },
-      NOW,
-    );
-    expect(JSON.parse(blank!.approvalNote)).toEqual({
-      type: "list",
-      listId: "l1",
-      listName: "My list",
-      memberCount: 5,
-      snapshotAt: NOW,
-    });
-    // A blank pick beside a usable one: only the usable one, with its own name.
-    const mixed = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      { listIds: [" ", "v1"], listNames: ["Blank", "First"] },
-      NOW,
-    );
-    expect(JSON.parse(mixed!.approvalNote)).toEqual({
-      type: "list",
-      listIds: ["v1"],
-      listNames: ["First"],
-      snapshotAt: NOW,
-    });
-  });
-
-  it(":list-picker gives a pick an empty name where its name is missing or not a string (cinatra#3562)", () => {
-    const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:list-picker",
-      { listIds: ["v1", "v2", "v3"], listNames: ["First", 5] },
-      NOW,
-    );
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      type: "list",
-      listIds: ["v1", "v2", "v3"],
-      listNames: ["First", "", ""],
-      snapshotAt: NOW,
-    });
-  });
-
-  it("a setup-form suffix alone lifts nothing", () => {
+    expect(none).toBe("{}");
+    expect(liftRendererApprovalNote(DECLARED_SETUP, {}, NOW)).toEqual({ approvalNote: none });
+    expect(liftRendererApprovalNote(DECLARED_SETUP, { accountScope: "all" }, NOW)).toEqual({ approvalNote: none });
+    // A form with fields of the three once-named names gets the same.
+    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
+    expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toEqual({ approvalNote: "{}" });
+    // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
     expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
     expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
   });
@@ -401,41 +309,9 @@ describe("liftRendererApprovalNote", () => {
 
   it("returns null for renderers without a lift", () => {
     expect(liftRendererApprovalNote("@cinatra-ai/x:output", { a: 1 }, NOW)).toBeNull();
+    // Core knows no list step by its name any more (cinatra#5291): the declared choice answers in its own words.
+    expect(liftRendererApprovalNote("@cinatra-ai/x:list-picker", { listIds: ["l1"], listNames: ["One"] }, NOW)).toBeNull();
     expect(liftRendererApprovalNote(GROUPED_SETUP_FORM_RENDERER_ID, {}, NOW)).toBeNull();
-  });
-});
-
-describe("hasUsableListPick (cinatra#3562)", () => {
-  it("reads no buffer, an empty one and one with only blank or non-string ids as no pick", () => {
-    expect(typeof hasUsableListPick).toBe("function");
-    expect(hasUsableListPick(null)).toBe(false);
-    expect(hasUsableListPick(undefined)).toBe(false);
-    expect(hasUsableListPick({})).toBe(false);
-    expect(hasUsableListPick({ listIds: [] })).toBe(false);
-    expect(hasUsableListPick({ listIds: ["", "  ", "\t\n"] })).toBe(false);
-    expect(hasUsableListPick({ listIds: [1, null, { id: "l1" }] })).toBe(false);
-    expect(hasUsableListPick({ listId: "" })).toBe(false);
-    expect(hasUsableListPick({ listId: "   " })).toBe(false);
-    expect(hasUsableListPick({ listId: 7 })).toBe(false);
-    expect(hasUsableListPick({ listIds: ["  "], listId: " " })).toBe(false);
-  });
-
-  it("reads a usable id in listIds as a pick, also among blank and non-string ids", () => {
-    expect(typeof hasUsableListPick).toBe("function");
-    expect(hasUsableListPick({ listIds: ["l1"] })).toBe(true);
-    expect(hasUsableListPick({ listIds: ["", 3, " ", "l2"] })).toBe(true);
-    expect(hasUsableListPick({ listIds: ["l1"], listId: "" })).toBe(true);
-  });
-
-  it("reads a usable listId as a pick when listIds is empty, holds only blank ids or is not an array", () => {
-    expect(typeof hasUsableListPick).toBe("function");
-    expect(hasUsableListPick({ listId: "l1" })).toBe(true);
-    expect(hasUsableListPick({ listIds: [], listId: "l1" })).toBe(true);
-    expect(hasUsableListPick({ listIds: [" ", ""], listId: "l1" })).toBe(true);
-    expect(hasUsableListPick({ listIds: "l9", listId: "l1" })).toBe(true);
-    // A non-array listIds is no pick of its own, even when it is a usable string.
-    expect(hasUsableListPick({ listIds: "l9" })).toBe(false);
-    expect(hasUsableListPick({ listIds: { 0: "l9" } })).toBe(false);
   });
 });
 
@@ -820,39 +696,5 @@ describe("the run gate identity, hitlGateIdentityKey (cinatra#3562)", () => {
 
   it("is the only gate identity the module exports", () => {
     expect(gateSubmit).not.toHaveProperty("runGateIdentityKey");
-  });
-});
-
-// cinatra#3562, fold 3 (MUST-FIX 3): a lifted list-step note is the resume
-// text, so a buffered `userResponse` cannot shadow it on the server.
-describe("applyRendererApprovalNote (cinatra#3562)", () => {
-  const LIST = "@cinatra-test/pack-agent:list-picker";
-  const buffered = { listIds: ["L1"], listNames: ["One"], userResponse: "continue" };
-
-  it("removes a list step's userResponse and keeps the lifted note", () => {
-    const apply = gateSubmit.applyRendererApprovalNote;
-    expect(typeof apply).toBe("function");
-    const lift = liftRendererApprovalNote(LIST, buffered, NOW);
-    const out = apply(LIST, { ...buffered, approved: true }, lift);
-    expect(out).not.toHaveProperty("userResponse");
-    expect(out).toMatchObject({ approved: true, listIds: ["L1"], approvalNote: lift!.approvalNote });
-    expect(JSON.parse(out.approvalNote as string)).toMatchObject({ type: "list", listIds: ["L1"] });
-  });
-
-  it("merges every other renderer's lift as before, its userResponse kept", () => {
-    const apply = gateSubmit.applyRendererApprovalNote;
-    expect(typeof apply).toBe("function");
-    const REVIEW = "@example/steps:final-list-review";
-    const lift = liftRendererApprovalNote(REVIEW, { listName: "Book" }, NOW);
-    expect(lift).not.toBeNull();
-    const out = apply(REVIEW, { userResponse: "keep", approved: true }, lift);
-    expect(out).toMatchObject({ userResponse: "keep", approvalNote: lift!.approvalNote });
-  });
-
-  it("returns the payload itself when there is no lift", () => {
-    const apply = gateSubmit.applyRendererApprovalNote;
-    expect(typeof apply).toBe("function");
-    const payload = { userResponse: "continue" };
-    expect(apply(LIST, payload, null)).toBe(payload);
   });
 });

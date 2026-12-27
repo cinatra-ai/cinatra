@@ -135,14 +135,25 @@ jobs:
     name: Agent validation queue path selection
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       applies: ${{ steps.select.outputs.applies }}
     steps:
-      - name: Checkout
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # The range diff needs the group's base commit in the checkout.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
           persist-credentials: false
 
@@ -171,11 +182,20 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Checkout
+      - id: checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # The pin-advance host-tool check below reads the lock files at the
           # base: in a pull request run that is the merge ref's first parent.
+          fetch-depth: 2
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 2
 
       - name: Set up Node.js
@@ -229,8 +249,15 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Checkout
+      - id: checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
 
       - name: Set up pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -282,8 +309,15 @@ jobs:
     env:
       DOCKERHUB_AUTH_AVAILABLE: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
     steps:
-      - name: Checkout
+      - id: checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -406,11 +440,13 @@ jobs:
           # made-up flows run on past a tolerated failure with the declared
           # defaults (and stop when it is not tolerated or not recorded), and
           # the pinned runtime library's catch node behaviours this builds on.
+          # tests/test_assert_flow_starts.py checks the shared gate with made-up flows.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
             tests/test_input_message_gate_reconcile.py \
             tests/test_repo_agents_load.py \
+            tests/test_assert_flow_starts.py \
             tests/test_gate_mount_both_paths.py \
             tests/test_context_subflow_injection.py \
             tests/test_bridge_declared_failure_no_retry.py \

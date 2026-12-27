@@ -123,6 +123,7 @@ const ACTOR: PrimitiveActorContext = { actorType: "human", source: "route" };
 async function callSkills<T>(
   primitiveName: string,
   input: Record<string, unknown>,
+  userId: string | null,
 ): Promise<T> {
   const transport = createInProcessPrimitiveTransport(
     createSkillsPrimitiveHandlers(),
@@ -130,7 +131,8 @@ async function callSkills<T>(
   return invokePrimitive<Record<string, unknown>, T>(transport, {
     primitiveName,
     input,
-    actor: ACTOR,
+    // A signed-in caller reads as itself; the bridge names no person.
+    actor: userId ? { ...ACTOR, userId } : ACTOR,
     mode: "deterministic",
   });
 }
@@ -212,47 +214,21 @@ export function buildAuditorInjectionPorts(
       }
       return { ok: true, runOwnerUserId: null };
     },
-    /**
-     * The RECORDED set of the audited run — never a caller-supplied list. The
-     * authoritative per-run selection wins; with no selection the exposure
-     * ledger's own rows for that run reproduce what the run actually saw.
-     */
+    /** Only delivered skills qualify. Stored selections narrow the list and pin revisions. */
     async resolveRecordedRunSkills({ runId }) {
-      try {
-        const selected = readRunSelectedSkillRevisions(runId);
-        if (selected.length > 0) {
-          const seen = new Set<string>();
-          const refs: InjectionSkillRef[] = [];
-          for (const row of selected) {
-            if (seen.has(row.skillId)) continue;
-            seen.add(row.skillId);
-            refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
-          }
-          return refs;
-        }
-      } catch (err) {
-        console.warn(
-          `[skill-injection] audited-run selection read failed for ${runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
+      const delivered = new Set<string>();
+      for (const row of listSkillsUsedForRun({ runId })) {
+        if (row.deliveryMode != null) delivered.add(row.skillId);
       }
-      try {
-        const used = listSkillsUsedForRun({ runId });
-        const seen = new Set<string>();
-        const refs: InjectionSkillRef[] = [];
-        for (const row of used) {
-          if (seen.has(row.skillId)) continue;
-          seen.add(row.skillId);
-          refs.push({ skillId: row.skillId });
-        }
-        return refs;
-      } catch (err) {
-        console.warn(
-          `[skill-injection] audited-run ledger read failed for ${runId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        return [];
+      const selected = readRunSelectedSkillRevisions(runId);
+      if (!selected.length) return Array.from(delivered, (skillId) => ({ skillId }));
+
+      const refs: InjectionSkillRef[] = [];
+      for (const row of selected) {
+        if (!delivered.delete(row.skillId)) continue;
+        refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
       }
+      return refs;
     },
   };
 }
@@ -314,49 +290,41 @@ export async function POST(request: Request): Promise<Response> {
       const resolved = await callSkills<{ skillIds?: string[] }>(
         "skills_installed_resolve_for_agent",
         { agentId: parsed.parentPackageName },
+        actorUserId,
       );
       skillIds = resolved.skillIds ?? [];
     }
     return Response.json({ skillIds });
   }
 
-  // phase === "run"
-  //
-  // cinatra#2091 S4 — the RUN phase no longer injects a caller-supplied list.
-  // It declares the `auditor-run-skills` PURPOSE and the resolver reproduces the
-  // AUDITED RUN'S RECORDED SET (its authoritative per-run selection, else the
-  // exposure ledger's own rows for that run). The body's `skillIds` remain the
-  // HITL-confirmed answer of the "resolve" phase above — a resolution result,
-  // not an injection channel — so an auditor can no longer be pointed at skills
-  // the audited run never saw. Authorization binds to the run this request
-  // already resolved AND ownership-checked above.
-  const injectedSkills = await resolveInjectedSkillSet(
-    {
-      kind: "explicit-purpose",
-      purpose: "auditor-run-skills",
-      subject: { runId: run.id },
-    },
-    buildAuditorInjectionPorts({ run: { id: run.id } }),
-  );
-  const skillIds = injectedSkillSetCatalogIds(injectedSkills);
-
-  // Derive `edited` — whether the user applied changes to the artifact the
-  // parent agent offered for review. The run's captured HITL amendment prompts
-  // (scoped to the parent agent) are the host-side record of user-applied
-  // changes / guidance; a non-empty set means the user acted on the offered
-  // artifact. The auditor OAS `edited_gate` BranchingNode surfaces the review
-  // HITL ONLY when this is "edited" (owner ruling 2026-07-19: no user changes →
-  // no audit HITL).
-  let editedSignal: "edited" | "clean" = "clean";
+  // Audit only skills delivered to this run. Ignore skill IDs from the request.
+  let injectedSkills;
+  let amendmentPrompts;
   try {
-    const amendmentPrompts = await readAllHitlPromptsForRun(
+    injectedSkills = await resolveInjectedSkillSet(
+      {
+        kind: "explicit-purpose",
+        purpose: "auditor-run-skills",
+        subject: { runId: run.id },
+      },
+      buildAuditorInjectionPorts({ run: { id: run.id } }),
+    );
+    amendmentPrompts = await readAllHitlPromptsForRun(
       parsed.agent_run_id,
       parsed.parentPackageName,
     );
-    if (amendmentPrompts.length > 0) editedSignal = "edited";
   } catch (err) {
-    console.warn("[auditor.run-skills] amendment-prompt read failed", err);
+    console.warn(
+      `[auditor.run-skills] read failed for ${run.id}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return Response.json(
+      { error: "The audit could not read what this run recorded." },
+      { status: 503 },
+    );
   }
+  const skillIds = injectedSkillSetCatalogIds(injectedSkills);
+  const editedSignal = amendmentPrompts.length > 0 ? "edited" : "clean";
 
   let suggestions: z.infer<typeof SuggestionPatchSchema>[] = [];
   let generatedPreview: GeneratedPreview = { name: "", description: "", content: "" };

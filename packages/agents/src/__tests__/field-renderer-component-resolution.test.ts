@@ -206,6 +206,15 @@ describe("registration resolution", () => {
     ).toBeFalsy();
   });
 
+  it("an unmapped binding of the call-to-action kind floors on the plain form, and the kind's name resolves to nothing", () => {
+    const OLDER_ID = "@example-org/older-pack:call-to-action";
+    registerFieldRendererBindings([{ id: OLDER_ID, kind: "cta", priority: 80 }]);
+    expect(
+      fieldRendererRegistry.resolve("f", { "x-renderer": OLDER_ID }, { connectedApps: [] })?.renderer,
+    ).toBe(SchemaOnlyFloorRenderer);
+    expect(fieldRendererRegistry.resolve("f", { "x-renderer": "cta" }, { connectedApps: [] })).toBeFalsy();
+  });
+
   it("cinatra#1796: the retired-scope reviewer alias resolves to NOTHING", () => {
     // `@cinatra/email-reviewer-agent:output` was the last legacy-scope alias
     // pointing at the deleted reviewer-output dispatcher. The teardown removed

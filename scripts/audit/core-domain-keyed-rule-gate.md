@@ -167,8 +167,8 @@ is at `<table>.<key>`) and its `literal`, and records the `count` of times it
 stands there. The kind texts are read from the tables, not written into the
 check.
 
-The recorded literals are the kind that run execution resolves for the context
-step and the bare aliases of the kind table.
+The recorded literals are the registry's setup form kind, the kind that run
+execution resolves for the context step and the bare aliases of the kind table.
 
 Caught: a core module that names a kind to decide something (a handler that
 filters bindings by a kind, a set of kinds, a renderer id looked up for one
@@ -268,5 +268,5 @@ It has no workflow step of its own.
   written as a string and equal to a kind's text is an item too: an object keyed
   by a kind's text is a kind use.
 - Deliberate disguise, for example a kind's text spelled with escapes
-  (`"context-\u0073elector"`): (d) first looks for a kind's text in a file's raw source and
+  (`"list-picker"`): (d) first looks for a kind's text in a file's raw source and
   does not read a file that does not hold it.
