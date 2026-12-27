@@ -40,7 +40,7 @@ function framedIsland() {
   const source = parent.contentWindow!;
   Object.defineProperty(window, "parent", { configurable: true, value: source });
   const mounted = render(
-    <div className={islandBodyClassName("light")} data-island-color-scheme="light" style={{ colorScheme: "light" }}>
+    <div className={islandBodyClassName("light")} data-mode="light" data-island-color-scheme="light" style={{ colorScheme: "light" }}>
       <p data-testid="work">The existing review target</p>
       <IslandHeightReporter />
     </div>,
@@ -57,8 +57,9 @@ describe("the already drawn island follows only its own parent", () => {
     const { wrapper, send } = framedIsland();
     const work = wrapper.querySelector("[data-testid='work']");
     send(message("dark"));
-    expect(wrapper.classList.contains("dark")).toBe(true);
-    expect(wrapper.classList.contains("cinatra")).toBe(false);
+    expect(wrapper.dataset.mode).toBe("dark");
+    // The palette is the attribute alone: no class follows it (cinatra#7928).
+    expect(wrapper.classList.contains("dark")).toBe(false);
     expect(wrapper.classList.contains("overflow-x-auto")).toBe(true);
     expect(wrapper.dataset.islandColorScheme).toBe("dark");
     expect(wrapper.style.colorScheme).toBe("dark");
@@ -67,8 +68,8 @@ describe("the already drawn island follows only its own parent", () => {
     expect(work?.textContent).toBe("The existing review target");
 
     send(message("light"));
-    expect(wrapper.classList.contains("cinatra")).toBe(true);
-    expect(wrapper.classList.contains("dark")).toBe(false);
+    expect(wrapper.dataset.mode).toBe("light");
+    expect(wrapper.classList.contains("cinatra")).toBe(false);
     expect(wrapper.dataset.islandColorScheme).toBe("light");
     expect(wrapper.style.colorScheme).toBe("light");
     expect(document.documentElement.style.colorScheme).toBe("light");

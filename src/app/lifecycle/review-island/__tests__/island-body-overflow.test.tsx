@@ -170,13 +170,15 @@ describe("the island body is the container a wide representation scrolls inside"
 
   it("carries the road in both palettes, and keeps everything it drew before", async () => {
     for (const scheme of ["light", "dark"] as const) {
-      const classes = classesOf(await islandBody(scheme));
+      const body = await islandBody(scheme);
+      const classes = classesOf(body);
       expect(classes).toContain("overflow-x-auto");
       expect(classes).toContain("min-w-0");
       // The palette wave's own readings are untouched by this leg.
       expect(classes).toContain("min-h-dvh");
       expect(classes).toContain("text-foreground");
-      expect(classes).toContain(scheme === "dark" ? "dark" : "cinatra");
+      expect(body.getAttribute("data-mode")).toBe(scheme);
+      expect(classes).not.toContain(scheme === "dark" ? "dark" : "cinatra");
     }
   });
 

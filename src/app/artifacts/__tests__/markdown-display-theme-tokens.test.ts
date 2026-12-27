@@ -123,11 +123,11 @@ describe("the control ground the Code view's editor has to answer", () => {
     // the theme class, the display's own override can be re-read rather than
     // left as a rule nobody remembers the reason for.
     // Since cinatra#4728 the light-mode scope is written with `:is()` and
-    // `:where()`, at the specificity the `.cinatra` prefix had. Since
+    // `:where()`, at the specificity of one attribute. Since
     // cinatra#5927 the scope also names the retro pack: the default pack
     // shows the ground of the stock shadcn field. Since cinatra#5875 the rule
     // is a HOST rule of the retro stylesheet, still outside every layer.
-    const LIGHT_SCOPE = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const LIGHT_SCOPE = ':is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
     expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const before = CSS.slice(0, at);

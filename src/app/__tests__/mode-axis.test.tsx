@@ -397,7 +397,7 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
   });
 
   it("the headings and the sidebar brand read the heading role of the pack", () => {
-    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const LIGHT = ':is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
     const rules = rulesOf(css("packages/design/src/retro.css"));
     for (const target of ["h3", ".sidebar-brand"]) {
       const rule = rules.find((r) => r.selector.endsWith(`${LIGHT} ${target}`));
@@ -409,7 +409,7 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
   it("the retro typography of light mode keeps its mode scope in the retro stylesheet", () => {
     // The heading face and the sidebar brand held in light mode only in the
     // host; the HOST rules of the retro stylesheet keep that scope.
-    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    const LIGHT = ':is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
     const selectors = rulesOf(css("packages/design/src/retro.css")).map((rule) => rule.selector);
     for (const target of ["h2", "h3", ".sidebar-brand"]) {
       const part = `${LIGHT} ${target}`;

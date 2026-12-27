@@ -22,10 +22,9 @@
 
 /* The `dark:` variant reads the MODE axis (cinatra#4727): `data-mode="dark"`
    on the root, written by the theme provider. The application no longer sets
-   the `.dark` class on the root (cinatra#4728). The class stays in the variant
-   for one frame only: the review island's body carries it as its palette
-   class when the host names a dark palette
-   (src/app/lifecycle/review-island/island-color-scheme.ts). */
+   the `.dark` class anywhere: the review island's body carries `data-mode`
+   as well (cinatra#7928). The class form in the variant matches nothing and
+   goes together with the class blocks of the token source. */
 @custom-variant dark (&:is(.dark *, [data-mode="dark"] *));
 
 /* The branding slot (cinatra#4730): an operator logo for each mode. Where the
@@ -44,12 +43,14 @@
    instead. Each rule names its scope in this form, which keeps the
    specificity the `.cinatra` prefix had (0,1,0), so no rule changes rank:
 
-     :is(.cinatra, :where(:root:not([data-mode="dark"])))
+     :is([data-mode="light"], :where(:root:not([data-mode="dark"])))
          light mode, any pack.
 
-   `.cinatra` stays in the list for the review island's light frame. The
-   palette itself and the Tailwind registrations are declared once, in the
-   design package (imported above); this file keeps only the rules.
+   The first form is the review island's light frame, which carries its own
+   `data-mode` (cinatra#7928); it matches also where the document around the
+   frame is dark. The palette itself and the Tailwind registrations are
+   declared once, in the design package (imported above); this file keeps only
+   the rules.
 
    No rule of this file names a pack (cinatra#5875). The light-mode rules of
    the retro pack (its typography, its control grounds, the sidebar brand)
@@ -59,23 +60,23 @@
    ===================================================================== */
 
 /* Body font */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) body {
+:is([data-mode="light"], :where(:root:not([data-mode="dark"]))) body {
   font-family: var(--font-sans);
 }
 
 /* Soft panel */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .soft-panel {
+:is([data-mode="light"], :where(:root:not([data-mode="dark"]))) .soft-panel {
   background: var(--surface);
   border: 1px solid var(--line);
 }
 
 /* Ink button — canonical desaturated indigo (--primary). */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .ink-button {
+:is([data-mode="light"], :where(:root:not([data-mode="dark"]))) .ink-button {
   background: var(--primary);
   color: var(--primary-foreground);
   box-shadow: var(--cinatra-shadow-soft);
 }
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .ink-button:hover {
+:is([data-mode="light"], :where(:root:not([data-mode="dark"]))) .ink-button:hover {
   /* 10% darker indigo on hover — derived from --primary via color-mix so a
      future palette change cascades without touching this rule. */
   background: color-mix(in srgb, var(--primary) 88%, black);
@@ -179,7 +180,7 @@
 }
 
 /* Badge */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .badge {
+:is([data-mode="light"], :where(:root:not([data-mode="dark"]))) .badge {
   border: 1px solid var(--line);
   background: var(--surface-muted);
   color: var(--foreground);
@@ -191,7 +192,7 @@
    stock components (cinatra#5927): the retro stylesheet gives them this
    ground in the retro pack only, and the default pack draws their stock
    ground and ring. */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) select {
+:is([data-mode="light"], :where(:root:not([data-mode="dark"]))) select {
   background: var(--surface-strong);
   box-shadow: none;
 }

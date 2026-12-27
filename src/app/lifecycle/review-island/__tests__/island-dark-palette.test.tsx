@@ -7,17 +7,17 @@
 // because a page cannot write its document root's class list. That is enough for
 // every colour a utility reads DIRECTLY: `@theme inline` binds
 // `--color-surface-strong` straight to `var(--surface-strong)`, so the utility
-// re-reads the token at the element it paints and a palette class anywhere above
+// re-reads the token at the element it paints and a palette named anywhere above
 // that element is honoured.
 //
 // It is NOT enough for the ALIAS layer `:root` declares over those tokens —
 // `--border: var(--line)`, `--muted-foreground: var(--muted)`, and the rest. A
 // custom property is substituted where it is DECLARED and then inherits its
 // COMPUTED value, so an alias declared on the document root resolves against the
-// ROOT's raw tokens once and hands the answer down; a palette class one element
-// below cannot change it by redefining the token underneath. `.cinatra` re-
+// ROOT's raw tokens once and hands the answer down; a palette named one element
+// below cannot change it by redefining the token underneath. The light block re-
 // declares the whole alias layer and so reproduces itself wherever it lands;
-// `.dark` was written as an increment on `:root` and only completed when it
+// the dark block was written as an increment on `:root` and only completed when it
 // landed on the element `:root` matches.
 //
 // What this suite measures is that alias itself: `--border`, the token the base
@@ -118,14 +118,14 @@ function declarationsIn(body: string): Decls {
 }
 
 /** The declarations of every block with exactly this selector, in stylesheet
- *  order — the order the cascade reads them in, since `:root`, `.cinatra` and
- *  `.dark` all weigh the same. */
+ *  order — the order the cascade reads them in: the block of the element's mode
+ *  after `:root`. */
 function paletteBlock(selector: string): Decls {
   const out: Decls = new Map();
   let seen = 0;
   for (const rule of RULES) {
-    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
-    // `.cinatra` and `.dark` as one part of the list.
+    // A pack block lists its selectors (cinatra#4728): the form of a frame
+    // that carries its own `data-mode` is one part of the list.
     if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     seen += 1;
     for (const [name, value] of declarationsIn(rule.body)) out.set(name, value);
@@ -135,8 +135,8 @@ function paletteBlock(selector: string): Decls {
 }
 
 const ROOT_TOKENS = paletteBlock(":root");
-const CINATRA_TOKENS = paletteBlock(".cinatra");
-const DARK_TOKENS = paletteBlock(".dark");
+const LIGHT_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="light"]');
+const DARK_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="dark"]');
 const THEME_COLORS = paletteBlock("@theme inline");
 
 /** The declaration that colours every border in the app — read out of the base
@@ -156,7 +156,7 @@ const BASE_BORDER_COLOR = (() => {
 // ---------------------------------------------------------------------------
 
 type Themed = {
-  readonly classes: readonly string[];
+  readonly mode: string | null;
   readonly isRoot: boolean;
   readonly parent: Themed | null;
 };
@@ -165,8 +165,8 @@ type Themed = {
 function blocksFor(el: Themed): Decls[] {
   const blocks: Decls[] = [];
   if (el.isRoot) blocks.push(ROOT_TOKENS);
-  if (el.classes.includes("cinatra")) blocks.push(CINATRA_TOKENS);
-  if (el.classes.includes("dark")) blocks.push(DARK_TOKENS);
+  if (el.mode === "light") blocks.push(LIGHT_TOKENS);
+  if (el.mode === "dark") blocks.push(DARK_TOKENS);
   return blocks;
 }
 
@@ -242,7 +242,7 @@ function chainOf(element: Element): Themed {
   for (let i = ancestry.length - 1; i >= 0; i -= 1) {
     const e = ancestry[i]!;
     node = {
-      classes: Array.from(e.classList),
+      mode: e.getAttribute("data-mode"),
       isRoot: e === document.documentElement,
       parent: node,
     };
@@ -366,8 +366,8 @@ const PANEL_MARKUP = renderToStaticMarkup(
 );
 
 /**
- * THE RUN PAGE, dark. The theme control writes the palette class onto the
- * document ROOT (`attribute="class"`, one of `cinatra` / `dark`), and nothing
+ * THE RUN PAGE, dark. The theme control writes the mode onto the document
+ * ROOT (`data-mode`, one of `light` / `dark`), and nothing
  * between that root and the panel names a palette.
  *
  * Each host is entered through a callback because the two share one document:
@@ -387,20 +387,21 @@ function onRunPage<T>(read: (at: Element) => T): T {
  * the ladder in.
  */
 function inIsland<T>(read: (at: Element) => T): T {
-  return mounted("cinatra", (host) => {
+  return mounted("light", (host) => {
     const wrapper = document.createElement("div");
     wrapper.className = islandBodyClassName("dark");
+    wrapper.setAttribute("data-mode", "dark");
     wrapper.innerHTML = PANEL_MARKUP;
     host.append(wrapper);
   }, read);
 }
 
 function mounted<T>(
-  rootClass: string,
+  rootMode: string,
   fill: (host: HTMLElement) => void,
   read: (at: Element) => T,
 ): T {
-  document.documentElement.className = rootClass;
+  document.documentElement.setAttribute("data-mode", rootMode);
   document.body.className = "";
   document.body.innerHTML = "";
   fill(document.body);
@@ -586,7 +587,7 @@ describe("the dark palette is closed, so it cannot reopen one alias at a time", 
   it("changes nothing on the document root — each alias is the one it completes", () => {
     // The palette on the document root, resolved: the values the app has always
     // computed there, alias layer completed or not.
-    const root: Themed = { classes: ["dark"], isRoot: true, parent: null };
+    const root: Themed = { mode: "dark", isRoot: true, parent: null };
     expect(tokenAt(root, "--border")).toBe("oklch(1 0 0 / 10%)");
     expect(tokenAt(root, "--card")).toBe("oklch(0.165 0.04 259)");
     expect(tokenAt(root, "--card-foreground")).toBe("oklch(0.984 0.003 247.858)");

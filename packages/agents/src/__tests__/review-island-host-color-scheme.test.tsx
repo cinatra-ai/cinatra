@@ -55,9 +55,6 @@ const WIDGET_FRAME = { assistant: "wordpress", instanceId: "inst-1" };
 
 const PENDING: LifecycleCardState = { state: "pending", canDecide: true, canComment: true };
 
-/** The palette class the app writes on a document root for each scheme. */
-const ROOT_CLASS = { light: "cinatra", dark: "dark" } as const;
-
 /** A server-minted island address, as the resolve answers with one. */
 const served = (credential: string) =>
   `${REVIEW_TARGET_ISLAND_PATH}?ref=${encodeURIComponent(VIEW.ref)}&ic=${credential}`;
@@ -107,11 +104,12 @@ async function settle(): Promise<void> {
 
 /**
  * Paint the HOST DOCUMENT in a scheme, exactly as the app does: the palette is
- * a class on the document root. This is the whole of the host's declaration —
+ * the `data-mode` of the document root. This is the whole of the host's declaration —
  * the test never touches the card, the island, or any prop.
  */
 function paintHost(scheme: "light" | "dark" | "none"): void {
-  document.documentElement.className = scheme === "none" ? "" : ROOT_CLASS[scheme];
+  if (scheme === "none") document.documentElement.removeAttribute("data-mode");
+  else document.documentElement.setAttribute("data-mode", scheme);
 }
 
 function mountCard(host: LifecycleCardHost) {
@@ -203,23 +201,21 @@ describe("the island is addressed in the palette its HOST is painting", () => {
     }
   });
 
-  // Mode and theme are two axes (cinatra#4727): the app's provider now writes
-  // the resolved mode as `data-mode` on the root and the legacy class follows
-  // it. The card reads the mode first, so a root that declares a mode and no
-  // class names the same palette; a root with both agrees with itself.
-  it("reads the MODE attribute first — a root with `data-mode` and no class names its palette", async () => {
+  // The mode is one declaration (cinatra#7928): a class on the root names no
+  // palette, whatever its word.
+  it("reads the MODE attribute only — a class on the root names no palette", async () => {
     paintHost("none");
-    document.documentElement.setAttribute("data-mode", "dark");
+    document.documentElement.className = "dark";
     try {
       for (const host of HOSTS) {
-        expect(schemeOf(await islandSrcOn(host)), `data-mode host ${host}`).toBe("dark");
+        expect(schemeOf(await islandSrcOn(host)), `class host ${host}`).toBeNull();
       }
-      document.documentElement.setAttribute("data-mode", "light");
+      paintHost("light");
       for (const host of HOSTS) {
         expect(schemeOf(await islandSrcOn(host)), `data-mode host ${host}`).toBe("light");
       }
     } finally {
-      document.documentElement.removeAttribute("data-mode");
+      document.documentElement.className = "";
     }
   });
 });
@@ -437,17 +433,20 @@ describe("the current frame receives the palette without a remount", () => {
 });
 
 describe("the palette read itself", () => {
-  it("reads the class the app writes, and nothing else", () => {
-    const root = (className: string) => {
+  it("reads the mode the app writes, and nothing else", () => {
+    const root = (mode: string | null, className = "") => {
       const el = document.createElement("div");
+      if (mode !== null) el.setAttribute("data-mode", mode);
       el.className = className;
       return el;
     };
     expect(colorSchemeOfRoot(root("dark"))).toBe("dark");
-    expect(colorSchemeOfRoot(root("cinatra"))).toBe("light");
-    expect(colorSchemeOfRoot(root("cinatra some-other-class"))).toBe("light");
-    expect(colorSchemeOfRoot(root(""))).toBeNull();
-    expect(colorSchemeOfRoot(root("theme-dark darkish"))).toBeNull();
+    expect(colorSchemeOfRoot(root("light"))).toBe("light");
+    expect(colorSchemeOfRoot(root("light", "dark"))).toBe("light");
+    expect(colorSchemeOfRoot(root(null))).toBeNull();
+    expect(colorSchemeOfRoot(root("system"))).toBeNull();
+    expect(colorSchemeOfRoot(root(null, "dark"))).toBeNull();
+    expect(colorSchemeOfRoot(root(null, "cinatra"))).toBeNull();
     expect(colorSchemeOfRoot(null)).toBeNull();
   });
 });

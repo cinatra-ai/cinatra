@@ -1366,10 +1366,10 @@ describe("cinatra#4129 — a pending gate that pins several targets draws each h
   });
 
   it("a fresh answer gives every target a fresh grant", async () => {
-    /** The palette class the app writes on a document root for each scheme. */
+    /** The mode the app writes on a document root for each scheme. */
     const paintHost = (scheme: "light" | "dark" | "none") => {
-      document.documentElement.className =
-        scheme === "none" ? "" : scheme === "dark" ? "dark" : "cinatra";
+      document.documentElement.toggleAttribute("data-mode", scheme !== "none");
+      if (scheme !== "none") document.documentElement.setAttribute("data-mode", scheme);
     };
     const mapOf = (one: string, two: string) => ({
       targetHeaders: [HEADER_ONE, HEADER_TWO],
@@ -1734,8 +1734,8 @@ describe("cinatra#4129 — a pending gate that pins several targets draws each h
     new URLSearchParams(src.slice(src.indexOf("?") + 1)).get("ic");
   /** The palette class the app writes on a document root for each scheme. */
   const paintDocument = (scheme: "light" | "dark" | "none") => {
-    document.documentElement.className =
-      scheme === "none" ? "" : scheme === "dark" ? "dark" : "cinatra";
+    document.documentElement.toggleAttribute("data-mode", scheme !== "none");
+    if (scheme !== "none") document.documentElement.setAttribute("data-mode", scheme);
   };
 
   /** A widget gate whose every per-target mint failed, decided here, until the
@@ -2565,7 +2565,8 @@ describe("the held island address follows one transition table on one mounted ca
   }
 
   const paint = (scheme: Scheme | null) => {
-    document.documentElement.className = scheme === null ? "" : scheme === "dark" ? "dark" : "cinatra";
+    document.documentElement.toggleAttribute("data-mode", scheme !== null);
+    if (scheme !== null) document.documentElement.setAttribute("data-mode", scheme);
   };
   const settle = async () => {
     for (let i = 0; i < 8; i += 1) {

@@ -85,8 +85,8 @@ const RULES = topLevelRules(GLOBALS_CSS);
 function paletteBlock(selector: string): Decls {
   const out: Decls = new Map();
   for (const rule of RULES) {
-    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
-    // `.cinatra` and `.dark` as one part of the list.
+    // A pack block lists its selectors (cinatra#4728): the form of a frame
+    // that carries its own `data-mode` is one part of the list.
     if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     for (const part of rule.body.split(";")) {
       const m = /^\s*(--[A-Za-z0-9-]+)\s*:\s*([\s\S]+)$/.exec(part);
@@ -98,16 +98,16 @@ function paletteBlock(selector: string): Decls {
 }
 
 const ROOT_TOKENS = paletteBlock(":root");
-const CINATRA_TOKENS = paletteBlock(".cinatra");
-const DARK_TOKENS = paletteBlock(".dark");
+const LIGHT_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="light"]');
+const DARK_TOKENS = paletteBlock('[data-theme="retro"] [data-mode="dark"]');
 
-type Themed = { classes: readonly string[]; isRoot: boolean; parent: Themed | null };
+type Themed = { mode: string | null; isRoot: boolean; parent: Themed | null };
 
 function declaredOn(el: Themed, name: string): string | undefined {
   const blocks: Decls[] = [];
   if (el.isRoot) blocks.push(ROOT_TOKENS);
-  if (el.classes.includes("cinatra")) blocks.push(CINATRA_TOKENS);
-  if (el.classes.includes("dark")) blocks.push(DARK_TOKENS);
+  if (el.mode === "light") blocks.push(LIGHT_TOKENS);
+  if (el.mode === "dark") blocks.push(DARK_TOKENS);
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const v = blocks[i]!.get(name);
     if (v !== undefined) return v;
@@ -165,7 +165,7 @@ function chainOf(element: Element): Themed {
   let node: Themed | null = null;
   for (let i = ancestry.length - 1; i >= 0; i -= 1) {
     const e = ancestry[i]!;
-    node = { classes: Array.from(e.classList), isRoot: e === document.documentElement, parent: node };
+    node = { mode: e.getAttribute("data-mode"), isRoot: e === document.documentElement, parent: node };
   }
   return node!;
 }
@@ -260,11 +260,13 @@ const ABSENT_CONTENT = { kind: "none", channelVersion: 1, representationRevision
 function mountInIsland(scheme: IslandColorScheme, content: unknown): HTMLElement {
   // The frame's own document root keeps the app's DEFAULT palette; the host's
   // palette arrives on the island body, as `page.tsx` draws it.
-  document.documentElement.className = "cinatra";
+  document.documentElement.setAttribute("data-mode", "light");
   document.body.className = "";
   document.body.innerHTML = "";
   const body = document.createElement("div");
   body.className = islandBodyClassName(scheme);
+  expect(body.className, "the palette is the frame's mode, no class").not.toMatch(/(^| )(dark|cinatra)( |$)/);
+  body.setAttribute("data-mode", scheme);
   body.innerHTML =
     `<div data-conformance-id="review-target" class="rounded-control border border-line bg-surface-strong">` +
     `<div class="min-w-0 overflow-x-auto p-4" data-review-representation-slot="">` +
@@ -298,7 +300,7 @@ function inkReadings(slot: HTMLElement): Array<{ text: string; ink: string; grou
 }
 
 afterEach(() => {
-  document.documentElement.className = "";
+  document.documentElement.removeAttribute("data-mode");
   document.body.className = "";
   document.body.innerHTML = "";
 });

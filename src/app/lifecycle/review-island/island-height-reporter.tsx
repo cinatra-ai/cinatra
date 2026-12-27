@@ -17,7 +17,6 @@ import { useEffect, useRef } from "react";
 import type { ReactElement } from "react";
 
 import { islandContentHeight, reviewIslandHeightMessage, parseReviewIslandFrameName, reviewIslandProgressMessage, type ReviewIslandProgressType } from "./island-height-report";
-import { islandPaletteClass } from "./island-color-scheme";
 import { parseReviewIslandPalette } from "./island-palette-message";
 
 export function IslandHeightReporter(): ReactElement {
@@ -36,8 +35,7 @@ export function IslandHeightReporter(): ReactElement {
       if (event.origin !== view.location.origin || event.source !== view.parent) return;
       const scheme = parseReviewIslandPalette(event.data);
       if (scheme === null) return;
-      container.classList.remove("cinatra", "dark");
-      container.classList.add(islandPaletteClass(scheme), "min-h-dvh", "text-foreground");
+      container.classList.add("min-h-dvh", "text-foreground");
       container.dataset.islandColorScheme = scheme;
       container.dataset.mode = scheme;
       container.style.colorScheme = scheme;
