@@ -231,6 +231,12 @@ describe("T-A3 class 3 — growth of a module the core ledger records (acceptanc
     expect(countTopLevelValueNames(source, path)).toBe(4);
   });
 
+  it("a new top-level enum is a value declaration; a `declare` or `const enum` one is not", () => {
+    const after = measure(source + "export enum Road { Direct }\n");
+    expect(diffGrown(sectionCounts(floor, "ceilings"), after.ceilings)).toEqual([`${path} (4 -> 5)`]);
+    expect(countTopLevelValueNames(source + "declare enum Outer { A }\nconst enum Inner { B }\n", path)).toBe(4);
+  });
+
   it("a new top-level function in a recorded module grows its ceiling, and the check refuses it", () => {
     const before = measure(source);
     const after = measure(source + "export function storePublishedWords() {}\n");

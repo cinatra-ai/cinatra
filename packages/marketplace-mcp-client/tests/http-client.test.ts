@@ -300,9 +300,9 @@ describe("createHttpMarketplaceMcpClient", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          name: "@cinatra-ai/web-research-agent",
-          scope: "cinatra-ai",
-          extension_name: "web-research-agent",
+          name: "@example/desk-research-agent",
+          scope: "example",
+          extension_name: "desk-research-agent",
           kind: "agent",
           latest_version: "0.1.16",
           description: "Research the web.",
@@ -315,16 +315,16 @@ describe("createHttpMarketplaceMcpClient", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       const out = await fetchPublicMarketplaceExtensionDetail(
-        { packageName: "@cinatra-ai/web-research-agent" },
+        { packageName: "@example/desk-research-agent" },
         { baseUrl: "https://mk.test" },
       );
 
       const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
       expect(url.toString()).toBe(
-        "https://mk.test/wp-json/cinatra/v1/extensions/cinatra-ai/web-research-agent",
+        "https://mk.test/wp-json/cinatra/v1/extensions/example/desk-research-agent",
       );
       expect(init.headers).toEqual({ Accept: "application/json" });
-      expect(out.packageName).toBe("@cinatra-ai/web-research-agent");
+      expect(out.packageName).toBe("@example/desk-research-agent");
       expect(out.kind).toBe("agent");
       expect(out.latestVersion).toBe("0.1.16");
       expect(out.currentVisibility).toBe("public");

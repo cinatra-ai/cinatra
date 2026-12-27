@@ -3,8 +3,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import NangoFrontend from "@nangohq/frontend";
-import type { ConnectUI } from "@nangohq/frontend";
+import { describeConnectError, useConnectWindow, type ConnectSettings, type ConnectWindow } from "./connect-window";
 import { StatusPill } from "./status-pill";
 import { Button } from "./ui/button";
 import { toast } from "./toast";
@@ -14,10 +13,7 @@ import { toast } from "./toast";
 // host connector-roster union). The two fetch endpoints are stable host API
 // routes; the host page owns the data (Nango frontend config / connection state).
 
-export type NangoFrontendConfig = {
-  apiURL?: string;
-  baseURL?: string;
-};
+export type NangoFrontendConfig = ConnectSettings;
 
 type NangoUserConnectButtonProps = {
   connectorKey: string;
@@ -48,30 +44,8 @@ type NangoUserConnectButtonProps = {
 
 type NangoUserConnectState = {
   pending: boolean;
-  openConnection: () => Promise<void>;
+  openConnection: (() => Promise<void>) | null;
 };
-
-// A Nango Connect "error" event carries the provider's raw OAuth error. The most
-// common actionable class is a redirect_uri mismatch — the provider rejects the
-// callback because it is not in the app's registered redirect-URL allow-list.
-// Detect that class and APPEND actionable guidance while PRESERVING the raw
-// provider message (which usually names the exact redirect_uri Nango sent). We do
-// NOT reconstruct the URI here: a connector's nangoFrontendConfig.baseURL is the
-// Connect-UI origin, not the OAuth callback server, so deriving it would echo the
-// wrong value (#761). The connector setup page is the canonical place to read the
-// exact "Authorized redirect URI" to register. Any other error passes through
-// unchanged (falling back to a generic message when empty). Kept INLINE in this
-// module (not a separate file) so it adds no node to the route-import graph the
-// dev-perf ratchet tracks; it imports nothing, so it is unit-testable directly.
-export function describeNangoConnectError(rawMessage: string | undefined | null): string {
-  const message = rawMessage?.trim() || "Authorization failed.";
-  // Accept redirect/callback × uri/url (and _, space, - separators): providers
-  // word this as redirect_uri (OAuth spec), "redirect URL", or "callback URL".
-  const mentionsRedirectUri = /(redirect|callback)[\s_-]?ur[il]/i.test(message);
-  const looksLikeMismatch = /match|registered|allow|whitelist|invalid/i.test(message);
-  if (!mentionsRedirectUri || !looksLikeMismatch) return message;
-  return `${message} — the OAuth redirect URI sent to the provider is not in its registered allow-list. Copy the “Authorized redirect URI” shown on this connector's setup page and add it to the provider app's OAuth redirect-URL settings exactly (no trailing slash), then reconnect.`;
-}
 
 function useNangoUserConnect({
   connectorKey,
@@ -86,10 +60,11 @@ function useNangoUserConnect({
   nangoFrontendConfig?: NangoFrontendConfig;
 }): NangoUserConnectState {
   const router = useRouter();
+  const open = useConnectWindow();
   const [pending, setPending] = useState(false);
 
   async function handleClick() {
-    if (pending) {
+    if (pending || !open) {
       return;
     }
 
@@ -102,59 +77,53 @@ function useNangoUserConnect({
     onError?.("");
 
     // Hoisted so the catch blocks below can close the Connect UI iframe.
-    // openConnectUI() mounts a full-viewport modal (skeleton loaders) BEFORE a
+    // open() mounts a full-viewport modal (skeleton loaders) BEFORE a
     // session token exists; without close() on the failure paths the modal is
     // orphaned: it spins forever and keeps body scroll locked (#48).
-    // ConnectUI.close() is idempotent and safe to call before a token is set.
-    let connect: ConnectUI | undefined;
+    // close() is idempotent and safe to call before a token is set.
+    let connect: ConnectWindow | undefined;
     try {
-      const nangoFrontend = new NangoFrontend();
-      connect = nangoFrontend.openConnectUI({
-        ...(nangoFrontendConfig?.baseURL ? { baseURL: nangoFrontendConfig.baseURL } : {}),
-        ...(nangoFrontendConfig?.apiURL ? { apiURL: nangoFrontendConfig.apiURL } : {}),
-        onEvent: async (event) => {
-          if (event.type === "connect") {
-            // This callback is invoked as `void onEvent(event)` by
-            // @nangohq/frontend — a thrown error would become an unhandled
-            // rejection and orphan the modal, so failures must be handled here.
-            try {
-              const response = await fetch("/api/nango/connections/save", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  connectorKey,
-                  providerConfigKey: event.payload.providerConfigKey,
-                  connectionId: event.payload.connectionId,
-                  scope: "user",
-                }),
-              });
+      connect = await open({
+        settings: nangoFrontendConfig,
+        async onConnected({ providerConfigKey, connectionId }) {
+          // The caller does not await onConnected — a thrown error would become
+          // an unhandled rejection and orphan the modal, so failures must be
+          // handled here.
+          try {
+            const response = await fetch("/api/nango/connections/save", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                connectorKey,
+                providerConfigKey,
+                connectionId,
+                scope: "user",
+              }),
+            });
 
-              if (!response.ok) {
-                const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-                throw new Error(payload?.error ?? "Unable to save the connection.");
-              }
-
-              connect?.close();
-              setPending(false);
-              toast.success("Connected.");
-              router.refresh();
-            } catch (error) {
-              connect?.close();
-              setPending(false);
-              onError?.(error instanceof Error ? error.message : "Unable to save the connection.");
+            if (!response.ok) {
+              const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+              throw new Error(payload?.error ?? "Unable to save the connection.");
             }
-          }
 
-          if (event.type === "error") {
+            connect?.close();
             setPending(false);
-            onError?.(describeNangoConnectError(event.payload.errorMessage));
-          }
-
-          if (event.type === "close") {
+            toast.success("Connected.");
+            router.refresh();
+          } catch (error) {
+            connect?.close();
             setPending(false);
+            onError?.(error instanceof Error ? error.message : "Unable to save the connection.");
           }
+        },
+        onError(message) {
+          setPending(false);
+          onError?.(describeConnectError(message));
+        },
+        onClosed() {
+          setPending(false);
         },
       });
 
@@ -187,7 +156,7 @@ function useNangoUserConnect({
 
   return {
     pending,
-    openConnection: handleClick,
+    openConnection: open ? handleClick : null,
   };
 }
 
@@ -225,9 +194,9 @@ export function NangoUserConnectButton({
           void onClickOverride();
           return;
         }
-        void openConnection();
+        void openConnection?.();
       }}
-      disabled={pending || disabled}
+      disabled={pending || disabled || (!openConnection && !onClickOverride)}
       className={className}
     >
       {leadingIcon && !pending ? (
@@ -281,9 +250,9 @@ export function NangoUserConnectCard({
           void onClickOverride();
           return;
         }
-        void openConnection();
+        void openConnection?.();
       }}
-      disabled={pending || disabled}
+      disabled={pending || disabled || (!openConnection && !onClickOverride)}
       className={
         className ??
         "group flex h-full w-full flex-col justify-between rounded-card border border-line bg-surface-strong p-6 text-left transition hover:border-primary hover:shadow-strong disabled:cursor-wait disabled:opacity-80 h-auto items-stretch whitespace-normal"

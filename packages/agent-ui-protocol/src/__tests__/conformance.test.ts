@@ -150,20 +150,17 @@ describe("corpus renderable-view payloads validate against the registered invent
     expect(registeredSeen).toBeGreaterThan(0);
   });
 
-  it("full_turn carries a valid change-diff with the Option A correlation ids", () => {
+  // red-first-expect: full_turn's DATA_PART must parse as change_history
+  it("full_turn carries a valid change_history view", () => {
     const [part] = dataParts(FIXTURE_FULL_TURN);
     expect(part).toBeDefined();
     const parsed = parseRenderableView(part.data);
     expect(parsed).not.toBeNull();
-    if (parsed === null || parsed.viewType !== "content_change_proposal") {
-      throw new Error("full_turn's DATA_PART must parse as content_change_proposal");
+    if (parsed === null || parsed.viewType !== "change_history") {
+      throw new Error("full_turn's DATA_PART must parse as change_history");
     }
     expect(parsed.schemaVersion).toBe(1);
-    // The correlation ids tie the card to the draft the agent already saved
-    // during the run (Option A) — the seed corpus models the real wire.
-    expect(parsed.proposalId).toBe("prop_fixture_1");
-    expect(parsed.changeSetId).toBe("rev_fixture_9");
-    expect(parsed.fields).toHaveLength(1);
+    expect(parsed.entries).toHaveLength(1);
   });
 
   it("the deliberately-unknown fixture stays unregistered and parses to null", () => {

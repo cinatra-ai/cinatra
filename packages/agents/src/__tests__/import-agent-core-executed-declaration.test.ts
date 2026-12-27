@@ -38,14 +38,14 @@ const FAN_OUT_DECLARATION = {
       nodeId: "endNode",
       outputId: "ideas",
       binding: {
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         contentFrom: "ideas",
         declaredMime: "text/plain",
         fanOut: { mode: "member", titleFrom: "first-line", titlePrefix: "Title:" },
       },
     },
   ],
-  producesRefs: [{ extension: "@cinatra-ai/blog-idea-artifact" }],
+  producesRefs: [{ extension: "@example/topic-idea-artifact" }],
 };
 
 /** Swapped per-case so a compile with no readable sibling manifest can be driven. */
