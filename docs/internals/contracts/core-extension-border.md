@@ -1851,10 +1851,27 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
 
-The next stage covers raw SQL table names and an import of a vendor-named file, folder or
-package from core code outside `src/app`. The import reading shares one resolver with the
-app rules above, prefers a recorded name over every other one on the imported path, and
-counts a `require()` only where the type checker resolves the name to the module loader.
+### `vendor-named-module-import` (cinatra#7326)
+
+An import is judged when the TypeScript compiler, with the options of `tsconfig.json`, resolves
+it to a file this rule reads. It reads the product code in `src/` and `packages/<name>/src/`:
+no test or tooling file, no declaration file, no generated map and nothing in a folder the walk
+skips. The rule resolves no path itself, and the compiler also says whether a place takes the
+`import` or the `require` branch of a package.
+
+It takes the import forms the app rules read: `import … from`, `import type`, an import without
+names, `import x = require("…")`, `export … from`, and `import("…")` with a string or a template
+without a substitution, also as a type.
+
+A file records an imported file once. The rule checks the imported file, its folders and the
+core package folder for the same whole word parts as above and skips names on the importer's
+own path. A recorded match anywhere on the path wins, then the part nearest the file, then the
+longest name, then plain string order. A place that another rule also records stands in both
+lists, and goes from both when it is removed.
+
+What the compiler does not resolve is not read. The next stage covers an address in brackets,
+`require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
+`new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
 
 ### `vendor-name-in-stack-file` and `vendor-name-in-docker-and-config-file` (cinatra#7328, stages 1 and 3)
 
