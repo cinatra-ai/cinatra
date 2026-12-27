@@ -25,11 +25,8 @@ export type {
   AgUiRunStreamResult,
 } from "./use-ag-ui-run-stream";
 
-// DispatchRenderer + PresentationHint are re-exported so the chat package can
-// import the results-summary renderer without reaching into internal paths.
-// Source path is ./result-renderers (the barrel at src/result-renderers/index.tsx).
-// Both are "use client"-safe; result-renderers/index.tsx starts with "use client".
-export { DispatchRenderer } from "./result-renderers";
+// PresentationHint is the type of a run's results summary. The drawing itself
+// is not handed on from here: the lifecycle does not draw an item's content.
 export type { PresentationHint } from "./result-renderers";
 
 // AgenticRunPanel is re-exported so the main chat thread

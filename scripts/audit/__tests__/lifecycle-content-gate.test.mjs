@@ -93,6 +93,7 @@ describe("what the check refuses in lifecycle code", () => {
       'import { type X } from "@/lib/artifacts/artifact-pinned-text";',
       'import { CAPS } from "@cinatra-ai/sdk-extensions/artifact-content-channel";',
       'import { CAPS } from "../../../packages/sdk-extensions/src/artifact-content-channel";',
+      'import { CAPS } from "@/../packages/sdk-extensions/src/artifact-content-channel";',
     ]) {
       expect(placesIn(`${source}\n`, FILE), source).toEqual([]);
     }
@@ -120,6 +121,7 @@ describe("what the check refuses in lifecycle code", () => {
     const r = check({ files: { [file]: 'import { DispatchRenderer } from "./result-renderers";\n' } });
     expect(text(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
     expect(placesIn('import { T } from "./table-renderer";\n', "packages/agents/src/result-renderers/index.tsx")).toEqual([]);
+    expect(placesIn('import { D } from "../../../agents/src/result-renderers";\n', "packages/chat/src/result-renderers/x.tsx")).toEqual(["import of a run result drawing"]);
   });
 
   it("a file at any depth under the result renderers", () => {

@@ -68,7 +68,7 @@ const RESULT_DRAWING_RE = /(^|\/)result-renderers(\/|$)/;
 export function moduleOf(specifier, file) {
   let at = specifier.replace(/\.[jt]sx?$/, "");
   if (at.startsWith(".")) at = posix.join(posix.dirname(file), at);
-  else if (at.startsWith("@/")) at = `src/${at.slice(2)}`;
+  else if (at.startsWith("@/")) at = posix.join("src", at.slice(2));
   return at.replace(/^@cinatra-ai\/sdk-extensions(?=\/|$)/, "packages/sdk-extensions/src");
 }
 
@@ -100,7 +100,7 @@ export function placesIn(source, file) {
     const module = moduleOf(specifier.text, file);
     if (CONTENT_READER_RE.test(module) && !SDK_RE.test(module)) out.push("import of an item content reader");
     // Inside that folder the drawings import one another.
-    if (RESULT_DRAWING_RE.test(module) && !RESULT_DRAWING_RE.test(file)) out.push("import of a run result drawing");
+    if (RESULT_DRAWING_RE.test(module) && !file.startsWith("packages/agents/src/result-renderers/")) out.push("import of a run result drawing");
   };
   const walk = (n) => {
     if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {

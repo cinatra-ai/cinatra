@@ -35,7 +35,7 @@ that is not checked out fails the check.
 | a `<table>` element | lifecycle code |
 | a `<pre>` element | lifecycle code |
 | an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader`, by the last part of the path, except a module of `packages/sdk-extensions` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; an import written as type-only is not one, see below) | lifecycle code |
-| an import of a module whose path goes through `result-renderers`, by a file outside such a folder, (same forms) | lifecycle code |
+| an import of a module whose path goes through `result-renderers`, by a file outside `packages/agents/src/result-renderers/` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 
 Which module an import means is found first: a relative path from the file that
@@ -74,7 +74,7 @@ Not read, and so not caught:
   (next stage);
 - an import whose path is not written as one plain string;
 - content read through another module than the four named, or through a
-  re-export elsewhere;
+  re-export elsewhere, and a run result drawing handed on by another module;
 - a new list row in an agent's repository until core pins that commit;
 - a flow that reviews or publishes one item in several parts (second stage).
 
