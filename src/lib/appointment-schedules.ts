@@ -3,8 +3,8 @@ import "server-only";
 // Host-side resolution of `appointment-schedules` capability providers
 // (cinatra#151 Stage 4): a connector holding per-user bookable appointment
 // schedules (google-calendar's synced booking pages today) registers a
-// structured provider from its own `register(ctx)`; the CTA server action
-// (packages/agents cta-actions) resolves them HERE at call time — never by
+// structured provider from its own `register(ctx)`; the host tool
+// resolves them HERE at call time — never by
 // value-importing a connector package.
 //
 // Consumer-side hardening (the chat-user-context consumer pattern):

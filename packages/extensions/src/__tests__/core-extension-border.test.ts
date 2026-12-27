@@ -56,6 +56,7 @@ type Finding = {
 };
 
 type GateModule = {
+  unboundedHostServiceMemberFindings: (input: { repoRoot: string }) => Finding[];
   maskComments: (text: string, file?: string) => string;
   packNameTokens: (packs: Iterable<string>) => Set<string>;
   admissionCrossesBorder: (tool: string, tokens: Set<string>) => string | null;
@@ -2389,6 +2390,178 @@ describe("core/extension border — unbounded-port-member", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
     }, 60_000);
+  });
+});
+
+describe("host service members with a free name", () => {
+  const rule = "unbounded-host-service-member";
+  const src = "packages/sdk-extensions/src";
+  const contract = "host-connector-services-contract.ts";
+  const other = "quill.ts";
+  const method = "run(name: string, input: unknown): void";
+  const fn = "(name: string, input: unknown) => void";
+  const run = "run ( name : string , input : unknown ) : void";
+  const service = `export interface HostQuillService { ${method} }`;
+  const body = (member: string) => `export interface Quill { ${member} }`;
+
+  function read(files: Record<string, string>) {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), "border-services-"));
+    try {
+      for (const [file, text] of Object.entries(files)) {
+        const target = path.join(repoRoot, src, file);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, text);
+      }
+      return gate.unboundedHostServiceMemberFindings({ repoRoot }).map(gate.keyOf);
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  }
+  const scan = (file: string, text: string) => read({ [contract]: body(""), [file]: text });
+  const typed = "run(name: string, input: number): void";
+  const safeFn = "(name: string, input: number) => void";
+  it.each([
+    ["contract interface", contract, body(method), body(typed), `Quill: ${run}`],
+    ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, `Ink: ${run}`],
+    ["service name", other, service, body(method), `HostQuillService: ${run}`],
+    ["shortest service name", other, `export interface HostService { ${method} }`, `export interface HostServices { ${method} }`, `HostService: ${run}`],
+    ["callable alias", contract, `export type Ink = ${fn}`, `export type Ink = ${safeFn}`, "Ink: ( name : string , input : unknown ) => void"],
+    ["call signature", contract, body("(n: string, v: unknown): void"), body("(n: string, v: number): void"), "Quill: ( n : string , v : unknown ) : void"],
+    ["method", contract, body(method), body("emit(event: unknown): void"), `Quill: ${run}`],
+    ["optional method", contract, body("run?(n: string, v: unknown): void"), body("run?(n: string): void"), "Quill: run ? ( n : string , v : unknown ) : void"],
+    ["overload", contract, body(`${typed}; ${method}`), body("run(n: string): void; run(v: unknown): void"), `Quill: ${run}`],
+    ["function property", contract, body(`run: ${fn}`), body(`run: ${safeFn}`), "Quill: run : ( name : string , input : unknown ) => void"],
+    ["string name", contract, body('"ink-it"(n: string, v: unknown): void'), body('"ink-it"(n: string): void'), 'Quill: "ink-it" ( n : string , v : unknown ) : void'],
+    ["parentheses", contract, "export type Ink = ({ run: ((n: (string), v: (unknown)) => void) })",
+      "export type Ink = ({ run: ((n: (string), v: (number)) => void) })", "Ink: run : ( ( n : ( string ) , v : ( unknown ) ) => void )"],
+    ["any", contract, body("run(v: any, n: string): void"), body("run(v: object, n: string): void"), "Quill: run ( v : any , n : string ) : void"],
+    ["unknown", contract, body("run(n: string, v?: unknown): void"), body("run(n: string, v?: {}): void"), "Quill: run ( n : string , v ? : unknown ) : void"],
+    ["own parameter", contract, body("run<T>(n: string, v: T): void"), body("run<T extends unknown>(n: string, v: T): void"), "Quill: run < T > ( n : string , v : T ) : void"],
+    ["string", contract, body(method), body('run(n: "ink" | "wash", v: unknown): void'), `Quill: ${run}`],
+  ])("%s refuses only the free name and untyped value together", (_, file, refused, accepted, detail) => {
+    expect(scan(file, refused)).toEqual([`${rule}::${src}/${file}::${detail}`]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it.each([
+    ["test", "quill.test.ts", service],
+    ["test folder", "__tests__/quill.ts", service],
+    ["test helper", "test-host-context.ts", service],
+    ["declaration", "quill.d.ts", service],
+    ["private type", other, `interface HostQuillService { ${method} }`],
+    ["export list", other, `interface HostQuillService { ${method} } export { HostQuillService }`],
+    ["re-export", other, 'export { Ink as HostQuillService } from "./ink"'],
+    ["default", other, `export default interface HostQuillService { ${method} }`],
+    ["class", other, `export class HostQuillService { ${method} {} }`],
+    ["inheritance", other, `interface Ink { ${method} } export interface HostQuillService extends Ink {}`],
+    ["nested object", other, `export interface HostQuillService { ink: { ${method} } }`],
+    ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
+    ["rest", contract, body("run(n: string, ...v: unknown): void")],
+    ["this", contract, body("run(this: string, v: unknown): void")],
+    ["computed name", contract, body('["run"](n: string, v: unknown): void')],
+    ["numeric name", contract, body("0(n: string, v: unknown): void")],
+    ["index signature", contract, body(`[key: string]: ${fn}`)],
+    ["constructor", contract, body("new (n: string, v: unknown): Quill")],
+    ["accessor", contract, body(`get run(): ${fn}`)],
+    ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
+    ["union", other, `export type HostQuillService = { ${method} } | {}`],
+    ["intersection", other, `export type HostQuillService = { ${method} } & {}`],
+    ["optional union", contract, body(`run?: (${fn}) | undefined`)],
+    ["default argument", other, `export interface HostQuillService<T = ${fn}> { run: T }`],
+    ["outer parameter", other, "export interface HostQuillService<T> { run(n: string, v: T): void }"],
+    ["named function", other, `type Ink = ${fn}; export interface HostQuillService { run: Ink }`],
+    ["namespace", other, `export namespace Ink { ${service} }`],
+    ["ambient module", other, `declare module "ink" { ${service} }`],
+  ])("skips %s", (_, file, text) => {
+    expect(scan(file, text)).toEqual([]);
+  });
+
+  it("reports repeated signatures once per file and key", () => {
+    expect(read({ [contract]: service, [other]: `${service}\n${service}` }).sort()).toEqual(
+      [contract, other].map((file) => `${rule}::${src}/${file}::HostQuillService: ${run}`),
+    );
+  });
+
+  it("gives every written signature its own key, whatever its layout and comments", () => {
+    const own = `${rule}::${src}/${contract}::HostNibService: read < T > ( key : string , fallback : T ) : T`;
+    const scanBody = (text: string) => read({ [contract]: `export interface HostNibService { ${text} }` });
+    const recorded = "read<T>(key: string, fallback: T): T";
+    expect(scanBody(recorded)).toEqual([own]);
+    expect(scanBody("/** Reads. */ read<T>(\n  key: string, // the key\n  fallback: T\n): T,")).toEqual([own]);
+    for (const next of [
+      "read<T>(id: string, key: string, fallback: T): T", "read<T>(key: string, fallback: T): T | null",
+      "read(key: string, fallback: any): void", "read?<T>(key: string, fallback: T): T",
+      "read: <T>(key: string, fallback: T) => T", "<T>(key: string, fallback: T): T", '"read"<T>(key: string, fallback: T): T',
+    ]) {
+      const both = scanBody(`${recorded}; ${next}`);
+      expect(both, next).toHaveLength(2);
+      expect(both, next).toContain(own);
+      expect(scanBody(next), next).not.toContain(own);
+    }
+    expect(new Set(scanBody('"a b"(n: string, v: any): void; "a  b"(n: string, v: any): void')).size).toBe(2);
+  });
+
+  it("refuses a recorded member whose signature changed and reports the old row as stale", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "border-service-change-"));
+    try {
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const [found] = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
+      if (!found) return;
+      const entry = doc.entries.find((e: { rule: string; key: string }) => `${e.rule}::${e.key}` === gate.keyOf(found));
+      entry.key += " | null";
+      const baselinePath = path.join(dir, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify(doc));
+      const { violations, stale } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath });
+      expect(violations.map(gate.keyOf)).toEqual([gate.keyOf(found)]);
+      expect(stale).toEqual([`${rule}::${entry.key}`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("requires the contract and a selected type in it", () => {
+    expect(() => read({ [other]: service })).toThrow(/Missing host service contract/);
+    expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
+  });
+
+  it("matches the real ledger and names the issue removing each entry", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule);
+    const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
+    expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${rule}::${e.key}`).sort());
+    for (const e of entries) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
+  });
+
+  const row = { rule, key: `${src}/${contract}::Quill: ${run}`, reason: "A fixture service accepts any input." };
+  it("allows the seed once and refuses a new row after that", () => {
+    const rules = [...gate.KNOWN_RULES];
+    const growth = (baseRules: string[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules, entries: [row] } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    expect(growth(rules.filter((r) => r !== rule)).ok).toBe(true);
+    expect(growth(rules).growth).toEqual([`new entry: ${rule}::${row.key}`]);
+  });
+
+  it("reports a stale row", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "border-service-ledger-"));
+    try {
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      doc.entries.push(row);
+      const baselinePath = path.join(dir, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify(doc));
+      const { stale } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath });
+      expect(stale).toEqual([`${rule}::${row.key}`]);
+      expect(gate.staleVerdict(stale).ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -5048,6 +5221,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}\n",
         "packages/sdk-extensions/src/register.ts":
           "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
       },
@@ -7970,6 +8144,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}\n",
         "packages/sdk-extensions/src/register.ts":
           "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
       },
@@ -8461,4 +8636,569 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
       expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
     });
   });
+});
+
+const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
+  const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
+  const put = (f: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    writeFileSync(path.join(root, f), text);
+  };
+  try {
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    put("src/app/page.tsx", "export default function P() { return null; }\n");
+    put("packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    return read(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
+describe("core/extension border — vendor-connection-key-name-in-core", () => {
+  const RULE = "vendor-connection-key-name-in-core";
+  const PROVIDER = "vendor-provider-name-in-core";
+  const INCLUDES = "vendor-short-name-includes-in-core";
+  const PACKAGES = ["@example-org/nib-connector", "@example-org/leaf-artifact"];
+  type Names = Map<string, { packages: string[]; host: string }>;
+  const keysGate = gate as unknown as {
+    deriveConnectionKeyShortNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
+  };
+  const names = (...keys: string[]): Names => new Map(keys.map((key) => [key, { packages: [PACKAGES[0]], host: "fixture" }]));
+
+  const manifest = (connectionKeys: string[]) => JSON.stringify({ cinatra: { kind: "connector", connectionKeys } });
+  const connector = "extensions/example-org/nib-connector/package.json";
+  const artifact = "extensions/example-org/leaf-artifact/package.json";
+
+  it("omits whole workspace prefixes, carried names, artifacts and unpinned declarations", () => {
+    const files = {
+      [connector]: manifest(["relay", "relayServer", "relayed", "a2aClient", "a2able", "inkPad", "quill",
+        "quillLogin", "skyBlue", "sky-blue-sync", "sable", "brisk_cloud", "plume"]),
+      [artifact]: JSON.stringify({ cinatra: { kind: "artifact", connectionKeys: ["leaf"] } }),
+      "extensions/example-org/loose/package.json": manifest(["loose"]),
+    };
+    withDeclaredTree(PACKAGES, files, (root) => {
+      const workspace = new Set(["@x/relay", "@x/a2a", "@x/ink-pad-connection"]);
+      const known = names("quill", "sky-blue", "sable", "briskCloud");
+      const derived = keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace);
+      expect([...derived.keys()].sort()).toEqual(["a2able", "inkPad", "plume", "relayed"]);
+      expect(derived.get("plume")).toEqual({ packages: [PACKAGES[0]], host: "the connection key it declares" });
+      writeFileSync(path.join(root, connector), "{");
+      expect(() => keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace)).toThrow(/nib-connector/);
+    });
+  });
+
+  const scan = (files: Record<string, string>, providers = names(), vendors = names(), keys = ["quill"]) =>
+    withDeclaredTree(PACKAGES, { ...files, [connector]: manifest(keys), [artifact]: "{}" }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const known = new Map([...vendors, ...providers]);
+      return keysGate.scanRepository({
+        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+        vendorShortNames: vendors, providerShortNames: providers,
+        connectionKeyShortNames: keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, new Set()),
+      }).violations.filter((f) =>
+        f.rule === RULE || f.rule === PROVIDER || f.rule.startsWith("vendor-short-name-") || f.rule.includes("-imports-vendor-"));
+    });
+
+  const code = (text: string) => ({ "src/lib/mark.ts": text });
+  const moduleFiles = (key: string) => ({ [`src/lib/${key}-sync.ts`]: "export const value = 1;" });
+  const readings: [string, string, (key: string) => Record<string, string>][] = [
+    ["identity", "vendor-short-name-decision-in-core", (k) => code(`const a = provider === "${k}";`)],
+    ["screen", "vendor-short-name-decision-in-core-screen", (k) => ({ "src/app/view.tsx": `const a = selected === "${k}";` })],
+    ["code", "vendor-short-name-decision-in-core-code", (k) => code(`const a = stored === "${k}";`)],
+    ["tag", "vendor-short-name-decision-in-core-code", (k) => code(`const a = providerKind === "${k}";`)],
+    ["lookup", "vendor-short-name-lookup-in-core", (k) => code(`const a = ["${k}"].includes(stored);`)],
+    ["includes", INCLUDES, (k) => code(`const a = h.includes("${k}");`)],
+    ["call", "vendor-short-name-call-in-core", (k) => code(`const a = enabled.has("${k}");`)],
+    ["object key", "vendor-short-name-key-in-core", (k) => code(`const A: Record<string, number> = { ${k}: 1 };`)],
+    ["type", "vendor-short-name-type-in-core", (k) => code(`type A = Ctx["${k}"];`)],
+    ["file", "vendor-short-name-in-core-name", moduleFiles],
+    ["folder", "vendor-short-name-in-core-name", (k) => ({ [`src/lib/${k}/index.ts`]: "export {};" })],
+    ["route", "vendor-short-name-in-core-name", (k) => ({ [`src/app/${k}/page.tsx`]: "export default function P() { return null; }" })],
+    ["page import", "core-page-imports-vendor-named-module", (k) => ({
+      ...moduleFiles(k), "src/app/page.tsx": `import "../lib/${k}-sync";`,
+    })],
+    ["page package import", "core-page-imports-vendor-named-package-export", (k) => ({
+      "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: { ".": `./src/${k}-sync.ts` } }),
+      [`packages/x/src/${k}-sync.ts`]: "export const value = 1;",
+      "src/app/page.tsx": 'import "@example-org/x";',
+    })],
+    ["app file import", "core-app-file-imports-vendor-named-module", (k) => ({
+      ...moduleFiles(k), "src/app/panel.tsx": `import "../lib/${k}-sync";`,
+    })],
+    ["table", "vendor-short-name-in-core-table", (k) => code(`import { pgTable } from "drizzle-orm/pg-core"; export const t = pgTable("${k}_rows", {});`)],
+    ["job", "vendor-short-name-in-core-job", (k) => ({
+      "src/lib/background-jobs-names.ts": `export const BACKGROUND_JOB_NAMES = { RUN: "${k}-sync" } as const;`,
+    })],
+    ["export", "vendor-short-name-in-core-export", (k) => code(`export const ${k}Parts = () => [];`)],
+  ];
+
+  it.each(readings)("refuses a connection key and accepts a neutral name in a %s", (_, reading, files) => {
+    const hits = scan(files("quill")).filter((f) => f.rule === RULE && f.detail.endsWith(`[${reading}]`));
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toContain("quill");
+    expect(scan(files("local"))).toEqual([]);
+  });
+
+  it("reports only the key in a mixed identity union and ignores an open vocabulary", () => {
+    for (const [providers, vendors] of [[names("plume"), names()], [names(), names("plume")]]) {
+      const read = (extra: string) => scan(code(`type ConnectorKey = "quill" | "plume"${extra};`), providers, vendors);
+      expect(read("")).toMatchObject([{ rule: RULE, detail: expect.stringMatching(/^quill vs ConnectorKey /) }]);
+      expect(read(' | "unknown"')).toEqual([]);
+    }
+  });
+
+  it.each(["host", "provider"])("keeps the existing %s findings for shared places", (source) => {
+    const vendors = source === "host" ? names("plume") : names();
+    const providers = source === "provider" ? names("plume") : names();
+    const files = {
+      "src/lib/plume-quill.ts": "export const PlumeQuill = 1;",
+      "src/app/page.tsx": 'import "../lib/plume-quill";',
+    };
+    const existing = scan(files, providers, vendors, []);
+    expect(existing).toHaveLength(3);
+    expect(scan(files, providers, vendors)).toEqual(existing);
+
+    // The existing import can also come from a parent folder of the key-named module.
+    const nested = scan({
+      "src/lib/plume/quill.ts": "export {};",
+      "src/app/page.tsx": 'import "../lib/plume/quill";',
+    }, providers, vendors);
+    expect(nested.filter((f) => f.file === "src/app/page.tsx").map((f) => f.rule))
+      .toEqual([source === "host" ? "core-page-imports-vendor-named-module" : PROVIDER]);
+  });
+
+  it.each(["host", "provider"])("a key carrying a %s name changes no reading", (source) => {
+    const vendors = source === "host" ? names("quill") : names();
+    const providers = source === "provider" ? names("quill") : names();
+    for (const key of ["quill", "quillLogin"]) {
+      const files = {
+        [`src/lib/${key}.ts`]: `export const ${key}Client = stored === "${key}" || sourceKind === "${key}";`,
+      };
+      expect(scan(files, providers, vendors, [key])).toEqual(scan(files, providers, vendors, []));
+    }
+  });
+
+  const EXPORT = "vendor-short-name-in-core-export";
+  it("lists all remaining keys on one finding", () => {
+    expect(scan(code("export const QuillPlume = 1;"), names(), names(), ["quill", "plume"])).toMatchObject([
+      { rule: RULE, detail: `export QuillPlume carries plume, quill [${EXPORT}]` },
+    ]);
+  });
+
+  it("records each word place once across all three groups in the real ledger", () => {
+    const readings = new Set([
+      "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
+      "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
+      "core-app-file-imports-vendor-named-module",
+      "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
+      "vendor-name-in-package-folder",
+      "vendor-name-in-stack-file",
+    ]);
+    const places = new Set<string>();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const { rule, key } of doc.entries as { rule: string; key: string }[]) {
+      const declared = rule === RULE || rule === PROVIDER;
+      const reading = declared ? key.match(/ \[([^\]]+)\]$/)?.[1] : rule;
+      if (!reading || !readings.has(reading)) continue;
+      const detail = key.replace(/ \[[^\]]+\]$/, "");
+      const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
+      const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
+      // Separate strings in one stack entry can name different systems.
+      const place = reading === "vendor-name-in-stack-file" ? `${reading}::${detail}` : `${reading}::${subject}${occurrence}`;
+      expect(places.has(place), place).toBe(false);
+      places.add(place);
+    }
+  });
+
+  it("matches the real tree exactly and records a removing issue for each entry", () => {
+    const found = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH })
+      .findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+    expect(entries.map((x) => x.key).sort()).toEqual(found);
+    for (const entry of entries) expect(entry.reason).toMatch(/cinatra#\d+ removes it\.$/);
+  }, 60_000);
+
+  it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
+    const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
+    const growth = (baseRules: string[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [row] } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    expect(growth([...gate.KNOWN_RULES].filter((r) => r !== RULE)).ok).toBe(true);
+    expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
+  });
+});
+
+function inspectVendorPositions(files: Record<string, string>, entries: { rule: string; key: string }[] = []) {
+  const packages = ["@example-org/nib-connector"];
+  const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
+  return withDeclaredTree(packages, files, (root) => {
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+    const input = {
+      repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+      declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+      vendorShortNames: names("quill"), providerShortNames: names("quillLogin", "sable"), connectionKeyShortNames: names("brisk"),
+    };
+    return gate.scanRepository(input);
+  });
+}
+
+describe("core/extension border — three more vendor name positions", () => {
+  const MEMBER = "vendor-name-in-sdk-member";
+  const HOST = "vendor-name-in-host-service-id";
+  const FOLDER = "vendor-name-in-package-folder";
+  const rules = [MEMBER, HOST, FOLDER];
+  const inspect = inspectVendorPositions;
+  const scan = (rule: string, files: Record<string, string>) =>
+    inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+
+  beforeEach(() => {
+    for (const rule of rules) expect(gate.KNOWN_RULES.has(rule), rule).toBe(true);
+  });
+
+  it("counts a nested SDK member once per declaration and reads only member names", () => {
+    const file = "packages/sdk-sample/src/types.ts";
+    const text = [
+      "interface Port { data: { quillId: string }; other: { quillId: number }; sendSable(): void }",
+      'type Options = { "brisk-id": string; local: boolean };',
+      "class Client { quillId = 1; sendSable() {} get briskId() { return 1 } set briskId(v: number) {} }",
+      "enum Mode { QuillSableBrisk, Local }",
+    ].join("\n");
+    expect(scan(MEMBER, { [file]: text })).toEqual([
+      "Port.quillId carries quill", "Port.sendSable carries sable", "Options.brisk-id carries brisk",
+      "Client.quillId carries quill", "Client.sendSable carries sable", "Client.briskId carries brisk",
+      "Mode.QuillSableBrisk carries brisk",
+    ].map((detail) => `${file}::member ${detail}`).sort());
+    expect(scan(MEMBER, { [file]: 'interface Quill { local: "quill" } class View { value = { quill() {} } }', "packages/sample/src/types.ts": text })).toEqual([]);
+  });
+
+  const memberFile = "packages/sdk-sample/src/types.ts";
+  const memberFiles = { [memberFile]: "interface Port { quillLoginId: string }" };
+
+  it("chooses the longer of two names once for an SDK member", () => {
+    expect(scan(MEMBER, memberFiles)).toEqual([`${memberFile}::member Port.quillLoginId carries quillLogin`]);
+  });
+
+  it("keeps a recorded shorter member name when a longer provider name is declared", () => {
+    const key = `${memberFile}::member Port.quillLoginId carries quill`;
+    const result = inspect(memberFiles, [{ rule: MEMBER, key }]);
+    expect(result.violations).toEqual([]);
+    expect(result.stale).toEqual([]);
+  });
+
+  it("attributes SDK signature members to the top-level function or constant", () => {
+    const file = "packages/sdk-sample/src/functions.ts";
+    const text = [
+      "export function connect<T extends { briskId: string }>(opts: T & { quillConfig?: string }): { sableId: T } { throw 0 }",
+      "declare const options: { quillId: string };",
+      "const open = (opts: { sableConfig: string }) => opts;",
+      "const close = function done(): { briskId: number } { return { briskId: 1 } };",
+    ].join("\n");
+    expect(scan(MEMBER, { [file]: text })).toEqual([
+      "connect.briskId carries brisk", "connect.quillConfig carries quill", "connect.sableId carries sable",
+      "options.quillId carries quill", "open.sableConfig carries sable", "close.briskId carries brisk",
+    ].map((detail) => `${file}::member ${detail}`).sort());
+  });
+
+  const local = "type Local = { quillId: string };";
+  const memberCases: [string, string[]][] = [
+    ['interface Port { ["quill-id"]: string }', ["Port.quill-id"]],
+    ['type T = { "quill-id": string }', ["T.quill-id"]],
+    ["class C { quillId = 1; quillRun() {} }", ["C.quillId", "C.quillRun"]],
+    ["enum E { Quill }", ["E.Quill"]],
+    ["function run(p: { quillId: number }) {}", ["run.quillId"]],
+    ["export default class { quillId = 1 }", ["default.quillId"]],
+    ["export default function(): { quillId: number } { throw 0 }", ["default.quillId"]],
+    ["const C = class Inner { quillId = 1 }", ["C.quillId"]],
+    ["let a: { quillA: string }, b = (p: { quillB: string }) => p", ["a.quillA", "b.quillB"]],
+    ["var f = function(): { quillId: number } { throw 0 }", ["f.quillId"]],
+    ["export default (((p: { quillId: string }) => p) as F) satisfies F", ["default.quillId"]],
+    ["const run = ((x) => x) as (x: { quillId: string }) => unknown", ["run.quillId"]],
+    ["const run = function(x: { quillId: string }) {}!", ["run.quillId"]],
+    ["const run = ((x: { quillId: string }) => x)", ["run.quillId"]],
+    ["class C { x = {} as { quillId: string } }", ["C.quillId"]],
+    ["export default {} as { quillId: string }", ["default.quillId"]],
+    ["const x = ((<{ quillA: A }>value) as { quillB: B })! satisfies { quillC: C }",
+      ["x.quillA", "x.quillB", "x.quillC"]],
+    ["namespace A.B { export interface T { quillId: string } }", ["A.B.T.quillId"]],
+    ["module A { class C { quillId = 1 } }", ["A.C.quillId"]],
+    ['declare module "lib" { type T = { quillId: string } }', ["lib.T.quillId"]],
+    ["declare global { interface T { quillId: string } }", ["global.T.quillId"]],
+    ["interface T { quillRun<U extends { quillA: string }>(x: { quillB: U }): { quillC: U } }",
+      ["T.quillRun", "T.quillA", "T.quillB", "T.quillC"]],
+    ["class C { get quillA(): { quillB: number } { throw 0 } }", ["C.quillA", "C.quillB"]],
+    ["class C { set quillA(x: { quillB: number }) {} }", ["C.quillA", "C.quillB"]],
+    ["class C { constructor(public quillA: A, private quillB: B, protected quillC: C) {} }",
+      ["C.quillA", "C.quillB", "C.quillC"]],
+    ["class C extends B { constructor(readonly quillA: A, override quillB: B, quillC: { quillD: D }) { super() } }",
+      ["C.quillA", "C.quillB", "C.quillD"]],
+    ["interface T { (x: { quillId: string }): void }", ["T.quillId"]],
+    ["interface T { new(): { quillId: string } }", ["T.quillId"]],
+    ["interface T { [quillKey: string]: { quillId: string } }", ["T.quillId"]],
+    ["class C { f = (x: { quillId: string }) => x }", ["C.quillId"]],
+    ["class C extends B<{ quillA: A }> implements I<{ quillB: B }> {}", ["C.quillA", "C.quillB"]],
+    ["type T = Box<(() => { quillId: string } | null)[]>", ["T.quillId"]],
+    ["type T<U> = U extends A ? { [K in 'quillKey']: { quillId: U } } : never", ["T.quillId"]],
+    [`class C { static { ${local} } }`, []],
+    [`function run() { ${local} }`, []],
+    [`const run = function() { ${local} }`, []],
+    [`const start = () => { ${local} }`, []],
+    ["const start = () => make<{ quillId: string }>", []],
+    [`class Client { send() { ${local} } }`, []],
+    [`class C { constructor() { ${local} } }`, []],
+    [`class C { get value() { ${local} return 1 } }`, []],
+    [`class C { set value(x: number) { ${local} } }`, []],
+    ["function run(x = {} as { quillId: string }) {}", []],
+    ["enum E { Local = make<{ quillId: string }>() }", []],
+    ["class C { ; #quillId = 1; 42 = 2; [quillKey] = 3 }", []],
+    ["const { x }: { quillId: string } = obj", []],
+    ["const x = { quillId: 1 }", []],
+    ['import { quillId } from "lib"', []],
+    ['export { quillId } from "lib"', []],
+  ];
+  it.each(memberCases)("reads SDK members in %s", (source, expected) => {
+    expect(scan(MEMBER, { [memberFile]: source })).toEqual(
+      expected.map((name) => `${memberFile}::member ${name} carries quill`).sort(),
+    );
+    const neutral = source.replaceAll("quill", "local").replaceAll("Quill", "Local");
+    expect(scan(MEMBER, { [memberFile]: neutral })).toEqual([]);
+  });
+
+  it("keeps an owner and its member apart, in both orders", () => {
+    const nested = "namespace Events { export interface Quill { ready: boolean } }";
+    const dotted = 'interface Events { "Quill.ready": boolean }';
+    const both = ["namespace Events { export interface Port { quill: boolean } }", 'interface Events { "Port.quill": boolean }'];
+    for (const source of [`${nested}\n${dotted}`, `${dotted}\n${nested}`]) {
+      expect(scan(MEMBER, { [memberFile]: source })).toEqual([`${memberFile}::member Events."Quill.ready" carries quill`]);
+    }
+    for (const source of [both.join("\n"), [...both].reverse().join("\n")]) {
+      expect(scan(MEMBER, { [memberFile]: source })).toEqual([
+        `${memberFile}::member Events."Port.quill" carries quill`, `${memberFile}::member Events.Port.quill carries quill`,
+      ]);
+    }
+  });
+
+  it.each([
+    "{} as { quillId: string }",
+    "value satisfies { quillId: string }",
+    "<{ quillId: string }>value",
+    "({} as { quillId: string })!",
+    "(value satisfies { quillId: string })!",
+    "(<{ quillId: string }>value)!",
+  ])("reads the written SDK type in %s", (value) => {
+    expect(scan(MEMBER, { [memberFile]: `const x = ${value}` })).toEqual([`${memberFile}::member x.quillId carries quill`]);
+    expect(scan(MEMBER, { [memberFile]: `const x = ${value.replace("quillId", "localId")}` })).toEqual([]);
+  });
+
+  it("reads a whole host service id once outside the SDK", () => {
+    const file = "src/lib/services.ts";
+    expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:sable-sync", "@cinatra-ai/host:sable-sync"];' }))
+      .toEqual([`${file}::host service id sable-sync carries sable`]);
+    expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:sable-sync/v1";' }))
+      .toEqual([`${file}::host service id sable-sync/v1 carries sable`]);
+    expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:sable-sync`;" })).toEqual([`${file}::host service id sable-sync carries sable`]);
+    expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:local`;" })).toEqual([]);
+    expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:local", "use @cinatra-ai/host:sable", "@cinatra-ai/host:sable here"];' })).toEqual([]);
+  });
+
+  it("reads direct package folders even without a source tree", () => {
+    expect(scan(FOLDER, { "packages/quill-sync/README.md": "" })).toEqual(["packages/quill-sync::package folder quill-sync carries quill"]);
+    expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
+  });
+
+  it("matches all three ledgers to one scan and records a removing issue for each row", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of rules) {
+      expect(doc.rules).toContain(rule);
+      const entries = doc.entries.filter((row) => row.rule === rule);
+      const keys = findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
+      for (const row of entries) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
+    }
+  }, 60_000);
+
+  it.each(rules)("seeds %s once and refuses a new row", (rule) => {
+    const row = { rule, key: "src/lib/x.ts::fixture carries quill", reason: "a standing test recorded in a fixture ledger" };
+    const growth = (baseRules: string[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [row] } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    expect(growth([...gate.KNOWN_RULES].filter((r) => r !== rule)).ok).toBe(true);
+    expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${rule}::${row.key}`]);
+  });
+});
+
+describe("vendor names in stack files", () => {
+  const rule = "vendor-name-in-stack-file";
+  const compose = "docker-compose.dev.yaml";
+  const matrix = "config/upgrade/upgrade-matrix.json";
+  const scan = (file: string, text: string) =>
+    inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line]);
+
+  it("groups service names, environment keys and values by entry and reads an anchor once", () => {
+    expect(scan(compose, [
+      "services:", "  quill-db: {}", "  worker: &worker", "    environment:",
+      "      SABLE_KEY: run brisk now", "      SABLE_URL: local", "  other: *worker",
+      "volumes:", "  quill-login: {}", "name: brisk",
+    ].join("\n"))).toEqual([
+      ["entry services.quill-db carries quill", 2],
+      ["entry services.worker carries sable", 3],
+      ["entry services.worker carries brisk", 3],
+      ["entry volumes.quill-login carries quill", 9],
+      ["entry volumes.quill-login carries quillLogin", 9],
+      ["entry name carries brisk", 10],
+    ]);
+    expect(scan(compose, "services: { quills: {} } # sable")).toEqual([]);
+    expect(scan(compose, 'services: { "a.b": quill }\n"services.a": { b: quill }')).toEqual([
+      ['entry services."a.b" carries quill', 1], ['entry "services.a".b carries quill', 2],
+    ]);
+  });
+
+  it.each([
+    [compose, "quill: {}", "quills: {}"],
+    [compose, "command: run quill", "command: run libquill"],
+    [compose, "args: [quill]", "args: [qui, ll]"],
+    [compose, "command: |\n  run\n  quill", "command: |\n  qui\n  ll"],
+    [matrix, '{"use quill":true}', '{"use quills":true}'],
+    [matrix, '{"image":"quill"}', '{"notes":"Use quill here."}'],
+    ["Dockerfile", 'RUN pip install "quill"', 'RUN pip install "quills"'],
+    ["Dockerfile", "ENV IMAGE=quill", "ENV IMAGE=libquill"],
+    ["Dockerfile", "RUN x='quill'", "RUN x='qui'\"ll\""],
+    ["Dockerfile", "RUN echo ${QUILL_KEY}", "RUN echo ${QUILLS_KEY}"],
+    ["Dockerfile", "RUN echo $(quill)", "RUN echo $(libquill)"],
+    ["Dockerfile", "RUN quill;", "# RUN quill;"],
+    ["Dockerfile", "RUN a|quill", "RUN qui|ll"],
+    ["Dockerfile", "RUN <quill>", "RUN <équill>"],
+    ["Dockerfile", "RUN fetch https://quill.example/pkg", "RUN fetch https://libquill.example/pkg"],
+    ["Dockerfile", "RUN printf 'a\\nquill'", "RUN printf 'a\\nquills'"],
+    ["Makefile", "IMAGE := quill", "IMAGE := quills"],
+    ["Makefile", "IMAGE:=quill", "IMAGE:=libquill"],
+    ["Makefile", "quill: build", "# quill: build"],
+  ])("reads whole names in %s with %s", (file, refused, accepted) => {
+    expect(scan(file, refused)).toEqual([[expect.stringMatching(/ carries quill$/), 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it("keeps literal matches and does not join quoted pieces", () => {
+    expect(scan("Dockerfile", 'RUN quill "login" \\brisk')).toEqual([
+      ["text carries quill", 1], ["text carries brisk", 1],
+    ]);
+  });
+
+  it.each([
+    [compose, "command: run quill sable", "entry command", "command: run qui ll"],
+    [matrix, '{"quill sable":true}', 'entry "quill sable"', '{"qui ll":true}'],
+    [matrix, '{"image":"quill/sable"}', "entry image", '{"image":"qui/ll"}'],
+    ["Dockerfile", "RUN build --with=quill,sable", "text", "RUN build --with=quills,libquill"],
+  ])("reports both names in %s with %s", (file, text, label, accepted) => {
+    expect(scan(file, text)).toEqual([[`${label} carries quill`, 1], [`${label} carries sable`, 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it.each([
+    [compose, "services:\n  worker:\n    command: run quill", "entry services.worker"],
+    ["Dockerfile", "RUN run quill", "text"],
+  ])("keeps the recorded name and refuses the added name in %s", (file, text, label) => {
+    const key = `${file}::${label} carries quill`;
+    const inspect = (value: string) => inspectVendorPositions({ [file]: value }, [{ rule, key }]);
+    expect(inspect(text)).toMatchObject({ violations: [], stale: [] });
+    expect(inspect(`${text} sable`)).toMatchObject({
+      violations: [{ rule, detail: `${label} carries sable` }], stale: [],
+    });
+  });
+
+  it("names matrix items by string id or index and reads keys even with whitespace", () => {
+    expect(scan(matrix, JSON.stringify({ services: [{ id: "local", image: "quill-db" }, { "use sable": true }] })))
+      .toEqual([["entry services[local] carries quill", 1], ["entry services[1] carries sable", 1]]);
+    expect(scan(matrix, JSON.stringify({ services: [{ notes: "Move quill to local storage" }] }))).toEqual([]);
+  });
+
+  it("counts YAML documents including empty ones", () => {
+    const first = "services: { worker: quill }\n---\n";
+    const key = `${compose}::entry services.worker carries quill`;
+    const inspect = (next: string) => inspectVendorPositions({ [compose]: first + next }, [{ rule, key }]);
+    expect(inspect("services: { worker: quill }")).toMatchObject({
+      violations: [{ rule, detail: "document 2 entry services.worker carries quill" }], stale: [],
+    });
+    expect(inspect("services: { worker: {} }")).toMatchObject({ violations: [], stale: [] });
+    expect(inspect("---\nservices: { worker: quill }").violations)
+      .toMatchObject([{ rule, detail: "document 3 entry services.worker carries quill" }]);
+  });
+
+  it.each([
+    [compose, '"a.b": quill\na: { b: quill }', '"a.b"', "a.b"],
+    [compose, '"services[0]": quill\nservices: [quill]', '"services[0]"', "services[0]"],
+    [compose, '1: quill\n"1": quill', "(1)", "1"],
+    [compose, '? [a]\n: quill\n"?1": quill', "?1", '"?1"'],
+    [compose, '"": quill\né: quill', '""', "é"],
+    [matrix, '{"services":["quill",{"id":"0","image":"quill"}]}', "services[0]", 'services["0"]'],
+    [matrix, '{"services":[{"id":"a","image":"quill"},{"id":"a","image":"quill"}]}', "services[a]", "services[a]#2"],
+    [matrix, '{"services":[{"id":"a]","image":"quill"},{"id":"a","image":"quill"}]}', 'services["a]"]', "services[a]"],
+  ])("distinguishes entries in %s with %s", (file, text, first, second) => {
+    const { violations } = inspectVendorPositions({ [file]: text });
+    expect(violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`)).toEqual([
+      `${file}::entry ${first} carries quill`, `${file}::entry ${second} carries quill`,
+    ]);
+  });
+
+  it("refuses duplicate services in one YAML document", () => {
+    expect(scan(compose, "services:\n  worker: quill\n  worker: quill"))
+      .toEqual([[expect.stringMatching(/^form not read yet \(the file does not parse as YAML:/), 1]]);
+  });
+
+  it.each(["Dockerfile", "Makefile"])("counts a name once per matching line in %s", (file) => {
+    const text = "  # quill\nRUN fetch https://quill.example/pkg quill";
+    expect(scan(file, text)).toEqual([["text carries quill", 2]]);
+    const key = `${file}::text carries quill`;
+    expect(inspectVendorPositions({ [file]: `${text}\nRUN quill` }, [{ rule, key }])).toMatchObject({
+      violations: [{ rule, detail: "text carries quill (occurrence 2)", line: 3 }], stale: [],
+    });
+    expect(scan(file, "  # quill\nrun-local:")).toEqual([]);
+  });
+
+  it.each([["docker-compose.yml", "services: ["], [matrix, "{"]])("fails closed on broken %s", (file, text) => {
+    expect(scan(file, text)).toEqual([[expect.stringMatching(/^form not read yet/), 1]]);
+  });
+
+  it("accepts a recorded place, refuses a new one and reports a removed one as stale", () => {
+    const key = `${compose}::entry services.quill-db carries quill`;
+    const inspect = (text: string) => inspectVendorPositions({ [compose]: text }, [{ rule, key }]);
+    expect(inspect("services: { quill-db: {} }")).toMatchObject({ violations: [], stale: [] });
+    expect(inspect("services: { quill-db: {}, sable: {} }").violations)
+      .toMatchObject([{ rule, detail: "entry services.sable carries sable" }]);
+    expect(inspect("services: {}").stale).toEqual([`${rule}::${key}`]);
+  });
+
+  it("matches the recorded places to the repository findings", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(rule);
+    expect(doc.entries.filter((e) => e.rule === rule).map((e) => e.key).sort())
+      .toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+  }, 60_000);
 });

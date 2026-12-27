@@ -29,7 +29,7 @@ import { parse as parseYaml } from "yaml";
 import { QUEUE_ENGINE_DIRECTORY, QUEUE_ENGINE_PIN } from "../merge-readiness.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const EXPECTED_PIN = "b04160fe6696b25c7229b39a26afd321c92b5dba";
+const EXPECTED_PIN = "8f5b5cd906800b6d575a7841b9c4e71f6616a3cc";
 
 const CALLER_PATH = ".github/workflows/truthful-attribution-gate.yml";
 const REVERIFY_PATH = ".github/workflows/attribution-record-reverify.yml";
@@ -88,8 +88,8 @@ describe("truthful-attribution gate engine pins advance together", () => {
   });
 
   it("pins the merge-readiness engine checkout and the evaluator's own engine pin to the same commit", () => {
-    expect(engineCheckoutRefs(read(READINESS_PATH), QUEUE_ENGINE_DIRECTORY), `no single cinatra-ai/ci engine checkout pin in ${READINESS_PATH}`)
-      .toEqual([EXPECTED_PIN]);
+    expect(engineCheckoutRefs(read(READINESS_PATH), QUEUE_ENGINE_DIRECTORY), `expected both cinatra-ai/ci engine pins in ${READINESS_PATH}`)
+      .toEqual([EXPECTED_PIN, EXPECTED_PIN]);
     expect(QUEUE_ENGINE_PIN).toBe(EXPECTED_PIN);
   });
 

@@ -21,7 +21,7 @@ import "server-only";
 // src/instrumentation.node.ts imports it at boot.
 // ---------------------------------------------------------------------------
 
-import { setGoogleOAuthConnectionProvider } from "@cinatra-ai/sdk-extensions";
+import { setGoogleOAuthConnectionProvider, type SignInClientProvider } from "@cinatra-ai/sdk-extensions";
 import {
   getGoogleOAuthSettings,
   getGoogleOAuthStatus,
@@ -31,6 +31,7 @@ import {
 import { getNangoOAuthCallbackUrl } from "@/lib/nango-system";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import { SIGN_IN_CLIENT_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 
 // The single host-side Google-OAuth facade, delegating to the google-oauth-connection
 // host module. The connector resolves it via requireGoogleOAuthConnectionProvider()
@@ -54,3 +55,20 @@ if (configurationOwner?.connectionConfigurationOnly) {
     impl: { readPresence: readGoogleOAuthConfigurationPresenceForPreflight },
   });
 }
+
+// The sign-in client core's auth module reads through the `sign-in-client`
+// capability. The connector has no server entry yet, so the host registers the
+// client until the connector does (cinatra#4526). It is registered under the
+// host's own name: archiving or updating the connector must not take the
+// sign-in away before the connector supplies it. The stored redirect address is
+// the connection service's, not the sign-in's, so it is not passed on.
+registerCapabilityProvider(SIGN_IN_CLIENT_CAPABILITY, {
+  packageName: "@cinatra-ai/host",
+  impl: {
+    signInId: "google",
+    readClient: async () => {
+      const { clientId, clientSecret } = await getGoogleOAuthSettings();
+      return clientId && clientSecret ? { clientId, clientSecret } : null;
+    },
+  } satisfies SignInClientProvider,
+});

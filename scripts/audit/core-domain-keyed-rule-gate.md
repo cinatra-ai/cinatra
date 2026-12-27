@@ -269,5 +269,5 @@ It has no workflow step of its own.
   written as a string and equal to a kind's text is an item too: an object keyed
   by a kind's text is a kind use.
 - Deliberate disguise, for example a kind's text spelled with escapes
-  (`"cta"`): (d) first looks for a kind's text in a file's raw source and
+  (`"list-picker"`): (d) first looks for a kind's text in a file's raw source and
   does not read a file that does not hold it.
