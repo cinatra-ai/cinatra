@@ -4,6 +4,8 @@
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
+// A second run follows production imports only and reports a module of the card folders that no
+// product code reaches. A static or dynamic import counts, also one that is never used.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -17,15 +19,26 @@ const kinds = [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",
   "exports", "types", "enumMembers", "namespaceMembers",
 ];
+const baselineKinds = [...kinds, "unreachedModules"];
 const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 };
 const nonempty = (value) => typeof value === "string" && value.length > 0;
 
-function runKnip() {
-  return spawnSync("pnpm", ["exec", "knip", "--no-exit-code", "--reporter", "json"], options);
+function runKnip(args) {
+  return spawnSync("pnpm", ["exec", "knip", ...args], options);
 }
 
+const inScope = (file) => /^(src\/lib\/(lifecycle|artifacts)|packages\/agents\/src)\//.test(file);
+const isTestFile = (file) => /(^|\/)__tests__\/|\.(test|spec)\./.test(file);
+
 export function scan(source = runKnip) {
-  const { status, signal, error, stdout, stderr } = source();
+  const json = ["--no-exit-code", "--reporter", "json"];
+  const keys = new Set();
+  collect(source(json), keys, false);
+  collect(source(["--production", "--include", "files", ...json]), keys, true);
+  return keys;
+}
+
+function collect({ status, signal, error, stdout, stderr }, keys, production) {
   if (error) throw error;
   const diagnostic = stripVTControlCharacters(`${stderr}\n${stdout}`)
     .match(/Error loading [^\r\n]+/i)?.[0];
@@ -34,10 +47,14 @@ export function scan(source = runKnip) {
 
   const report = JSON.parse(stdout);
   if (!Array.isArray(report?.issues)) throw new Error("Missing Knip issues array");
-  const keys = new Set();
   function addFile(file) {
     if (!nonempty(file)) throw new Error("Invalid unused file");
-    keys.add(JSON.stringify(["files", file, basename(file)]));
+    if (!production) {
+      keys.add(JSON.stringify(["files", file, basename(file)]));
+    } else if (inScope(file) && !isTestFile(file)) {
+      // The finding is the file: nothing in it is read.
+      keys.add(JSON.stringify(["unreachedModules", file, "no product code reaches it"]));
+    }
   }
   if (Object.hasOwn(report, "files")) {
     if (!Array.isArray(report.files)) throw new Error("Invalid Knip files array");
@@ -45,7 +62,7 @@ export function scan(source = runKnip) {
   }
   for (const row of report.issues) {
     if (!nonempty(row?.file)) throw new Error("Missing Knip issue file");
-    for (const kind of kinds) {
+    for (const kind of production ? ["files"] : kinds) {
       if (!Object.hasOwn(row, kind)) continue;
       if (!Array.isArray(row[kind])) throw new Error(`Invalid ${kind} in ${row.file}`);
       for (const item of row[kind]) {
@@ -59,7 +76,6 @@ export function scan(source = runKnip) {
       }
     }
   }
-  return keys;
 }
 
 function baselineKeys(doc) {
@@ -68,9 +84,10 @@ function baselineKeys(doc) {
   }
   const keys = new Set();
   for (const entry of doc.findings) {
-    if (!Array.isArray(entry) || entry.length !== 3 || !kinds.includes(entry[0]) || !entry.every(nonempty)) {
+    if (!Array.isArray(entry) || entry.length !== 3 || !baselineKinds.includes(entry[0]) || !entry.every(nonempty)) {
       throw new Error(`Invalid baseline entry ${JSON.stringify(entry)}`);
     }
+    if (!nonempty(doc.reasons[entry[0]])) throw new Error(`Missing reason for ${entry[0]}`);
     keys.add(JSON.stringify(entry));
   }
   if (keys.size !== doc.findings.length) throw new Error("Duplicate baseline entry");
@@ -116,11 +133,13 @@ export function readBase(ref, git = runGit, read = readLocal) {
   if (!isDeepStrictEqual(JSON.parse(read("knip.json")), config)) changes.push("knip.json");
   if (!changes.length) return { ...doc, changes };
 
+  // Only the first list of unreached modules may be added by such a change.
+  const listedBefore = Boolean(doc.reasons?.unreachedModules);
   const touched = new Set(git(["diff", "--name-only", "--no-renames", "-z", commit, "--"]).split("\0"));
   const manifests = new Map();
   function canAdd(key) {
     const [kind, file, name] = JSON.parse(key);
-    if (touched.has(file)) return false;
+    if (touched.has(file) || (kind === "unreachedModules" && listedBefore)) return false;
     if (!["dependencies", "devDependencies", "optionalPeerDependencies"].includes(kind)) return true;
     if (!manifests.has(file)) manifests.set(file, exists(file) ? JSON.parse(show(file)) : {});
     const manifest = manifests.get(file);
@@ -131,6 +150,8 @@ export function readBase(ref, git = runGit, read = readLocal) {
 }
 
 export function check(doc, current, base, mode, recordChanged = false) {
+  // The reason stays when the last module goes: its absence marks only a base from before the check.
+  if (!nonempty(doc?.reasons?.unreachedModules)) throw new Error(`Missing reason for unreachedModules in ${path}`);
   const listed = baselineKeys(doc);
   let findings = listed;
   if (mode === "--init") findings = current;

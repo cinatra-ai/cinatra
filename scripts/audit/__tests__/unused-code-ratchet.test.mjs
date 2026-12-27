@@ -1,4 +1,8 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { changesRecord, check, readBase, scan } from "../unused-code-ratchet.mjs";
 
@@ -11,6 +15,94 @@ const report = (...issues) => scan(() => ({ ...clean, stdout: JSON.stringify({ i
 const file = "src/example.ts";
 const entry = ["exports", file, "example"];
 const current = report({ file, exports: [{ name: "example" }] });
+
+const unreached = (path) => ["unreachedModules", path, "no product code reaches it"];
+const lantern = unreached("src/lib/artifacts/lantern.ts");
+
+// One Knip run on a made-up tree with the repository's configuration, shared by the rows below.
+let cards;
+function scanCards() {
+  if (cards) return cards;
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "knip-cards-"));
+  const write = (path, ...lines) => {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), lines.join("\n"));
+  };
+  try {
+    copyFileSync(join(root, "knip.json"), join(dir, "knip.json"));
+    write("package.json", JSON.stringify({ name: "lantern", workspaces: ["packages/*"] }));
+    write("packages/agents/package.json", JSON.stringify({ name: "@example-org/agents" }));
+    write("packages/agents/src/index.ts", "export const lamp = 1;");
+    write("packages/agents/src/ember.ts", "export const ember = 1;");
+    write("packages/agents/src/__tests__/spark.ts", "export const spark = 1;");
+    write("src/lib/artifacts/ash.ts", "export const ash = 1;");
+    write("src/lib/artifacts/coal.test.ts", "export const coal = 1;");
+    write("src/lib/lifecycle/lantern.ts", "export const lantern = 1;");
+    write("src/lib/lifecycle/flame.ts", "export const flame = 1;");
+    write("src/lib/soot.ts", "export const soot = 1;");
+    write("src/instrumentation.node.ts",
+      'import { lantern } from "./lib/lifecycle/lantern";',
+      'export async function register() { await import("./lib/lifecycle/flame"); return lantern; }');
+    write("src/ember.test.ts",
+      'import { ember } from "../packages/agents/src/ember";',
+      'import { spark } from "../packages/agents/src/__tests__/spark";',
+      'import { soot } from "./lib/soot"; export const seen = [ember, spark, soot];');
+    const knip = join(root, "node_modules/knip");
+    const { bin } = JSON.parse(readFileSync(join(knip, "package.json"), "utf8"));
+    const findings = scan((args) => spawnSync(process.execPath,
+      [join(knip, bin.knip ?? bin), "--directory", dir, ...args], { encoding: "utf8" }));
+    cards = [...findings].map((key) => JSON.parse(key)).filter(([kind]) => kind === "unreachedModules");
+    return cards;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.each([
+  ["a module that only a test imports", "packages/agents/src/ember.ts", true],
+  ["a module that nothing imports", "src/lib/artifacts/ash.ts", true],
+  ["a module that product code imports", "src/lib/lifecycle/lantern.ts", false],
+  ["a module that product code imports dynamically", "src/lib/lifecycle/flame.ts", false],
+  ["a module in a test folder", "packages/agents/src/__tests__/spark.ts", false],
+  ["a test file", "src/lib/artifacts/coal.test.ts", false],
+  ["a module outside the card folders", "src/lib/soot.ts", false],
+])("production reach: %s", (_, path, reported) => {
+  expect(scanCards().filter(([, name]) => name === path)).toEqual(reported ? [unreached(path)] : []);
+});
+
+test("a base without the reason for unreached modules still guards against growth", () => {
+  const base = { reasons: { ...reasons }, findings: [] };
+  delete base.reasons.unreachedModules;
+  expect(check(list(lantern), new Set([JSON.stringify(lantern)]), base).errors)
+    .toEqual([expect.stringContaining("Baseline grew")]);
+  expect(() => check({ ...base, findings: [lantern] }, report(), null)).toThrow(/reason/);
+});
+
+test("an empty list of unreached modules on the base stays closed under a configuration change", () => {
+  const findings = new Set([JSON.stringify(lantern)]);
+  const base = compare(reconfigure);
+  expect(check(list(lantern), findings, base).errors).toEqual([expect.stringContaining("Baseline grew")]);
+  expect(check(list(), findings, base, "--init").errors).toEqual([expect.stringContaining("Baseline grew")]);
+});
+
+test("a configuration change admits the first list on a base without the reason", () => {
+  const without = { ...reasons };
+  delete without.unreachedModules;
+  const base = compare(reconfigure, inputs, [], { reasons: without, findings: [] });
+  expect(check(list(lantern), new Set([JSON.stringify(lantern)]), base).errors).toEqual([]);
+});
+
+test("a list without the reason for unreached modules fails, also when it holds none", () => {
+  const without = { ...reasons };
+  delete without.unreachedModules;
+  expect(() => check({ reasons: without, findings: [] }, report(), null)).toThrow("Missing reason for unreachedModules");
+});
+
+test("fails closed when the production scan fails", () => {
+  expect(() => scan((args) => args.includes("--production") ? { ...clean, status: 1 } : clean))
+    .toThrow("Knip failed");
+});
 
 for (const kind of [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",
@@ -85,7 +177,6 @@ test.each([
   ["workflow_dispatch", record + "\n", false],
   [undefined, record + "\n", false],
 ])("event %s with baseline diff %j enforces stale entries: %s", (event, output, enforced) => {
-  // red-first-expect: changesRecord) is not a function
   const commands = [];
   expect(changesRecord(event, (args) => {
     commands.push(args);
@@ -105,10 +196,10 @@ const inputs = {
   "knip.json": "{}",
 };
 
-function compare(edits = {}, original = inputs, commands = []) {
+function compare(edits = {}, original = inputs, commands = [], recorded = list()) {
   const files = {
     ...original,
-    [record]: JSON.stringify(list()),
+    [record]: JSON.stringify(recorded),
   };
   const local = { ...inputs, ...edits };
   return readBase("base", (args) => {
