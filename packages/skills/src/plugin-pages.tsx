@@ -39,7 +39,7 @@ import {
 // `system-*` runtime templates are filtered out via `selectAttachableAgents`
 // so the dropdown only offers user-facing, currently-installed agents.
 import { readAgentsForSkillMatching } from "@/lib/agents-store";
-import { selectAttachableAgents } from "./attachable-agents";
+import { attachableAgentIdFor, selectAttachableAgents } from "./attachable-agents";
 import {
   createSkillFromTemplateAction,
   deletePersonalSkillAction,
@@ -646,7 +646,7 @@ export async function EditSkillPage({ params }: EditSkillPageProps) {
   // otherwise silently default to the first remaining option and let a save
   // re-target the skill onto a different agent. Detect that case and force an
   // explicit re-selection via a disabled placeholder.
-  const currentAgentIsAttachable = agents.some((agent) => agent.id === skill.agentId);
+  const currentAgentId = attachableAgentIdFor(agents, skill.agentId);
 
   return (
     <Main className="min-h-screen">
@@ -679,10 +679,10 @@ export async function EditSkillPage({ params }: EditSkillPageProps) {
               <NativeSelect
                 name="agentId"
                 required
-                defaultValue={currentAgentIsAttachable ? (skill.agentId ?? "") : ""}
+                defaultValue={currentAgentId}
                 className="w-full font-normal"
               >
-                {currentAgentIsAttachable ? null : (
+                {currentAgentId ? null : (
                   <option value="" disabled>
                     Select an agent
                   </option>

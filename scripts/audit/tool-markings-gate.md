@@ -52,6 +52,21 @@ Both registration shapes of the SDK take the same type,
 - a `register(ctx)` registration: `ctx.mcp.registerTool({ name, ..., annotations, handler })`
   (`HostMcpToolRegistration.annotations`, SDK ABI 2.14.0).
 
+Core's own tools declare them in the second argument of `registerTool`; core's
+registries type them as `McpToolMarkings` (`@cinatra-ai/mcp-server`), which
+requires all five. They are set by what the handler does (cinatra#6471):
+
+- `readOnlyHint: true` only when the handler and what it calls store nothing;
+- `destructiveHint: true` when a call can overwrite or delete something stored;
+  `false` for a write that only adds;
+- `idempotentHint: true` when a repeat with the same input leaves nothing more
+  behind: a write that raises a version, adds an audit row or adds a revision
+  each time declares `false`;
+- `openWorldHint: true` when the tool itself reaches a system outside Cinatra: a
+  connector, a remote server, a registry or a URL. The configured language model
+  is not such a system: a tool whose only outside call goes to that model (to
+  classify, summarize or embed data, for example) declares `false`.
+
 Core's MCP server passes a registration's `annotations` to `tools/list`
 unchanged on both shapes; the extension replay
 (`buildReplayedExtensionToolConfig`, `src/lib/extension-mcp-registry.ts`)
@@ -84,6 +99,8 @@ boots it:
   (`src/lib/mcp-server.ts`) against a recording server. A registration whose
   name no extension road registered is core's, owned by the root package
   (`cinatra`). Read position: the second argument's `annotations`.
+
+The recorder takes each registration's markings as they stand when it is made.
 
 A tool registered more than once (under several actor conditions, or on both
 extension roads) is one item: it misses a marking when one of its registrations
@@ -134,3 +151,40 @@ connectors.
 - The generated authorization inventory (`scripts/build-authz-inventory.mjs`)
   records each tool's markings, so the inventory itself shows a tool without
   them.
+
+## Recorded values of the connectors' tools
+
+The check above asks that the markings are there; this list holds their values
+(cinatra#7223). Core's MCP server reads them, so a connector version that turns
+a write into a read must not arrive unseen with a moved pin.
+
+`scripts/audit/tool-markings-values.recorded.json`, `values`: one entry per
+pinned connector tool that declares at least one hint, sorted by item, with each
+hint it declares: `readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`.
+
+- A value that differs from the entry fails; the failure names the tool, the
+  hint, the old value and the new one. So does a tool that is not in the list,
+  and an entry whose tool is gone or declares no hint.
+- The failure prints the lines to paste; a new or a dropped tool is a plain edit
+  of the list. `pnpm exec vitest run --config vitest.config.ts
+  src/lib/__tests__/tool-markings-gate.test.ts` prints them.
+- On a pull request's run the list is compared with the base's copy
+  (`GITHUB_BASE_REF`, or `TOOL_MARKINGS_BASE`). A hint that turns less careful
+  needs a `reason` of one sentence in its entry (at least six words of three
+  letters or more, four of them different), new for that change: a write
+  becomes a read, a destructive tool becomes not destructive, a tool that reaches
+  an outside system becomes one that does not. An undeclared hint counts with the
+  careful value. The reviewer of the pull request reads the reason.
+
+**Scope.** The registrations the check reads from the pinned connectors
+(`ctx.mcp.registerTool`, and the connector MCP modules under each actor
+condition), their `annotations`, the four hints declared `true` or `false`. Not
+read: `title`; core's own tools, whose values core's tests hold
+(`src/lib/__tests__/core-tool-markings*.test.ts`); what the stated limits above
+name. The reason is asked for a tool that the base's list holds under the same
+package and tool name. Whether a value is true stays the stated limit above.
+
+**Next stage.**
+
+- A change of `idempotentHint` needs the new value in the list and no reason.

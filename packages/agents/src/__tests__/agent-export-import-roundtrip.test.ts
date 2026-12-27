@@ -29,7 +29,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-export-import-roundtrip.test.ts
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, promises, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -107,7 +107,11 @@ vi.mock("../store", () => ({
   updateAgentTemplateOrigin: vi.fn(async () => undefined),
   resolveDefaultOrgId: vi.fn(async () => "org-1"),
 }));
-vi.mock("../agent-template-identity", async () => identityClaimMockFrom((n: string) => (state.templatesByPackageName.get(n) ?? null) as never));
+vi.mock("../agent-template-identity", async () => ({
+  ...(await identityClaimMockFrom((n: string) => (state.templatesByPackageName.get(n) ?? null) as never)),
+  // The claim preflight reads the database; publishing here is about the license.
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 
 // Auth seams: handlers.ts (session reads) + import-export-actions
 // (requireAdminSession before importAgentTemplateCore).
@@ -228,7 +232,8 @@ vi.mock("../auth-policy", () => ({
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
-import { readZipFiles } from "../zip-helpers";
+import { createZipBuffer, readZipFiles } from "../zip-helpers";
+import { publishAgentPackageFromGitDir } from "../verdaccio/client";
 import { __resetRegistryCacheForTests } from "../oas-compiler";
 
 // ---------------------------------------------------------------------------
@@ -719,5 +724,151 @@ describe("schema doc drift (#130)", () => {
   it("agent_import description documents upsert-by-packageName", () => {
     const desc = AGENT_BUILDER_TOOL_META["agent_import"].description;
     expect(desc).toMatch(/upsert/i);
+  });
+});
+
+// cinatra#6986: no type of license is excluded. Detection runs for real here.
+describe("the license entry at import and at publishing", () => {
+  type Files = Record<string, string | Buffer>;
+  const importWith = (license: unknown, files: Files = {}) =>
+    runImport(
+      createZipBuffer([
+        { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+        { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
+        { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }) },
+        ...Object.entries(files).map(([name, content]) => ({ name, content })),
+      ]).toString("base64"),
+    ).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
+
+  const publishWith = async (license: unknown, files: Files = {}, before = () => {}) => {
+    stageCanonicalPackage();
+    const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }));
+    rmSync(path.join(dir, "LICENSE"));
+    for (const [name, content] of Object.entries(files)) writeFileSync(path.join(dir, name), content);
+    before();
+    const publish = vi.mocked(publishAgentPackageFromGitDir);
+    publish.mockReset();
+    publish.mockResolvedValue({ packageName: PACKAGE_NAME, packageVersion: "1.2.3" } as never);
+    const result = (await handlers["agent_source_publish"]({
+      ...buildRequest("agent_source_publish", { packageSlug: PACKAGE_SLUG, destination: "private" }),
+      actor: { actorType: "user", source: "ui", userId: "u-admin", platformRole: "platform_admin" },
+    } as never)) as Record<string, unknown>;
+    return publish.mock.calls.length > 0 ? "accepted" : String(result.error);
+  };
+
+  const ACCEPTED = /^accepted$/;
+  it.each<[unknown, RegExp, Files?]>([
+    ["BUSL-1.1", ACCEPTED],
+    ["MIT OR Apache-2.0", ACCEPTED],
+    ["MIT OR GPL-3.0", ACCEPTED],
+    ["LicenseRef-Acme-Commercial", ACCEPTED],
+    ["SEE LICENSE IN EULA.txt", ACCEPTED, { "EULA.txt": "Terms." }],
+    ["SEE LICENSE IN EULA.txt", /"SEE LICENSE IN EULA\.txt".*holds no such file/, { LICENSE: "Terms." }],
+    ["SEE LICENSE IN .cinatra-published.json", /cannot hold the license text/, { ".cinatra-published.json": "Terms." }],
+    ["UNLICENSED", ACCEPTED, { LICENSE: "Terms." }],
+    ["UNLICENSED", /holds no license text/, { LICENSE: " \n" }],
+    ["MIT AND GPL-3.0", /MIT AND GPL-3\.0 requires explicit acknowledgement/],
+    ["Acme Commercial License", ACCEPTED],
+    ["GPL-v3", /GPL-v3 requires explicit acknowledgement/],
+    ["MIT OR GPL-v3", ACCEPTED],
+    [{ type: "BUSL-1.1", url: "https://example.com" }, ACCEPTED],
+    ["MIT OR UNLICENSED", /unclear.*"MIT OR Apache-2\.0"/],
+    [["MIT"], /does not name one license.*"MIT OR Apache-2\.0"/],
+    ["x".repeat(256), /longer than 255 bytes/],
+  ])("decides alike on both roads: %j", async (license, answer, files) => {
+    expect(await importWith(license, files)).toMatch(answer);
+    expect(await publishWith(license, files)).toMatch(answer);
+  });
+
+  it("does not take a symlink for the license text at publishing", async () => {
+    stageCanonicalPackage();
+    const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+    writeFileSync(path.join(dir, "terms"), "Terms.");
+    const link = (name: string) => symlinkSync("terms", path.join(dir, name));
+    expect(await publishWith("UNLICENSED", {}, () => link("LICENSE"))).toMatch(/holds no license text/);
+    expect(await publishWith("SEE LICENSE IN EULA.txt", {}, () => link("EULA.txt"))).toMatch(/holds no such file/);
+  });
+
+  it("exports the license file the entry names, byte for byte", async () => {
+    const terms = Buffer.from("\u00a9 M\u00fcller, alle Rechte", "latin1");
+    await publishWith("SEE LICENSE IN EULA.txt", { "EULA.txt": terms });
+    seedTemplate();
+    const zip = Buffer.from((await runExport("tpl-1")).zipBase64 as string, "base64");
+    expect(readZipFiles(zip).has("EULA.txt")).toBe(true);
+    expect(zip.includes(terms)).toBe(true);
+    expect(await runImport(zip.toString("base64")).then((r) => r.error ?? "accepted")).toBe("accepted");
+  });
+
+  it("exports nothing when a license file cannot be read", async () => {
+    await publishWith("SEE LICENSE IN EULA.txt", { "EULA.txt": "Terms." });
+    seedTemplate();
+    const read = promises.readFile;
+    const denied = vi.spyOn(promises, "readFile").mockImplementation(((file: string, ...rest: []) =>
+      path.basename(file) === "EULA.txt" ? Promise.reject(new Error("EACCES")) : read(file, ...rest)) as never);
+    const result = await runExport("tpl-1").finally(() => denied.mockRestore());
+    expect(result).toEqual({
+      error:
+        "Export failed: EULA.txt of the package cannot be read, so its license is not known. " +
+        "Correct the file or its permissions, then try again.",
+    });
+  });
+
+  it("does not take a symlink member of the archive for the license text", async () => {
+    const zip = createZipBuffer([
+      { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+      { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license: "UNLICENSED" }) },
+      { name: "LICENSE", content: "cinatra/oas.json" },
+    ]);
+    // The last central directory entry is LICENSE; its external attributes carry the file type.
+    zip.writeUInt32LE((0o120777 << 16) >>> 0, zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 38);
+    const outcome = await runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
+    expect(outcome).toMatch(/holds no license text/);
+  });
+});
+
+// cinatra#7068: a compressed member was taken for its own content.
+describe("agent_import refuses an archive with a compressed member", () => {
+  const archive = () =>
+    createZipBuffer([
+      { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+      { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license: "MIT" }) },
+      { name: "skills/notes.md", content: "Notes" },
+    ]);
+  const outcomeOf = (zip: Buffer) =>
+    runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
+  // A temporary folder that does not exist yet: the first staged file creates it,
+  // and the import's own cleaning up leaves it in place.
+  let base: string;
+  let staging: string;
+  beforeEach(() => {
+    base = mkdtempSync(path.join(tmpdir(), "zip-7068-"));
+    staging = path.join(base, "staging");
+    vi.stubEnv("TMPDIR", staging);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it.each([
+    [8, "method 8, deflate"],
+    [93, "method 93"],
+  ])("names the member and the method (%i), and writes nothing", async (method, words) => {
+    // The last member; the ones before it can be read.
+    for (const [signature, offset] of [[[0x50, 0x4b, 0x01, 0x02], 10], [[0x50, 0x4b, 0x03, 0x04], 8]] as const) {
+      const zip = archive();
+      zip.writeUInt16LE(method, zip.lastIndexOf(Buffer.from(signature)) + offset);
+      const outcome = await outcomeOf(zip);
+      expect(outcome).toContain('"skills/notes.md"');
+      expect(outcome).toContain(words);
+      expect(existsSync(staging)).toBe(false);
+      expect(state.createCalls).toHaveLength(0);
+    }
+  });
+
+  it("imports the same archive without compression as before", async () => {
+    expect(await outcomeOf(archive())).toBe("accepted");
+    expect(existsSync(staging)).toBe(true);
   });
 });

@@ -1,7 +1,7 @@
 {
   "$schema": "./upgrade-matrix.schema.json",
   "schemaVersion": "1.0.0",
-  "revision": 4,
+  "revision": 5,
   "baselineRelease": "0.1.9",
   "generatedNote": "Supported source->target upgrade matrix for every stateful service in docker-compose.yml. Hand-authored source of truth; completeness + pin-drift + schema conformance are gated by scripts/check-upgrade-matrix.mjs (and the vitest suite scripts/ci/__tests__/upgrade-matrix.test.mjs). Human-readable inventory + rationale: docs/internals/architecture/stateful-service-inventory.md. Slice 1 of the upgrade-paths epic (cinatra#1420 / cinatra#1419). This slice defines the DATA; the CLI preflight + `db upgrade-major` (cinatra-cli#128/#129) and the works-after upgrade-from arm (cinatra#1421/#1422) are the consumers.",
   "stateClasses": [
@@ -101,33 +101,9 @@
       "appManagedSchema": true,
       "upstreamDictated": true,
       "baselinePin": { "image": "twentycrm/twenty:v2.7.3", "major": "v2.7.3", "digest": null },
-      "notes": "Twenty CRM's app local-storage volume (uploads / .local-storage), also mounted by twenty-worker. File-tree state coupled to twenty-db (grouped under family postgres, its coupled engine, like wordpress-files/drupal-files). The image tag is already release-pinned (${TWENTY_TAG:-v2.7.3}, an immutable Twenty release), NOT one of the two floating tags. Twenty runs its own schema migrations at boot; a Twenty app major moves this pin in a reviewable diff.",
+      "notes": "Twenty CRM's app local-storage volume (uploads / .local-storage), also mounted by twenty-worker. File-tree state coupled to twenty-db (grouped under family postgres, its coupled engine, like wordpress-files/drupal-files). The image tag is already release-pinned (${TWENTY_TAG:-v2.7.3}, an immutable Twenty release). Twenty runs its own schema migrations at boot; a Twenty app major moves this pin in a reviewable diff.",
       "transitions": [
         { "from": "v2.7.3", "to": "v2.7.3", "supported": true, "mechanism": "app-managed-boot-migration", "skippedMajor": "n-a", "downgrade": false, "notes": "Upstream-dictated hold; Twenty performs its own in-place upgrade at boot." }
-      ]
-    },
-    {
-      "id": "plane-postgres",
-      "composeService": "plane-db",
-      "volume": "cinatra-plane-pgdata",
-      "family": "postgres",
-      "profile": "plane",
-      "stateClass": "canonical-data",
-      "migrationMechanism": "logical-dump-restore",
-      "appManagedSchema": true,
-      "upstreamDictated": true,
-      "baselinePin": { "image": "postgres:15.7-alpine", "major": "15", "digest": null },
-      "coupledAppImages": [
-        { "image": "makeplane/plane-backend:v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139", "major": "1.3.1", "digest": "sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139", "floatingBefore": "makeplane/plane-backend:stable" },
-        { "image": "makeplane/plane-live:v1.3.1@sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d", "major": "1.3.1", "digest": "sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d", "floatingBefore": "makeplane/plane-live:stable" },
-        { "image": "makeplane/plane-frontend:v1.3.1@sha256:c178fd85c4588165262cfe748bd103fdeccebbbab827c53e71b9ce32fff84f86", "major": "1.3.1", "digest": "sha256:c178fd85c4588165262cfe748bd103fdeccebbbab827c53e71b9ce32fff84f86", "floatingBefore": "makeplane/plane-frontend:stable" },
-        { "image": "makeplane/plane-space:v1.3.1@sha256:e08c2c8741ae6f81a9326dc9201e7e09c0c411b87a20198f9ea9e5cf2fae3488", "major": "1.3.1", "digest": "sha256:e08c2c8741ae6f81a9326dc9201e7e09c0c411b87a20198f9ea9e5cf2fae3488", "floatingBefore": "makeplane/plane-space:stable" },
-        { "image": "makeplane/plane-admin:v1.3.1@sha256:ff9219127a2c2c4a4bb066d6a0e25a5fc6a11204cf8484b521dada53d696fe43", "major": "1.3.1", "digest": "sha256:ff9219127a2c2c4a4bb066d6a0e25a5fc6a11204cf8484b521dada53d696fe43", "floatingBefore": "makeplane/plane-admin:stable" },
-        { "image": "makeplane/plane-proxy:v1.3.1@sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27", "major": "1.3.1", "digest": "sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27", "floatingBefore": "makeplane/plane-proxy:stable" }
-      ],
-      "notes": "Plane's Postgres (profile plane). The Plane app images (backend/live/frontend/space/admin/proxy) run IMPLICIT DB migrations against this data dir at boot (plane-migrator), so they are frozen alongside the engine (coupledAppImages) and were the floating `:stable` tags this slice pinned to v1.3.1 (immutable, digest-bound) via the ${PLANE_TAG:-...} default. Postgres major is Plane-dictated (15.7); we track upstream.",
-      "transitions": [
-        { "from": "15", "to": "15", "supported": true, "mechanism": "logical-dump-restore", "skippedMajor": "n-a", "downgrade": false, "notes": "Held at the Plane-dictated major. A Plane-driven Postgres major moves both this pin AND the coupled app-image pins in one reviewable diff." }
       ]
     },
     {
@@ -261,59 +237,9 @@
       "appManagedSchema": false,
       "upstreamDictated": true,
       "baselinePin": { "image": "redis:7", "major": "7", "digest": null },
-      "notes": "Twenty's Redis (profile twenty). Persists to a named volume mounted at /data, mirroring its peer plane-redis: the state is still cache/queue (discard-recreate on any bump), but the volume must be NAMED so the fail-closed recreate preflight can identify it — an anonymous mount made the preflight fail closed and blocked a fresh isolated install (cinatra#2329). Upstream-dictated major.",
+      "notes": "Twenty's Redis (profile twenty). Persists to a named volume mounted at /data: the state is still cache/queue (discard-recreate on any bump), but the volume must be NAMED so the fail-closed recreate preflight can identify it — an anonymous mount made the preflight fail closed and blocked a fresh isolated install (cinatra#2329). Upstream-dictated major.",
       "transitions": [
         { "from": "7", "to": "7", "supported": true, "mechanism": "discard-recreate", "skippedMajor": "n-a", "downgrade": false, "notes": "Upstream-dictated hold. Ephemeral cache -> a bump just recreates." }
-      ]
-    },
-    {
-      "id": "plane-redis",
-      "composeService": "plane-redis",
-      "volume": "cinatra-plane-redisdata",
-      "family": "valkey",
-      "profile": "plane",
-      "stateClass": "cache",
-      "migrationMechanism": "discard-recreate",
-      "appManagedSchema": false,
-      "upstreamDictated": true,
-      "baselinePin": { "image": "valkey/valkey:7.2.11-alpine", "major": "7.2.11", "digest": null },
-      "notes": "Plane's Valkey (profile plane). Cache/queue for Plane; Plane-dictated. Valkey RDB/AOF is downgrade-unsafe like Redis, but the state is regenerable, so discard-recreate is the fail-safe path.",
-      "transitions": [
-        { "from": "7.2.11", "to": "7.2.11", "supported": true, "mechanism": "discard-recreate", "skippedMajor": "n-a", "downgrade": false, "notes": "Plane-dictated hold. A Plane-driven Valkey major moves this pin in a reviewable diff; cache is discard-recreate." }
-      ]
-    },
-    {
-      "id": "plane-rabbitmq",
-      "composeService": "plane-mq",
-      "volume": "cinatra-plane-rabbitmq",
-      "family": "rabbitmq",
-      "profile": "plane",
-      "stateClass": "queue",
-      "migrationMechanism": "discard-recreate",
-      "appManagedSchema": false,
-      "upstreamDictated": true,
-      "baselinePin": { "image": "rabbitmq:3.13.6-management-alpine", "major": "3.13.6", "digest": null },
-      "notes": "Plane's RabbitMQ (profile plane). Queue state is drainable, so discard-recreate is the fail-safe path. The 3.x -> 4.x hop is FEATURE-FLAG-GATED: ALL stable feature flags must be enabled on 3.13 BEFORE the 4.0 jump (4.0 requires them and refuses to boot otherwise). Skipping through the flag graph (e.g. 3.12 -> 4.0 without enabling 3.13's flags) is unsupported.",
-      "transitions": [
-        { "from": "3.13.6", "to": "3.13.6", "supported": true, "mechanism": "discard-recreate", "skippedMajor": "n-a", "downgrade": false, "notes": "Plane-dictated hold." },
-        { "from": "3.13", "to": "4.0", "supported": false, "mechanism": "discard-recreate", "skippedMajor": "sequential-only", "downgrade": false, "notes": "FAIL-CLOSED until the feature-flag hop is enabled+proven: enable ALL stable 3.13 feature flags first, then jump. Drain-and-recreate is the operational fallback (queue state is regenerable)." }
-      ]
-    },
-    {
-      "id": "plane-minio",
-      "composeService": "plane-minio",
-      "volume": "cinatra-plane-uploads",
-      "family": "minio",
-      "profile": "plane",
-      "stateClass": "object-store",
-      "migrationMechanism": "object-store-in-place",
-      "appManagedSchema": false,
-      "upstreamDictated": false,
-      "baselinePin": { "image": "minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e", "major": "RELEASE.2025-09-07T16-13-09Z", "digest": "sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e", "floatingBefore": "minio/minio:latest" },
-      "notes": "Plane's object store for uploads. FROZEN this slice from the floating `:latest` to the immutable dated release RELEASE.2025-09-07T16-13-09Z (digest-bound). Object-store data must be PRESERVED across an upgrade (in-place; MinIO rolls forward the same erasure/single-drive server line). KNOWN-UNKNOWN: an existing `latest` volume has an unrecorded last-writer release — the deployed-version ledger (cinatra-cli#128) records the running release at preflight; until it does, an unclassified source is fail-closed. A release that dropped the legacy fs-mode/gateway is a hard boundary (the pinned line is already the current server, so no boundary is crossed by holding).",
-      "transitions": [
-        { "from": "RELEASE.2025-09-07T16-13-09Z", "to": "RELEASE.2025-09-07T16-13-09Z", "supported": true, "mechanism": "object-store-in-place", "skippedMajor": "n-a", "downgrade": false, "notes": "Baseline hold. A dated-release bump rides a reviewable pin-diff; object data rolls forward in place." },
-        { "from": "unknown-latest", "to": "RELEASE.2025-09-07T16-13-09Z", "supported": false, "mechanism": "object-store-in-place", "skippedMajor": "n-a", "downgrade": false, "notes": "FAIL-CLOSED: an existing `:latest` volume whose writer release is unknown must be classified by the preflight ledger before an upgrade is attempted." }
       ]
     },
     {

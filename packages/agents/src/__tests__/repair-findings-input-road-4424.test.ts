@@ -63,8 +63,8 @@ const DECLARED = { repairCapable: true, repairFindingsInput: { input: "instructi
 // the Drupal pin moved to 158d9a11, which still declares it;
 // cinatra#3828 moved both pins to the commits that carry the conformance caller; their package.json is unchanged.
 const CMS_AGENTS = [
-  { packageName: "@cinatra-ai/drupal-agent", dir: "drupal-agent", sha: "099e6e64af86a514853b2a429dfa7e9e0828efb5" },
-  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "60886db7b82646399ec5914a2f2ca18e01be2bfc" },
+  { packageName: "@cinatra-ai/drupal-agent", dir: "drupal-agent", sha: "3d04c9bdf5974338501a01e0c4302ac2d008cb87" },
+  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "3dbed2010ddc2e693429563fda8c095ec5270f0e" },
 ] as const;
 
 function devLock(): LockEntry[] {
