@@ -73,7 +73,7 @@ import {
   readFlowControlTopology,
   resolveHeldComponent,
 } from "./artifact-binding";
-import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
+import type { ContextFlow, PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
 import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, HOST_TRANSPORT_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
@@ -1657,7 +1657,7 @@ function contextPauseOfWholeFlow(
 // must ask the person nothing, so what is not a renderer gate counts too).
 function subflowFiresNonContextRuntimeGate(
   subflow: Record<string, unknown> | null,
-  contextFlows: ReadonlySet<object>,
+  contextFlows: ReadonlyMap<object, ContextFlow>,
   anyPause = false,
 ): boolean {
   if (!subflow) return true;
@@ -1672,7 +1672,7 @@ function subflowFiresNonContextRuntimeGate(
   // the compiler reads the whole flow (`contextPauseOfWholeFlow`); every other
   // marked flow is read as firing (fail closed), whatever it holds.
   const contextPauses = new Set<object>();
-  for (const flow of anyPause ? [] : contextFlows) {
+  for (const flow of anyPause ? [] : contextFlows.keys()) {
     const pause = contextPauseOfWholeFlow(flow as Record<string, unknown>, isPause);
     if (pause) contextPauses.add(pause);
   }
@@ -2861,7 +2861,7 @@ export async function compileOasAgentJson(opts: {
     const node = hasOwn(localRefs, id) ? (localRefs[id] as Record<string, unknown> | null) : null;
     if (node === null || typeof node !== "object") return false;
     const holdsAPause = (held: unknown): boolean =>
-      subflowFiresNonContextRuntimeGate(resolveHeldComponent(held, [localRefs]), new Set(), true);
+      subflowFiresNonContextRuntimeGate(resolveHeldComponent(held, [localRefs]), new Map(), true);
     switch (node["component_type"]) {
       case "InputMessageNode":
         return true;

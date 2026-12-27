@@ -192,14 +192,26 @@ describe("resolveContextNodeProvenance", () => {
     expect(resolveContextNodeProvenance(oas, "ctx-slotA-resolve_context")).toEqual({
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
+      packageName: "@cinatra-ai/child-a",
     });
     expect(
       resolveContextNodeProvenance(oas, "ctx-slotA-finalize_interactive"),
-    ).toEqual({ slotId: "slotA", kind: "finalize", anchor: "marker" });
+    ).toEqual({ slotId: "slotA", kind: "finalize", packageName: "@cinatra-ai/child-a" });
     expect(
       resolveContextNodeProvenance(oas, "ctx-slotB-finalize_autonomous"),
-    ).toEqual({ slotId: "slotB", kind: "finalize", anchor: "marker" });
+    ).toEqual({ slotId: "slotB", kind: "finalize", packageName: "@cinatra-ai/child-b" });
+  });
+
+  it("rejects a flow that two markers name for different slots", () => {
+    const flow = childSubflow("slotA");
+    const refs = flow.$referenced_components as Record<string, unknown>;
+    refs.duplicate = {
+      component_type: "FlowNode",
+      id: "another",
+      subflow: { $component_ref: "child-slotA__context-slotA-subflow" },
+      metadata: { cinatra: { purpose: "loader-injected-context-resolution-for-slotB" } },
+    };
+    expect(resolveContextNodeProvenance(flow, "ctx-slotA-resolve_context")).toBeNull();
   });
 
   it("returns null for an unknown node id (fail closed)", () => {
@@ -269,37 +281,6 @@ describe("resolveContextNodeProvenance", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// cinatra#1151 regression — REAL-grammar parity + the marker-present-but-drifted
-// fail-closed boundary.
-//
-// The synthetic orchestratorOas() above is hand-built to MATCH the verifier, so
-// by construction it cannot catch a divergence between the real OAS COMPILER's
-// output grammar and what the re-anchor expects — which is exactly the class of
-// failure #1151 hit at runtime: a run whose INSTALLED OAS was a stale/drifted
-// build that STILL carried the 3 `author-placed-context-resolution-for-<slot>`
-// markers and the `ctx-<slot>-resolve_context` node, yet 403'd with
-// `attestation_node_unrecognized`.
-//
-// Root cause (grounded in #1151): a STALE/DRIFTED installed OAS, NOT a verifier
-// bug — the current canonical build re-anchors cleanly, and the fail-closed
-// rejection of a drifted build is the intended #907 security boundary (the
-// durable structural fix is the loader-owned context-subflow injection redesign,
-// tracked in the run-identity-spine epic #1192; the immediate unblock is a
-// re-import of a current build). This suite is a REGRESSION GUARD for that
-// boundary, not a change to product behavior:
-//   1. `blogPipelineCompiledOas()` mirrors the REAL compiled grammar (the actual
-//      `<child-agent>__context-<slot>-subflow` def naming, the marker sibling in
-//      the child subflow, `{{CINATRA_BASE_URL}}` url templating, 3 composed
-//      children) so a future verifier over-tightening that breaks the shipped
-//      build is caught here.
-//   2. The two "drift" cases assert that a build which STILL carries all 3
-//      markers + the node but whose marker->subflow binding has drifted (a
-//      renamed `$component_ref`, or a duplicated inline of the ctx node) STILL
-//      fails closed with `attestation_node_unrecognized` — locking the boundary
-//      against a future fail-OPEN regression (which would let a composed child
-//      resolve a sibling's slot on any marker-bearing build).
-// ---------------------------------------------------------------------------
 function blogPipelineCompiledOas(): Record<string, unknown> {
   // Real composed children, faithful to blog-pipeline-agent's compiled OAS.
   const children: Array<{ agent: string; slot: string }> = [
@@ -367,31 +348,22 @@ describe("cinatra#1151 — real-grammar re-anchor + drifted-build fail-closed bo
   it("re-anchors every context node of the canonical blog-pipeline grammar", () => {
     const oas = blogPipelineCompiledOas();
     for (const slot of ["ideaContext", "draftContext", "imagePromptContext"]) {
-      expect(resolveContextNodeProvenance(oas, `ctx-${slot}-resolve_context`)).toEqual({
+      expect(resolveContextNodeProvenance(oas, `ctx-${slot}-resolve_context`)).toMatchObject({
         slotId: slot,
         kind: "resolve",
-        anchor: "marker",
       });
-      expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_interactive`)).toEqual({
+      expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_interactive`)).toMatchObject({
         slotId: slot,
         kind: "finalize",
-        anchor: "marker",
       });
-      expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_autonomous`)).toEqual({
+      expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_autonomous`)).toMatchObject({
         slotId: slot,
         kind: "finalize",
-        anchor: "marker",
       });
     }
   });
 
   it("#1151: markers PRESENT but the marker->subflow ref DRIFTED still fails closed (never fail-open)", () => {
-    // The exact #1151 stale-install symptom: the build STILL carries all 3
-    // author-placed markers + the node, but the compiled marker `$component_ref`
-    // no longer names the def that encloses the ctx node (a grammar drift
-    // between the installed build and the verifier's ground truth). The re-anchor
-    // MUST reject it — accepting a marker-bearing-but-unanchorable build would
-    // reopen the #907 sibling-slot hole.
     const oas = blogPipelineCompiledOas();
     let markerCount = 0;
     const severRefs = (node: unknown): void => {
@@ -501,13 +473,13 @@ describe("evaluateContextAttestation — fail-closed matrix", () => {
       ok: true,
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
+      packageName: "@cinatra-ai/child-a",
     });
     expect(evaluateContextAttestation(goodInput("slotB", "finalize"))).toEqual({
       ok: true,
       slotId: "slotB",
       kind: "finalize",
-      anchor: "marker",
+      packageName: "@cinatra-ai/child-b",
     });
   });
 
@@ -568,8 +540,8 @@ describe("evaluateContextAttestation — fail-closed matrix", () => {
 
   it("missing/malformed headers → attestation_missing", () => {
     expect(
-      evaluateContextAttestation({ ...goodInput("slotA", "resolve"), nodeIdHeader: null }).ok,
-    ).toBe(false);
+      evaluateContextAttestation({ ...goodInput("slotA", "resolve"), nodeIdHeader: null }),
+    ).toMatchObject({ ok: false, code: "attestation_missing" });
     const res = evaluateContextAttestation({
       ...goodInput("slotA", "resolve"),
       attestationHeader: "garbage",
@@ -654,7 +626,7 @@ describe("#1192 — v2 expiry + legacy v1 acceptance", () => {
 
   it("ACCEPTANCE: a fresh v2 attestation passes (and is NOT flagged legacy)", () => {
     const res = evalV2(NOW_S + 60);
-    expect(res).toEqual({ ok: true, slotId: "slotA", kind: "resolve", anchor: "marker" });
+    expect(res).toEqual({ ok: true, slotId: "slotA", kind: "resolve", packageName: "@cinatra-ai/child-a" });
     // no legacyV1 marker on a v2 accept
     if (res.ok) expect(res.legacyV1).toBeUndefined();
   });
@@ -728,7 +700,7 @@ describe("#1192 — v2 expiry + legacy v1 acceptance", () => {
       ok: true,
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
+      packageName: "@cinatra-ai/child-a",
       legacyV1: true,
     });
   });

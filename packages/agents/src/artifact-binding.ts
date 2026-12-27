@@ -904,10 +904,7 @@ export function forEachNestedObject(
 // `metadata.cinatra.purpose` = `<prefix><slotId>`, and its `subflow` holds
 // the flow of the context step: in place, or by a reference in either form the
 // loader accepts (`{ "$component_ref": id }` or the bare id). The
-// compiler (readContextFlows) and the server's context verifier (src/lib/
-// artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
-// and readContextMarkers) ask here. It sits in this
-// module because all of them can load it without a new module on a route. The
+// compiler and context routes share this reader. The
 // loader writes the same two prefixes in its own language
 // (docker/wayflow/context_subflow_injection.py); a test compares them.
 // ---------------------------------------------------------------------------
@@ -916,8 +913,6 @@ export type ContextMarkerFamily = "author-placed" | "loader-injected";
 export type ContextMarker = {
   slotId: string;
   family: ContextMarkerFamily;
-  /** The id of the flow the marker wraps (its `subflow` reference, in either form), or null. */
-  flowId: string | null;
   /** The marker node itself (the same object as in the document). */
   node: Record<string, unknown>;
 };
@@ -993,66 +988,94 @@ export function readContextMarker(value: unknown): ContextMarker | null {
     return {
       slotId: purpose.slice(prefix.length),
       family,
-      flowId: componentRefId(value["subflow"]),
       node: value,
     };
   }
   return null;
 }
 
+/** One context step of the host: its marker, and the one package it asks for
+ *  (null when no package or more than one is named). */
+export type ContextFlow = { marker: ContextMarker; packageName: string | null };
+
 /** The flows that are the host's context steps, as the objects the document
- *  holds: each flow that a marked FlowNode wraps through its `subflow`, by a
- *  reference in either form or written in place, and that no structural holder
- *  of any other kind or place (any key of NESTING_KEYS, through lists of any
- *  nesting: `forEachHeldValue`) reaches. Only structural
- *  nesting is read (NESTING_KEYS), so a marker inside a step's payload is data
- *  and names no flow. A reference is the entry of the nearest enclosing
- *  `$referenced_components`, so a flow of the same id elsewhere is another
- *  flow; a reference that no enclosing scope resolves marks nothing. The compiler leaves out the context pause of
- *  these flows when it looks for a real pause. */
-export function readContextFlows(document: unknown): ReadonlySet<object> {
-  const marked = new Set<object>();
-  const wrappedOtherwise = new Set<object>();
-  // Every component a holder's value reaches, through lists of any nesting
-  // (`forEachHeldValue`).
-  const reached = (held: unknown, scopes: readonly Record<string, unknown>[], add: (flow: Record<string, unknown>) => void): void =>
-    forEachHeldValue(held, (v) => {
-      const flow = resolveHeldComponent(v, scopes);
-      if (flow) add(flow);
-    });
-  const walk = (value: unknown, outer: readonly Record<string, unknown>[]): void => {
+ *  holds: each flow that exactly one step calls, a marked FlowNode through its
+ *  `subflow`, by a reference in either form or written in place. Any other
+ *  holder (any key of NESTING_KEYS, through lists of any nesting:
+ *  `forEachHeldValue`) that reaches the flow makes it no context step (fail
+ *  closed). Only structural nesting is read (NESTING_KEYS), so a marker inside
+ *  a step's payload is data and names no flow. A reference is the entry of the
+ *  nearest enclosing `$referenced_components`, so a flow of the same id
+ *  elsewhere is another flow. A reference that no enclosing scope resolves marks
+ *  nothing, but counts as a call of every flow under that key: the runtime keeps
+ *  one index of all keys. The compiler leaves out the context pause of these
+ *  flows when it looks for a real pause; the context routes accept a call from
+ *  these flows only.
+ *
+ *  The package is that of the flow that holds the marked step, as the loader
+ *  reads it (context_subflow_injection.py `_resolve_owner_package`): the name
+ *  the flow itself declares and the name on each step that calls it. All must be
+ *  the same. The document's own root flow has none here: it is the run's agent. */
+export function readContextFlows(document: unknown): ReadonlyMap<object, ContextFlow> {
+  type Component = Record<string, unknown>;
+  type Call = { id: string | null; target: Component | null; step: Component; within: Component | null; marker: ContextMarker | null };
+  const calls: Call[] = [];
+  const keyOf = new Map<Component, string>();
+  const walk = (value: unknown, outer: readonly Component[], within: Component | null): void => {
     if (Array.isArray(value)) {
-      for (const item of value) walk(item, outer);
+      for (const item of value) walk(item, outer, within);
       return;
     }
     if (!isPlainObject(value)) return;
     const own = value["$referenced_components"];
     const scopes = isPlainObject(own) ? [own, ...outer] : outer;
-    const isContextStep = value["component_type"] === "FlowNode" && readContextMarker(value) !== null;
-    // Every structural holder (NESTING_KEYS, the one list) is read: the marker's
-    // own `subflow` marks its flow; a flow any other holder reaches (another
-    // step's subflow, a parallel branch, a tool's or an agent's flow, ...) is
-    // used elsewhere too, and is no context step (fail closed).
-    // Only the marker's own `subflow`, as one reference or a flow in place,
-    // marks; anything deeper in it, and every other holder, is a use elsewhere.
+    const inner = value["component_type"] === "Flow" ? value : within;
+    const marker = value["component_type"] === "FlowNode" ? readContextMarker(value) : null;
     for (const key of NESTING_KEYS) {
       if (key === "$referenced_components") continue;
-      const own = isContextStep && key === "subflow" ? resolveHeldComponent(value[key], scopes) : null;
-      if (own) marked.add(own);
-      else reached(value[key], scopes, (flow) => wrappedOtherwise.add(flow));
+      // Only the marker's own `subflow`, as one reference or a flow in place,
+      // marks; a list in it, and every other holder, is a call from elsewhere.
+      const marks = key === "subflow" && !Array.isArray(value[key]) ? marker : null;
+      forEachHeldValue(value[key], (held) => {
+        calls.push({ id: componentRefId(held), target: resolveHeldComponent(held, scopes), step: value, within, marker: marks });
+      });
+      walk(value[key], scopes, inner);
     }
-    for (const key of NESTING_KEYS) {
-      if (key === "$referenced_components") for (const entry of Object.values(isPlainObject(own) ? own : {})) walk(entry, scopes);
-      else walk(value[key], scopes);
+    if (!isPlainObject(own)) return;
+    for (const [key, entry] of Object.entries(own)) {
+      if (isPlainObject(entry)) keyOf.set(entry, key);
+      walk(entry, scopes, inner);
     }
   };
-  walk(document, []);
-  return new Set([...marked].filter((flow) => !wrappedOtherwise.has(flow)));
+  walk(document, [], null);
+
+  const callsOf = (flow: Component): Call[] =>
+    calls.filter((c) => c.target === flow || (c.target === null && c.id !== null && c.id === keyOf.get(flow)));
+  const declaredPackage = (component: Component): unknown => {
+    const metadata = component["metadata"];
+    const cinatra = isPlainObject(metadata) ? metadata["cinatra"] : undefined;
+    return isPlainObject(cinatra) ? cinatra["packageName"] : undefined;
+  };
+  const ownerOf = (flow: Component | null): string | null => {
+    if (flow === null || flow === document) return null;
+    // The loader finds a flow's callers by the flow's own `id`, the runtime by
+    // its key: a name found either way counts.
+    const callers = [...callsOf(flow), ...calls.filter((c) => c.id !== null && c.id === flow["id"])];
+    const names = new Set([declaredPackage(flow), ...callers.map((c) => declaredPackage(c.step))].filter((n) => typeof n === "string" && n !== ""));
+    const [name] = names;
+    return names.size === 1 && typeof name === "string" ? name : null;
+  };
+
+  const flows = new Map<object, ContextFlow>();
+  for (const { target, marker, within } of calls) {
+    if (marker && target?.["component_type"] === "Flow" && callsOf(target).length === 1) {
+      flows.set(target, { marker, packageName: ownerOf(within) });
+    }
+  }
+  return flows;
 }
 
-/** Every context marker a document carries, at any depth and in any position,
- *  payload included, in walk order: the server's verifier refuses a slot such
- *  a marker names, as the loader injects no step for it. */
+/** All context markers in walk order, including those in payloads. */
 export function readContextMarkers(document: unknown): ContextMarker[] {
   const out: ContextMarker[] = [];
   const walk = (value: unknown): void => {

@@ -1,25 +1,16 @@
-// cinatra#1196 — multi-vendor OAS resolution at the context-route trust root.
-//
-// The front door (readInstalledOas via the shared runtime-mount resolver) must
-// resolve an operator/third-party-vendor agent's installed OAS exactly like a
-// first-party one: scope-derived `<mount>/<vendor>/<slug>/cinatra/oas.json`,
-// never a first-party-only regex + literal "cinatra-ai" segment, and never a
-// vendor enumeration that would let a same-slug package under one vendor
-// shadow another (#538 class). Both trust-root call sites are covered:
-//   1. loadTrustedSlot (the slot front door) — same-slug agents under
-//      "acme-operator" and "cinatra-ai" each resolve their OWN installed OAS
-//      (distinct slot sets prove which file was read);
-//   2. deriveContextRouteContext's composed-child runOas read (the #907
-//      attestation + #822 binding walk) — a fully NON-first-party parent/child
-//      pair anchors and binds end-to-end on the run-token path.
-// Fixtures are REAL files under a temp runtime mount root (readInstalledOas
-// and the shared resolver run for real, as in the declaration-gate suite).
+import fixture from "../../../../docker/wayflow/tests/fixtures/context_run_flow.json";
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 vi.mock("server-only", () => ({}));
+
+const readRunStepToolPolicy = vi.fn();
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readRunStepToolPolicy: (...args: unknown[]) => readRunStepToolPolicy(...args),
+  RunStepToolPolicyRefusal: class extends Error {},
+}));
 
 const MOUNT_ROOT = mkdtempSync(join(tmpdir(), "ctx-multivendor-"));
 
@@ -75,13 +66,8 @@ const FIRST_PARTY_LEAF_PKG = "@cinatra-ai/leaf-agent";
 const OPERATOR_SLOT = "operatorIdeaContext";
 const FIRST_PARTY_SLOT = "firstPartyIdeaContext";
 
-// Composed run package (operator scope) for the runOas call site.
-const OPERATOR_PKG = "@acme-operator/parent-agent";
-
-// Composed non-first-party pair for the runOas call site.
-const CHILD_PKG = "@acme-operator/child-agent";
-const COMPOSED_SLOT = "composedIdeaContext";
-const NODE = `ctx-${COMPOSED_SLOT}-resolve_context`;
+const OPERATOR_PKG = "@example/composite";
+const CHILD_PKG = "@example/left";
 const CTX_ID = "ctx-run-1";
 const KEY = "attest-key-under-test";
 
@@ -103,38 +89,6 @@ function leafOasFile(packageName: string, slotId: string): string {
   });
 }
 
-/** Slim composed parent (mirrors the declaration-gate fixture, non-first-party
- *  scope): the inlined child def DECLARES the slot; the referencing FlowNode
- *  names the child package. */
-function slimParentOasFile(): string {
-  return JSON.stringify({
-    component_type: "Flow",
-    id: "parent-root",
-    start_node: { $component_ref: "start" },
-    nodes: [{ $component_ref: "child_flow" }],
-    metadata: { cinatra: { packageName: OPERATOR_PKG } },
-    $referenced_components: {
-      start: { component_type: "StartNode", id: "start" },
-      "child-agent-subflow": {
-        component_type: "Flow",
-        id: "child-agent-subflow",
-        start_node: { $component_ref: "child__start" },
-        nodes: [],
-        metadata: { cinatra: { contextSlots: [slot(COMPOSED_SLOT)] } },
-        $referenced_components: {
-          child__start: { component_type: "StartNode", id: "child__start" },
-        },
-      },
-      child_flow: {
-        component_type: "FlowNode",
-        id: "child_flow",
-        subflow: { $component_ref: "child-agent-subflow" },
-        metadata: { cinatra: { packageName: CHILD_PKG } },
-      },
-    },
-  });
-}
-
 function writeOas(vendor: string, slugDir: string, contents: string): void {
   const dir = join(MOUNT_ROOT, vendor, slugDir, "cinatra");
   mkdirSync(dir, { recursive: true });
@@ -146,8 +100,7 @@ beforeAll(() => {
   // vendor and under first-party, each declaring a DIFFERENT slot.
   writeOas("acme-operator", "leaf-agent", leafOasFile(OPERATOR_LEAF_PKG, OPERATOR_SLOT));
   writeOas("cinatra-ai", "leaf-agent", leafOasFile(FIRST_PARTY_LEAF_PKG, FIRST_PARTY_SLOT));
-  // Composed operator parent (slim declaration format) for the runOas walk.
-  writeOas("acme-operator", "parent-agent", slimParentOasFile());
+  writeOas("example", "left", JSON.stringify(fixture.installed.$referenced_components.left));
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
 });
 
@@ -225,30 +178,30 @@ const RUN = {
   oboCeiling: null,
 };
 
-function attestedHeaders(extra: Record<string, string> = {}): Record<string, string> {
+function call(
+  kind: "resolve" | "finalize" = "resolve",
+  slotId = "detail",
+  parentPackageName = CHILD_PKG,
+  key = KEY,
+) {
+  const node = kind === "resolve" ? "ctx-detail-resolve_context" : "ctx-detail-finalize_interactive";
   const exp = Math.floor(Date.now() / 1000) + 60;
-  return {
-    "x-cinatra-a2a-context-id": CTX_ID,
-    "x-cinatra-context-node": NODE,
-    "x-cinatra-context-attestation": `v2:${exp}:${computeContextAttestationV2(
-      KEY,
-      CTX_ID,
-      NODE,
-      exp,
-    )}`,
-    ...extra,
-  };
-}
-
-function req(headers: Record<string, string>): Request {
-  return new Request("http://localhost/api/context-resolve", {
+  const signature = computeContextAttestationV2(key, CTX_ID, node, exp);
+  const req = new Request(`http://localhost/api/context-${kind}`, {
     method: "POST",
-    headers,
+    headers: {
+      "x-cinatra-run-token": "raw-token",
+      "x-cinatra-a2a-context-id": CTX_ID,
+      "x-cinatra-context-node": node,
+      "x-cinatra-context-attestation": `v2:${exp}:${signature}`,
+    },
   });
+  return deriveContextRouteContext(req, { parentRunId: "", parentPackageName, slotId }, kind);
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  rmSync(join(MOUNT_ROOT, "example", "composite"), { recursive: true, force: true });
   readAgentTemplateById.mockResolvedValue({
     packageName: OPERATOR_PKG,
     ownerLevel: null,
@@ -257,44 +210,189 @@ beforeEach(() => {
   resolveAgentRunMcpActor.mockResolvedValue({ platformRole: "member" });
   readAgentRunByContextId.mockResolvedValue(RUN);
   readAgentRunById.mockResolvedValue(RUN);
+  readAgentRunByTokenHash.mockResolvedValue(RUN);
+  readRunStepToolPolicy.mockResolvedValue({ source: JSON.stringify(fixture.stored) });
 });
 
-describe("deriveContextRouteContext — non-first-party composed child (cinatra#1196)", () => {
-  it("token-served composed call reads the operator parent's runOas, anchors, and binds the operator child package", async () => {
-    readAgentRunByTokenHash.mockResolvedValue({
-      id: "run-1",
-      orgId: "org-1",
-      runBy: "user-1",
-    });
-    const res = await deriveContextRouteContext(
-      req(attestedHeaders({ "x-cinatra-run-token": "raw-token" })),
-      { parentRunId: "run-1", parentPackageName: CHILD_PKG, slotId: COMPOSED_SLOT },
-      "resolve",
-    );
+describe("composed context routes", () => {
+  it.each(["resolve", "finalize"] as const)("accepts the mounted %s step without a parent install", async (kind) => {
+    const res = await call(kind);
+    expect(readRunStepToolPolicy).toHaveBeenCalledWith(RUN.id, RUN.orgId);
     expect(res.trustedPackageName).toBe(OPERATOR_PKG);
     expect(res.trustedSlotPackageName).toBe(CHILD_PKG);
     expect(res.servedBy).toBe("run_token");
+    expect((await loadTrustedSlot(res.trustedSlotPackageName, "detail")).slotId).toBe("detail");
   });
 
-  it("an operator run package whose OAS is NOT installed fails the composed path closed (attestation cannot anchor)", async () => {
-    readAgentRunByTokenHash.mockResolvedValue({
-      id: "run-1",
-      orgId: "org-1",
-      runBy: "user-1",
-    });
-    readAgentTemplateById.mockResolvedValue({
-      packageName: "@ghost-vendor/parent-agent",
-      ownerLevel: null,
-      ownerId: null,
-    });
-    await expectRouteError(
-      deriveContextRouteContext(
-        req(attestedHeaders({ "x-cinatra-run-token": "raw-token" })),
-        { parentRunId: "run-1", parentPackageName: CHILD_PKG, slotId: COMPOSED_SLOT },
-        "resolve",
-      ),
-      403,
-      "attestation_node_unrecognized",
-    );
+  type Component = Record<string, unknown>;
+  type Flow = Component & { nodes: Component[]; $referenced_components: Record<string, Component> };
+  const contextKey = "context-detail-subflow";
+  const other = "@example/other";
+
+  /** The mounted flow: the root starts `child` through `run`; the marked step `marker` of `child` starts the context flow. */
+  function mountedFlow() {
+    const flow = structuredClone(fixture.stored) as Component as Flow;
+    const root = flow.$referenced_components;
+    const child = root.left as Flow;
+    const refs = child.$referenced_components;
+    return { flow, root, child, refs, run: root["run-left"], marker: refs.context_detail };
+  }
+  type Parts = ReturnType<typeof mountedFlow>;
+  const ref = (key: string) => ({ $component_ref: key });
+  const step = (id: string, subflow: unknown, packageName?: string): Component => ({
+    component_type: "FlowNode", id, subflow, metadata: { cinatra: packageName ? { packageName } : {} },
+  });
+  const name = (component: Component, packageName?: string) => {
+    component.metadata = { cinatra: packageName ? { packageName } : {} };
+  };
+  const rekey = (refs: Record<string, Component>, from: string, to: string) => {
+    refs[to] = refs[from];
+    delete refs[from];
+  };
+
+  type Kind = "resolve" | "finalize";
+  const onBothRoutes = <T,>(rows: Record<string, T>) =>
+    Object.entries(rows).flatMap(([form, row]) => (["resolve", "finalize"] as const).map((kind): [string, Kind, T] => [form, kind, row]));
+  const ask = async (kind: Kind, flow: Component, packageName = CHILD_PKG) => {
+    readRunStepToolPolicy.mockResolvedValue({ source: JSON.stringify(flow) });
+    return call(kind, "detail", packageName).then((r) => r.trustedSlotPackageName, (e: { code?: string }) => e.code ?? e);
+  };
+
+  it.each(onBothRoutes<(parts: Parts) => void>({
+    "the context flow in place": ({ marker, refs }) => {
+      marker.subflow = refs[contextKey];
+      delete refs[contextKey];
+    },
+    "the context flow under another key": ({ marker, refs }) => {
+      rekey(refs, contextKey, "renamed");
+      marker.subflow = ref("renamed");
+    },
+    "the context flow without an id": ({ refs }) => {
+      delete refs[contextKey].id;
+    },
+    "the context flow by a bare id": ({ marker }) => {
+      marker.subflow = contextKey;
+    },
+    "the marked step in place": ({ child, marker, refs }) => {
+      child.nodes = child.nodes.map((node) => (node.$component_ref === marker.id ? marker : node));
+      delete refs.context_detail;
+    },
+    "the embedded flow in place": ({ root, run, child }) => {
+      run.subflow = child;
+      delete root.left;
+    },
+    "the embedded flow under another key": ({ root, run }) => {
+      rekey(root, "left", "renamed");
+      run.subflow = ref("renamed");
+    },
+    "a name on the embedded flow only": ({ run }) => name(run),
+    "a name on the calling step only": ({ child }) => name(child),
+    "two steps of one name that start the embedded flow": ({ root }) => {
+      root.again = step("again", ref("left"), CHILD_PKG);
+    },
+  }))("accepts %s on %s", async (_form, kind, edit) => {
+    const parts = mountedFlow();
+    edit(parts);
+    expect(await ask(kind, parts.flow)).toBe(CHILD_PKG);
+  });
+
+  const unrecognized = "attestation_node_unrecognized";
+  it.each(onBothRoutes<[string, (parts: Parts) => void]>({
+    "a context flow that an unmarked step starts too": [unrecognized, ({ refs }) => {
+      refs.again = step("again", ref(contextKey));
+    }],
+    "a context flow that a step of the parent starts too": [unrecognized, ({ root }) => {
+      root.again = step("again", ref(contextKey), CHILD_PKG);
+    }],
+    "a context flow that two marked steps start": [unrecognized, ({ refs, marker }) => {
+      refs.again = { ...marker, id: "again" };
+    }],
+    "a context flow that another kind of step holds too": [unrecognized, ({ refs }) => {
+      refs.again = { component_type: "ParallelFlowNode", id: "again", subflows: [ref(contextKey)] };
+    }],
+    "a marked step that names no flow": [unrecognized, ({ marker }) => {
+      marker.subflow = ref("missing");
+    }],
+    "a marked step that holds no flow": [unrecognized, ({ marker }) => {
+      marker.subflow = { component_type: "FlowNode" };
+    }],
+    "a step without a marker": [unrecognized, ({ marker }) => name(marker)],
+    "a second step with the signed id": [unrecognized, ({ root }) => {
+      root.again = { component_type: "ApiNode", id: "ctx-detail-resolve_context" };
+      root.last = { component_type: "ApiNode", id: "ctx-detail-finalize_interactive" };
+    }],
+    "an embedded flow whose step names another package": ["package_mismatch", ({ run }) => name(run, other)],
+    "an embedded flow in place whose step names another package": ["package_mismatch", ({ root, run, child }) => {
+      run.subflow = child;
+      delete root.left;
+      name(run, other);
+    }],
+    "an embedded flow that two packages start": ["package_mismatch", ({ root, child }) => {
+      name(child);
+      root.again = step("again", ref("left"), other);
+    }],
+    "an embedded flow whose id another package's step names": ["package_mismatch", ({ root, run, child }) => {
+      name(child);
+      rekey(root, "left", "renamed");
+      run.subflow = ref("renamed");
+      root.again = step("again", ref("left"), other);
+    }],
+    "an embedded flow without a name": ["package_mismatch", ({ run, child }) => {
+      name(run);
+      name(child);
+    }],
+    "a marked step in the root flow": ["package_mismatch", ({ flow, refs }) => {
+      Object.assign(flow.$referenced_components, { context_detail: refs.context_detail, [contextKey]: refs[contextKey] });
+      delete refs.context_detail;
+      delete refs[contextKey];
+    }],
+  }))("refuses %s on %s", async (_form, kind, [code, edit]) => {
+    const parts = mountedFlow();
+    expect(await ask(kind, parts.flow)).toBe(CHILD_PKG);
+    edit(parts);
+    expect(await ask(kind, parts.flow)).toBe(code);
+    expect(await ask(kind, parts.flow, other)).toBe(code);
+  });
+
+  it("#1151 uses the stored step even when the installed marker has drifted", async () => {
+    const stale = structuredClone(fixture.stored);
+    stale.$referenced_components.left.$referenced_components.context_detail.subflow.$component_ref = "missing";
+    writeOas("example", "composite", JSON.stringify(stale));
+    expect((await call()).trustedSlotPackageName).toBe(CHILD_PKG);
+  });
+
+  it("#1151 refuses a missing stored step even if the install has a matching step", async () => {
+    const installed = JSON.stringify(fixture.stored).replace("loader-injected-", "author-placed-");
+    writeOas("example", "composite", installed);
+    readRunStepToolPolicy.mockResolvedValue({ source: JSON.stringify(fixture.installed) });
+    await expectRouteError(call(), 403, "attestation_node_unrecognized");
+  });
+
+  it("refuses a run without stored text", async () => {
+    writeOas("example", "composite", JSON.stringify(fixture.installed));
+    readRunStepToolPolicy.mockResolvedValue({});
+    await expectRouteError(call(), 403, "run_flow_missing");
+  });
+
+  it("refuses malformed stored JSON", async () => {
+    readRunStepToolPolicy.mockResolvedValue({ source: "{" });
+    await expectRouteError(call(), 403, "run_flow_missing");
+  });
+
+  it("a signed step cannot claim another child's slot or package", async () => {
+    const flow = structuredClone(fixture.stored);
+    const refs = flow.$referenced_components;
+    const sibling = JSON.stringify({ right: refs.left, "run-right": refs["run-left"] })
+      .replaceAll("left", "right").replaceAll("detail", "other");
+    Object.assign(refs, JSON.parse(sibling));
+    flow.nodes.push({ $component_ref: "run-right" });
+    readRunStepToolPolicy.mockResolvedValue({ source: JSON.stringify(flow) });
+    await expectRouteError(call("resolve", "other", "@example/right"), 403, "attestation_slot_mismatch");
+    await expectRouteError(call("resolve", "detail", "@example/right"), 403, "package_mismatch");
+  });
+
+  // red-first-pin: refuses a forged signature
+  it("refuses a forged signature", async () => {
+    await expectRouteError(call("resolve", "detail", CHILD_PKG, "wrong"), 403, "attestation_invalid");
   });
 });

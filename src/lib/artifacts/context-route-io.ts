@@ -30,7 +30,6 @@ import { captureSnapshotsForContextSlot } from "./object-content-snapshot";
 import { getInstalledExtensionDescriptors } from "./context-mcp";
 import {
   ContextRouteError,
-  findBoundChildPackageForSlot,
   normalizeProjectId,
   type ContextCandidate,
 } from "./context-route-support";
@@ -158,34 +157,40 @@ export type DerivedContext = {
   trustedPackageName: string;
   /** The verified OWNER of the requested slot: the run package for a leaf run,
    *  or — for an orchestrator resolving a composed child's slot — the child
-   *  package that the run package's own installed OAS binds to this slotId.
+   *  package that the run's mounted flow binds to this slotId.
    *  ALL slot loading MUST use this (never the caller-supplied value); it is
    *  only ever the run package or an execution-structure-verified child. */
   trustedSlotPackageName: string;
 };
 
-/** #907 — enforce the per-node context-callback attestation on the composed-
- *  child path. Binds the callback to the ACTUALLY-EXECUTING context-resolution
- *  node (`nodeId` = the compiled `ctx-<slotId>-<kind>` ApiCallStep id the
- *  WayFlow runtime signs), so a composed child cannot resolve a SIBLING's slot
- *  by supplying the sibling's (package, slot) in the body.
- *
- *  Fails CLOSED via ContextRouteError(403) on: a missing trusted context-id
- *  binding, an unconfigured signing key, missing/malformed headers, a bad
- *  signature, an unrecognized/duplicated node (OAS provenance), or a slot/kind
- *  the attested node does not structurally own. `runOas` is the run package's
- *  own installed OAS (the trust root the #825 walk keys on). */
+async function readRunFlow(runId: string, orgId: string): Promise<Record<string, unknown>> {
+  const { readRunStepToolPolicy, RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store");
+  const missing = new ContextRouteError(403, "run_flow_missing", "No valid flow bound to this run");
+  let source: string;
+  try {
+    source = (await readRunStepToolPolicy(runId, orgId)).source;
+  } catch (error) {
+    if (error instanceof RunStepToolPolicyRefusal) throw missing;
+    throw error;
+  }
+  let flow: unknown;
+  try {
+    flow = JSON.parse(source);
+  } catch {
+    throw missing;
+  }
+  if (!flow || typeof flow !== "object" || Array.isArray(flow)) throw missing;
+  return flow as Record<string, unknown>;
+}
+
+/** Checks the signed step and returns the one package it asks for. */
 function enforceContextAttestation(input: {
   req: Request;
   a2aContextId: string | null;
-  runOas: Record<string, unknown> | null;
+  runOas: Record<string, unknown>;
   slotId: string;
   expectedKind: ContextNodeKind;
-  /** cinatra#1194 — true only when the run was resolved via the run token
-   *  (servedBy === "run_token"). Gates the declaration re-anchor for slim
-   *  (declaration-only) specs; the legacy marker anchor is unaffected. */
-  runTokenServed: boolean;
-}): void {
+}): string | null {
   const { req, a2aContextId, runOas, slotId, expectedKind } = input;
   // The full fail-closed decision (context-id binding required, dedicated key
   // required, signature verify, OAS provenance re-anchor, slot + endpoint-kind
@@ -205,18 +210,10 @@ function enforceContextAttestation(input: {
     // Set CINATRA_CONTEXT_ATTEST_ACCEPT_V1=0 to enforce v2-only once the wayflow
     // image has rolled.
     acceptLegacyV1: process.env.CINATRA_CONTEXT_ATTEST_ACCEPT_V1 !== "0",
-    // cinatra#1194 — the declaration re-anchor (injection grammar + installed
-    // contextSlots declaration) is admitted ONLY on the run-token path.
-    allowDeclarationAnchor: input.runTokenServed,
   });
   if (!result.ok) {
     throw new ContextRouteError(403, result.code, result.message);
   }
-  // cinatra#1194 — which-anchor metric for the slim-format rollout (ids only).
-  console.info(
-    `[context-attestation] node anchored via=${result.anchor} ` +
-      `slot=${result.slotId} kind=${result.kind}`,
-  );
   if (result.legacyV1) {
     // Transitional visibility: a legacy v1 (no-expiry) attestation was accepted.
     // Post-rollout this should stop appearing; then enforce v2-only via
@@ -227,6 +224,7 @@ function enforceContextAttestation(input: {
         "the wayflow minter image has rolled, set CINATRA_CONTEXT_ATTEST_ACCEPT_V1=0.",
     );
   }
+  return result.packageName;
 }
 
 /** Authorize the request, resolve the parent run (preferring the auth-injected
@@ -374,60 +372,24 @@ export async function deriveContextRouteContext(
       `run template '${run.templateId}' has no package name — cannot trust a slot source`,
     );
   }
-  // #822: an orchestrator run resolves context slots that belong to a CHILD
-  // agent it composes; that child's inlined subflow calls context-resolve with
-  // its OWN package (the slot's owner), not the run package. Accept a non-run
-  // package ONLY when the run package's OWN installed OAS binds THIS slotId to
-  // exactly that package — i.e. the author-placed context-resolution subflow
-  // inlined by the composition names it (see findBoundChildPackageForSlot).
-  // This is an execution-STRUCTURE binding, not a declared-deps allow-list, and
-  // it fails closed on: an undeclared/arbitrary package, a declared package that
-  // is not context-composed in THIS workflow, a MISMATCHED (package, slot) pair
-  // (the claimed package is not slotId's bound owner), and an unbound/ambiguous
-  // slot — all 403. The verified owner is the slot source; the run package stays
-  // the trust root for actor + audit-store scoping (a run's composed slotIds are
-  // compiler-distinct, so the run-package-scoped selection key does not collide).
-  //
-  // KNOWN RESIDUAL (cinatra#907, architectural — needs a WayFlow change, out of
-  // scope here): the run shares one bridge auth with no per-child identity
-  // signal, so this seam can prove structural (package, slot) consistency but not
-  // WHICH child is calling — a caller with the run's auth can resolve ANY
-  // structurally-bound (package, slot) in the run (e.g. one composed child
-  // reading a sibling's slot). That stays within the run user's OWN artifact
-  // visibility (actor scoping is on the run user, never the package) and the
-  // endpoint is internal — a defense-in-depth gap among cooperating co-authored
-  // children, not a cross-user/org/project escalation.
   let trustedSlotPackageName = runPackageName;
   if (body.parentPackageName !== runPackageName) {
-    const runOas = await readInstalledOas(runPackageName);
-    // #907: bind the callback to the ACTUALLY-EXECUTING context node before
-    // trusting the structural (package, slot) binding. This closes the residual
-    // where any holder of the shared run auth could resolve ANY structurally-
-    // bound (package, slot) in the run (e.g. a composed child reading a
-    // sibling's slot). Fails closed on any attestation failure.
-    enforceContextAttestation({
+    const runOas = await readRunFlow(run.id, run.orgId);
+    const stepPackage = enforceContextAttestation({
       req,
       a2aContextId,
       runOas,
       slotId: body.slotId,
       expectedKind,
-      // cinatra#1194 — the declaration re-anchor for slim specs is admitted
-      // only when the run token selected the run (strongest binding).
-      runTokenServed: servedBy === "run_token",
     });
-    const boundChildPackage = runOas
-      ? findBoundChildPackageForSlot(runOas, body.slotId, {
-          allowDeclarationBinding: servedBy === "run_token",
-        })
-      : null;
-    if (!boundChildPackage || boundChildPackage !== body.parentPackageName) {
+    if (!stepPackage || stepPackage !== body.parentPackageName) {
       throw new ContextRouteError(
         403,
         "package_mismatch",
-        `parentPackageName '${body.parentPackageName}' is not the package bound to slot '${body.slotId}' by run package '${runPackageName}'`,
+        `parentPackageName '${body.parentPackageName}' is not the one package of the step for slot '${body.slotId}' in the flow of run package '${runPackageName}'`,
       );
     }
-    trustedSlotPackageName = boundChildPackage;
+    trustedSlotPackageName = stepPackage;
   }
   // Actor + audit-store scoping stays on the RUN package; slot loading uses the
   // verified owner (trustedSlotPackageName), never the raw body.

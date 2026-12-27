@@ -1,16 +1,12 @@
-// #1193 run-token spine (W2) — context-route token-first run resolution.
-//
-// deriveContextRouteContext resolves "which run is calling" with a fail-closed
-// precedence: (a) the dispatch-minted per-run token (x-cinatra-run-token) is the
-// STRONGEST binding and admits NO body/context-id fallback when present; (b) the
-// legacy a2a-context-id header; (c) the legacy body id. This suite pins the
-// token branch's fail-closed cases (the security-critical ones) plus the
-// which-path selection. The real verifyRunToken (a pure unique-index probe) runs
-// against a mocked lookup; the rest of the IO chain is mocked so only the
-// run-resolution precedence is under test.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
+
+const readRunStepToolPolicy = vi.fn();
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readRunStepToolPolicy: (...args: unknown[]) => readRunStepToolPolicy(...args),
+  RunStepToolPolicyRefusal: class extends Error {},
+}));
 
 const readAgentRunByTokenHash = vi.fn();
 const readAgentRunById = vi.fn();
@@ -85,7 +81,7 @@ function leafBody(over: Record<string, unknown> = {}) {
   };
 }
 
-async function expectStatus(p: Promise<unknown>, status: number, code?: string) {
+async function expectStatus(p: Promise<unknown>, status: number, code: string) {
   await p.then(
     () => {
       throw new Error("expected ContextRouteError, got success");
@@ -94,7 +90,7 @@ async function expectStatus(p: Promise<unknown>, status: number, code?: string) 
       expect(e).toBeInstanceOf(ContextRouteError);
       const err = e as InstanceType<typeof ContextRouteError>;
       expect(err.status).toBe(status);
-      if (code) expect(err.code).toBe(code);
+      expect(err.code).toBe(code);
     },
   );
 }
@@ -192,11 +188,25 @@ describe("deriveContextRouteContext — the run token is the ONLY identity (#119
       leafBody(),
       "resolve",
     );
+    expect(readRunStepToolPolicy).not.toHaveBeenCalled();
     expect(res.run.id).toBe("run-1");
     expect(res.trustedPackageName).toBe(PKG);
     expect(res.servedBy).toBe("run_token");
     // The run was selected from the token — the id was NEVER read from the body.
     expect(readAgentRunById).toHaveBeenCalledWith("run-1");
+  });
+
+  it("propagates a database error reading the selected run's flow", async () => {
+    readAgentRunByTokenHash.mockResolvedValue(fullRun());
+    readAgentRunById.mockResolvedValue(fullRun());
+    const failure = new Error("database unavailable");
+    readRunStepToolPolicy.mockRejectedValueOnce(failure);
+    const error = await deriveContextRouteContext(
+      req({ "x-cinatra-run-token": "t" }),
+      leafBody({ parentPackageName: "@example/child" }),
+      "resolve",
+    ).catch((e: unknown) => e);
+    expect(error).toBe(failure);
   });
 
   // --- #1193 RETIREMENT: the legacy serving channels are DELETED -------------
@@ -209,7 +219,7 @@ describe("deriveContextRouteContext — the run token is the ONLY identity (#119
     await expectStatus(
       deriveContextRouteContext(
         req({ "x-cinatra-a2a-context-id": "ctx-1" }),
-        leafBody(),
+        leafBody({ parentPackageName: "@example/child" }),
         "resolve",
       ),
       403,
