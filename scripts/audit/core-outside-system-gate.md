@@ -189,7 +189,14 @@ or as the argument of `Object.freeze`. No address has to be near it.
 |---|---|---|---|
 | D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
 | D, core's own path | A path that a route serves, or that is the beginning of a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
-| D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below an operating system folder (`/dev`, `/etc`, `/home`, `/opt`, `/proc`, `/root`, `/run`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`) is a file path; `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
+| D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below a top folder of a file system is a file path (see below); `.` and `..` are resolved first. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
+
+The top folders are those of the Filesystem Hierarchy Standard 3.0 (`/bin`, `/boot`,
+`/dev`, `/etc`, `/home`, `/lib`, `/lib32`, `/lib64`, `/media`, `/mnt`, `/opt`, `/proc`,
+`/root`, `/run`, `/sbin`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`), those of macOS
+(`/Applications`, `/Library`, `/System`, `/Users`, `/Volumes`, `/private`) and the two
+of the application's own container (`/app`, `/data`). Upper and lower case count.
+No recorded path starts with one of them.
 
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
@@ -211,10 +218,18 @@ a stale record fails the gate.
 
 ### Limits
 
-D does not know who answers a path. A path that a library of core answers below
-one of core's own routes, written without that route, is refused in a table. Such
-a file goes on the list `first-party-endpoint-files` with its reason. No file on
-main needs this.
+D takes an address of a connected system below one of the top folders above, such as
+`/media/kites`, for a file path and does not find it. A to C still read it.
+
+D does not know what a text of this form means. In a table it also refuses:
+
+- a path that a library of core answers below one of core's own routes, written
+  without that route
+- a file path below another folder, such as `/tls/ca.crt`
+- a JSON pointer, such as `/form/name`
+
+A file that needs such a table goes on the list `first-party-endpoint-files` with
+its reason. No file on main needs this.
 
 The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path

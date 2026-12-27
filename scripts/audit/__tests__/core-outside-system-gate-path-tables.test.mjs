@@ -72,6 +72,21 @@ describe("path tables", () => {
     expectFound(check({ "src/read.ts": source, ...red }), ["src/red.ts:1 RED /kites/red"]);
   });
 
+  it("accepts a file path below every top folder of a file system", () => {
+    const folders = [
+      "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "media", "mnt", "opt", "proc", "root", "run", "sbin",
+      "srv", "sys", "tmp", "usr", "var", "Applications", "Library", "System", "Users", "Volumes", "private", "app", "data",
+    ];
+    const files = folders.map((folder) => `"${folder}": "/${folder}/ext-root"`);
+    expectFound(check({ "src/read.ts": `const FILES = { ${files} }; const RED = { open: "/kites/red" };` }), ["src/read.ts:1 RED /kites/red"]);
+  });
+
+  it("refuses a path that only resembles such a folder", () => {
+    const paths = ["/mounts/view", "/library/view", "/users/view", "/kites/mnt/view", "/mnt-2/view"];
+    const source = `const PAGES = { ${paths.map((path, i) => `p${i}: "${path}"`)} };`;
+    expectFound(check({ "src/read.ts": source }), paths.map((path) => `src/read.ts:1 PAGES ${path}`));
+  });
+
   it("does not read a first-party endpoint file", () => {
     const files = { "src/own.ts": 'const PAGES = { open: "/kites/view" };' };
     expectFound(check(files, [], { "src/own.ts": "core itself" }), []);

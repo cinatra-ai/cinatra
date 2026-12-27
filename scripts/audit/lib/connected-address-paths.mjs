@@ -143,8 +143,16 @@ function readPath(parts, joined) {
   if (first && !first.startsWith(marker)) return path.replaceAll(marker, "${}");
 }
 
-// Folders of the operating system. A text below one of them is a file path.
-const systemFolder = /^\/(?:dev|etc|home|opt|proc|root|run|srv|sys|tmp|usr|var)\//;
+// Top folders of a file system. A text below one of them is a file path.
+export const FILE_FOLDERS = new Set([
+  // Filesystem Hierarchy Standard 3.0, sections 3 and 6.1 (`/lib<qual>` with its two usual names).
+  "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "media", "mnt", "opt", "proc", "root", "run", "sbin",
+  "srv", "sys", "tmp", "usr", "var",
+  // macOS, File System Programming Guide.
+  "Applications", "Library", "System", "Users", "Volumes", "private",
+  // The application's own container: `WORKDIR /app` in the Dockerfile, DEFAULT_EXTENSION_DATA_ROOT below `/data`.
+  "app", "data",
+]);
 
 /** The path tables of one file: `[node, name, path]` for each path text in the object of a const. */
 function tablePaths(n, unwrap) {
@@ -160,7 +168,7 @@ function tablePaths(n, unwrap) {
     const text = literal(e);
     if (!text?.startsWith("/") || /\s/.test(text)) return;
     const path = pathname(text, false);
-    if (path && !systemFolder.test(path) && segments(path).length > 1) found.push([e, n.name.text, path]);
+    if (path && !FILE_FOLDERS.has(segments(path)[0]) && segments(path).length > 1) found.push([e, n.name.text, path]);
   };
   const init = unwrap(n.initializer);
   const frozen = init && ts.isCallExpression(init) && nameOf(init.expression, unwrap) === "freeze" &&
