@@ -1524,7 +1524,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
-    // cinatra#7964 — the running answer of a conversation: its claim, its lease,
+    // cinatra#7964. The running answer of a conversation: its claim, its lease,
     // its end and the request to stop it. One module, so that every write to a
     // running answer registers here and no other writer can hide beside it.
     // Nothing calls these yet, so nobody may: each caller is named when it comes.
@@ -1576,7 +1576,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
-    // cinatra#7964 — the version of a conversation. A STATEMENT BUILDER: it must
+    // cinatra#7964. The version of a conversation. A STATEMENT BUILDER: it must
     // fail in the SAME transaction as the save that it refuses.
     module: "src/lib/thread-write-version.ts",
     exportName: "buildThreadWriteVersionQuery",

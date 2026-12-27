@@ -1,4 +1,4 @@
-// cinatra#7964 — the claim of an answer, without a database.
+// cinatra#7964: the claim of an answer, without a database.
 // `assistant-answer-store-7964.integration.test.ts` asks a real Postgres the rest.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

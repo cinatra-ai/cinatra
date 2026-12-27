@@ -1,5 +1,5 @@
 /**
- * cinatra#7964 — a save from an old copy of a conversation is refused, on a real
+ * cinatra#7964: a save from an old copy of a conversation is refused, on a real
  * Postgres and with the real statements of a save.
  *
  * What a stand-in cannot show: that the refusal takes back EVERYTHING the save

@@ -175,7 +175,9 @@ export async function checkAnswer(
  */
 export async function endAnswer(input: {
   runId: string;
-  reason: "done" | "stopped" | "error";
+  /** `lost`: the page that waited for it is gone. The same message asked again
+   *  gets a new answer. */
+  reason: "done" | "stopped" | "error" | "lost";
   content: Record<string, unknown> | null;
 }): Promise<boolean> {
   const [closed] = await runPostgresQueriesAsync({
@@ -188,7 +190,7 @@ export async function endAnswer(input: {
                 WHERE run_id = $1 AND status = 'running'`,
         values: [
           input.runId,
-          input.reason === "error" ? "error" : "completed",
+          input.reason === "done" || input.reason === "stopped" ? "completed" : "error",
           input.reason,
           input.content === null ? null : JSON.stringify(input.content),
         ],

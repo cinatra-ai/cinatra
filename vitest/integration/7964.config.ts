@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { defineConfig } from "vitest/config";
 
-// cinatra#7964 — DEDICATED config for the server-owned answer of a conversation
+// cinatra#7964. DEDICATED config for the server-owned answer of a conversation
 // against a real database.
 //
 // WHY A SEPARATE CONFIG. The root config excludes `**/*.integration.test.ts`.

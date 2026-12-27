@@ -1,5 +1,5 @@
 /**
- * cinatra#7964 — one running answer per conversation, on a real Postgres.
+ * cinatra#7964: one running answer per conversation, on a real Postgres.
  *
  * What a stand-in cannot show: that the partial index lets one of many claims
  * win, that an answer whose server was KILLED (a second process, SIGKILL) is
@@ -194,9 +194,15 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
   it("gives a new answer to that message when the first one was lost", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1" });
+    // Its server says nothing more.
     const second = await start(threadId, { messageId: "m-1" });
     expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: null });
     expect(await row(second.runId)).toMatchObject({ status: "running", message_id: "m-1" });
+    // Its run ended because the page that waited for it had gone.
+    await store.endAnswer({ runId: second.runId, reason: "lost", content: { content: "Fo" } });
+    const third = await start(threadId, { messageId: "m-1" });
+    expect(await row(second.runId)).toMatchObject({ status: "error", content: { content: "Fo" }, message_id: null });
+    expect(await row(third.runId)).toMatchObject({ status: "running", message_id: "m-1" });
   });
 
   it("lets several assistants answer at the same time", async () => {

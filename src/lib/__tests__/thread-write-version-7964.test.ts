@@ -1,4 +1,4 @@
-// cinatra#7964 — the statement that refuses a save from an old copy, without a
+// cinatra#7964: the statement that refuses a save from an old copy, without a
 // database. `thread-write-version-7964.integration.test.ts` asks a real Postgres.
 import { describe, expect, it } from "vitest";
 

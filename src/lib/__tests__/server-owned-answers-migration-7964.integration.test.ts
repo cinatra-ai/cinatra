@@ -1,5 +1,5 @@
 /**
- * cinatra#7964 — the migration for the server-owned answer, driven through the
+ * cinatra#7964: the migration for the server-owned answer, driven through the
  * REAL core migration runner over this repository's migrations folder.
  *
  * Both tables start in the shape they have before the migration, WITH ROWS:

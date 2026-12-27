@@ -4243,7 +4243,7 @@ jobs:
       # cinatra#7964. One running answer per conversation, a save from an old copy
       # refused, and the migration up, down and up again: all three are questions
       # to a real Postgres, and this job has one.
-      - name: Server-owned answer — real-DB tier (cinatra#7964)
+      - name: Server-owned answer, real-DB tier (cinatra#7964)
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
         run: pnpm test:server-owned-answer
