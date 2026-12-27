@@ -1,56 +1,34 @@
-// WHERE A WAIT'S NOTIFICATION LANDS (cinatra#2930, epic #2926 W3).
-//
-// The plan: "When a run waits at a moment, the notification links to the
-// conversation the run was started from — for the review as for a question —
-// and to the run page otherwise."
-//
-// The point of a separate reader is that this is a SECOND question. A review is
-// still an approval for COPY — `classifyRunWaitInterrupt` goes on saying so, so
-// the badge and the notification wording are untouched — and only the
-// destination moves.
-
 import { describe, expect, it } from "vitest";
+import { runCardShowsWaitInConversation } from "../run-surface-status";
 
-import {
-  classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
-} from "../run-surface-status";
-
-describe("the review wait now lands in the conversation", () => {
-  it("sends a run at its REVIEW moment to the conversation", () => {
-    expect(waitNotificationLandsInConversation({ lifecycleMoment: "review" })).toBe(true);
+describe("runCardShowsWaitInConversation", () => {
+  it("shows every approval pause even before the step records its moment", () => {
+    expect(runCardShowsWaitInConversation({ kind: "status", reason: "pending_approval" })).toBe(true);
   });
 
-  it("keeps the review's APPROVAL copy — only the link moved", () => {
-    expect(classifyRunWaitInterrupt({ lifecycleMoment: "review" })).toBe("approval");
+  it("leaves resuming a missing optional dependency to the run page", () => {
+    expect(runCardShowsWaitInConversation({ kind: "status", reason: "pending_input" })).toBe(false);
   });
 
-  it("sends a run at its HITL moment there too, exactly as before", () => {
-    expect(waitNotificationLandsInConversation({ lifecycleMoment: "hitl" })).toBe(true);
-    expect(classifyRunWaitInterrupt({ lifecycleMoment: "hitl" })).toBe("input");
+  it("shows a recommendation hold", () => {
+    expect(runCardShowsWaitInConversation({ kind: "recommendation" })).toBe(true);
   });
 
-  it("keeps the pre-existing setup-field route through the heuristics beneath", () => {
-    expect(waitNotificationLandsInConversation({ fieldName: "recipient" })).toBe(true);
-    expect(waitNotificationLandsInConversation({ reviewTaskId: "setup-run-1" })).toBe(true);
-  });
-});
-
-describe("everything else keeps the run page", () => {
-  it("fails closed with nothing readable", () => {
-    expect(waitNotificationLandsInConversation(null)).toBe(false);
-    expect(waitNotificationLandsInConversation(undefined)).toBe(false);
-    expect(waitNotificationLandsInConversation({})).toBe(false);
-  });
-
-  it("keeps a plain approval gate on the run page", () => {
-    expect(waitNotificationLandsInConversation({ reviewTaskId: "task-9" })).toBe(false);
-  });
-
-  it("says nothing about the two moments that are not interrupts at all", () => {
-    // A run parked for its skills question or its schedule is not waiting at an
-    // interrupt; the classifier keeps its fail-closed answer and so does this.
-    expect(waitNotificationLandsInConversation({ lifecycleMoment: "recommendation" })).toBe(false);
-    expect(waitNotificationLandsInConversation({ lifecycleMoment: "schedule" })).toBe(false);
+  it.each<[string, string | null, boolean, boolean]>([
+    ["completed", "review", false, true],
+    ["pending_approval", "review", true, true],
+    ["pending_approval", "review", false, false],
+    ["running", "review", false, false],
+    ["completed", "other", false, false],
+    ["pending_approval", "other", true, false],
+    ["completed", null, false, false],
+  ])("policy review on %s with slot %s and park %s", (status, reviewTaskId, parkedOnProducedReview, shown) => {
+    expect(runCardShowsWaitInConversation({
+      kind: "policyReview",
+      runStatus: status,
+      reviewTaskId: "review",
+      slotReviewTaskId: reviewTaskId,
+      parkedOnProducedReview,
+    })).toBe(shown);
   });
 });

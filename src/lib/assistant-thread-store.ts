@@ -1463,10 +1463,6 @@ function buildChatThreadPath(thread: {
 }
 
 /**
- * Resolve the `/chat` path of the conversation that started an agent run, or
- * null when there is none to resolve.
- */
-/**
  * THE ONE READ OF "WHICH TURN DISPATCHED THAT AGENT RUN" (cinatra#2930).
  *
  * TWO READERS, ONE QUERY, and that is deliberate rather than tidy. The
@@ -1547,18 +1543,21 @@ export function findAssistantTurnForAgentRun(
   return row ? mapAssistantTurnRow(row) : null;
 }
 
+/** Return the conversation path and the thread id needed to check access. */
 export function findChatConversationPathForAgentRun(
   agentRunId: string,
-): string | null {
+): { threadId: string; path: string } | null {
   const row = readAgentRunTurnRow(agentRunId);
   if (!row) return null;
-  return buildChatThreadPath({
-    id: String(row.thread_row_id),
+  const threadId = String(row.thread_row_id);
+  const path = buildChatThreadPath({
+    id: threadId,
     assistantPackage:
       typeof row.assistant_package === "string" ? row.assistant_package : null,
     instanceId: typeof row.instance_id === "string" ? row.instance_id : null,
     titleSlug: typeof row.title_slug === "string" ? row.title_slug : null,
   });
+  return path ? { threadId, path } : null;
 }
 
 /**

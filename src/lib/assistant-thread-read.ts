@@ -26,21 +26,25 @@ import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 // `null`, so a caller cannot tell them apart and a thread's existence is never
 // disclosed across tenants.
 // ---------------------------------------------------------------------------
-export function readAssistantThreadPayloadForActor(input: {
+type ThreadActor = {
   threadId: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
-}): Record<string, unknown> | null {
+};
+
+export function readAssistantThreadPayloadForActor(input: ThreadActor): Record<string, unknown> | null {
+  return canReadAssistantThread(input) ? reconstructThreadPayload(input.threadId) : null;
+}
+
+export function canReadAssistantThread(input: ThreadActor): boolean {
   const { threadId, actorUserId, isPlatformAdmin: admin } = input;
   const info = loadChatThreadForActorAccess({ threadId, actorUserId, isPlatformAdmin: admin });
-  if (!info) return null;
-  const allowed = evaluateChatThreadAccess({
+  if (!info) return false;
+  return evaluateChatThreadAccess({
     ownerUserId: info.ownerUserId,
     teamId: info.teamId,
     actorUserId,
     isPlatformAdmin: admin,
     isActorTeamMember: info.isActorTeamMember,
   });
-  if (!allowed) return null;
-  return reconstructThreadPayload(threadId);
 }

@@ -84,11 +84,11 @@ export interface RunWaitNotifier {
    * created via `emitArtifactReviewGate` + a continuation park and NEVER moves
    * the producing run to `pending_approval`, so the human-wait classifier above
    * never fires for it. This seam mints a durable, actionable notification to
-   * the run's reviewer-resolvable audience (its initiator) deep-linking to the
-   * RUN VIEW, so an auto-gated run is discoverable off the run panel exactly like
-   * a flow-authored gate. Keyed per (runId, reviewTaskId) so several gates on one
-   * run never collide. OPTIONAL: a host that wires no auto-gate notifier (or a
-   * unit-test double) simply skips the emit.
+   * the starter. It links to the conversation when its run card shows this
+   * review and the starter can open it, otherwise to the review on the run page.
+   * Keyed per (runId, reviewTaskId) so several gates on one run never collide.
+   * OPTIONAL: a host that wires no auto-gate notifier (or a unit-test double)
+   * simply skips the emit.
    *
    * cinatra#2864 — THE WRITE CONTRACT. The implementation must write the row
    * behind `buildAutoGateNotificationFence`, in ONE statement with the gate row

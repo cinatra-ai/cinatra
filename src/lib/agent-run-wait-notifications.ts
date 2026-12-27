@@ -59,7 +59,8 @@ import type {
 // unit-testable and pulls no agents service graph onto a cold import.
 import {
   classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
+  runCardShowsWaitInConversation,
+  type RunCardWait,
   type RunWaitInterruptDescriptor,
   type RunWaitInterruptKind,
 } from "@cinatra-ai/agents/run-surface-status";
@@ -104,8 +105,8 @@ export function autoGateOpenDedupeKey(
  * PURE: build the notification input for a run on which a lifecycle AUTO-GATE
  * opened (cinatra#2066 C2). Same actionable-`warning` shape + run-awaiting-human
  * category as `buildRunAwaitingHumanNotificationInput` — so the unified feed
- * renders and routes it identically (the "Open" action deep-links to the run
- * view via `href`) — but with the per-(run, task) auto-gate dedupeKey and a
+ * renders and routes it identically (the "Open" action follows `href`) — but with the
+ * per-(run, task) auto-gate dedupeKey and a
  * `pending_approval` reason payload (an auto-gate always awaits an approval
  * decision). The copy names the review explicitly.
  */
@@ -113,7 +114,8 @@ export function autoGateOpenDedupeKey(
  * (design@5e5c53aff §I): a pending auto-gate raises a notification that DEEP-LINKS
  * straight to the gate inside the run (the `href` below → the run view), never to a
  * detached page. The run-embedded conformance test asserts this behavior against
- * this builder (the anchor has no DOM home — it is a notification). */
+ * this builder (the anchor has no DOM home — it is a notification).
+ * When a run started in a conversation shows the gate there, the notification leads there. */
 export const RUN_GATE_NOTIFICATION_CONFORMANCE_ID = "run-gate-notification";
 
 export function buildAutoGateOpenNotificationInput(input: {
@@ -392,6 +394,50 @@ async function readOtherOwnerIds(
   }
 }
 
+// Check access at write time. Later changes to the thread leave the stored link alone.
+async function resolveWaitHref(
+  runId: string,
+  starterId: string,
+  wait:
+    | { kind: "status"; reason: RunHumanWaitReason }
+    | { kind: "recommendation" }
+    | { kind: "policyReview"; reviewTaskId: string; runStatus: string },
+  runHref: string | undefined,
+): Promise<string | undefined> {
+  try {
+    let cardWait: RunCardWait;
+    if (wait.kind === "policyReview") {
+      const { readRunReviewSlot } = await import(
+        "@cinatra-ai/agents/artifact-review-gate-store"
+      );
+      const slot = await readRunReviewSlot(runId);
+      cardWait = {
+        kind: wait.kind,
+        reviewTaskId: wait.reviewTaskId,
+        runStatus: wait.runStatus,
+        slotReviewTaskId: slot.reviewTaskId,
+        parkedOnProducedReview: slot.parkedOnProducedReview,
+      };
+    } else {
+      cardWait = wait;
+    }
+    if (!runCardShowsWaitInConversation(cardWait)) return runHref;
+
+    const { findChatConversationPathForAgentRun } = await import("@/lib/assistant-thread-store");
+    const conversation = findChatConversationPathForAgentRun(runId);
+    if (!conversation) return runHref;
+    const { canReadAssistantThread } = await import("@/lib/assistant-thread-read");
+    const allowed = canReadAssistantThread({
+      threadId: conversation.threadId,
+      actorUserId: starterId,
+      isPlatformAdmin: false,
+    });
+    return allowed ? conversation.path : runHref;
+  } catch {
+    return runHref;
+  }
+}
+
 /**
  * The host `RunWaitNotifier` implementation injected at boot. Emit-on-enter /
  * clear-on-leave, both best-effort.
@@ -452,45 +498,10 @@ export const runWaitNotifier: RunWaitNotifier = {
       // Canonical run deep-link (templateId → packageName). Undefined for an
       // unresolvable run → a still-durable but link-less notification.
       const runHref = await resolveAgentRunHref({ runId });
-      // WHERE THIS NOTIFICATION LANDS (cinatra#2729).
-      //
-      // A run started in a conversation plays its whole lifecycle there, so
-      // "needs your input" has to return the reader to that conversation and
-      // its live card; the run page is a second copy of the same gate. ONLY the
-      // input wait lands there — an approval gate is a review, and the run page
-      // is where a review is taken.
-      //
-      // Best-effort, like every other refinement on this path: no resolvable
-      // conversation (a run started outside chat, a turn not yet persisted, a
-      // store that cannot answer) keeps the run page, the pre-existing
-      // destination.
-      //
-      // The classification is DERIVED here and never stated by the caller: every
-      // caller of this seam is `transitionRunStatus`, which knows only that a
-      // status changed. The one wait that states its own flavour — the
-      // recommendation hold, which carries no interrupt to derive from — enters
-      // through `onEnterRecommendationHold` below instead (cinatra#2838 dropped the
-      // unused caller-supplied field from this seam).
-      //
-      // AND THE REVIEW LANDS THERE TOO (cinatra#2930, epic #2926 W3). The plan
-      // states the destination for both in one sentence — "the notification
-      // links to the conversation the run was started from — for the review as
-      // for a question — and to the run page otherwise" — so the predicate is
-      // `waitNotificationLandsInConversation`, which asks WHERE, while
-      // `classifyRunWaitInterrupt` goes on answering WHAT THE COPY IS. A review
-      // is still an approval in every word the reader sees; only the link moves.
-      let href = runHref;
-      if (waitNotificationLandsInConversation(interrupt)) {
-        const { findChatConversationPathForAgentRun } = await import(
-          "@/lib/assistant-thread-store"
-        );
-        const conversationHref = await Promise.resolve()
-          .then(() => findChatConversationPathForAgentRun(runId))
-          .catch(() => null);
-        if (conversationHref) href = conversationHref;
-      }
+      // The interrupt selects the wording. The card determines the starter's link.
       const wait = { runId, reason, runTitle: run.title };
       if (run.runBy) {
+        const href = await resolveWaitHref(runId, run.runBy, { kind: "status", reason }, runHref);
         await tellRunOwner(
           { runId, userId: run.runBy, asStarter: true, status: reason },
           buildRunAwaitingHumanNotificationInput({ ...wait, href, interrupt }),
@@ -514,10 +525,8 @@ export const runWaitNotifier: RunWaitNotifier = {
   },
 
   // cinatra#2066 C2 — a lifecycle auto-gate opened. Mirror of onEnterHumanWait
-  // but WITHOUT the wait-status guard: an auto-gate's producing run is NOT parked
-  // on `pending_approval` (the orchestration path creates the gate + a
-  // continuation park and leaves the run's status untouched), so re-deriving
-  // "still waiting?" from run status would wrongly suppress the emit. Best-effort.
+  // without the wait-status guard. Opening a gate does not require the run
+  // to be parked. Its status affects only where the starter opens the review.
   //
   // THE WRITE IS FENCED (cinatra#2864). Every other emitter in this module writes
   // on a fact that already happened and cannot un-happen (a committed status
@@ -577,16 +586,14 @@ export const runWaitNotifier: RunWaitNotifier = {
         runId,
         reviewTaskId,
       });
-      // Canonical run deep-link (templateId → packageName). Undefined for an
-      // unresolvable run → a still-durable but link-less notification.
-      //
-      // AND IT NAMES THE GATE IT IS ABOUT (cinatra#3693). This notification is a
-      // review opening, and the drawing makes Notifications the road to a review:
-      // "a review is reached from the Notifications page of every scope … and
-      // opens in place on its run page". The gate id is already in hand here, so
-      // the href carries the gate's own rail selection and the run detail opens
-      // on that gate rather than on whatever step the run would have elected.
-      const href = await resolveAgentRunHref({ runId, reviewTaskId });
+      // Keep this gate selected when the run page is the destination.
+      const runHref = await resolveAgentRunHref({ runId, reviewTaskId });
+      const href = await resolveWaitHref(
+        runId,
+        userId,
+        { kind: "policyReview", reviewTaskId, runStatus: run.status },
+        runHref,
+      );
       await createNotificationForRecipient(
         { kind: "user", userId },
         buildAutoGateOpenNotificationInput({
@@ -718,22 +725,14 @@ export const runWaitNotifier: RunWaitNotifier = {
         insertedCte: NOTIFICATION_WRITE_CTE,
       });
       const runHref = await resolveAgentRunHref({ runId });
-      // A held run belongs to the conversation it was started in — the same
-      // destination an unanswered input field gets. Best-effort: no resolvable
-      // conversation keeps the run page, the pre-existing destination.
-      const { findChatConversationPathForAgentRun } = await import(
-        "@/lib/assistant-thread-store"
-      );
-      const conversationHref = await Promise.resolve()
-        .then(() => findChatConversationPathForAgentRun(runId))
-        .catch(() => null);
+      const href = await resolveWaitHref(runId, userId, { kind: "recommendation" }, runHref);
       await createNotificationForRecipient(
         { kind: "user", userId },
         buildRunAwaitingHumanNotificationInput({
           runId,
           reason: "pending_input",
           runTitle: run.title,
-          href: conversationHref ?? runHref,
+          href,
           waitKind: "input",
           holdParkId: parkId,
         }),

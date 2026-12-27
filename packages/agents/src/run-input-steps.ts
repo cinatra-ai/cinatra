@@ -533,8 +533,8 @@ export function openRunInputStepKey(
  *
  * AND THE INTERRUPT IS READ BY THE ONE CLASSIFIER (cinatra#2928). This asks
  * `classifyRunWaitInterrupt` — the same call the status badge
- * (`runStatusBadgeLabel`) and the wait notification
- * (`waitNotificationLandsInConversation`) make — rather than re-checking the
+ * (`runStatusBadgeLabel`) and the notification copy
+ * builder make — rather than re-checking the
  * synthetic `setup-` task identity here. That prefix is a STAND-IN the plan
  * retired: the run itself now records the moment it waits at, and a screen that
  * re-derives the moment from the prefix answers a narrower question than the

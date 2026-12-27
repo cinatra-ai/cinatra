@@ -73,13 +73,14 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
-      buildChatPath({
+    expect(findChatConversationPathForAgentRun(RUN_ID)).toEqual({
+      threadId: THREAD_ID,
+      path: buildChatPath({
         vendor: "cinatra-ai",
         slug: "cinatra-assistant",
         titleSlug: "draft-a-blog-post",
       }),
-    );
+    });
   });
 
   it("keeps the site instance for an instance-scoped thread", () => {
@@ -93,14 +94,15 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
-      buildChatPath({
+    expect(findChatConversationPathForAgentRun(RUN_ID)).toEqual({
+      threadId: THREAD_ID,
+      path: buildChatPath({
         vendor: "acme",
         slug: "site-assistant",
         instance: "site-3",
         titleSlug: "weekly-sync",
       }),
-    );
+    });
   });
 
   it("addresses a thread by its id before a title slug is minted", () => {
@@ -114,13 +116,14 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
-      buildChatPath({
+    expect(findChatConversationPathForAgentRun(RUN_ID)).toEqual({
+      threadId: THREAD_ID,
+      path: buildChatPath({
         vendor: "cinatra-ai",
         slug: "cinatra-assistant",
         titleSlug: THREAD_ID,
       }),
-    );
+    });
   });
 
   it("puts an UNBOUND thread in the implicit-default container", () => {
@@ -134,13 +137,14 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
-      buildChatPath({
+    expect(findChatConversationPathForAgentRun(RUN_ID)).toEqual({
+      threadId: THREAD_ID,
+      path: buildChatPath({
         vendor: "cinatra-ai",
         slug: "cinatra-assistant",
         titleSlug: "draft-a-blog-post",
       }),
-    );
+    });
   });
 
   it("returns null when no conversation carries the run", () => {
