@@ -4,9 +4,10 @@
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
 // stage 3). Connected systems' paths belong to their connectors.
 //
-// The connected-address-path rule checks untagged templates, + chains and new URL
-// expressions for paths on instanceUrl, serverUrl or siteUrl. See “Connected system
-// addresses” in core-outside-system-gate.md.
+// The connected-address-path rule (stage 2) checks untagged templates, + chains and
+// new URL expressions for paths on instanceUrl, serverUrl or siteUrl. It follows
+// selected helpers, the left side of ?? and ||, and local constants.
+// See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -84,8 +85,9 @@
 //   head, so it cannot be dropped later). The same applies to each script rule.
 //   A base list that names a lower host rule stage
 //   (no stage key reads as stage 1) is the change that introduces the head's stage: its
-//   host entries are not compared on that run either. A base without connected-address-path
-//   skips the path comparison only. The head must include the array even when empty.
+//   host entries are not compared on that run either. The path rule skips its own
+//   comparison when absent from the base or at a lower base stage (default 1).
+//   The head must include the path array even when empty and name PATH_RULE_STAGE.
 //   The allow list is not guarded against the base:
 //   adding a dependency of core's own, or an endpoint file, is a reviewed change in the pull
 //   request that needs it.
@@ -121,6 +123,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 const TAG = "[core-outside-system]";
 const PATH_RULE = "connected-address-path";
+export const PATH_RULE_STAGE = 2;
+export const PATH_STAGE_KEY = "connected-address-path-stage";
 const pathKey = ({ name, file, path }) => `${name} @ ${file} ${path}`;
 
 export const ALLOW_REL = "scripts/audit/core-outside-system-gate.allow.json";
@@ -176,7 +180,12 @@ export function recordedCounts(recorded) {
   const stage = recorded?.[HOST_STAGE_KEY];
   const paths = {};
   for (const r of Array.isArray(recorded?.[PATH_RULE]) ? recorded[PATH_RULE] : []) paths[pathKey(r)] = 1;
-  return { dependencies, paths, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]), hostStage: Number.isInteger(stage) ? stage : 1 };
+  const pathStage = recorded?.[PATH_STAGE_KEY];
+  return {
+    dependencies, paths, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]),
+    hostStage: Number.isInteger(stage) ? stage : 1,
+    pathStage: Number.isInteger(pathStage) ? pathStage : 1,
+  };
 }
 
 /** Problems in the shape of the two data files (one line each). */
@@ -219,6 +228,9 @@ export function dataProblems(allow, recorded) {
     seenHosts.add(k);
   }
   const seenPaths = new Set();
+  if (recorded?.[PATH_STAGE_KEY] !== PATH_RULE_STAGE) {
+    problems.push(`${RECORDED_REL}: "${PATH_STAGE_KEY}" must be ${PATH_RULE_STAGE}, the stage of the path rule this script reads`);
+  }
   if (!Array.isArray(recorded?.[PATH_RULE])) problems.push(`${RECORDED_REL}: "${PATH_RULE}" must be an array`);
   else for (const r of recorded[PATH_RULE]) {
     if (!["file", "name", "path", "issue"].every((key) => typeof r?.[key] === "string" && r[key].trim())) {
@@ -364,7 +376,7 @@ export function recordedGrowth(base, head) {
       if (!Object.hasOwn(b.hosts, k)) out.push(`${HOST_RULE} ${k} (new)`);
     }
   }
-  if (Object.hasOwn(base, PATH_RULE)) {
+  if (Object.hasOwn(base, PATH_RULE) && b.pathStage >= h.pathStage) {
     for (const k of Object.keys(h.paths)) {
       if (!Object.hasOwn(b.paths, k)) out.push(`${PATH_RULE} ${k} (new)`);
     }
@@ -1054,6 +1066,14 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     lines.push(
       `${TAG} floor base guard: the base's ${RECORDED_REL} names host rule stage ${recordedCounts(guard.baseFloor).hostStage}, ` +
         `the head stage ${HOST_RULE_STAGE} (the change that introduces that stage); the "${HOST_RULE}" entries are not compared on this run.`,
+    );
+  }
+
+  const basePathStage = guard.baseFloor && recordedCounts(guard.baseFloor).pathStage;
+  if (guard.baseFloor && basePathStage < PATH_RULE_STAGE) {
+    lines.push(
+      `${TAG} floor base guard: the base has path rule stage ${basePathStage}, the head stage ${PATH_RULE_STAGE}. ` +
+        `The "${PATH_RULE}" entries are not compared on this run.`,
     );
   }
 

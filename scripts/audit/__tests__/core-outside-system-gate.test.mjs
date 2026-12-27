@@ -54,7 +54,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
+      "connected-address-path-stage": 2, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -715,8 +715,8 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(1);
       expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.pathRecordedEntries).toBe(0);
-      expect(r.counts.pathFindings).toBe(0);
+      expect(r.counts.pathRecordedEntries).toBe(3);
+      expect(r.counts.pathFindings).toBe(3);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
@@ -827,14 +827,22 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    ["const base = row.siteUrl", "base"],
-    ["function base() { return row.siteUrl }", "base()"],
-    ["const list = [row.siteUrl]", "list[0]"],
-    ["", "(row.siteUrl ?? root)"],
-    ["", "(row.siteUrl || root)"],
+    ["const base = row.siteUrl", "base", 'const base = other; base + "/kites/view"'],
+    ["", "(row.siteUrl ?? root)", '(root ?? row.siteUrl) + "/kites/view"'],
+    ["", "(row.siteUrl || root)", '(root || row.siteUrl) + "/kites/view"'],
+    ["", "trim(row.siteUrl)", 'cacheKey(row.siteUrl) + "/kites/view"'],
+  ])("reads an address in all three positions from %s / %s", (setup, base, accepted) => {
+    rejects(setup + "; `${" + base + "}/kites/view`");
+    rejects(setup + "; " + base + ' + "/kites/view"');
+    rejects(setup + '; new URL("/kites/view", ' + base + ')');
+    passes(accepted);
+  });
+
+  it.each([
     ["", "new URL(row.siteUrl).origin"],
     ["", "new URL(row.siteUrl).pathname"],
-    ["", "trim(row.siteUrl)"],
+    ["function base() { return row.siteUrl }", "base()"],
+    ["const list = [row.siteUrl]", "list[0]"],
     ["", "row.kiteUrl"],
     ["", "baseUrl"],
     ["", "tag`prefix${row.siteUrl}`"],
@@ -929,17 +937,12 @@ describe("connected-address-path", () => {
     'tag`${instanceUrl}/kites/view`',
     'instanceUrl + ("/kites/" + id)',
     '`${instanceUrl}` + "/kites/view"',
-    'const base = row.instanceUrl; base + "/kites/view"',
     'function read() { return row.instanceUrl } read() + "/kites/view"',
-    'trim(row.instanceUrl) + "/kites/view"',
     'function open(base) { return base + "/kites/view" } open(row.instanceUrl)',
     'const list = [row.instanceUrl]; list[0] + "/kites/view"',
     'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
-    '(row.instanceUrl ?? root) + "/kites/view"',
-    '(row.instanceUrl || root) + "/kites/view"',
     'new URL(row.instanceUrl).pathname === "/kites/view"',
     'new URL(row.instanceUrl).pathname.startsWith("/kites/view")',
-    'new URL("/kites/view", new URL(row.instanceUrl).origin)',
   ])("leaves indirect values and comparisons unread by design: %s", (source) => {
     passes(source);
   });

@@ -71,7 +71,9 @@ function git(cwd, ...args) {
 const REQUIRED = "cinatra-required-extensions.lock.json";
 const DEV = "cinatra-dev-extensions.lock.json";
 
-function pack(name, cinatra, moved, folder, previous = {}, linked = false) {
+const CONFIG = "cinatra/config.json";
+
+function pack(name, cinatra, moved, folder, previous = {}, linked = false, config, previousConfig) {
   const dir = mkdtempSync(join(tmpdir(), "example-pack-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   git(dir, "init", "-q");
@@ -81,7 +83,9 @@ function pack(name, cinatra, moved, folder, previous = {}, linked = false) {
     git(dir, "commit", "-qm", message);
     return { packageName: name, resolvedSha: git(dir, "rev-parse", "HEAD") };
   };
+  if (previousConfig !== undefined) write(dir, CONFIG, previousConfig);
   const before = moved ? pin(previous, "previous declarations") : undefined;
+  if (config !== undefined) write(dir, CONFIG, config);
   if (linked) {
     if (linked === "chain") {
       write(dir, "target.md", "# Example");
@@ -97,14 +101,15 @@ async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
   folder, linked, missing, base, main, dirty = false, files = {},
   change = "moved", previous, secondPack, missingLock, unreadable,
+  config, previousConfig, workingConfig, development = false,
 } = {}) {
   const g = await load();
-  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous, linked);
+  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous, linked, config, previousConfig);
   const secondManifest = { same: cinatra, unrelated }[secondPack] ?? manifest;
   const other = secondPack && pack("@example-org/second", secondManifest, secondPack === "moved");
   const locks = (pins, second = other?.after) => ({
-    [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
-    [DEV]: { packages: missing === "dev" ? pins : [] },
+    [REQUIRED]: { packages: [...(development || missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
+    [DEV]: { packages: development || missing === "dev" ? pins : [] },
   });
   const headPins = change === "removed" ? [] : [primary.after];
   const head = { [JOBS]: jobs(), [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
@@ -138,6 +143,7 @@ async function check({
 
   if (linked === "uncommitted") write(primary.dir, "example.md", "# Example");
   if (dirty) write(primary.dir, "package.json", { name: PACK, cinatra: {} });
+  if (workingConfig !== undefined) write(primary.dir, CONFIG, workingConfig);
   for (const checkout of [!missing && change !== "removed" && primary, other]) {
     if (!checkout) continue;
     const dest = join(root, "extensions", checkout.after.packageName.slice(1));
@@ -265,6 +271,116 @@ describe("skill names", () => {
 
   it.each(["{}", '{ run: "", other: " " }'])("accepts job names %s", (value) =>
     passes({ files: { [JOBS]: `export const BACKGROUND_JOB_NAMES = ${value};` } }));
+});
+
+describe("assistant personas", () => {
+  const first = "Sort the imaginary shells by their moonlit stripes.";
+  const second = "Mark each purple tide on the paper calendar.";
+  const config = { assistant: { persona: `  ${first}  \r\n\t${second}\n` } };
+  const source = code(first);
+  const key = (line, file = FILE) => `persona :: ${file} :: ${line}`;
+  const report = `${key(first)} at ${FILE}:1 (${PACK})`;
+  const recorded = entry(1, first, "persona");
+
+  it("Required lock", () => refuses({ config, source, cinatra: {} }, report));
+
+  it("Development lock", () => refuses({ config, source, development: true }, report));
+
+  it("Pinned config", async () => {
+    const other = "Keep the silver buckets beside the painted pier.";
+    const r = await check({ config, workingConfig: { assistant: { persona: other } }, source: code(first, other) });
+    expect(text(r)).toContain(report);
+    expect(text(r)).not.toContain(other);
+  });
+
+  it("Whole line", () => refuses({ config, source: code(second) }, key(second)));
+
+  it("Longer literal", () => refuses({ config, source: code(`Note: ${first} Done.`) }, report));
+
+  it("Multiline template", async () => {
+    const r = await check({ config, source: `const x = \`Intro\n${first}\n${second}\`;` });
+    for (const line of [first, second]) expect(text(r)).toContain(key(line));
+  });
+
+  it("JSX text", () => {
+    const file = "src/example.tsx";
+    return refuses({ config, files: { [file]: `const x = <p>  ${first}  </p>;` } }, key(first, file));
+  });
+
+  it("Joined array", async () => {
+    const r = await check({ config, source: `const x = ["${first}", "${second}"].join("\\n");` });
+    for (const line of [first, second]) expect(text(r)).toContain(key(line));
+  });
+
+  it("Line length", async () => {
+    const short = "s".repeat(39);
+    const long = "l".repeat(40);
+    const r = await check({ config: { assistant: { persona: ` ${short} \n${long}` } }, source: code(short, long) });
+    expect(text(r)).not.toContain(key(short));
+    expect(text(r)).toContain(key(long));
+  });
+
+  it("Original text", () => passes({ config, source: code("Draw a tiny lighthouse on the back of the map.") }));
+
+  it("Tests and fixtures", async () => {
+    const files = { "src/x.test.ts": source, "packages/example/fixtures/x.ts": source };
+    opened.clear();
+    const r = await check({ config, files });
+    expect(r.ok, text(r)).toBe(true);
+    for (const file of Object.keys(files)) expect(opened).not.toContain(join(r.root, file));
+  });
+
+  it("Comment", () => passes({ config, source: `// "${first}"` }));
+
+  it("Template with substitutions", () => passes({ config, source: 'const x = `' + first + '${suffix}`;' }));
+
+  it("Line assembled at runtime", () =>
+    passes({ config, source: `const x = "${first.slice(0, 20)}" + "${first.slice(20)}";` }));
+
+  it("Display name", () => passes({ config: { assistant: { displayName: first, persona: second } }, source }));
+
+  it("Missing config", () => passes({ source }));
+
+  it("Missing assistant", () => passes({ config: { persona: first }, source }));
+
+  it("Invalid JSON", () => refuses({ config: "{" }, "cinatra/config.json at the pinned commit is not JSON"));
+
+  it("Invalid assistant", async () => {
+    for (const assistant of [null, [], first]) await refuses({ config: { assistant } }, "assistant must be an object");
+  });
+
+  it("Invalid persona", async () => {
+    for (const persona of [undefined, "", 42]) await refuses({ config: { assistant: { persona } } }, "assistant.persona needs a non-empty string");
+  });
+
+  it("Recorded count", async () => {
+    const options = { config, entries: [recorded] };
+    await passes({ ...options, source: code(`${first} ${first}`) });
+    await refuses({ ...options, source: code(first, first) }, "count 1 -> 2");
+  });
+
+  it("New entry", () => {
+    const skill = entry(1, first, "skill name");
+    return refuses({
+      config, source, entries: [skill, recorded], base: { [LIST]: list([skill]), [FILE]: source },
+      cinatra: { kind: "connector", capabilities: { write: first } },
+    }, `${key(first)} (new)`);
+  });
+
+  it("Dropped entry", async () => {
+    const held = code(`Note: ${first}`);
+    const options = { previousConfig: config, config: {}, base: { [LIST]: list([recorded]), [FILE]: held } };
+    await refuses({ ...options, source: held }, `${key(first)}. The base records this value`);
+    await passes({ ...options, source: held, entries: [recorded] });
+    await passes(options);
+  });
+
+  it("Missing development checkout", async () => {
+    const r = await check({ config, source, missing: "dev" });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.notRead).toEqual([PACK]);
+    expect(text(r)).toContain(PACK);
+  });
 });
 
 describe("tool prefixes", () => {
