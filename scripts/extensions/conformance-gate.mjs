@@ -1147,11 +1147,17 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       return false;
     }
   };
+  // What the name rules read, from npm's list or the walk alike: a regular file without a zero byte.
+  const isTextFile = (rel) => {
+    try {
+      return isRegularFile(rel) && !readFileSync(join(packageDir, rel)).includes(0);
+    } catch {
+      return false;
+    }
+  };
   function hygieneScope() {
     const packed = resolvePacklist(packageDir).files;
-    const candidates = new Set([...(packed ?? inScope), "README.md", "package.json"]);
-    if (packed === null) return [...candidates].filter((rel) => existsSync(join(packageDir, rel)));
-    return [...candidates].filter((rel) => isRegularFile(rel) && !readFileSync(join(packageDir, rel)).includes(0));
+    return [...new Set([...(packed ?? inScope), "README.md", "package.json"])].filter(isTextFile);
   }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.

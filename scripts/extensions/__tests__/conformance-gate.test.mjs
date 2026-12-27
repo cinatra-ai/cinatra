@@ -110,6 +110,7 @@ describe("conformance-gate — published files checked for private names", () =>
     { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
     { file: "NOTICE", pkg: { files: ["src", "NOTICE*"] }, expected: privateRepo },
     { file: "src/blob.bin", pkg: { files: ["src"] }, lead: "\0", expected: null },
+    { file: "src/packed.js", pkg: { bundleDependencies: [] }, lead: "\0", expected: null },
   ])("$file yields $expected", ({ file, pkg, name = repo, extra, lead = "", expected }) => {
     const files = cleanConnectorFiles({ pkg });
     const pkgDir = writeFixture({
