@@ -16,6 +16,11 @@
  *   npx vitest run src/__tests__/passthrough-objects-update-expected-version-6392.test.ts
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
 
