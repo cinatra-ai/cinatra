@@ -6,10 +6,15 @@
 // by name, so a new one fails, and an old one stays listed when production
 // starts to use the file. A type is recorded as an export. `export * from` and
 // CommonJS assignments give no name here.
-// It reads files, exports, types and members, with the patterns knip.json marks
+// It reads files, exports and types, with the patterns knip.json marks
 // for production; a new program that is started and not imported is an entry
-// there. Not read: exports of a package's entry file, extensions, and what is
-// tagged @internal (kept for helpers that exist only for tests).
+// there. Not read: members of enums and namespaces (a next stage), exports of a
+// package's entry file, extensions, and what knip leaves out as tagged
+// @internal (kept for helpers that exist only for tests).
+// Of a file that only tests use as a whole, the record also holds each export
+// as knip names it, so a new one fails, and an old one stays listed when
+// production starts to use the file. A type is recorded as an export. In such a
+// file a tag exempts nothing.
 // Failed reads, new unused findings and baseline growth fail the check. A Knip
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
@@ -20,13 +25,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
 const testOnlyPath = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
 const testOnlyStage = 1;
-const testOnlyKinds = ["files", "exports", "types", "enumMembers", "namespaceMembers"];
+const testOnlyKinds = ["files", "exports", "types"];
 const testOnlyHint = "Only tests use what follows. Remove it, or use it in production code. " +
   "A helper that exists only for tests is tagged @internal.";
 const kinds = [
@@ -78,49 +82,23 @@ export function scan(source = runKnip) {
   return keys;
 }
 
-const exportsKeyword = (node) => ts.canHaveModifiers(node) &&
-  ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
-const isDefault = (node) =>
-  ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
-const internal = (node) => ts.getJSDocTags(node).some((tag) => tag.tagName.text === "internal");
-const boundNames = (name) => ts.isIdentifier(name)
-  ? [name.text]
-  : name.elements.flatMap((element) => (ts.isBindingElement(element) ? boundNames(element.name) : []));
-
-/** What a source file exports by name, as [kind, name], without what is tagged @internal. */
-export function exportedNames(file, text) {
-  const names = [];
-  const add = (name, kind = "exports") => names.push([kind, name]);
-  for (const node of ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true).statements) {
-    if (internal(node)) continue;
-    if (ts.isExportAssignment(node)) add("default");
-    else if (ts.isExportDeclaration(node)) {
-      const clause = node.exportClause;
-      if (!clause) continue;
-      if (ts.isNamespaceExport(clause)) add(clause.name.text);
-      else clause.elements.filter((element) => !internal(element)).forEach((element) => add(element.name.text));
-    } else if (!exportsKeyword(node)) continue;
-    else if (isDefault(node)) add("default");
-    else if (ts.isVariableStatement(node)) {
-      node.declarationList.declarations.flatMap((declaration) => boundNames(declaration.name)).forEach((name) => add(name));
-    } else if (node.name) {
-      add(node.name.text);
-      const members = ts.isEnumDeclaration(node) ? node.members : [];
-      for (const member of members.filter((item) => !internal(item))) {
-        add(`${node.name.text}.${member.name.text}`, "enumMembers");
-      }
-    }
-  }
-  return names;
+/** The names knip itself gives for the exports of a file, from a session of its default run. */
+export async function knipExports(cwd = process.cwd()) {
+  const { createOptions, createSession } = await import("knip/session");
+  const session = await createSession(await createOptions({ cwd, isSession: true, args: {} }));
+  return (file) => {
+    const described = session.describeFile(file);
+    if (!described) throw new Error(`Knip describes no file ${file}`);
+    return described.exports.map((item) => item.identifier);
+  };
 }
 
 /** The findings, and each export of a file that is found as a whole. */
-export function withFileExports(findings, read = (file) => readFileSync(file, "utf8")) {
+export function withFileExports(findings, names) {
   const keys = new Set(findings);
   for (const key of findings) {
     const [kind, file] = JSON.parse(key);
-    if (kind !== "files") continue;
-    for (const [exportKind, name] of exportedNames(file, read(file))) keys.add(JSON.stringify([exportKind, file, name]));
+    if (kind === "files") for (const name of names(file)) keys.add(JSON.stringify(["exports", file, name]));
   }
   return keys;
 }
@@ -130,9 +108,9 @@ const asExport = (key) => {
   return kind === "types" ? JSON.stringify(["exports", file, name]) : key;
 };
 
-/** The production findings that are left after the first run and its record. */
-export function testOnly(production, all, doc) {
-  const known = new Set([...all, ...baselineKeys(doc)].map(asExport));
+/** The production findings that the first run does not report. A stale entry of the first record hides nothing. */
+export function testOnly(production, all) {
+  const known = new Set([...all].map(asExport));
   return new Set([...production].map(asExport).filter((key) => {
     const [kind, file] = JSON.parse(key);
     return testOnlyKinds.includes(kind) && !known.has(key) && !known.has(JSON.stringify(["files", file, basename(file)]));
@@ -256,7 +234,7 @@ export function check(doc, current, base, mode, recordChanged = false) {
   return { errors, notice, findings: [...findings].sort().map((key) => JSON.parse(key)) };
 }
 
-function main() {
+async function main() {
   const [mode, ...rest] = process.argv.slice(2);
   if (rest.length || ![undefined, "--write", "--init"].includes(mode)) throw new Error("Unknown arguments");
   const doc = JSON.parse(readFileSync(path, "utf8"));
@@ -281,13 +259,15 @@ function main() {
 
   const all = scan();
   judge(path, doc, all, baseOf(path), "unused-code-ratchet");
-  const left = testOnly(withFileExports(scan(() => runKnip("--production"))), all, doc);
+  const production = testOnly(scan(() => runKnip("--production")), all);
+  const names = [...production].some((key) => JSON.parse(key)[0] === "files") ? await knipExports() : null;
+  const left = testOnly(withFileExports(production, names), all);
   judge(testOnlyPath, second, left, sameStage(baseOf(testOnlyPath)), "unused-code-ratchet test-only", testOnlyHint);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error("[unused-code-ratchet]", error.message);
     process.exitCode = 2;

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, exportedNames, readBase, sameStage, scan, testOnly, withFileExports } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, knipExports, readBase, sameStage, scan, testOnly, withFileExports } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -271,19 +271,16 @@ const none = report();
 
 test("a finding of the production run alone is left to the second record", () => {
   // red-first-expect: testOnly) is not a function
-  expect([...testOnly(current, none, list())]).toEqual([JSON.stringify(entry)]);
+  expect([...testOnly(current, none)]).toEqual([JSON.stringify(entry)]);
 });
 
-test.each([
-  ["the first run reports too", current, list()],
-  ["the first record lists", none, list(entry)],
-])("the second record leaves out what %s", (_, all, doc) => {
-  expect([...testOnly(current, all, doc)]).toEqual([]);
+test("the second record leaves out what the first run reports too", () => {
+  expect([...testOnly(current, current)]).toEqual([]);
 });
 
 test("the second run reads no dependency kind", () => {
   const findings = report({ file, dependencies: [{ name: "example" }], devDependencies: [{ name: "other" }] });
-  expect([...testOnly(findings, none, list())]).toEqual([]);
+  expect([...testOnly(findings, none)]).toEqual([]);
 });
 
 test("a base record of this stage is compared, one of an earlier stage is not", () => {
@@ -329,55 +326,20 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
       join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
     ));
     expect([...run()].filter((key) => key.includes("lonely"))).toEqual([]);
-    expect([...testOnly(run("--production"), run(), list())]).toEqual([JSON.stringify(["exports", "src/lib.ts", "lonely"])]);
+    expect([...testOnly(run("--production"), run())]).toEqual([JSON.stringify(["exports", "src/lib.ts", "lonely"])]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
 
-test("the exports of a file are read by name, without what is tagged @internal", () => {
-  const text = [
-    "export function a() {}",
-    "export const { b, c: [d] } = value, e = 1;",
-    "export class F {}",
-    "export type G = string;",
-    "export interface H {}",
-    "export enum I {\n  one,\n  /** @internal */\n  two,\n}",
-    "export default function () {}",
-    'export { j, k as l } from "./other";',
-    'export * as m from "./other";',
-    'export * from "./other";',
-    "/** @internal */",
-    "export function reset() {}",
-    "function local() {}",
-  ].join("\n");
-  expect(exportedNames(file, text).map(([kind, name]) => `${kind} ${name}`)).toEqual([
-    "exports a", "exports b", "exports d", "exports e", "exports F", "exports G", "exports H", "exports I",
-    "enumMembers I.one", "exports default", "exports j", "exports l", "exports m",
-  ]);
-});
+const oldModule = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n" +
+  "export namespace Box {}\nexport enum Kind { one }\n";
+const testOfAll = 'import * as lib from "../lib.ts";\nObject.values(lib);\n';
+const usesFirst = 'import { first } from "./lib.ts";\nfirst();\n';
+const added = (text) => ({ "src/lib.ts": `${oldModule}${text}\n` });
 
-const oldModule = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n";
-const testOfBoth = 'import { first, second, type Shape } from "../lib.ts";\nconst s: Shape = ""; first(); second();\n';
-
-test.each([
-  ["nothing changes", {}, [], []],
-  [
-    "a new function of that file that only a test calls is refused",
-    {
-      "src/lib.ts": `${oldModule}export function fresh() {}\n`,
-      "src/__tests__/lib.test.ts": `${testOfBoth}import { fresh } from "../lib.ts";\nfresh();\n`,
-    },
-    [["exports", "src/lib.ts", "fresh"]],
-    [],
-  ],
-  [
-    "production starts to use one function of that file, and its old ones stay listed",
-    { "src/main.ts": 'import { first } from "./lib.ts";\nfirst();\n' },
-    [],
-    [["exports", "src/lib.ts", "first"], ["files", "src/lib.ts", "lib.ts"]],
-  ],
-])("a file recorded as a whole: %s", (_, edits, refused, struck) => {
+/** What the second record refuses once `edits` are made to a project recorded before them. */
+async function refusedAfter(edits, { before = {} } = {}) {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
   const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
@@ -390,23 +352,64 @@ test.each([
   const run = (...extra) => scan(() => spawnSync(
     join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
   ));
-  const second = () => testOnly(withFileExports(run("--production"), (name) => readFileSync(join(dir, name), "utf8")), run(), list());
+  const second = async () => {
+    const all = run();
+    return testOnly(withFileExports(testOnly(run("--production"), all), await knipExports(dir)), all);
+  };
   try {
     write({
       "package.json": '{"name":"example","type":"module"}',
       "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts"], project: config.workspaces["."].project }),
       "src/main.ts": "export {};\n",
       "src/lib.ts": oldModule,
-      "src/__tests__/lib.test.ts": testOfBoth,
+      "src/__tests__/lib.test.ts": testOfAll,
+      ...before,
     });
-    const record = list(...[...second()].map((key) => JSON.parse(key)));
+    const record = list(...[...await second()].map((key) => JSON.parse(key)));
     write(edits);
-    const current = second();
-    const key = (parts) => JSON.stringify(parts);
-    expect(check(record, current, null).errors).toEqual(refused.map((parts) => expect.stringContaining(`New unused ${key(parts)}`)));
-    const gone = new Set(record.findings.map(key)).difference(current);
-    expect([...gone].sort()).toEqual(struck.map(key).sort());
+    return check(record, await second(), null).errors.map((error) => JSON.parse(/\[.*\]/.exec(error)[0])[2]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// One test for each row of the table in the pull request that added the whole-file reading, each with a wrong version.
+test.each([
+  ["a file that did not change passes", [{}, []], [added("export const fresh = 1;"), ["fresh"]]],
+  ["a new export of the file is refused", [added("export function fresh() {}"), ["fresh"]], [added("function fresh() {}"), []]],
+  [
+    "a new export through an export list is refused, also when tagged",
+    [added("/** @internal */\nfunction reset() {}\nexport { reset };"), ["reset"]],
+    [added("/** @internal */\nfunction reset() {}"), []],
+  ],
+  [
+    "production starts to use one export and the old ones stay listed",
+    [{ "src/main.ts": usesFirst }, []],
+    [{ "src/main.ts": usesFirst, ...added("export const fresh = 1;") }, ["fresh"]],
+  ],
+  [
+    "a new member of a namespace is not read",
+    [{ "src/lib.ts": oldModule.replace("namespace Box {}", "namespace Box { export const inner = 1; }") }, []],
+    [added("export namespace Other {}"), ["Other"]],
+  ],
+  [
+    "a new member of an enum is not read",
+    [{ "src/lib.ts": oldModule.replace("{ one }", "{ one, two }") }, []],
+    [added("export enum Other { one }"), ["Other"]],
+  ],
+])("of a file recorded as a whole, %s", async (_, [edits, refused], [wrong, wrongRefused]) => {
+  expect(await refusedAfter(edits)).toEqual(refused);
+  expect(await refusedAfter(wrong)).toEqual(wrongRefused);
+}, 120_000);
+
+test("a stale whole-file entry of the first record hides no new export that only tests use", async () => {
+  // The first record still lists the file as unused; the tests use it now, so the first run does not report it.
+  const stale = ["files", "src/lib.ts", "lib.ts"];
+  const all = report();
+  expect([...testOnly(report({ file: "src/lib.ts", files: [{}] }), all)]).toEqual([JSON.stringify(stale)]);
+  expect(check(list(stale), all, null).errors).toEqual([]);
+  expect(await refusedAfter(added("export function fresh() {}"))).toEqual(["fresh"]);
+  // The wrong version: the first run does report the file, so it is the first record's alone.
+  const unused = { "src/__tests__/lib.test.ts": "export {};\n" };
+  expect(await refusedAfter(added("export function fresh() {}"), { before: unused })).toEqual([]);
 }, 120_000);

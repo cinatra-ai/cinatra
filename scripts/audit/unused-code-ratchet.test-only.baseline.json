@@ -7,8 +7,8 @@
     "optionalPeerDependencies": "Not read by this run.",
     "exports": "Recorded when the check landed; only tests use it. The list only shrinks (cinatra#7808).",
     "types": "Recorded when the check landed; only tests use it. The list only shrinks (cinatra#7808).",
-    "enumMembers": "Recorded when the check landed; only tests use it. The list only shrinks (cinatra#7808).",
-    "namespaceMembers": "Recorded when the check landed; only tests use it. The list only shrinks (cinatra#7808)."
+    "enumMembers": "Not read by this run.",
+    "namespaceMembers": "Not read by this run."
   },
   "findings": [
     [
@@ -1413,6 +1413,71 @@
     ],
     [
       "exports",
+      "src/components/access-containment.ts",
+      "AllowedScopes"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "ContainmentConstraints"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "ContainmentContext"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "ParentContainment"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "ScopeIdentity"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "ScopeKind"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "hasContainment"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "isRecognizedToken"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "isScopeOffered"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "reconcileSelection"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "resolveParentContainment"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "scopeIdentityOf"
+    ],
+    [
+      "exports",
+      "src/components/access-containment.ts",
+      "scopeIdentityToToken"
+    ],
+    [
+      "exports",
       "src/components/artifacts/artifact-inline-preview.tsx",
       "ArtifactInlinePreview"
     ],
@@ -1535,6 +1600,11 @@
       "exports",
       "src/lib/agent-run-skills-used.ts",
       "listTurnSkillDeliveryByRunId"
+    ],
+    [
+      "exports",
+      "src/lib/agent-run-wait-notifications.ts",
+      "RUN_GATE_NOTIFICATION_CONFORMANCE_ID"
     ],
     [
       "exports",
