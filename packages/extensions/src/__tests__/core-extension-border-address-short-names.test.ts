@@ -99,7 +99,12 @@ describe("connector names in core addresses", () => {
     "The name as a query name": [['"/tools?quill=on"', '"/tools?quill"'], false],
     "The name after `#`": [['"/tools#/quill"', '"/tools#?tool=quill"'], false],
     "A text that starts with two slashes or with none": [['"//host/quill"', '"see /connectors/quill"', '"https://example.com/quill"', '"@example-org/quill"'], false],
-    "A template": [["`/connectors/quill/${tab}`", "`/connectors/quill`", "type Link = `/connectors/quill/${string}`"], false],
+    "A template with the name as a whole segment or value of its fixed parts": [
+      ["`/connectors/quill/${tab}`", "`/${area}/quill`", "`/${area}/quill/${tab}`", "`/tools?tool=quill&tab=${tab}`", "`/connectors/quill`", "type Link = `/connectors/quill/${string}`"],
+      true,
+    ],
+    "A template with a substitution that touches the name": [["`/connectors/quill${tab}`", "`/connectors/${area}quill`", "`/tools?tool=quill${tab}`", "`/tools#${tab}/quill`"], false],
+    "A template that starts with a substitution": [["`${base}/connectors/quill`"], false],
     "JSX text": [["<code>/connectors/quill</code>"], false],
   };
 
@@ -113,7 +118,7 @@ describe("connector names in core addresses", () => {
 
   it.each(Object.entries(ROWS))("%s", (_row, [texts, refused]) => {
     for (const text of texts) {
-      const address = /"(\/[^"]*quill[^"]*)"/.exec(text)?.[1];
+      const address = /["`](\/[^"`]*quill[^"`]*)["`]/.exec(text)?.[1].replace(/\$\{\w+\}/g, "${…}");
       expect(details(text), text).toEqual(refused ? [`address ${address} names quill`] : []);
     }
   });

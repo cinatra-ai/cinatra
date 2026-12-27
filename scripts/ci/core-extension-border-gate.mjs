@@ -268,8 +268,8 @@
 // In react-icons/lia, which draws Font Awesome again, the names of Font Awesome's brands are marks too.
 //
 // CONNECTOR ADDRESSES (cinatra#7772, rule `connector-short-name-in-core-address`): a name that the
-// manifest of a connector declares, as a whole path segment or query value of a string in core that
-// starts with one slash. See the border document for the forms it reads.
+// manifest of a connector declares, as a whole path segment or query value of a string or template
+// in core that starts with one slash. See the border document for the forms it reads.
 //
 // DECLARED PROVIDER NAMES (cinatra#4517, rule `vendor-provider-name-in-core`): every vendor
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job

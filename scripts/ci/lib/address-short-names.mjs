@@ -19,13 +19,21 @@ export function connectorDeclaredNames(manifests) {
   return names;
 }
 
-/** Reads every string of a file that starts with one slash. No string is left out by its place. */
+/** The text of a string or a template, also as a type. `${…}` stands for a substitution, so a part that
+ *  touches one is a longer part and no name. */
+function writtenText(node) {
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (!ts.isTemplateExpression(node) && !ts.isTemplateLiteralTypeNode(node)) return null;
+  return node.head.text + node.templateSpans.map((span) => "${…}" + span.literal.text).join("");
+}
+
+/** Reads every string and template of a file that starts with one slash, in any place. */
 export function scanAddressShortNames(source, { names, occurrenceDetail }) {
   const rule = ADDRESS_SHORT_NAME_RULE;
   const counts = new Map();
   const findings = [];
-  function read(node) {
-    const [whole] = node.text.split("#", 1);
+  function read(node, text) {
+    const [whole] = text.split("#", 1);
     const mark = whole.indexOf("?");
     const path = mark < 0 ? whole : whole.slice(0, mark);
     const pairs = mark < 0 ? [] : whole.slice(mark + 1).split("&").filter((pair) => pair.includes("="));
@@ -36,13 +44,14 @@ export function scanAddressShortNames(source, { names, occurrenceDetail }) {
         rule,
         file: source.fileName,
         line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-        detail: occurrenceDetail(counts, rule, `address ${node.text} names ${name}`),
+        detail: occurrenceDetail(counts, rule, `address ${text} names ${name}`),
         message: "Core writes one connector's name into an address, so read the address from the connector registry or the connector's declaration.",
       });
     }
   }
   function visit(node) {
-    if (ts.isStringLiteral(node) && /^\/(?!\/)/.test(node.text)) read(node);
+    const text = writtenText(node);
+    if (text !== null && /^\/(?!\/)/.test(text)) read(node, text);
     ts.forEachChild(node, visit);
   }
   visit(source);

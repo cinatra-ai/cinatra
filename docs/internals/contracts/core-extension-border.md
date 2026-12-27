@@ -1994,7 +1994,8 @@ produce no finding.
 ### `connector-short-name-in-core-address` (cinatra#7772)
 
 Core reads a connector's address from the registry or the connector's declaration.
-The gate reads every string in the vendor rules' product files that starts with one slash:
+The gate reads every string and template in the vendor rules' product files that starts with one
+slash:
 
 | What stands in core | Example | Result |
 | --- | --- | --- |
@@ -2008,18 +2009,21 @@ The gate reads every string in the vendor rules' product files that starts with 
 | The name as a query name | `"/tools?quill=on"` | none |
 | The name after `#` | `"/tools#/quill"` | none |
 | A text that starts with two slashes or with none | `"//host/quill"` | none |
-| A template | `` `/connectors/quill/${tab}` `` | not read |
+| A template with the name as a whole segment or value of its fixed parts | `` `/connectors/quill/${tab}` `` | finding |
+| A template with a substitution that touches the name | `` `/connectors/quill${tab}` `` | none |
+| A template that starts with a substitution | `` `${base}/connectors/quill` `` | not read |
 | JSX text | `<code>/connectors/quill</code>` | not read |
 
 A connector is a pinned package whose manifest says `cinatra.kind: "connector"`. Its names are what
 the same manifest declares: `cinatra.slug`, `cinatra.llmProvider.provider` and each of
 `cinatra.connectionKeys`. The spelling must be the same. A package name says neither that a package
 is a connector nor what it is called. An address that core serves itself is a finding too.
-A recorded place holds the complete address. Another address of the same connector is a new finding,
-and the recorded one is stale.
+A recorded place holds the complete address, with `${…}` for a substitution. Another address of the
+same connector is a new finding, and the recorded one is stale.
 
-The next stage covers templates, JSX text, addresses put together from separate texts, addresses in
-JSON and Markdown, and a short name that no manifest declares, such as `a2a-server`.
+The next stage covers templates that start with a substitution, JSX text, addresses put together from
+separate texts, addresses in JSON and Markdown, and a short name that no manifest declares, such as
+`a2a-server`.
 
 ### Retired word rules (cinatra#5060)
 
