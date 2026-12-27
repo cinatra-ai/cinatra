@@ -13,6 +13,7 @@
     "./widget": "./src/widget.tsx",
     "./artifacts/pdf-detail-shell": "./src/artifacts/pdf-detail-shell.tsx",
     "./marketplace": "./src/marketplace.ts",
+    "./connect-window": "./src/connect-window.tsx",
     "./connector-setup-page": "./src/connector-setup-page.tsx",
     "./connector-setup-columns": "./src/connector-setup-columns.tsx",
     "./connection-status-badge": "./src/connection-status-badge.tsx",
@@ -49,7 +50,6 @@
   ],
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",
-    "@nangohq/frontend": "^0.70.7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

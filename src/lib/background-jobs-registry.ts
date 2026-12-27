@@ -1228,6 +1228,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
           const { processGraphitiProjectionCycle } = await import(
             "@cinatra-ai/objects/graphiti-rebuild"
           );
+          // The projector asks the type registry about each row: register the
+          // types first, so a process that served no request yet does not take
+          // every type for one that nobody registers.
+          const { registerAllObjectTypes } = await import("@/lib/register-all-object-types");
+          registerAllObjectTypes();
           const result = await processGraphitiProjectionCycle({ batchSize: 20, maxAttempts: 5 });
           // Counter reset happens ONLY on a completed cycle. Resetting before
           // the await would make a THROW from a backed-off cycle serve as its

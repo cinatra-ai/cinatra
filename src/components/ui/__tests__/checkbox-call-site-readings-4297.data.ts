@@ -868,6 +868,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
+    file: "packages/sdk-ui/src/ui/alert.tsx",
+    tokens: 0,
+    sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
     file: "src/components/ui/breadcrumb.tsx",
     tokens: 0,
     sites: [
@@ -878,6 +883,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "src/components/ui/spinner.tsx",
+    tokens: 0,
+    sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
+    file: "packages/sdk-ui/src/ui/spinner.tsx",
     tokens: 0,
     sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
@@ -983,7 +993,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 41, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/chat-views.ts", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-artifact/src/views/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/connector-setup-pages.ts", tokens: 0, sites: [], loads: { count: 23, modules: "@cinatra-ai/[a-z0-9-]+-connector/(?:setup|settings)-page", reading: EXTENSION_LOADS } },
-  { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 89, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/extensions.client.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-connector/connect-window", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 90, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];
 

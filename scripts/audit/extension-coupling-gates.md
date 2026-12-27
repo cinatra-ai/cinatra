@@ -207,7 +207,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
      URLs in network calls in core's code. It also checks direct `fetch` calls
-     under `scripts/` (`fixed-outside-host-in-script`) and selected install
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
      commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
@@ -897,8 +898,9 @@ with the TypeScript compiler API and refuses a new occurrence of:
 3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
    (`scripts/ci/core-extension-border-baseline.json`) records under
    `pack-type-id-in-core`. Each such module carries a ceiling: its count of
-   top-level value declarations (the names of top-level functions, classes and
-   variables, exported or not). The set of ceilings is derived from that
+   top-level value declarations (the names of top-level functions, classes,
+   enums and variables, exported or not; a `declare` or `const enum`
+   declaration is not counted). The set of ceilings is derived from that
    ledger, not listed: every file it records under that rule which is
    application code in scope, not exempt and present. The floor holds exactly
    those keys. A missing key fails at any count (a module that measures 0 needs
