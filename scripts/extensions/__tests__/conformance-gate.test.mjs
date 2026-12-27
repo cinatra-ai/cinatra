@@ -130,6 +130,21 @@ describe("conformance-gate — published files checked for private names", () =>
   });
 });
 
+describe("conformance-gate — two runs over one folder in one process", () => {
+  it("the second run reads a notice added after the first", () => {
+    const [repo] = conformanceRules.PRIVATE_ORG_REPO_SLUGS;
+    const pkgDir = writeFixture(cleanConnectorFiles({ pkg: { files: ["src", "NOTICE*"] } }));
+    const hygiene = () => runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT }).blocking.filter((f) => f.rule.startsWith("hygiene."));
+    try {
+      expect(hygiene()).toEqual([]);
+      writeFileSync(join(pkgDir, "NOTICE"), `${repo}\n`);
+      expect(hygiene()).toMatchObject([{ file: "NOTICE", rule: "hygiene.private-repo-reference" }]);
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("conformance-gate — seeded violations (the #979 acceptance proof)", () => {
   it("flags a core-internal `@/` import", () => {
     const pkgDir = writeFixture(cleanConnectorFiles({ index: 'import { thing } from "@/lib/thing";\nexport {};\n' }));

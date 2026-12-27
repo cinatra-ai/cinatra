@@ -4757,7 +4757,7 @@ const FORBIDDEN_PACK_PATTERNS = [
 
 export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
   const findings = [];
-  // Shared, memoized (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
+  // One list per run (`resolvePacklist`) — the SAME list `checkDeclaredLogo`
   // proves the declared logo against, so the two can never disagree about what
   // ships. This is the sole reporter of a dry-run failure.
   if (files === null) {

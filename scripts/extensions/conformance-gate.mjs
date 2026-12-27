@@ -1147,6 +1147,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       return false;
     }
   };
+  // npm's published list, asked for once in this run.
+  let packedList;
+  const packlist = () => (packedList ??= resolvePacklist(packageDir));
   // What the name rules read, from npm's list or the walk alike: a regular file without a zero byte.
   const isTextFile = (rel) => {
     try {
@@ -1156,7 +1159,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     }
   };
   function hygieneScope() {
-    const packed = resolvePacklist(packageDir).files;
+    const packed = packlist().files;
     return [...new Set([...(packed ?? inScope), "README.md", "package.json"])].filter(isTextFile);
   }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
@@ -1171,9 +1174,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
 
   const findings = [
     ...checkImports(packageDir, pkg, rules, inScopeSource),
-    ...checkManifest(packageDir, pkg, rules),
+    ...checkManifest(packageDir, pkg, rules, { packlist }),
     ...checkCtxPorts(packageDir, rules, pkg),
-    ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
+    ...checkPacklist(pkg, packlist(), () => existsSync(join(packageDir, ".npmignore"))),
     ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope()),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
@@ -1187,7 +1190,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter(isRegularFile),
+        (packlist().files ?? inScope).filter(isRegularFile),
       ),
     ),
     // cinatra#3828, second step: the agent role rule (an agent declares no
@@ -1211,7 +1214,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
-    const published = resolvePacklist(packageDir).files ?? inScope;
+    const published = packlist().files ?? inScope;
     const packed = new Set(published);
     const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
     findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));

@@ -450,7 +450,8 @@ export function loadLiveRules(sdkRepoRoot) {
 // resolves the FULL rule stack — `files`, root and NESTED `.npmignore`, npm's
 // built-in ignores, glob semantics, symlink handling — none of which the
 // `isInScope` heuristic models. The packaging, logo, hygiene and role checks
-// share the result because `npm pack` is the slowest thing this gate does.
+// share one result within a run, because `npm pack` is the slowest thing this
+// gate does. Nothing is kept between runs: a later run reads the folder again.
 //
 // Returns `{ files: string[] }` on success or `{ files: null, error }` — never
 // throws. A failure is reported ONCE, by `checkPacklist`
@@ -478,8 +479,6 @@ export function loadLiveRules(sdkRepoRoot) {
 export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
 export const PACKLIST_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--dry-run", "--json", "--ignore-scripts", "--location=global"]);
-const PACKLIST_CACHE_LIMIT = 64;
-const _packlistCache = new Map();
 
 /** The whole environment of the packlist run; `home` is a fresh, empty folder. */
 export function packlistRunEnv(home) {
@@ -532,12 +531,6 @@ export function packlistRunRefusal(pkgDir) {
 
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
-  if (_packlistCache.has(pkgDir)) {
-    const cached = _packlistCache.get(pkgDir);
-    _packlistCache.delete(pkgDir);
-    _packlistCache.set(pkgDir, cached);
-    return cached;
-  }
   let result;
   let home = null;
   const refusal = packlistRunRefusal(pkgDir);
@@ -563,13 +556,14 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
   } finally {
     if (home !== null) rmSync(home, { recursive: true, force: true });
   }
-  _packlistCache.set(pkgDir, result);
-  if (_packlistCache.size > PACKLIST_CACHE_LIMIT) _packlistCache.delete(_packlistCache.keys().next().value);
   return result;
 }
 
-/** The package folder `pkgDir`, as the rules read a package. */
-export function folderTree(pkgDir) {
+/** The package folder `pkgDir`, as the rules read a package. `packlist` hands
+ *  down the published list of the caller's run; without it the tree asks npm
+ *  once, for as long as the tree lives. */
+export function folderTree(pkgDir, packlist) {
+  let own;
   return {
     shippedBy: "`npm pack --dry-run`",
     exists: (rel) => existsSync(join(pkgDir, rel)),
@@ -583,12 +577,12 @@ export function folderTree(pkgDir) {
       return { inside: abs === root || abs.startsWith(root + sep), rel: relative(root, abs).split(sep).join("/") };
     },
     leavesThroughLink: (rel) => !realpathSync(join(pkgDir, rel)).startsWith(realpathSync(resolve(pkgDir)) + sep),
-    packedFiles: () => resolvePacklist(pkgDir),
+    packedFiles: () => (packlist ? packlist() : (own ??= resolvePacklist(pkgDir))),
   };
 }
 
-export function checkManifest(pkgDir, pkg, rules, options = {}) {
-  return checkManifestOfTree(folderTree(pkgDir), pkg, rules, options);
+export function checkManifest(pkgDir, pkg, rules, { packlist, ...options } = {}) {
+  return checkManifestOfTree(folderTree(pkgDir, packlist), pkg, rules, options);
 }
 
 export function checkDeclaredLogo(pkgDir, pkg, options) {

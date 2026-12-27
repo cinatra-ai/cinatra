@@ -213,20 +213,14 @@ describe("a package whose tree the dry run would load from outside its folder (c
   });
 });
 
-describe("the packlist cache is bounded (cinatra#6387)", () => {
-  it(
-    "an old folder is read again after many others",
-    () => {
-      const npm = fakeNpm({ ships: ["package.json"] });
-      const first = pkgFolder({ "package.json": "{}" });
-      resolvePacklist(first);
-      for (let i = 0; i < 66; i += 1) resolvePacklist(pkgFolder({ "package.json": "{}" }));
-      const before = npm.runs().length;
-      resolvePacklist(first);
-      expect(npm.runs().length).toBe(before + 1);
-    },
-    120_000,
-  );
+describe("the packlist is kept for one run only", () => {
+  it("a later call reads the folder again", () => {
+    const npm = fakeNpm({ ships: ["package.json"] });
+    const dir = pkgFolder({ "package.json": "{}" });
+    resolvePacklist(dir);
+    resolvePacklist(dir);
+    expect(npm.runs()).toHaveLength(2);
+  });
 });
 
 describe("checkManifest's unusedRules option (cinatra#6387)", () => {
