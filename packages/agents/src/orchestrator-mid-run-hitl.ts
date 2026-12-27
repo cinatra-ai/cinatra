@@ -63,7 +63,6 @@ export function classifyMidRunHitl(xRenderer: string): boolean {
   if (hasMidRunHitlBinding(xRenderer) || hasMidRunOutputBinding(xRenderer)) return true;
   if (hasSetupFormBinding(xRenderer)) return true;
   return (
-    xRenderer.endsWith(":list-picker") || // list-based recipient selection
     xRenderer.endsWith(":scrape-schema-review") || // Gate 1 - list-curator
     xRenderer.endsWith(":final-list-review") // Gate 2 - list-curator
   );

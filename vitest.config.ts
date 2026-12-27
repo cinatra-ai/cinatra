@@ -43,6 +43,12 @@ export default defineConfig({
         find: "@cinatra-ai/a2a",
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-a2a.ts"),
       },
+      // The model bridge keeps the model of a run in the database, which this
+      // suite does not have (cinatra#6978).
+      {
+        find: "@cinatra-ai/agents/run-model-store",
+        replacement: path.join(__dirname, "tests/__stubs__/run-model-store.ts"),
+      },
       // src/app/settings/agents/actions.ts imports @/lib/agents-store and
       // @cinatra-ai/skills via the refresh/match flows. Those entry points
       // pull @cinatra-ai/llm and other modules that aren't

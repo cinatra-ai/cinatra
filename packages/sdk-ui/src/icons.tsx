@@ -137,5 +137,7 @@ export const PlugConnectorKind = createLucideIcon(
   PLUG_CONNECTOR_KIND_ICON_NODE,
 );
 
-export { ConnectorLogoTile } from "./connector-logo-tile";
+export { ConnectorLogoLetter, ConnectorLogoTile } from "./connector-logo-tile";
 export type { ConnectorLogoTileProps } from "./connector-logo-tile";
+export { ConnectorLogoPicture } from "./connector-logo-picture";
+export { ExtensionNameLetter, firstLetterOf } from "./extension-name-letter";
