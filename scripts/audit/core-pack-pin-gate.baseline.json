@@ -232,14 +232,6 @@
       "@cinatra-ai/email-follow-up-agent": 1,
       "@cinatra-ai/media-transcript-agent": 1
     },
-    "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": {
-      "@cinatra-ai/context-selection-agent": 1,
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/json-artifact": 1,
-      "@cinatra-ai/list-curator-agent": 2,
-      "@cinatra-ai/podcast-artifacts": 4,
-      "@cinatra-ai/text-artifact": 2
-    },
     "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts": {
       "@cinatra-ai/drupal-agent": 1
     },
