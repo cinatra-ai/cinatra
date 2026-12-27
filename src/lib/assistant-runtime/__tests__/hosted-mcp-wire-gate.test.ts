@@ -826,36 +826,43 @@ describe("Gemini — conversation-only, with NO tools block on the wire", () => 
   });
 
   it("the request carries NO top-level tools key (asserted, not silently passing)", async () => {
-    const send = vi.fn();
-    await runAssistantTurn(
-      buildCinatraAssistantRuntimeConfig(),
-      turnArgs(send, surfaces()[0]),
-    );
+    const llm = await import("@cinatra-ai/llm");
+    for (const surface of surfaces()) {
+      vi.clearAllMocks();
+      captured.length = 0;
+      const send = vi.fn();
+      await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(send, surface));
 
-    const errorFrames = send.mock.calls.filter((c) => c[0] === "error");
-    expect(errorFrames, `unexpected error frame: ${JSON.stringify(errorFrames)}`).toEqual([]);
-    expect(captured.length, "no provider request reached the wire").toBeGreaterThan(0);
+      const errorFrames = send.mock.calls.filter((c) => c[0] === "error");
+      expect(errorFrames, `${surface.id}: unexpected error frame: ${JSON.stringify(errorFrames)}`).toEqual([]);
+      expect(llm.stream, surface.id).toHaveBeenCalled();
+      expect(vi.mocked(llm.stream).mock.calls[0][0], surface.id).toMatchObject({ tools: [] });
+      expect(captured.length, `${surface.id}: no provider request reached the wire`).toBeGreaterThan(0);
 
-    const body = captured[0].body;
-    expect(captured[0].url).toContain("streamGenerateContent");
-    // The degraded shape is ABSENCE, not an empty container: a
-    // `"tools":[{"functionDeclarations":[]}]` block is a real defect
-    // (cinatra#2776 item 4) and fails here.
-    expect(Object.keys(body)).not.toContain("tools");
-    expect(JSON.stringify(body)).not.toContain("functionDeclarations");
+      const body = captured[0].body;
+      expect(captured[0].url, surface.id).toContain("streamGenerateContent");
+      // The degraded shape is ABSENCE, not an empty container: a
+      // `"tools":[{"functionDeclarations":[]}]` block is a real defect
+      // (cinatra#2776 item 4) and fails here.
+      expect(Object.keys(body), surface.id).not.toContain("tools");
+      expect(JSON.stringify(body), surface.id).not.toContain("functionDeclarations");
+    }
   });
 
   it("Gemini is never handed the self-MCP toolbox nor the native_mcp requirement", async () => {
-    const send = vi.fn();
     const llm = await import("@cinatra-ai/llm");
-    await runAssistantTurn(
-      buildCinatraAssistantRuntimeConfig(),
-      turnArgs(send, surfaces()[0]),
-    );
-    expect(vi.mocked(llm.buildLlmMcpServerToolForChat)).not.toHaveBeenCalled();
-    const streamInput = vi.mocked(llm.stream).mock.calls[0][0] as Record<string, unknown>;
-    expect("capabilityRequired" in streamInput).toBe(false);
-    expect(streamInput.tools).toEqual([]);
+    for (const surface of surfaces()) {
+      vi.clearAllMocks();
+      captured.length = 0;
+      await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(vi.fn(), surface));
+
+      expect(llm.stream, surface.id).toHaveBeenCalled();
+      expect(llm.buildLlmMcpServerToolForChat, surface.id).not.toHaveBeenCalled();
+      expect(llm.buildLlmMcpServerToolForWidget, surface.id).not.toHaveBeenCalled();
+      const streamInput = vi.mocked(llm.stream).mock.calls[0][0] as Record<string, unknown>;
+      expect("capabilityRequired" in streamInput, surface.id).toBe(false);
+      expect(streamInput.tools, surface.id).toEqual([]);
+    }
   });
 });
 
@@ -962,8 +969,13 @@ describe("a tool call the provider runs itself is reported to the host (cinatra#
       it(`${c.provider} receives no MCP tool`, async () => {
         install(geminiSse);
         const llm = await import("@cinatra-ai/llm");
-        await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(vi.fn(), surfaces()[0]));
-        expect(vi.mocked(llm.stream).mock.calls[0][0]).toMatchObject({ tools: [] });
+        for (const surface of surfaces()) {
+          vi.clearAllMocks();
+          captured.length = 0;
+          await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(vi.fn(), surface));
+          expect(llm.stream, surface.id).toHaveBeenCalled();
+          expect(vi.mocked(llm.stream).mock.calls[0][0], surface.id).toMatchObject({ tools: [] });
+        }
       });
       continue;
     }
