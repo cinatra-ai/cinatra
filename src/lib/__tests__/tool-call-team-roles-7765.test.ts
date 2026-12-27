@@ -6,7 +6,7 @@
  * (`actorContextFromMcpRequest`) and the readers under both. Doubles: the database
  * driver and the signed-in person. All people are made up.
  *
- * red-first-pin: a run keeps its limits
+ * red-first-pin: an agent run keeps its limits
  * red-first-pin: the job of a run keeps its limits
  * red-first-pin: a token of a run keeps its limits
  * red-first-pin: a site widget keeps its limits
@@ -198,7 +198,7 @@ describe("a person's own call", () => {
 
 describe("a call made for a person", () => {
   it.each<[string, { frame?: McpRequestContext; actor?: Partial<PrimitiveActorContext> }]>([
-    ["a run", { frame: { ...RAN, runId: "run-1", oboCeiling: CEILING } }],
+    ["an agent run", { frame: { ...RAN, runId: "run-1", oboCeiling: CEILING } }],
     ["the job of a run", { frame: { ...RAN, runAttempt: { runId: "run-1", resetGeneration: 0 } } }],
     ["a token of a run", {
       frame: { ...RAN, delegatedActor: { delegation: "agent_run", userId: "ada", orgId: "studio", runId: "run-1", platformRole: "member", oboCeiling: CEILING } },
