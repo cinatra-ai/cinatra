@@ -61,7 +61,8 @@
     "vendor-name-in-module-constant",
     "vendor-name-in-stack-file",
     "vendor-client-in-bundle-externals",
-    "vendor-name-in-docker-and-config-file"
+    "vendor-name-in-docker-and-config-file",
+    "vendor-name-in-docker-lock-file"
   ],
   "entries": [
     {
@@ -6655,6 +6656,36 @@
       "rule": "vendor-name-in-docker-and-config-file",
       "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 6)",
       "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-lock-file",
+      "key": "docker/wordpress/pins.lock::entry baseImage.ref carries wordpress",
+      "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-lock-file",
+      "key": "docker/wordpress/pins.lock::entry enableAbilitiesForMcp.url carries wordpress",
+      "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-lock-file",
+      "key": "docker/wordpress/pins.lock::entry mcpAdapter.url carries github",
+      "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-lock-file",
+      "key": "docker/wordpress/pins.lock::entry mcpAdapter.url carries wordpress",
+      "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-lock-file",
+      "key": "docker/wordpress/pins.lock::entry resolvedFrom.runUrl carries github",
+      "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-lock-file",
+      "key": "docker/wordpress/pins.lock::entry wpCli.url carries github",
+      "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
     }
   ]
 }
