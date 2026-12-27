@@ -4772,6 +4772,18 @@ const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   ),
 }));
 
+// THE LEFT EDGE of a private repository name. The name counts, unless what stands
+// right before it forms the front of a longer GitHub owner name (letters and
+// digits with single hyphens between them, at most 39 characters) and that run
+// does not itself stand behind a backslash or a percent sign: every such
+// sequence ends a word, so no escape has to be decoded.
+function isInsideOwnerName(text, index) {
+  const before = text.slice(Math.max(0, index - 41), index);
+  const [run] = /[A-Za-z0-9-]*$/.exec(before);
+  return run.length <= 39 && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-?$/.test(run) &&
+    !/[\\%]$/.test(before.slice(0, before.length - run.length));
+}
+
 export function checkHygiene(readText, allRelFiles) {
   const findings = [];
   for (const rel of allRelFiles) {
@@ -4783,12 +4795,7 @@ export function checkHygiene(readText, allRelFiles) {
     }
     for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
       for (const match of text.matchAll(re)) {
-        let end = match.index;
-        while (text[end - 1] === "-") end--;
-        // The longest escape is a backslash, u and four hex digits.
-        const before = text.slice(Math.max(0, end - 6), end);
-        if (/[A-Za-z0-9]$/.test(before) &&
-            !/(?:\\[bfnrtv]|\\u[\da-fA-F]{4}|(?:\\x|%)[\da-fA-F]{2})$/.test(before)) continue;
+        if (isInsideOwnerName(text, match.index)) continue;
         findings.push({
           rule: "hygiene.private-repo-reference",
           file: rel,

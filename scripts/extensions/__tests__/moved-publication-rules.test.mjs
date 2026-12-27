@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { readSharedRules } from "../../ci/extension-suite-gate.mjs";
-import { PRIVATE_ORG_REPO_SLUGS, ruleNamesInCode } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { INTERNAL_HOSTNAME_PATTERNS, PRIVATE_ORG_REPO_SLUGS, ruleNamesInCode } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 const rules = () => import("../../../packages/extensions/check/src/conformance-rules.mjs");
 
@@ -76,9 +76,26 @@ it("accepts only the recorded item in the same file", async () => {
 });
 
 const notes = [".plan", "ning"].join("");
-const published = (path, expected) => [path, "checkPacklist", [{ files: ["dist"] }, { files: [path] }, () => false], expected];
-const hygiene = (label, text, rule, file = "README.md") =>
-  [label, "checkHygiene", [() => text, [file]], rule ? [{ rule, file }] : []];
+// The expected findings are written whole: every field a rule answers is compared.
+const packed = (file, label) => ({
+  rule: "packlist.forbidden-file",
+  file,
+  detail: `published tarball contains ${label} ("${file}") — repo-internal files must never leak into the published package.`,
+});
+const published = (path, label) =>
+  [path, "checkPacklist", [{ files: ["dist"] }, { files: [path] }, () => false], label ? [packed(path, label)] : []];
+const privateName = (file, slug) => ({
+  rule: "hygiene.private-repo-reference",
+  file,
+  detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
+});
+const hostName = (file, pattern) => ({
+  rule: "hygiene.internal-hostname-reference",
+  file,
+  detail: `matches internal-infra hostname pattern ${INTERNAL_HOSTNAME_PATTERNS[pattern]} — must not appear in a public repo.`,
+});
+const hygiene = (label, text, finding = null, file = "README.md") =>
+  [label, "checkHygiene", [() => text, [file]], finding ? [{ ...finding, file }] : []];
 const host = ["service", "internal", "cinatra", "ai"].join(".");
 const panel = ["kon", "soleh"].join("");
 const deploy = ["cool", "ify"].join("");
@@ -103,94 +120,125 @@ const baseline = {
 };
 const mixed = [entry, advisory, otherItem, fsHit, info, envHit];
 
-const forbidden = "packlist.forbidden-file";
-const privateRepo = "hygiene.private-repo-reference";
-const internalHost = "hygiene.internal-hostname-reference";
+const curedNote = (file, key) => ({
+  rule: "floor.connector-known-finding-cured",
+  file,
+  floorKey: key,
+  detail: `cured here; the application's list drops the line "${key}" at its next pin (CONNECTOR_KNOWN_FINDINGS_FLOOR only shrinks).`,
+});
 const cured = [
-  { rule: "floor.connector-known-finding-cured", file: "a.js" },
-  { rule: "floor.connector-known-finding-cured", file: "src:b.js" },
+  curedNote("a.js", "plum:a.js:fs-ban.direct-filesystem-access"),
+  curedNote("src:b.js", "plum:src:b.js:env-ban.direct-process-env-access"),
 ];
-const gone = { rule: "baseline.recorded-finding-gone", file: "gone.js" };
+const floored = (hit, key, issue) => ({ ...hit, floorKey: key, detail: `${hit.detail} Floored: ${issue}.` });
+const recorded = (hit, issue) => ({ ...hit, detail: `${hit.detail} Recorded; removed by ${issue}.` });
+const goneEntry = (file, key, issue) => ({
+  rule: "baseline.recorded-finding-gone",
+  file,
+  detail: `the list list.json records "${key}" (${issue}) for this package, but the package no longer has that finding: remove the entry from the list (the list only shrinks).`,
+});
+const gone = goneEntry("gone.js", "plum.entry::gone.js::leaf", "plum#5");
 const hard = [entry, otherItem, fsHit, envHit];
 
 it.each([
   ...[
-    ".env", "x.env", ".env..", "a/.env.local", ".env.a/b", ".env./.env.", ".env.a\u2029/.env.b",
-    "src/.git/config", "node_modules/x", "coverage/index.html", "src/__tests__/a",
-    "src/.DS_Store", "debug.log", `${notes}/notes`,
+    ...[
+      ".env", "x.env", ".env..", "a/.env.local", ".env.a/b", ".env./.env.", ".env.a\u2029/.env.b",
+    ].map((path) => [path, "an env file"]),
+    ["src/.git/config", "a .git path"],
+    ["node_modules/x", "a vendored node_modules path"],
+    ["coverage/index.html", "a coverage report"],
+    ["src/__tests__/a", "a __tests__ directory"],
+    ["src/.DS_Store", "a .DS_Store artifact"],
+    ["debug.log", "a log file"],
+    [`${notes}/notes`, "a .planning working file"],
     ...["test", "spec"].flatMap((kind) =>
-      ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"].map((ext) => `a.${kind}.${ext}`)),
-  ].map((path) => published(path, [{ rule: forbidden, file: path }])),
+      ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"].map((ext) => [`a.${kind}.${ext}`, "a test file"])),
+  ].map(([path, label]) => published(path, label)),
   ...[
     ".env.", "x.env.dev", ".env/a", ".env.\na", ".env.a\r", ".env.a\u2028b",
     "src/.github/config", "node_modules_old/x", "coverage-data/index.html",
     "a.test.js.map", "a.specx.ts", "src/__tests__old/a", "src/.DS_Store.old",
     "debug.log.1", `${notes}-old/notes`,
-  ].map((path) => published(path, [])),
+  ].map((path) => published(path)),
   ["no allowlist with ignore", "checkPacklist", [{}, { files: ["main.js"] }, () => true], []],
   ["no allowlist without ignore", "checkPacklist", [{}, { files: ["coverage/a.log", ".git/.env"] }, () => false], [
-    { rule: forbidden, file: "coverage/a.log" },
-    { rule: forbidden, file: "coverage/a.log" },
-    { rule: forbidden, file: ".git/.env" },
-    { rule: forbidden, file: ".git/.env" },
-    { rule: "packlist.no-files-allowlist", file: "package.json", severity: "advisory" },
+    packed("coverage/a.log", "a coverage report"),
+    packed("coverage/a.log", "a log file"),
+    packed(".git/.env", "an env file"),
+    packed(".git/.env", "a .git path"),
+    {
+      rule: "packlist.no-files-allowlist",
+      file: "package.json",
+      severity: "advisory",
+      detail: 'no package.json "files" allowlist and no .npmignore — npm falls back to its default ignore rules, which is how a regression class (repo-internal files leaking into the package) has happened before. Declare "files" explicitly.',
+    },
   ]],
   ["failed dry run", "checkPacklist", [{}, { files: null, error: "pack failed" }, () => false],
-    [{ rule: "packlist.pack-dry-run-failed", file: "package.json" }]],
+    [{ rule: "packlist.pack-dry-run-failed", file: "package.json", detail: "`npm pack --dry-run` failed: pack failed" }]],
 
   ...PRIVATE_ORG_REPO_SLUGS.flatMap((slug, index) => {
     const [org, name] = slug.split("/");
+    const found = privateName("README.md", slug);
     return [
-      ["plain", slug, privateRepo],
-      ["link", `[source](https://github.com/${slug}/tree/main)`, privateRepo],
-      ["stars", `*${slug}*`, privateRepo],
+      ["plain", slug, found],
+      ["link", `[source](https://github.com/${slug}/tree/main)`, found],
+      ["stars", `*${slug}*`, found],
       ["underscores (stated limit)", `_${slug}_`, null],
-      ["double stars", `**${slug}**`, privateRepo],
+      ["double stars", `**${slug}**`, found],
       ["double underscores (stated limit)", `__${slug}__`, null],
       ["emphasized phrase (stated limit)", `_see ${slug}_`, null],
       ["emphasized git (stated limit)", `_${slug}.git_`, null, "README.MD"],
       ["leading underscore", `${org}/_${name}`, null],
-      ["leading organization underscore", `_${slug}`, privateRepo],
-      ["leading hyphen", `-${slug}`, privateRepo],
-      ["encoded slash", `%2F${slug}`, privateRepo],
-      ["json newline", `{"text":"\\n${slug}"}`, privateRepo, "data.json"],
-      ["later reference", `other${slug} ${slug} ${slug}`, privateRepo],
+      ["leading organization underscore", `_${slug}`, found],
+      ["leading hyphen", `-${slug}`, found],
+      ["encoded slash", `%2F${slug}`, found],
+      ["json newline", `{"text":"\\n${slug}"}`, found, "data.json"],
+      ["later reference", `other${slug} ${slug} ${slug}`, found],
       ["trailing underscore", `${slug}_`, null],
       ["underscore suffix", `${slug}_more`, null],
       ["hyphen suffix", `${slug}-more`, null],
       ["dot suffix", `${slug}.pages`, null],
-      ["git", `${slug}.git`, privateRepo],
-      ["git pages", `${slug}.git.pages`, privateRepo],
+      ["git", `${slug}.git`, found],
+      ["git pages", `${slug}.git.pages`, found],
       ["longer organization", `other${slug}`, null],
+      ["digits and hyphens before", `team-2-${slug}`, null],
+      ["two hyphens before", `see--${slug}`, found],
+      ["underscore before", `x_${slug}`, found],
+      ["too long to be an owner name", `${"a".repeat(40)}${slug}`, found],
+      ["string newline in code", `"\\n${slug}"`, found, "data.js"],
+      ["string nul in code", `"prefix\\0${slug}"`, found, "data.js"],
+      ["unicode escape in code", `"\\u0041${slug}"`, found, "data.js"],
+      ["longer name behind an escape (stated limit)", `{"text":"\\nother-${slug}"}`, found, "data.json"],
       ["hyphenated organization", `other-${slug}`, null],
     ].map(([label, text, rule, file]) => hygiene(`slug ${index} ${label}`, text, rule, file));
   }),
-  hygiene("internal domain", host, internalHost),
+  hygiene("internal domain", host, hostName("", 0)),
   hygiene("longer domain", host + "s", null),
-  hygiene("panel", panel.toUpperCase(), internalHost),
+  hygiene("panel", panel.toUpperCase(), hostName("", 1)),
   hygiene("panel near miss", panel.slice(0, -1), null),
-  hygiene("deployment", deploy.toUpperCase(), internalHost),
+  hygiene("deployment", deploy.toUpperCase(), hostName("", 2)),
   hygiene("deployment near miss", deploy.slice(0, -1), null),
-  hygiene("first range", [10, 1, 2, 3].join("."), internalHost),
+  hygiene("first range", [10, 1, 2, 3].join("."), hostName("", 3)),
   hygiene("outside first range", [110, 1, 2, 3].join("."), null),
-  hygiene("second range", [192, 168, 1, 2].join("."), internalHost),
+  hygiene("second range", [192, 168, 1, 2].join("."), hostName("", 4)),
   hygiene("outside second range", [192, 169, 1, 2].join("."), null),
   hygiene("four-part version", [10, 2, 3, 999].join("."), null),
   hygiene("first range over limit", [10, 256, 2, 3].join("."), null),
-  hygiene("first range limit", [10, 255, 2, 3].join("."), internalHost),
+  hygiene("first range limit", [10, 255, 2, 3].join("."), hostName("", 3)),
   hygiene("second range over limit", [192, 168, 256, 2].join("."), null),
-  hygiene("second range limit", [192, 168, 255, 2].join("."), internalHost),
+  hygiene("second range limit", [192, 168, 255, 2].join("."), hostName("", 4)),
   ["ordered findings across unreadable file", "checkHygiene", [(file) => {
     if (file === "missing") throw new Error("unreadable");
     return file === "a" ? [deploy, ...PRIVATE_ORG_REPO_SLUGS].reverse().join(" ") : host;
   }, ["a", "missing", "b"]], [
-    ...PRIVATE_ORG_REPO_SLUGS.map(() => ({ rule: privateRepo, file: "a" })),
-    { rule: internalHost, file: "a" },
-    { rule: internalHost, file: "b" },
+    ...PRIVATE_ORG_REPO_SLUGS.map((slug) => privateName("a", slug)),
+    hostName("a", 2),
+    hostName("b", 0),
   ]],
 
   ["connector mixed", "applyConnectorKnownFindingsFloor", [connector, mixed, floor],
-    { findings: [entry, advisory, otherItem, info], floored: [fsHit, envHit].map(({ rule, file }) => ({ rule, file })), cured: [] }],
+    { findings: [entry, advisory, otherItem, info], floored: [floored(fsHit, "plum:a.js:fs-ban.direct-filesystem-access", "plum#1"), floored(envHit, "plum:src:b.js:env-ban.direct-process-env-access", "plum#2")], cured: [] }],
   ["other kind", "applyConnectorKnownFindingsFloor", [{ name: "plum", cinatra: { kind: "agent" } }, mixed, floor],
     { findings: mixed, floored: [], cured: [] }],
   ["only soft findings", "applyConnectorKnownFindingsFloor", [connector, [advisory, info], floor],
@@ -198,11 +246,16 @@ it.each([
   ["cured", "applyConnectorKnownFindingsFloor", [connector, [], floor],
     { findings: [], floored: [], cured }],
   ["unlisted file", "applyConnectorKnownFindingsFloor", [connector, [{ ...fsHit, file: "b.js" }, envHit], floor],
-    { findings: [{ ...fsHit, file: "b.js" }], floored: [{ rule: envHit.rule, file: envHit.file }], cured: [cured[0]] }],
+    { findings: [{ ...fsHit, file: "b.js" }], floored: [floored(envHit, "plum:src:b.js:env-ban.direct-process-env-access", "plum#2")], cured: [cured[0]] }],
   ["ineligible rule", "applyConnectorKnownFindingsFloor", [connector, [entry], { "plum:a.js:plum.entry": "plum#6" }],
-    { findings: [entry], floored: [], cured: [cured[0]] }],
+    { findings: [entry], floored: [], cured: [curedNote("a.js", "plum:a.js:plum.entry")] }],
   ["stale note", "staleKnownFinding", [{ file: envHit.file, floorKey: "plum:src:b.js:env-ban.direct-process-env-access" }],
-    { rule: "floor.connector-known-finding-stale", file: "src:b.js" }],
+    {
+      rule: "floor.connector-known-finding-stale",
+      file: "src:b.js",
+      floorKey: "plum:src:b.js:env-ban.direct-process-env-access",
+      detail: 'the floor line "plum:src:b.js:env-ban.direct-process-env-access" matches no finding in the materialized tree — remove it from CONNECTOR_KNOWN_FINDINGS_FLOOR (the floor only shrinks).',
+    }],
   ["without item", "findingKey", [fsHit],
     "fs-ban.direct-filesystem-access::a.js"],
   ["with item", "findingKey", [entry],
@@ -210,16 +263,15 @@ it.each([
   ["empty item", "findingKey", [{ ...entry, item: "" }],
     "plum.entry::a.js::"],
   ["recorded, unrecorded and gone", "partitionAgainstBaseline", ["plum", mixed, baseline, false, "list.json"],
-    { blocking: [otherItem, envHit, gone], known: [entry, fsHit].map(({ rule, file }) => ({ rule, file })), advisory: [advisory, info] }],
+    { blocking: [otherItem, envHit, gone], known: [recorded(entry, "plum#3"), recorded(fsHit, "plum#4")], advisory: [advisory, info] }],
   ["strict", "partitionAgainstBaseline", ["plum", mixed, baseline, true, "list.json"],
     { blocking: hard, known: [], advisory: [advisory, info] }],
   ["all gone", "partitionAgainstBaseline", ["plum", [], baseline, false, "list.json"],
-    { blocking: [{ ...gone, file: "a.js" }, { ...gone, file: "a.js" }, gone], known: [], advisory: [] }],
+    { blocking: [goneEntry("a.js", "plum.entry::a.js::seed", "plum#3"), goneEntry("a.js", "fs-ban.direct-filesystem-access::a.js", "plum#4"), gone], known: [], advisory: [] }],
   ["unrecorded package", "partitionAgainstBaseline", ["pear", mixed, baseline, false, "list.json"],
     { blocking: hard, known: [], advisory: [advisory, info] }],
 ])("%s (%s)", async (_label, rule, args, expected) => {
   const moved = await rules();
   const actual = moved[rule](...args);
-  if (typeof expected === "string") expect(actual).toEqual(expected);
-  else expect(actual).toMatchObject(expected);
+  expect(actual).toEqual(expected);
 });
