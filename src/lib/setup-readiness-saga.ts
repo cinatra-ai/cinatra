@@ -667,9 +667,8 @@ export async function runSetupReadinessSaga(
     return await fail("commit", `Could not save the default LLM provider: ${errText(err)}`);
   }
 
-  // The commit chokepoint refuses a non-default-capable provider by PRESERVING
-  // the prior value rather than throwing, so verify the write actually landed
-  // instead of trusting that no exception means success.
+  // Verify that the write actually landed instead of trusting that no exception
+  // means success.
   const committed = ports.readStoredDefaultProvider();
   if (committed !== provider) {
     return await fail(

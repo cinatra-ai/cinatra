@@ -22,8 +22,8 @@ import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 //
 // The provider value itself is still validated by the caller and re-validated
 // by `writeDefaultLlmProviderToDatabase` — the authoritative fail-closed sink,
-// which since S6 (cinatra#2093) DERIVES its eligible set from the ABI v2
-// `defaultCapable` declaration flag rather than a hardcoded {openai,gemini}.
+// which takes only a provider that an ACTIVE connector declares `defaultCapable`
+// (cinatra#5115).
 // This helper does not relax that; it is WIDENED accordingly (the `provider`
 // parameter is now the open `LlmProvider` union, so Anthropic — un-fenced by
 // S6 — flows through the SAME audited mutation as every other provider rather
@@ -48,7 +48,8 @@ export class DefaultLlmProviderAuditError extends Error {
  * Authorize (platform-admin), strict-audit, then write the global default LLM
  * provider. Throws `DefaultLlmProviderAuthzError` for a non-platform actor and
  * `DefaultLlmProviderAuditError` if the pre-write audit insert fails (the write
- * is NOT performed in either case).
+ * is NOT performed in either case). The write itself throws when the provider's
+ * connector is not active.
  */
 export async function updateDefaultLlmProvider(args: {
   actor: ActorContext | undefined;

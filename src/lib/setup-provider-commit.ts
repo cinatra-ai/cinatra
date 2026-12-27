@@ -56,12 +56,13 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
+import { assertDefaultLlmProviderActive } from "@/lib/admin/default-llm-provider-not-active";
 
 import {
   compareAndSwapMetadataValueFromDatabase,
   readDefaultLlmProviderFromDatabase,
   readRawMetadataStringFromDatabase,
-  writeDefaultLlmProviderToDatabase,
+  restoreDefaultLlmProviderToDatabase,
   writeMetadataValueIfAbsentToDatabase,
 } from "@/lib/database";
 import {
@@ -404,7 +405,6 @@ export async function commitSetupProviderClaim(input: {
   const now = input.now ?? new Date();
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProviderToDatabase;
 
   // --- Nonce guard -----------------------------------------------------
   const raw = readRawMetadataStringFromDatabase(SETUP_PROVIDER_COMMIT_METADATA_KEY);
@@ -477,7 +477,7 @@ export async function commitSetupProviderClaim(input: {
     // only if the failed write actually moved it.
     try {
       if (readStoredDefault() === record.provider && record.priorDefault !== record.provider) {
-        restoreDefault(record.priorDefault);
+        (input.restoreDefault ?? restoreDefaultLlmProviderToDatabase)(record.priorDefault);
       }
     } catch (err) {
       console.error(
@@ -498,8 +498,7 @@ export async function commitSetupProviderClaim(input: {
     };
   }
 
-  // The audited sink refuses ineligible providers by PRESERVING the prior
-  // value rather than throwing — verify the write actually landed.
+  // Verify that the write actually landed.
   if (readStoredDefault() !== record.provider) {
     compensate();
     return {
@@ -526,7 +525,6 @@ export function compensateOwnedSetupCommitment(input: {
 }): boolean {
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProviderToDatabase;
   const tombstoned = compareAndSwapMetadataValueFromDatabase(
     SETUP_PROVIDER_COMMIT_METADATA_KEY,
     null,
@@ -537,7 +535,7 @@ export function compensateOwnedSetupCommitment(input: {
     readStoredDefault() === input.committedProvider &&
     input.priorDefault !== input.committedProvider
   ) {
-    restoreDefault(input.priorDefault);
+    (input.restoreDefault ?? restoreDefaultLlmProviderToDatabase)(input.priorDefault);
   }
   return true;
 }
@@ -592,7 +590,9 @@ export type AdministrationProviderTransitionResult =
  *
  *   absent               → CREATE the commitment (provenance "administration")
  *   pending claim        → typed {@link SetupProviderCommitConflictError}
- *   committed, same      → idempotent no-op (no audit, no writes)
+ *   committed, same      → idempotent no-op (no audit, no writes) when the
+ *                          stored default is this provider too and its
+ *                          connector is active
  *   committed, different → fence (CAS move) + audited default write, with
  *                          byte-equal-restore compensation on failure
  *
@@ -626,7 +626,9 @@ export async function transitionDefaultProviderViaAdministration(input: {
   }
   if (
     snapshot.state.kind === "committed" &&
-    snapshot.state.commitment.provider === input.provider
+    snapshot.state.commitment.provider === input.provider &&
+    // Calls use the stored default. When it is another one, it has to be written.
+    readStoredDefault() === input.provider
   ) {
     // cinatra#2504: a second natural door to heal a legacy commitment whose
     // fingerprint was never captured (pre-openai-connector-0.1.9) — the
@@ -640,6 +642,8 @@ export async function transitionDefaultProviderViaAdministration(input: {
       const expectedRaw = snapshot.raw;
       try {
         const live = await readFingerprint(input.provider);
+        // The connector can stop during the lookup. Then nothing is refreshed, and the check below reports it.
+        assertDefaultLlmProviderActive(input.provider);
         if (live.status === "readable") {
           refreshCommittedCredentialFingerprint({
             expectedRaw,
@@ -652,6 +656,8 @@ export async function transitionDefaultProviderViaAdministration(input: {
         // re-verify, or a later Administration visit).
       }
     }
+    // Also when nothing has to be written, a provider without an active connector is refused.
+    assertDefaultLlmProviderActive(input.provider);
     return { outcome: "unchanged", provider: input.provider };
   }
 

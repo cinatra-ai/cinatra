@@ -229,7 +229,8 @@ export function declarationSatisfiesCapability(
 // predicate and `packages/llm`'s two implicit-global resolvers) deliberately
 // read the SDK LEAF's projection instead of these — `@cinatra-ai/agents`
 // depends on `@cinatra-ai/llm`, so those layers cannot import this module. The
-// SDK leaf keeps its own flag copy (`BUILD_KNOWN_LLM_PROVIDER_FLAGS`).
+// SDK leaf keeps its own flag copy (`BUILD_KNOWN_LLM_PROVIDER_FLAGS`). The WRITE
+// of the stored default asks `defaultCapableProviders()` (cinatra#5115).
 // ---------------------------------------------------------------------------
 
 /** Providers whose declaration permits them to be the resolved GLOBAL default. */

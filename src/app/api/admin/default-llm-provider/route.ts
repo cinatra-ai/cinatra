@@ -8,6 +8,7 @@ import {
   DefaultLlmProviderAuthzError,
   DefaultLlmProviderAuditError,
 } from "@/lib/admin/default-llm-provider-mutation";
+import { DefaultLlmProviderNotActiveError } from "@/lib/admin/default-llm-provider-not-active";
 import {
   SetupProviderCommitConflictError,
   transitionDefaultProviderViaAdministration,
@@ -89,6 +90,9 @@ export async function PUT(request: Request) {
         { error: error.message, conflict: error.conflict },
         { status: 409 },
       );
+    }
+    if (error instanceof DefaultLlmProviderNotActiveError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
     if (error instanceof DefaultLlmProviderAuthzError) {
       return NextResponse.json({ error: error.message }, { status: 403 });

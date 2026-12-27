@@ -20,6 +20,7 @@ import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
 // cannot import `@cinatra-ai/agents` without inverting the layering — share ONE
 // authority.
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { assertDefaultLlmProviderActive } from "@/lib/admin/default-llm-provider-not-active";
 import type {
   Campaign,
   OpenAIServiceTier,
@@ -926,22 +927,25 @@ export function readDefaultLlmProviderFromDatabase() {
  * from the ABI v2 `defaultCapable` flag, so the eligible set is DECLARED by
  * connectors rather than kept as a list here.
  *
- * Still the AUTHORITATIVE single sink: rather than guard each writer
- * (setDefaultLlmProviderAction, setDefaultProvidersAction, the admin route, the
- * S6 saga's commit), a non-default-capable provider is refused here and the
- * prior value preserved. Exported so the invariant is unit-testable.
+ * Reads use it. The write below asks the ACTIVE connectors instead
+ * (cinatra#5115). Exported so the invariant is unit-testable.
  */
 export function isGlobalDefaultLlmProviderEligible(provider: string): boolean {
   return (buildKnownDefaultCapableProviders() as readonly string[]).includes(provider);
 }
 
-export function writeDefaultLlmProviderToDatabase(provider: string) {
-  if (!isGlobalDefaultLlmProviderEligible(provider)) {
-    console.warn(
-      `[writeDefaultLlmProviderToDatabase] refusing to set global default LLM provider to "${provider}" — only providers whose cinatra.llmProvider declaration sets defaultCapable may be the global default (currently: ${buildKnownDefaultCapableProviders().join(", ")}). Prior value preserved.`,
-    );
-    return;
-  }
+/**
+ * The one write of a chosen default. Throws `DefaultLlmProviderNotActiveError`
+ * and keeps the prior value when no active connector declares the provider as a
+ * possible default. It throws so that no caller can take a refusal for a write.
+ */
+export function writeDefaultLlmProviderToDatabase(provider: string): void {
+  assertDefaultLlmProviderActive(provider);
+  writeConnectorConfigToDatabase("llm_default_provider", provider);
+}
+
+/** Only to put back a value read earlier in the same change: its connector may be inactive by now. */
+export function restoreDefaultLlmProviderToDatabase(provider: string): void {
   writeConnectorConfigToDatabase("llm_default_provider", provider);
 }
 

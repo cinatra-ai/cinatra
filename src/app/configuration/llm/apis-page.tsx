@@ -15,6 +15,7 @@ import { defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { Label } from "@/components/ui/label";
 import { readDefaultLlmProviderFromDatabase, readDefaultImageProviderFromDatabase, readAgentCreationLlmProviderFromDatabase, readAgentCreationModelFromDatabase, isAgentCreationPinActive } from "@/lib/database";
+import { DEFAULT_LLM_PROVIDER_NOT_ACTIVE_MESSAGE } from "@/lib/admin/default-llm-provider-not-active";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   OPENAI_PARTIAL_SAVE_NOTICE_CODE,
@@ -429,6 +430,12 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                   value: "provider-change-conflict",
                   message:
                     "The provider was not changed: an AI-setup run (or another provider change) is completing right now. Retry once it finishes.",
+                  variant: "error" as const,
+                },
+                {
+                  param: "error",
+                  value: "provider-not-active",
+                  message: DEFAULT_LLM_PROVIDER_NOT_ACTIVE_MESSAGE,
                   variant: "error" as const,
                 },
               ]}

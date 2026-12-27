@@ -17,6 +17,7 @@
  *    readiness, fail-closed on unreadable credentials.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { activateDefaults } from "../../../packages/agents/src/__tests__/helpers/active-llm-defaults";
 
 // ---------------------------------------------------------------------------
 // In-memory metadata store mirroring the production primitives byte-for-byte.
@@ -46,7 +47,8 @@ vi.mock("@/lib/database", () => ({
     return true;
   },
   readDefaultLlmProviderFromDatabase: () => defaultProvider.value,
-  writeDefaultLlmProviderToDatabase: (p: string) => {
+  // Only putting an earlier default back writes without the audited mutation.
+  restoreDefaultLlmProviderToDatabase: (p: string) => {
     defaultProvider.value = p;
   },
 }));
@@ -123,6 +125,7 @@ beforeEach(() => {
   liveFingerprint.value = { status: "unreadable", reason: "connector-unavailable" };
   auditedWrites.length = 0;
   vi.restoreAllMocks();
+  return activateDefaults();
 });
 
 // ---------------------------------------------------------------------------
