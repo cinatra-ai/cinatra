@@ -193,7 +193,7 @@ import {
 import type { RunDetailPanelKind } from "../instance-screens";
 
 const RUN_ID = "run-3047";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 /** The four branches the run detail's right column can take. */
 const PANEL_KINDS: readonly RunDetailPanelKind[] = ["none", "trigger", "stepper", "agentic"];

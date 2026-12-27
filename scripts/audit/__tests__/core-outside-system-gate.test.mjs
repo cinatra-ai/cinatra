@@ -21,6 +21,7 @@ const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ENDPOINT_FILES = "first-party-endpoint-files";
 const SCRIPT_RULE = "fixed-outside-host-in-script";
+const SHELL_RULE = "fixed-outside-host-in-shell-script";
 const INSTALL_RULE = "install-script-text";
 
 /** The line a rule fails with (the counts line names every rule). */
@@ -46,14 +47,14 @@ function tree(files) {
 /** A minimal core tree with its two data files. */
 function coreTree({
   rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3,
-  recordedPaths = [], scripts = {}, tooling = [], recordedScripts = [], installScripts = [],
+  recordedPaths = [], scripts = {}, tooling = [], recordedScripts = [], recordedShell = [], installScripts = [],
 } = {}) {
   const files = {
     "package.json": { name: "core", dependencies: rootDeps, scripts },
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts,
+      "connected-address-path-stage": 2, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -199,6 +200,9 @@ https://api.example.com`, true],
   it.each([
     [" /items", true],
     ["http://localhost.", true],
+    ["http://app.localhost.", true],
+    ["http://app.invalid", true],
+    ["http://app.internal/a", false],
     ["http://192.168.1.1.", true],
     ["https://api.example.com", false],
   ])("accepts %j (complete %s)", (text, complete) => {
@@ -334,7 +338,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
       'export const a = () => fetch("/api/items");\nexport const b = () => fetch("http://localhost:3000/x");\n' +
         'export const c = () => fetch("http://127.0.0.1:4873/x");\nexport const d = () => fetch("http://10.1.2.3/x");\n' +
         'export const e = () => fetch("http://192.168.0.9/x");\nexport const f = () => fetch("http://registry:4873/x");\n' +
-        'export const g = () => fetch("http://[::1]:8080/x");\nexport const h = () => fetch("http://0.0.0.0:80/x");\n',
+        'export const g = () => fetch("http://[::1]:8080/x");\nexport const h = () => fetch("http://0.0.0.0:80/x");\n' +
+        'export const i = () => fetch("http://host.docker.internal:3000/x");\n',
     );
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
@@ -521,7 +526,7 @@ describe(SCRIPT_RULE, () => {
     expect(failText(r)).toContain(failed(SCRIPT_RULE));
   });
 
-  it("allows a tooling call only for this rule and requires a live match", () => {
+  it("allows a tooling call and requires a live match", () => {
     const tooling = [entry];
     expect(check(coreTree({ code, tooling })).ok).toBe(true);
     expect(failText(check(coreTree({ tooling })))).toContain("project-tooling-calls");
@@ -537,6 +542,81 @@ describe(SCRIPT_RULE, () => {
       { tooling: [entry, entry] }, { tooling: [{ ...entry, reason: "" }] }, { tooling: [entry], recordedScripts },
       { recordedScripts: null },
     ]) expect(check(coreTree(opts)).counts).toBeNull();
+  });
+});
+
+describe(SHELL_RULE, () => {
+  const file = "scripts/get.sh";
+  const host = "api.example.com";
+  const scan = (source, options) => check(coreTree({ code: { [file]: source }, ...options }));
+
+  it.each([
+    ["Any command", "git clone https://api.example.com", [host]],
+    ["Text for a person", "echo \"see https://api.example.com for help\"", [host]],
+    ["Here-document", "cat <<EOF\nhttps://api.example.com\nEOF", [host], 2],
+    ["Default", "curl ${URL:-https://api.example.com/a}", [host]],
+    ["After a command and #", "echo ok # https://api.example.com", [host]],
+    ["Uppercase scheme and host", "curl HTTPS://API.EXAMPLE.COM", [host]],
+    ["Port", "curl https://api.example.com:8443", [host]],
+    ["Shell sign", "curl https://api.example.com;echo ok", [host]],
+    ["Nested variable in the path", "curl https://api.example.com/${ID:-${DEFAULT_ID}}", [host]],
+    ["List", "X=http://localhost:3000,https://api.example.com", [host]],
+    ["Public IPv4", "curl http://8.8.8.8", ["8.8.8.8"]],
+    ["Two hosts", "curl https://api.example.com https://tools.example.com", ["api.example.com", "tools.example.com"]],
+  ])("reports %s", (_row, source, hosts, line = 1) => {
+    const r = scan(source);
+    expect(failText(r)).toContain(failed(SHELL_RULE));
+    expect(r.shellFindings).toEqual(hosts.map(host => ({ file, name: host, host, line })));
+  });
+
+  it.each([
+    "# https://api.example.com",
+    "  # https://api.example.com",
+    "http://localhost:3000",
+    "http://wayflow:3010",
+    "http://127.0.0.1",
+    "http://192.168.1.1",
+    "http://app.localhost",
+    "http://app.invalid",
+    "http://app.internal",
+    "https://${HOST}/a",
+    "http://[::1]:80",
+    "https://*.example.com",
+    "https://api.${ZONE}/a",
+    "https://user@api.example.com",
+  ])("accepts %s", source => {
+    const r = scan(source);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.shellFindings).toEqual([]);
+  });
+
+  const entry = { file, name: host, issue: "cinatra#1" };
+  const tooling = [{ file, name: "tools.example.com", reason: "Read example data" }];
+
+  it("covers both paths with one record and allows another host in the same file", () => {
+    const r = scan("curl https://api.example.com/a http://api.example.com:8080/b https://tools.example.com", {
+      recordedShell: [entry], tooling,
+    });
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.shellFindings.map(f => f.name)).toEqual([host, host, tooling[0].name]);
+    expect(r.counts.shellAllowedCalls).toBe(1);
+  });
+
+  it("rejects stale records and allowances", () => {
+    expect(failText(scan("", { recordedShell: [entry] }))).toContain(`${SHELL_RULE}: a recorded finding is gone`);
+    expect(failText(scan("", { tooling }))).toContain("project-tooling-calls: an allowed call is gone");
+  });
+
+  it("requires the array and rejects duplicate records", () => {
+    expect(failText(scan("", { recordedShell: null }))).toContain(`"${SHELL_RULE}" must be an array`);
+    expect(failText(scan("", { recordedShell: [entry, entry] }))).toContain("appears twice");
+  });
+
+  it("skips tests, fixtures, mocks and stubs", () => {
+    const paths = ["a.test.sh", "a.spec.sh", ...["__tests__", "__fixtures__", "__mocks__", "__stubs__",
+      "test", "tests", "fixture", "fixtures", "mock", "mocks", "stub", "stubs"].map(dir => dir + "/a.sh")];
+    const code = Object.fromEntries(paths.map(path => ["scripts/" + path, "curl https://api.example.com"]));
+    expect(check(coreTree({ code })).counts.shellFilesRead).toBe(0);
   });
 });
 
@@ -588,10 +668,17 @@ describe(INSTALL_RULE, () => {
     expect(check(coreTree({ code: {}, scripts: {}, recordedScripts: [], installScripts: [] })).ok).toBe(true);
   });
 
-  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.sh", "src/write.ts"])(
+  it("accepts a shell script in starts", () => {
+    const path = "scripts/write.sh";
+    const command = "sh " + path;
+    expect(check(coreTree({ scripts: { postinstall: command }, code: { [path]: "echo ok" },
+      installScripts: [{ ...entry, text: command, starts: [path] }] })).ok).toBe(true);
+  });
+
+  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.txt", "src/write.ts"])(
     "rejects a starts path outside the scan: %s", path => {
       const r = check(coreTree({ scripts, installScripts: [{ ...entry, starts: [file, path] }],
-        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.sh": "", "src/write.ts": "" } }));
+        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.txt": "", "src/write.ts": "" } }));
       expect(failText(r)).toContain(failed(INSTALL_RULE));
       expect(failText(r)).toContain(path);
     },
@@ -626,10 +713,10 @@ describe("the real tree", () => {
       const r = runCheck({ repoRoot: REPO_ROOT, env: process.env });
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
-      expect(r.counts.dependenciesRecorded).toBe(1);
+      expect(r.counts.dependenciesRecorded).toBe(0);
       expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.pathRecordedEntries).toBe(0);
-      expect(r.counts.pathFindings).toBe(0);
+      expect(r.counts.pathRecordedEntries).toBe(3);
+      expect(r.counts.pathFindings).toBe(3);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
@@ -740,14 +827,22 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    ["const base = row.siteUrl", "base"],
-    ["function base() { return row.siteUrl }", "base()"],
-    ["const list = [row.siteUrl]", "list[0]"],
-    ["", "(row.siteUrl ?? root)"],
-    ["", "(row.siteUrl || root)"],
+    ["const base = row.siteUrl", "base", 'const base = other; base + "/kites/view"'],
+    ["", "(row.siteUrl ?? root)", '(root ?? row.siteUrl) + "/kites/view"'],
+    ["", "(row.siteUrl || root)", '(root || row.siteUrl) + "/kites/view"'],
+    ["", "trim(row.siteUrl)", 'cacheKey(row.siteUrl) + "/kites/view"'],
+  ])("reads an address in all three positions from %s / %s", (setup, base, accepted) => {
+    rejects(setup + "; `${" + base + "}/kites/view`");
+    rejects(setup + "; " + base + ' + "/kites/view"');
+    rejects(setup + '; new URL("/kites/view", ' + base + ')');
+    passes(accepted);
+  });
+
+  it.each([
     ["", "new URL(row.siteUrl).origin"],
     ["", "new URL(row.siteUrl).pathname"],
-    ["", "trim(row.siteUrl)"],
+    ["function base() { return row.siteUrl }", "base()"],
+    ["const list = [row.siteUrl]", "list[0]"],
     ["", "row.kiteUrl"],
     ["", "baseUrl"],
     ["", "tag`prefix${row.siteUrl}`"],
@@ -842,17 +937,12 @@ describe("connected-address-path", () => {
     'tag`${instanceUrl}/kites/view`',
     'instanceUrl + ("/kites/" + id)',
     '`${instanceUrl}` + "/kites/view"',
-    'const base = row.instanceUrl; base + "/kites/view"',
     'function read() { return row.instanceUrl } read() + "/kites/view"',
-    'trim(row.instanceUrl) + "/kites/view"',
     'function open(base) { return base + "/kites/view" } open(row.instanceUrl)',
     'const list = [row.instanceUrl]; list[0] + "/kites/view"',
     'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
-    '(row.instanceUrl ?? root) + "/kites/view"',
-    '(row.instanceUrl || root) + "/kites/view"',
     'new URL(row.instanceUrl).pathname === "/kites/view"',
     'new URL(row.instanceUrl).pathname.startsWith("/kites/view")',
-    'new URL("/kites/view", new URL(row.instanceUrl).origin)',
   ])("leaves indirect values and comparisons unread by design: %s", (source) => {
     passes(source);
   });
