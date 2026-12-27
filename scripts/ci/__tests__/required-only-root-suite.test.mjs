@@ -515,8 +515,18 @@ describe("the root integration test files run one by one (cinatra#5528)", () => 
   it("the committed list is readable, every member is on disk, and each runs with the database gate its full-tree step sets", async () => {
     await ready();
     const r = check(REPO_ROOT);
-    // The demotion test needs Postgres and is listed under its integration file name.
-    expect(Object.keys(r.members ?? {})).toContain("src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts");
+    // The demotion test needs Postgres and runs under its integration file name, in the step the list names. The
+    // workflow is read as parsed data, so a step that is commented out is not there.
+    const demotion = "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts";
+    const at = JSON.parse(readFileSync(join(REPO_ROOT, RF_LIST), "utf8")).env;
+    expect(Object.keys(at)).toContain(demotion);
+    const workflow = parseYaml(readFileSync(join(REPO_ROOT, ".github/workflows/build-image.yml"), "utf8"));
+    const job = workflow.jobs["extension-lifecycle-db-tests"];
+    const step = job.steps.find((s) => s.run === `pnpm exec vitest run ${demotion}`);
+    expect(step, "a step of extension-lifecycle-db-tests runs the demotion test by this name").toBeDefined();
+    expect(step.if).toBeUndefined();
+    // The job carries only the pipeline's own impact condition.
+    expect(job.if).toBe("${{ needs.detect.outputs.skip != 'true' }}");
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(Object.keys(r.members)).toHaveLength(11);
     for (const m of Object.keys(r.members)) expect(r.envs[m].CINATRA_DB_INTEGRATION_TESTS, m).toBe("1");
