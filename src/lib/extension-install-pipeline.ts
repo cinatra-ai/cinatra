@@ -1,3 +1,4 @@
+import { stopIfLockLost } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 
 // The live install pipeline core (what the runtime loader's trusted
@@ -83,7 +84,6 @@ function emitDurableRestoreFailure(
   } catch {
     /* sink must never mask the original error */
   }
-  // eslint-disable-next-line no-console
   console.error(
     `[extension-install-pipeline] durable restore FAILED (${event.scope}/${event.step}) for ` +
       `${event.packageName} (org ${event.orgId ?? "(global)"}) — the previous install may be only ` +
@@ -1162,6 +1162,7 @@ async function runInstallPipelineCore(
     // leave two `finalized` rows and violate the partial-unique invariant).
     await deps.finalizeInstallOp?.(installOpId);
   } catch (err) {
+    await stopIfLockLost(err);
     // A post-begin step threw. cinatra#158 (append-only journal): `beginInstallOp`
     // above APPENDED a NEW non-finalized op for THIS attempt; it did NOT touch the
     // OLD install's `finalized` op (which still exists). So the OLD anchor is intact
@@ -1176,7 +1177,6 @@ async function runInstallPipelineCore(
       await deps.advanceInstallOpPhase?.({ installOpId, phase: "failed" });
       await deps.advanceInstallOpPhase?.({ installOpId, phase: "rolled_back" });
     } catch (terminalizeErr) {
-      // eslint-disable-next-line no-console
       console.error(
         `[extension-install-pipeline] failed to terminalize the aborted install-op ` +
           `${installOpId} for ${input.packageName} (boot sweep will compensate it): ` +
@@ -1522,6 +1522,7 @@ async function runInstallPipelineCore(
       rollbackComplete = rolledBack ? res.rollbackComplete === true : true;
       activationReason = res.reason;
     } catch (err) {
+      await stopIfLockLost(err);
       // The rollback activator itself threw (it should not — it is best-effort
       // internally). Treat as a failed-but-rolled-back update: the durable state may
       // be partially restored, but we must NOT report update success. Run the

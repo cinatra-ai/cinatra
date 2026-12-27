@@ -1,3 +1,4 @@
+import { stopIfLockLost } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import "server-only";
 
 // Types live in @cinatra-ai/extension-types (dep-inversion package).
@@ -1969,6 +1970,7 @@ class ExtensionRegistryImpl {
         await handler.install(ref, actor, options);
       }
     } catch (err) {
+      await stopIfLockLost(err);
       if (pipelineFinalizedBeforeHandler && ensure.rowId) {
         const comp = await compensateHandlerFailureAfterFinalize({
           packageName: ref.packageName,

@@ -408,29 +408,15 @@ describe("purgeExtension saga — ordering + rollback + NO registry unpublish", 
     }
   });
 
-  it.each([
-    ["gap", 1], ["replacement", 0], ["removed template", 0],
-  ] as const)("after a lost lock restores the dir only into a gap (%s)", async (state, restores) => {
-    const lockModule = "@cinatra-ai/agents/extension-lifecycle-database-lock";
-    const guard = await import(lockModule).catch(() => undefined);
-    expect(guard).toBeDefined();
+  it("passes a lost lock through without restoring or auditing a rollback", async () => {
     const packageName = "@cinatra-ai/foo-agent";
-    let lost = false;
-    const deps = makeDeps({
-      extensionDirPresent: () => !calls.includes("disk") || state === "replacement",
-      readTemplateByPackageName: async () => lost && state === "removed template" ? null : { id: "tmpl-1", name: "Foo" },
-      dbPurgeAtomic: async () => { lost = true; throw new guard.ExtensionLockLost(); },
-    });
+    const loss = Object.assign(new Error("lost"), { code: "EXTENSION_LOCK_LOST" });
+    const deps = makeDeps({ dbPurgeAtomic: async () => { throw loss; } });
     const expectedDigest = await digestFor(packageName, deps);
-    const spy = vi.spyOn(guard, "assertExtensionLifecycleLockHeld").mockImplementation(async () => {
-      if (lost) throw new guard.ExtensionLockLost();
-    });
-    try {
-      await expect(purgeExtension({ packageName, expectedDigest, actor }, deps)).rejects.toThrow();
-    } finally {
-      spy.mockRestore();
-    }
-    expect(calls.filter((call) => call === "restore")).toHaveLength(restores);
+    await expect(purgeExtension({ packageName, expectedDigest, actor }, deps)).rejects.toBe(loss);
+    expect(calls).toContain("disk");
+    expect(calls).not.toContain("restore");
+    expect(calls).not.toContain("audit:purge_rolled_back");
   });
 
   it("DB-delete failure → restore dir + audit purge_rolled_back + throw; Verdaccio untouched", async () => {

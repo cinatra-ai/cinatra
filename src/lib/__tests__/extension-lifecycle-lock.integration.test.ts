@@ -42,18 +42,50 @@ if (job) {
     if (task.action === "hold") return (await lock())(pause);
     const { action, pkg } = task;
     const { extensionRegistry } = await import("@/lib/extensions");
-    if (action === "batch") {
+    if (action === "purge-loss") {
+      const { defaultPurgeDeps } = await import("@cinatra-ai/extensions/purge-deps");
+      const { planExtensionPurge, purgeExtension } = await import("@cinatra-ai/extensions/purge");
+      const deps = await defaultPurgeDeps();
+      deps.loadVerdaccioConfig = async () => ({
+        registryUrl: process.env.CINATRA_AGENT_REGISTRY_URL!, packageScope: "@x7108", token: "read-token",
+      });
+      const remove = deps.strictDiskPurge;
+      deps.strictDiskPurge = async (name) => {
+        const result = await remove(name, { reload: false });
+        expect(result.dirPresentAtStart).toBe(true);
+        await pause();
+        throw new Error("reload failed");
+      };
+      const { digest } = await planExtensionPurge({ packageName: pkg }, deps);
+      await expect(purgeExtension({ packageName: pkg, actor, expectedDigest: digest }, deps))
+        .rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST" });
+      return;
+    }
+    if (action === "batch" || action === "batch-loss") {
       const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } =
         await import("@/lib/extension-install-batch");
       const deps = await makeDefaultInstallBatchSagaDeps();
       const install = deps.installMember;
+      const capture = vi.spyOn(deps, "listScopedRowIds");
       deps.installMember = async (...args) => {
-        if (args[0].packageName === pkg) await pause();
+        if (args[0].packageName === pkg) {
+          capture.mockClear();
+          await pause();
+          if (action === "batch-loss") throw new Error("member interrupted");
+        }
         return install(...args);
       };
-      const result = await installExtensionWithDependencies({
+      const pending = installExtensionWithDependencies({
         packageName: pkg, version: "1.0.0", actor,
       }, deps);
+      if (action === "batch-loss") {
+        await expect(pending).rejects.toMatchObject({
+          code: "EXTENSION_LOCK_LOST", message: "The installation was interrupted.",
+        });
+        expect(capture).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await pending;
       expect(result.batchId).toBeTruthy();
       expect(result.installed).toContainEqual({ packageName: pkg, version: "1.0.0" });
     } else {
@@ -175,12 +207,16 @@ if (job) {
       }
     });
 
-    async function publish(name: string, requires: string[] = [], version = "1.0.0") {
+    async function publish(name: string, requires: string[] = [], version = "1.0.0", agent = false) {
       const root = await mkdtemp(path.join(work, "pack-"));
       const slug = name.split("/")[1]!;
       const manifest = {
         name, version, description: slug, license: "Apache-2.0",
-        cinatra: {
+        cinatra: agent ? {
+          kind: "agent", type: "flow", packageType: "agent", manifestVersion: 1,
+          sourceTemplateId: slug, sourceVersionId: slug + version, sourceVersionNumber: 1,
+          riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null,
+        } : {
           apiVersion: "cinatra.ai/v1", kind: "artifact",
           artifact: { accepts: { file: { mimeTypes: ["text/plain"] } } },
           dependencies: requires.map((packageName) => ({
@@ -191,6 +227,21 @@ if (job) {
       };
       await mkdir(path.join(root, "package"));
       await writeFile(path.join(root, "package/package.json"), JSON.stringify(manifest));
+      if (agent) {
+        const node = (id: string, component_type: string) => ({ component_type, id, name: id, inputs: [], outputs: [] });
+        const flow = {
+          agentspec_version: "26.1.0", component_type: "Flow", id: slug, name: slug, description: slug,
+          metadata: { cinatra: { packageName: name, packageVersion: version, type: "flow" } },
+          inputs: [], outputs: [], start_node: { $component_ref: "start" },
+          nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+          control_flow_connections: [{ component_type: "ControlFlowEdge", id: "edge", name: "edge",
+            from_node: { $component_ref: "start" }, to_node: { $component_ref: "end" } }],
+          data_flow_connections: [],
+          $referenced_components: { start: node("start", "StartNode"), end: node("end", "EndNode") },
+        };
+        await mkdir(path.join(root, "package/cinatra"));
+        await writeFile(path.join(root, "package/cinatra/oas.json"), JSON.stringify(flow));
+      }
       const file = path.join(root, "package.tgz");
       await tar.c({ gzip: true, cwd: root, file }, ["package"]);
       const bytes = await readFile(file);
@@ -215,6 +266,266 @@ if (job) {
       return (await db.query(`SELECT * FROM "${schema}".installed_extension WHERE package_name = $1`, [packageName])).rows;
     }
 
+    async function disconnect() {
+      const pid = await waitForLock(db, true);
+      expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
+    }
+
+    it.each(["run lookup", "last delete"] as const)("rolls back the purge transaction on loss during the %s", async (step) => {
+      const agents = await import("@cinatra-ai/agents/store");
+      const id = randomUUID();
+      const packageName = "@x7108/" + id;
+      await agents.createAgentTemplate({ id, packageName, orgId, name: packageName, sourceNl: "",
+        compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] } });
+      await agents.createAgentVersion({ id, templateId: id, snapshot: {}, contentHash: "old" });
+      await db.query(`INSERT INTO "${schema}".agent_runs (id, template_id, org_id, input_params) VALUES ($1, $1, $2, '{}')`, [id, orgId]);
+      await db.query(`INSERT INTO "${schema}".agent_forks (id, registry_entry_id, forked_template_id, forked_by)
+        VALUES ($1, $1, $1, 'admin')`, [id]);
+
+      // Hold the result until the other connection has gone away.
+      const proto = Client.prototype as unknown as { query(...args: unknown[]): Promise<unknown> };
+      const query = proto.query;
+      const cut = step === "run lookup" ? /^select .*from .*"agent_runs"/i : /^delete from .*"agent_templates"/i;
+      let interrupted = false;
+      const deletes: string[] = [];
+      const spy = vi.spyOn(proto, "query").mockImplementation(function (this: Client, ...args) {
+        const sql = String((args[0] as { text?: string }).text ?? args[0]);
+        if (interrupted && /^delete /i.test(sql)) deletes.push(sql);
+        const pending = query.apply(this, args);
+        if (!cut.test(sql)) return pending;
+        interrupted = true;
+        return Promise.all([pending, disconnect()]).then(([result]) => result);
+      });
+      try {
+        await expect((await lock())(() => agents.purgeAgentTemplateAtomic(packageName)))
+          .rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST" });
+        expect(interrupted).toBe(true);
+        expect(deletes).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+      for (const table of ["agent_runs", "agent_versions", "agent_forks", "agent_templates"]) {
+        expect((await db.query(`SELECT id FROM "${schema}"."${table}" WHERE id = $1`, [id])).rows).toEqual([{ id }]);
+      }
+    });
+
+    async function ledger(pkg: string) {
+      const { rows } = await db.query(`SELECT * FROM "${schema}".extension_install_batches
+        WHERE root_package = $1 ORDER BY created_at DESC LIMIT 1`, [pkg]);
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    }
+
+    it("leaves the second server's install and the open batch alone", async () => {
+      const dep = await publish("@x7108/race-dep");
+      const root = await publish("@x7108/race-root", [dep.packageName]);
+      const pkg = root.packageName;
+      await withLockChild({ action: "batch-loss", pkg }, async (release) => {
+        expect(await rows(dep.packageName)).toMatchObject([{ status: "active" }]);
+        const before = await ledger(pkg);
+        await disconnect();
+        await registry.install("artifact", root, actor);
+        const replacement = await rows(pkg);
+        expect(replacement).toMatchObject([{ status: "active" }]);
+        await release();
+        expect(await rows(pkg)).toEqual(replacement);
+        expect(await ledger(pkg)).toEqual(before);
+      });
+    });
+
+    const mount = (pkg: string) => path.join(work, "store/.agent-mount", pkg.slice(1));
+
+    it("does not compensate a lost lock at finalization or record a failed boot compensation", async () => {
+      const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps, sweepStaleInstallBatches } =
+        await import("@/lib/extension-install-batch");
+      const dep = await publish("@x7108/final-dep");
+      const { packageName } = await publish("@x7108/final-root", [dep.packageName]);
+      const deps = await makeDefaultInstallBatchSagaDeps();
+      const setPhase = deps.ledger.setPhase;
+      const loss = Object.assign(new Error("lost"), { code: "EXTENSION_LOCK_LOST" });
+      deps.ledger.setPhase = async (id, phase) => {
+        if (phase === "finalized") throw loss;
+        return setPhase(id, phase);
+      };
+      await expect(installExtensionWithDependencies({ packageName, version: "1.0.0", actor }, deps))
+        .rejects.toMatchObject({ code: loss.code, message: "The installation was interrupted." });
+      const open = await ledger(packageName);
+      expect(open).toMatchObject({ phase: "installing", members: [{ status: "installed" }, { status: "installed" }] });
+      const { readInstallBatch } = await import("@/lib/extension-install-batch-ops");
+      const batch = await readInstallBatch(open.batch_id);
+      const updateMember = vi.fn();
+      await expect(sweepStaleInstallBatches({ olderThanMs: 0 }, {
+        listStale: async () => [batch!],
+        isMemberProtected: async () => false,
+        uninstallMemberRowScoped: async () => { throw loss; },
+        updateMember,
+      })).rejects.toBe(loss);
+      expect(updateMember).not.toHaveBeenCalled();
+      expect(await ledger(packageName)).toEqual(open);
+    });
+
+    it("leaves the previous mount aside when the move fails after a disconnect", async () => {
+      const { materializeAgentPackageToDisk } = await import("@cinatra-ai/agents/materialize-agent-package");
+      const move = await import("../../../packages/agents/src/exdev-safe-move");
+      const pkg = "@x7108/" + randomUUID();
+      const source = await mkdtemp(path.join(work, "move-"));
+      await mkdir(path.join(source, "cinatra"));
+      await writeFile(path.join(source, "cinatra/oas.json"), "{}");
+      await mkdir(mount(pkg), { recursive: true });
+      const spy = vi.spyOn(move, "moveDirExdevSafe").mockImplementationOnce(async () => {
+        await disconnect();
+        throw new Error("move failed");
+      });
+      try {
+        await expect((await lock())(() => materializeAgentPackageToDisk({
+          packageName: pkg, extractedTempDir: source, agentInstallDir: path.join(work, "store/.agent-mount"),
+        }))).rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST" });
+        expect(spy).toHaveBeenCalledOnce();
+        expect(existsSync(mount(pkg))).toBe(false);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    async function state(pkg: string, dep?: string) {
+      const names = dep ? [pkg, dep] : [pkg];
+      const read = async (table: string) => (await db.query(
+        `SELECT * FROM "${schema}"."${table}" WHERE package_name = ANY($1) ORDER BY package_name`, [names],
+      )).rows;
+      const root = path.join(work, "store");
+      const files = (await readdir(root, { recursive: true })).filter((file) =>
+        names.some((name) => file.split("/").includes(name.split("/")[1]!))).sort();
+      const templates = await read("agent_templates");
+      const audit = await read("extension_lifecycle_audit");
+      const versions = (await db.query(`SELECT * FROM "${schema}".agent_versions WHERE template_id = ANY($1)`,
+        [templates.map((row) => row.id)])).rows;
+      const quarantine = await purgeFolders(pkg);
+      return {
+        quarantine: await Promise.all(quarantine.map(async (dir) => (await readdir(dir)).sort())),
+        files, audit, templates, versions, installed: await read("installed_extension"), ops: await read("extension_install_ops"),
+        batch: dep ? await ledger(pkg) : undefined,
+        flow: existsSync(mount(pkg)) ? await readFile(path.join(mount(pkg), "cinatra/oas.json"), "utf8") : null,
+      };
+    }
+
+    async function purgeFolders(pkg: string) {
+      const root = path.join(process.cwd(), "data/extension-quarantine");
+      if (!existsSync(root)) return [];
+      const prefix = pkg.slice(1).replace("/", "__") + "-";
+      return (await readdir(root)).filter((name) => name.startsWith(prefix)).map((name) => path.join(root, name));
+    }
+
+    function normalized(data: unknown) {
+      const ids = new Map<string, number>();
+      function normalizeId(id: string) {
+        if (!ids.has(id)) ids.set(id, ids.size);
+        return "id-" + ids.get(id);
+      }
+      return JSON.parse(JSON.stringify(data)
+        .replace(/iext_[0-9a-f-]{12}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|@x7108\/[a-z0-9-]+@1\.0\.0:[a-z0-9]+/gi, normalizeId)
+        .replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d(?::\d\d)?)?/g, "time"));
+    }
+
+    it.each(["batch", "purge"] as const)("leaves the same %s state as SIGKILL before and after boot", async (kind) => {
+      const pkg = "@x7108/" + randomUUID().replaceAll("-", "");
+      const dep = kind === "batch" ? "@x7108/" + randomUUID().replaceAll("-", "") : undefined;
+      if (dep) {
+        await publish(dep);
+        await publish(pkg, [dep]);
+      } else {
+        await registry.install("agent", await publish(pkg, [], "1.0.0", true), actor);
+      }
+      async function interrupt(killProcess: boolean) {
+        await withLockChild({ action: dep ? "batch-loss" : "purge-loss", pkg }, async (release, kill) => {
+          if (killProcess) await kill();
+          else {
+            await disconnect();
+            await release();
+          }
+        });
+        const before = await state(pkg, dep);
+        if (dep) {
+          expect(before.batch).toMatchObject({ phase: "installing", members: [{ status: "installed" }, { status: "installing" }] });
+          expect(before.installed).toMatchObject([{ package_name: dep, status: "active" }]);
+          expect(before.files.some((file) => file.endsWith("/package.json"))).toBe(true);
+          const { sweepStaleInstallBatches } = await import("@/lib/extension-install-batch");
+          await sweepStaleInstallBatches({ olderThanMs: 0 });
+          // Boot removes the known dependency and refuses to guess who created the root.
+          expect(await ledger(pkg)).toMatchObject({ phase: "failed", members: [{ status: "compensated" }, { status: "compensation-failed" }] });
+          expect(await rows(dep)).toEqual([]);
+        } else {
+          expect(before.flow).toBeNull();
+          expect(before.quarantine).toHaveLength(1);
+          expect(before.audit).toMatchObject([{ operation: "purge_started" }]);
+          expect(before.templates).toHaveLength(1);
+          const { agentMountProjectionPhases } = await import("@/lib/boot/phases/agent-mount-projection");
+          await agentMountProjectionPhases()[0]!.run();
+          // Boot projects the installed version back onto the mount.
+          expect(JSON.parse(await readFile(path.join(mount(pkg), "package.json"), "utf8"))).toMatchObject({ name: pkg, version: "1.0.0" });
+        }
+        return { before, after: await state(pkg, dep) };
+      }
+      const clearQuarantine = async () => {
+        for (const dir of await purgeFolders(pkg)) await rm(dir, { recursive: true, force: true });
+      };
+      try {
+        const crash = normalized(await interrupt(true));
+        // Start again from the same package and journal state.
+        await clearQuarantine();
+        if (dep) {
+          await db.query(`DELETE FROM "${schema}".extension_install_ops WHERE package_name = $1`, [dep]);
+          await rm(path.join(work, "store/artifact", dep), { recursive: true, force: true });
+        }
+        await db.query(`DELETE FROM "${schema}".extension_lifecycle_audit WHERE package_name = ANY($1)`, [dep ? [pkg, dep] : [pkg]]);
+        expect(normalized(await interrupt(false))).toEqual(crash);
+      } finally {
+        await clearQuarantine();
+      }
+    });
+
+    it("retries an interrupted agent update with new files and the old template", async () => {
+      const pkg = "@x7108/" + randomUUID();
+      const { installAgentFromPackage } = await import("@cinatra-ai/agents");
+      const installVersion = async (version: string, whileReversible?: () => Promise<void>) =>
+        installAgentFromPackage({ packageName: pkg, packageVersion: version, orgId, whileReversible },
+          { registryUrl, uiUrl: registryUrl, token: "read-token", packageScope: "@x7108" });
+      await publish(pkg, [], "1.0.0", true);
+      await installVersion("1.0.0");
+      await publish(pkg, [], "2.0.0", true);
+      const update = (cut?: () => Promise<void>) => installVersion("2.0.0", cut);
+      await expect(update(disconnect)).rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST", message: "This was interrupted. Try again." });
+      const partial = await state(pkg);
+      expect(JSON.parse(partial.flow!).metadata.cinatra.packageVersion).toBe("2.0.0");
+      expect(partial.templates).toMatchObject([{ package_version: "1.0.0" }]);
+      const result = await update();
+      const complete = await state(pkg);
+      expect(complete.flow).toEqual(partial.flow);
+      expect(complete.templates).toMatchObject([{ id: result.templateId, package_version: "2.0.0" }]);
+      expect(complete.versions).toContainEqual(expect.objectContaining({ id: result.versionId, template_id: result.templateId }));
+      expect(JSON.parse(await readFile(path.join(mount(pkg), ".cinatra-published.json"), "utf8")))
+        .toMatchObject({ packageName: pkg, packageVersion: "2.0.0" });
+    });
+
+    async function afterRefusal<T>(start: () => Promise<T>, release: () => Promise<void>) {
+      const spy = vi.spyOn(Client.prototype, "query");
+      const result = start();
+      try {
+        const attempt = () => spy.mock.calls.findIndex(([sql]) => String(sql).includes("pg_try_advisory_xact_lock"));
+        await expect.poll(attempt, { timeout: 10000 }).toBeGreaterThanOrEqual(0);
+        const index = attempt();
+        expect(await spy.mock.results[index]!.value).toMatchObject({ rows: [{ granted: false }] });
+        const { processID } = spy.mock.contexts[index] as unknown as { processID: number };
+        expect(processID).toBeGreaterThan(0);
+        await expect.poll(async () => (await db.query("SELECT pid FROM pg_stat_activity WHERE pid = $1", [processID])).rowCount,
+          { interval: 20, timeout: 900 }).toBe(0);
+        expect(spy.mock.calls.filter(([sql]) => String(sql).includes("pg_try_advisory_xact_lock"))).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+        await release();
+      }
+      return result;
+    }
+
     it("waits for the dependent's archive before archiving its dependency", async () => {
       const dep = await install("@x7108/archive-dep");
       const root = await install("@x7108/archive-root", [dep.packageName]);
@@ -222,10 +533,7 @@ if (job) {
       expect(await archive()).toMatchObject({ code: "ARCHIVE_BREAKS_CLOSURE", dependents: [root.packageName] });
 
       await withLockChild({ action: "archive", pkg: root.packageName }, async (release) => {
-        const result = archive();
-        await waitForLock(db, false);
-        await release();
-        expect(await result).toBeUndefined();
+        expect(await afterRefusal(archive, release)).toBeUndefined();
       });
       expect(await rows(root.packageName)).toMatchObject([{ status: "archived" }]);
       expect(await rows(dep.packageName)).toMatchObject([{ status: "archived" }]);
@@ -239,9 +547,7 @@ if (job) {
       const next = await publish(dep.packageName, [], "2.0.0");
 
       await withLockChild({ action: "batch", pkg: root.packageName }, async (release) => {
-        const result = registry.update("artifact", next, actor).catch((error: unknown) => error);
-        await waitForLock(db, false);
-        await release();
+        const result = afterRefusal(() => registry.update("artifact", next, actor).catch((error: unknown) => error), release);
         expect(await result).toMatchObject({ code: "UPDATE_BREAKS_DEPENDENTS", dependents: [root.packageName] });
       });
       expect(await rows(root.packageName)).toMatchObject([{ status: "active" }]);
@@ -257,14 +563,14 @@ if (job) {
         const withLock = await lock();
         const entered = Promise.withResolvers<void>();
         const finish = Promise.withResolvers<void>();
-        const next = withLock(async () => {
+        const next = afterRefusal(() => withLock(async () => {
           entered.resolve();
           await finish.promise;
           await registry.archive("artifact", { packageName, version: "1.0.0", registryUrl }, actor);
-        }, 5000);
-        await waitForLock(db, false);
-        const result = await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid]);
-        expect(result.rows[0].killed).toBe(true);
+        }, 5000), async () => {
+          const result = await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid]);
+          expect(result.rows[0].killed).toBe(true);
+        });
         try {
           await Promise.race([entered.promise, next]);
           await release();
@@ -378,7 +684,7 @@ if (job) {
       expect(terminateJobsForRun).toHaveBeenCalledOnce();
     });
 
-    it.each([
+    const writes = [
       ["install", "installed_extension", 1],
       ["retire all scopes", "artifact_type_claims", 1],
       ["retire claims", "artifact_type_claims", 1],
@@ -389,7 +695,7 @@ if (job) {
       ["archive audit", "extension_lifecycle_audit", 3],
       ["reanchor", "installed_extension", 1],
       ["source", "installed_extension", 1],
-      ["dependencies", "installed_extension", 1],
+      ["dependencies", "extension_dependency_edge", 1],
       ["uninstall", "installed_extension", 1],
       ["scoped compensation", "installed_extension", 1],
       ["begin op", "extension_install_ops", 1],
@@ -422,20 +728,29 @@ if (job) {
       ["update shadow", "objects", 2],
       ["version", "agent_versions", 1],
       ["force delete", "agent_versions", 1],
+      ["force delete commit", "agent_versions", 2],
       ["install access", "extension_access_policy", 1],
       ["copied owners", "skill_package_co_owners", 1],
       ["agent access", "extension_access_policy", 1],
       ["ownership update", "agent_templates", 1],
       ["permissions", "extension_co_owners", 1],
       ["delete template", "agent_templates", 2],
-      ["delete shadow", "objects", 3],
+      ["delete commit", "agent_templates", 4],
+      ["delete shadow", "objects", 5],
       ["purge", "agent_templates", 1],
-      ["purge shadow", "objects", 2],
+      ["purge shadow", "objects", 12],
       ["revoke admissions", "metadata", 1],
       ["settings", "metadata", 1],
       ["secrets", "metadata", 2],
       ["fixtures", "metadata", 3],
-    ] as const)("stops before %s", async (write, table, boundary) => {
+    ] as const;
+
+    it.each(writes)("stops before %s", async (write, table, boundary) => {
+      await exercise(write, table, boundary, false);
+      await exercise(write, table, boundary, true);
+    });
+
+    async function exercise(write: string, table: string, boundary: number, lose: boolean) {
       const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
       const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const ops = await import("@/lib/extension-install-ops");
@@ -445,16 +760,25 @@ if (job) {
       const agents = await import("@cinatra-ai/agents/store");
       const { fireExtensionDataTeardown } = await import("@cinatra-ai/extensions");
       const packageName = "@x7108/" + randomUUID();
+      const id = randomUUID();
       const scope = { packageName, orgId };
       let run: () => Promise<unknown>;
+      let partialClaim: unknown;
       let activate: { mock: { calls: unknown[] } } | undefined;
+      if (table === "agent_assigned_skills") {
+        await db.query(`INSERT INTO "${schema}".agent_assigned_skills
+          (agent_package_name, skill_id, scope_kind, scope_id, position, created_by)
+          VALUES ($1, $2, 'organization', $3, 0, 'admin')`,
+          write === "package assignments" ? [id, packageName, orgId] : [packageName, id, orgId]);
+      }
       if (write === "install access") {
         const { writeExtensionInstallAccessAtomic } = await import("@cinatra-ai/extensions/permissions-store");
         run = () => writeExtensionInstallAccessAtomic({
-          resourceKind: "artifact" as never, resourceId: packageName, installedByUserId: "admin",
+          resourceKind: "artifact", resourceId: packageName, installedByUserId: "admin",
           policy: {} as never, coOwners: [],
         });
       } else if (write === "copied owners") {
+        await db.query(`INSERT INTO "${schema}".skill_packages (id, payload) VALUES ($1, '{}')`, [packageName]);
         const { syncLegacyCoOwnersFromCanonical } = await import("@cinatra-ai/extensions/permissions-store");
         await db.query(`INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
           VALUES ('skill_package', $1, 'user', 'admin')`, [packageName]);
@@ -470,9 +794,22 @@ if (job) {
         run = () => deleteAssignedSkillsForAgentPackage(packageName);
       } else if (write === "agent matches") {
         const { cleanupForAgent } = await import("@cinatra-ai/skills");
+        await db.query(`INSERT INTO "${schema}".skill_matches
+          (agent_id, skill_id, source, matched, evaluator_version, agent_input_hash, skill_input_hash, status, evaluated_at, job_started_at)
+          VALUES ($1, $2, 'manual', true, '1', 'a', 's', 'ok', now(), now())`, [packageName, id]);
         run = () => cleanupForAgent(packageName);
       } else if (write.startsWith("skill ")) {
         const skills = await import("@cinatra-ai/skills/skill-packages");
+        if (write === "skill package owners") {
+          await db.query(`INSERT INTO "${schema}".skill_packages (id, payload) VALUES ($1, '{}')`, [packageName]);
+          await db.query(`INSERT INTO "${schema}".skill_package_co_owners (package_id, user_id, granted_by)
+            VALUES ($1, 'user', 'admin')`, [packageName]);
+        } else {
+          await db.query(`INSERT INTO "${schema}".skills (id, payload) VALUES ($1, $2)`, [id, JSON.stringify({ packageId: packageName })]);
+          await db.query(write === "skill owners"
+            ? `INSERT INTO "${schema}".skill_co_owners (skill_id, user_id, granted_by) VALUES ($1, 'user', 'admin')`
+            : `INSERT INTO "${schema}".extension_access_policy (resource_kind, resource_id, policy) VALUES ('skill', $1, '{}')`, [id]);
+        }
         run = write === "skill package owners" ? () => skills.removeAllSkillPackageCoOwners(packageName)
           : write === "skill owners" ? () => skills.removeAllSkillCoOwnersForPackage(packageName)
           : () => skills.removeAllPolymorphicSkillPermissionsForPackage(packageName);
@@ -511,25 +848,44 @@ if (job) {
           : () => ownership.restoreOwnershipGrant({ ...request, status: "revoked", manifestBindingHash: "old", approvedBy: null });
       } else if (table === "metadata") {
         const { writeMetadataValueToDatabase } = await import("@/lib/database");
-        for (const prefix of ["ext", "ext-secret", "ext-fixture-prov"]) {
+        if (write === "revoke admissions") {
+          const admissions = await import("@/lib/delegated-chat-admission-store");
+          expect(await admissions.admitDelegatedChatDeclaration({
+            ownerPackage: packageName, resolvedVersion: "1.0.0", primitiveName: "read", declaredClass: "read",
+          })).toBe(true);
+          run = () => admissions.revokeDelegatedChatAdmissionsForPackage(packageName);
+        } else {
+          const prefix = write === "settings" ? "ext" : write === "secrets" ? "ext-secret" : "ext-fixture-prov";
           writeMetadataValueToDatabase(`connector_config:${prefix}:${packageName}:org:key`, "present");
+          run = () => fireExtensionDataTeardown(packageName);
         }
-        run = write === "revoke admissions" ? async () => (await import("@/lib/delegated-chat-admission-store")).revokeDelegatedChatAdmissionsForPackage(packageName, { reviewedNotAfter: new Date().toISOString() } as never)
-          : () => fireExtensionDataTeardown(packageName);
-      } else if (table === "artifact_type_claims" || table === "installed_extension" || table === "extension_lifecycle_audit") {
+      } else if (table === "artifact_type_claims" || table === "extension_dependency_edge" || table === "installed_extension" || table === "extension_lifecycle_audit") {
         const ref = write === "install" ? await publish(packageName) : await install(packageName);
-        if (write === "restore" || write === "reactivate claims" || write === "compensate claims") await registry.archive("artifact", ref, actor);
+        const [row] = await rows(packageName);
+        const claims = await import("@/lib/objects/artifact-claim-store");
+        const activateClaim = () => {
+          const claimId = claims.reserveArtifactTypeClaim({
+            scope: write === "retire all scopes" ? `org:${orgId}` : row.organization_id ? `org:${row.organization_id}` : "platform",
+            extensionPackage: packageName, extensionVersion: ref.version, installId: row.id,
+            objectTypeId: packageName + ":item", claimKind: "dedicated", actor: "system",
+          });
+          claims.activateArtifactTypeClaim({ claimId, actor: "system" });
+          partialClaim = claims.readArtifactTypeClaimById(claimId);
+        };
+        if (write === "retire all scopes" || write === "retire claims") activateClaim();
         if (write === "restore" || write === "compensate claims" || write === "reactivate claims") {
-          // This package declares no object type, so the store has no claims to bring back.
+          await registry.archive("artifact", ref, actor);
           const anchor = await import("@/lib/objects/artifact-claim-install-anchor");
           vi.spyOn(await import("@/lib/extension-artifact-bridge-rescan"), "rescanArtifactBridgeFromStore")
             .mockResolvedValue({ registered: [packageName], registeredRecords: [{ packageName, storeDir: work }], skippedNotActive: [] });
           vi.spyOn(anchor, "readInstallAnchorManifestClaims").mockResolvedValue([]);
-          activate = vi.spyOn(anchor, "runInstallAnchorClaimActivation").mockReturnValue(write === "restore"
-            ? { outcome: "activated", replayedOperationIds: [] } as never
-            : { outcome: "failed", reason: "test", conflict: false });
+          activate = vi.spyOn(anchor, "runInstallAnchorClaimActivation").mockImplementation(() => {
+            if (write !== "restore") activateClaim();
+            return write === "compensate claims"
+              ? { outcome: "failed", reason: "test", conflict: false }
+              : { outcome: "activated", activatedClaims: 1, replayedOperationIds: [] };
+          });
         }
-        const [row] = await rows(packageName);
         const opts = { actor: { source: "ui" }, reason: "lock test" };
         run = write === "install" ? () => registry.install("artifact", ref, actor)
           : write === "retire all scopes" ? async () => (await import("@cinatra-ai/extensions")).fireExtensionArtifactClaimArchivalAllScopes({
@@ -538,18 +894,20 @@ if (job) {
           : (write === "restore" || write === "reactivate claims" || write === "compensate claims") ? () => registry.restore("artifact", ref, actor)
           : write === "reanchor" ? () => lifecycle.reanchorInstallRow({
             rowId: row.id, resourceKind: "artifact", policy: {},
-            destination: { ownerLevel: "platform", ownerId: null, organizationId: null },
+            destination: { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null },
           })
-          : write === "source" ? () => lifecycle.sourceSwitchExtension(row.id, row.source, opts)
-          : write === "dependencies" ? () => lifecycle.recordExtensionDependencies(row.id, [], opts)
+          : write === "source" ? () => lifecycle.sourceSwitchExtension(row.id, { ...row.source, version: "1.0.1" }, { ...opts, version: "1.0.1" })
+          : write === "dependencies" ? () => lifecycle.recordExtensionDependencies(row.id, [{
+            packageName: packageName + "-child", edgeType: "runtime", kind: "artifact", requirement: "optional",
+            versionConstraint: { kind: "exact", version: "1.0.0" },
+          }], opts)
           : write === "uninstall" ? () => lifecycle.transitionExtensionLifecycle(row.id, "uninstall", opts)
           : write === "scoped compensation" ? () => lifecycle.deleteScopedCanonicalRow(row.id)
           : () => registry.archive("artifact", ref, actor);
       } else {
-        const id = randomUUID();
         const template = { id, ...scope, name: packageName, sourceNl: "", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] } };
         if (!write.startsWith("create")) await agents.createAgentTemplate(template);
-        if (write === "force delete") {
+        if (write.startsWith("force delete")) {
           await agents.createAgentVersion({ id: randomUUID(), templateId: id, snapshot: {}, contentHash: "old" });
         }
         if (write === "permissions") {
@@ -557,7 +915,7 @@ if (job) {
             VALUES ('agent_template', $1, 'user', 'admin')`, [id]);
         }
         run = write.startsWith("create") ? () => agents.createAgentTemplate(template)
-          : write === "force delete" ? async () => (await import("@cinatra-ai/agents")).removeReferencingRunRows(id)
+          : write.startsWith("force delete") ? async () => (await import("@cinatra-ai/agents")).removeReferencingRunRows(id)
           : write === "agent access" ? () => agents.writeAgentTemplateAccessPolicy(id, {} as never, schema)
           : write === "ownership update" ? () => agents.updateAgentTemplate(id, { ownerLevel: "user", ownerId: "other" })
           : write.startsWith("update") ? () => agents.updateAgentTemplate(id, { name: "changed" })
@@ -566,16 +924,35 @@ if (job) {
           : () => agents.deleteAgentTemplate(id);
       }
 
-      // The three run at the same time, so each row looks at its own key.
-      const prefix = { settings: "ext", secrets: "ext-secret", fixtures: "ext-fixture-prov" }[write as string];
-      const snapshot = async () => (await db.query(`SELECT to_jsonb(t) AS value FROM "${schema}"."${table}" t ORDER BY 1`)).rows
-        .filter((row) => !prefix || String(row.value.key).startsWith(`connector_config:${prefix}:${packageName}`));
-      let before: unknown;
+      const snapshot = async () => (await db.query(
+        `SELECT to_jsonb(t) AS value FROM "${schema}"."${table}" t
+         WHERE strpos(to_jsonb(t)::text, $1) > 0 OR strpos(to_jsonb(t)::text, $2) > 0 ORDER BY 1`,
+        [packageName, id],
+      )).rows;
+      const initial = await snapshot();
+      if (!lose) {
+        try {
+          const result = (await lock())(run);
+          if (write === "compensate claims") {
+            await expect(result).rejects.toThrow(/reactivation failed/);
+            expect(partialClaim).toMatchObject({ status: "active" });
+            expect(await snapshot()).toMatchObject([{ value: { status: "retired" } }]);
+          } else await result;
+          expect(await snapshot()).not.toEqual(initial);
+        } finally {
+          vi.restoreAllMocks();
+        }
+        return;
+      }
+      let before = initial;
       const check = guard.assertExtensionLifecycleLockHeld;
       const insert = lifecycle.installExtensionManifest;
       let calls = 0;
       const terminate = async () => {
-        before = await snapshot();
+        if (write === "compensate claims") {
+          before = await snapshot();
+          expect(before).toMatchObject([{ value: { status: "active" } }]);
+        }
         const pid = await waitForLock(db, true);
         expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
       };
@@ -598,7 +975,7 @@ if (job) {
         spy.mockRestore();
         vi.restoreAllMocks();
       }
-    });
+    }
 
     it.each([
       ["materialize", "published tarball", 1], ["materialize", "publish", 2], ["failed publish", "discard tarball", 3],

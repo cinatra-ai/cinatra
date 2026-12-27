@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Client } from "pg";
 import { expect } from "vitest";
 
-export type Job = { action: "hold" } | { action: "archive" | "batch" | "lost"; pkg: string };
+export type Job = { action: "hold" } | { action: "archive" | "batch" | "lost" | "batch-loss" | "purge-loss"; pkg: string };
 
 export async function withLockChild(job: Job, run: (release: () => Promise<void>, kill: () => Promise<void>) => Promise<void>) {
   const dir = await mkdtemp(path.join(tmpdir(), "extension-lock-"));

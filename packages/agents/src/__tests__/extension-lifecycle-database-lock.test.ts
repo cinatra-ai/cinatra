@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runBootPhase } from "@/lib/boot/boot-phase";
 
 vi.unmock("../extension-lifecycle-database-lock");
-const db = vi.hoisted(() => ({ calls: [] as string[], end: () => {} }));
+const db = vi.hoisted(() => ({ calls: [] as string[], granted: true, end: () => {} }));
 vi.mock("pg", async (original) => ({
   ...await original<typeof import("pg")>(),
   Client: class {
@@ -10,7 +10,10 @@ vi.mock("pg", async (original) => ({
       if (event === "end") db.end = listener;
     }
     async connect() { db.calls.push("connect"); }
-    async query(sql: string) { db.calls.push(sql.replace(/\s+/g, " ")); }
+    async query(sql: string) {
+      db.calls.push(sql.replace(/\s+/g, " "));
+      return { rows: [{ granted: db.granted }] };
+    }
     async end() { db.calls.push("end"); }
   },
 }));
@@ -22,7 +25,7 @@ async function change() {
   return { error, ran: run.mock.calls.length };
 }
 
-beforeEach(() => { db.calls = []; });
+beforeEach(() => { db.calls = []; db.granted = true; });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("pins one transaction and uses only local settings before acquisition", async () => {
@@ -33,9 +36,48 @@ it("pins one transaction and uses only local settings before acquisition", async
     "connect", "BEGIN",
     "SELECT set_config(name, '0', true) FROM pg_settings WHERE name IN ('idle_in_transaction_session_timeout', 'statement_timeout', 'transaction_timeout')",
     "SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3; SET LOCAL tcp_keepalives_count = 3",
-    expect.stringMatching(/^SET LOCAL lock_timeout = [1-9]\d*$/),
-    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "SELECT 1", "end",
+    "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted", "SELECT 1", "end",
   ]);
+});
+
+it("closes a refused attempt before waiting a second and connecting again", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  vi.useFakeTimers();
+  db.granted = false;
+  const run = vi.fn(async () => true);
+  const pending = withDatabaseLock(Date.now() + 3000, new Error("deadline"), run);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(db.calls.at(-1)).toBe("end");
+  expect(db.calls.filter((call) => call === "connect")).toHaveLength(1);
+  expect(run).not.toHaveBeenCalled();
+  db.granted = true;
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(pending).resolves.toBe(true);
+  expect(db.calls.filter((call) => call === "connect" || call === "end")).toEqual(["connect", "end", "connect", "end"]);
+});
+
+it("closes a connection that misses the deadline before starting a transaction", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  vi.useFakeTimers();
+  const connecting = Promise.withResolvers<void>();
+  vi.spyOn(Client.prototype, "connect").mockImplementationOnce(() => connecting.promise);
+  const timeout = new Error("deadline");
+  const result = expect(withDatabaseLock(Date.now() + 50, timeout, vi.fn())).rejects.toBe(timeout);
+  await vi.advanceTimersByTimeAsync(51);
+  await result;
+  connecting.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(db.calls).toEqual(["end"]);
+});
+
+it("does not turn a database error into a refused attempt", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  const failure = Object.assign(new Error("statement failed"), { code: "55P03" });
+  vi.spyOn(Client.prototype, "query").mockImplementationOnce(async () => { throw failure; });
+  await expect(withDatabaseLock(Date.now() + 5000, new Error("deadline"), vi.fn())).rejects.toBe(failure);
+  expect(db.calls).toEqual(["connect", "end"]);
 });
 
 it("detects an idle disconnect before the next write", async () => {

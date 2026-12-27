@@ -22,7 +22,7 @@ import "server-only";
 //      lets installAgentFromPackage own the materialize↔DB transaction
 //      atomicity and rollback chain.
 
-import { assertExtensionLifecycleLockHeld, beforeDeadline, withDatabaseLock } from "./extension-lifecycle-database-lock";
+import { stopIfLockLost, assertExtensionLifecycleLockHeld, beforeDeadline, withDatabaseLock } from "./extension-lifecycle-database-lock";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -194,9 +194,7 @@ export type MaterializeResult =
  *   - package.json       — required-ish (kept verbatim if present).
  *   - README.md          — optional.
  *
- * On any error after the .old rename step, the .old dir is restored back
- * to targetDir BEFORE the error is re-thrown — so a failed materialize
- * cannot orphan the runtime mount.
+ * If the move fails while we still hold the lock, put the old directory back.
  *
  * Caller contract: on success, call `commitMaterialize(result)` after the
  * subsequent DB write succeeds (cleans up the .old dir). On DB failure,
@@ -296,10 +294,12 @@ export async function materializeAgentPackageToDisk(
   try {
     await moveDirExdevSafe(tmpDir, targetDir);
   } catch (err) {
+    await stopIfLockLost(err);
     // Best-effort: clean up the tmp dir.
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     // Critical: restore the prior dir so we don't unmount the agent on disk.
     if (priorDirBackup !== null) {
+      await assertExtensionLifecycleLockHeld();
       try {
         await rename(priorDirBackup, targetDir);
       } catch {

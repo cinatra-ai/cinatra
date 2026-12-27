@@ -1084,7 +1084,10 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
   const result = await db.transaction(async (tx) => {
     await assertExtensionLifecycleLockHeld();
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
-    return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
+    await assertExtensionLifecycleLockHeld();
+    const deleted = await tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
+    await assertExtensionLifecycleLockHeld();
+    return deleted;
   });
   const deleted = (result.rowCount ?? 0) > 0;
   if (deleted) {
@@ -3919,8 +3922,8 @@ export async function purgeAgentTemplateAtomic(
 
     // Polymorphic cleanup for the agent_runs we're about to drop + the
     // agent_template itself (no FK can span kind-specific resource tables).
-    await assertExtensionLifecycleLockHeld();
     for (const polyTable of ["extension_co_owners", "extension_access_policy"]) {
+      await assertExtensionLifecycleLockHeld();
       await tx.execute(
         sql.raw(
           `DELETE FROM "${s}"."${polyTable}"
@@ -3931,6 +3934,7 @@ export async function purgeAgentTemplateAtomic(
                )`,
         ),
       );
+      await assertExtensionLifecycleLockHeld();
       await tx.execute(
         sql.raw(
           `DELETE FROM "${s}"."${polyTable}"
@@ -3956,25 +3960,32 @@ export async function purgeAgentTemplateAtomic(
     const runIds = doomedRuns
       .slice(0, MAX_REPORTED_TEARDOWN_RUN_IDS)
       .map((row) => row.id);
+    await assertExtensionLifecycleLockHeld();
     const runsResult = await tx
       .delete(agentRuns)
       .where(eq(agentRuns.templateId, templateId));
+    await assertExtensionLifecycleLockHeld();
     const versionsResult = await tx
       .delete(agentVersions)
       .where(eq(agentVersions.templateId, templateId));
+    await assertExtensionLifecycleLockHeld();
     const templateVersionsResult = await tx
       .delete(agentTemplateVersions)
       .where(eq(agentTemplateVersions.templateId, templateId));
+    await assertExtensionLifecycleLockHeld();
     const registryEntriesResult = await tx
       .delete(agentRegistryEntries)
       .where(eq(agentRegistryEntries.templateId, templateId));
+    await assertExtensionLifecycleLockHeld();
     const forksResult = await tx
       .delete(agentForks)
       .where(eq(agentForks.forkedTemplateId, templateId));
 
     // The template row itself — atomic with everything above.
+    await assertExtensionLifecycleLockHeld();
     await tx.delete(agentTemplates).where(eq(agentTemplates.id, templateId));
 
+    await assertExtensionLifecycleLockHeld();
     return {
       deleted: true,
       snapshot,

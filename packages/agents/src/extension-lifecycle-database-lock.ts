@@ -11,11 +11,19 @@ const shared = globalThis as typeof globalThis & {
 };
 const session = (shared.__cinatraExtensionSession ??= new AsyncLocalStorage<Session>());
 
+const lostCode = "EXTENSION_LOCK_LOST";
+
 export class ExtensionLockLost extends Error {
-  constructor() {
+  readonly code = lostCode;
+
+  constructor(batch = false) {
     // People read this sentence. The technical cause goes to the log in markLost.
-    super("This was interrupted. Try again.");
+    super(batch ? "The installation was interrupted." : "This was interrupted. Try again.");
   }
+}
+
+function isLockLoss(cause: unknown) {
+  return (cause as { code?: unknown } | null)?.code === lostCode;
 }
 
 function markLost(state: Session, error?: unknown) {
@@ -53,6 +61,14 @@ export async function beforeDeadline<T>(work: Promise<T>, deadline: number, erro
 }
 
 export async function assertExtensionLifecycleLockHeld() {
+  return stopIfLockLost();
+}
+
+export async function stopIfLockLost(cause?: unknown, batch = false) {
+  if (isLockLoss(cause)) {
+    if (batch) throw new ExtensionLockLost(true);
+    throw cause;
+  }
   const state = session.getStore();
   if (!state || (state.released && !state.lost)) return;
   if (!state.lost) {
@@ -62,45 +78,47 @@ export async function assertExtensionLifecycleLockHeld() {
       markLost(state, error);
     }
   }
-  if (state.lost) throw new ExtensionLockLost();
+  if (state.lost) throw new ExtensionLockLost(batch);
 }
 
 export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: () => Promise<T>) {
-  const state = openClient();
-  const { client } = state;
-  try {
-    const acquire = async () => {
-      await client.connect();
-      await client.query("BEGIN");
-      await client.query(`SELECT set_config(name, '0', true) FROM pg_settings
-        WHERE name IN ('idle_in_transaction_session_timeout', 'statement_timeout', 'transaction_timeout')`);
-      await client.query(`SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3;
-        SET LOCAL tcp_keepalives_count = 3`);
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw timeout;
-      await client.query(`SET LOCAL lock_timeout = ${remaining}`);
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-        "cinatra:extension-lifecycle:" + postgresSchema,
-      ]);
-    };
+  while (Date.now() < deadline) {
+    const state = openClient();
+    const { client } = state;
     try {
-      await beforeDeadline(acquire(), deadline, timeout);
-    } catch (err) {
-      if ((err as { code?: string }).code === "55P03") throw timeout;
-      throw err;
+      await beforeDeadline(client.connect(), deadline, timeout);
+      const acquire = async () => {
+        await client.query("BEGIN");
+        await client.query(`SELECT set_config(name, '0', true) FROM pg_settings
+          WHERE name IN ('idle_in_transaction_session_timeout', 'statement_timeout', 'transaction_timeout')`);
+        await client.query(`SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3;
+          SET LOCAL tcp_keepalives_count = 3`);
+        // A pooler can hand a session lock to another connection. Use a transaction lock.
+        const result = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted", [
+          "cinatra:extension-lifecycle:" + postgresSchema,
+        ]);
+        const granted = result.rows[0].granted;
+        if (typeof granted !== "boolean") throw new Error("Missing database lock result");
+        return granted;
+      };
+      if (await beforeDeadline(acquire(), deadline, timeout)) {
+        let result: T;
+        try {
+          result = await session.run(state, fn);
+        } catch (error) {
+          if (state.lost && !isLockLoss(error)) throw new ExtensionLockLost();
+          throw error;
+        }
+        // Best-effort steps may have swallowed the loss; what followed it was not written.
+        if (state.lost) throw new ExtensionLockLost();
+        return result;
+      }
+    } finally {
+      state.released = true;
+      // The next attempt needs the lock back, but a dead connection must not hold up the queue.
+      await beforeDeadline(client.end(), Date.now() + 1000, timeout).catch(() => undefined);
     }
-    let result: T;
-    try {
-      result = await session.run(state, fn);
-    } catch (error) {
-      if (state.lost) throw new ExtensionLockLost();
-      throw error;
-    }
-    // Best-effort steps may have swallowed the loss; what followed it was not written.
-    if (state.lost) throw new ExtensionLockLost();
-    return result;
-  } finally {
-    state.released = true;
-    void client.end().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1000, deadline - Date.now())));
   }
+  throw timeout;
 }

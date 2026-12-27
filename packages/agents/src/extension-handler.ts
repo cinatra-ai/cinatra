@@ -1,3 +1,4 @@
+import { stopIfLockLost } from "./extension-lifecycle-database-lock";
 import "server-only";
 
 import { readdir, readFile } from "node:fs/promises";
@@ -176,6 +177,7 @@ async function restoreRegisteredSkills(
       });
     }
   } catch (err) {
+    await stopIfLockLost(err);
     console.error("[agent-extension-handler] Putting the previous skills back failed:", err);
   }
 }
@@ -382,6 +384,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
     try {
       return await installPackage();
     } catch (err) {
+      await stopIfLockLost(err);
       // The installer put the files and the template back; the skills are this
       // handler's. The reload lets the runtime read what is in place again.
       if (skillsTouched) {
@@ -397,6 +400,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   try {
     await registerSkillsFromPackage(ref.packageName, ref.version, anchorOrgId);
   } catch (skillErr) {
+    await stopIfLockLost(skillErr);
     // Compensating rollback — root template + any partial-success skill rows
     // already upserted before the throw. Without the skill
     // cleanup, a multi-skill package that fails midway leaves orphan skill

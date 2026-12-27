@@ -161,6 +161,7 @@ export async function removeReferencingRunRows(
     const forksResult = await tx
       .delete(agentForks)
       .where(eq(agentForks.forkedTemplateId, templateId));
+    await assertExtensionLifecycleLockHeld();
     return {
       agent_runs: runsResult.rowCount ?? 0,
       agent_versions: versionsResult.rowCount ?? 0,
