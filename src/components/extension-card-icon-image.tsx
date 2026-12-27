@@ -11,6 +11,7 @@ import {
   resolveCardIconChain,
   safeManifestLogoSrc,
 } from "@cinatra-ai/extensions/screens/marketplace-card-model";
+import { ExtensionNameLetter } from "@cinatra-ai/sdk-ui/icons";
 import { connectorBrandIcon } from "@/components/connector-brand-icons";
 
 /**
@@ -95,30 +96,18 @@ export function ExtensionCardIconImage({
   );
 }
 
-const GRAPHEMES = new Intl.Segmenter("en", { granularity: "grapheme" });
-/** A letter that draws something: Unicode counts some invisible fillers as letters. */
-const VISIBLE_LETTER = /^(?!\p{Default_Ignorable_Code_Point})\p{L}/u;
-
-/** The first letter of a name as a capital, with its accents; null when it has none. */
-function firstLetterOf(name: string): string | null {
-  for (const { segment } of GRAPHEMES.segment(name.toUpperCase().normalize())) {
-    if (VISIBLE_LETTER.test(segment)) return segment;
-  }
-  return null;
-}
-
 /**
- * Resolve + render the marketplace extension card's icon (cinatra#1325), in the
- * explicit order `/connectors` shares:
+ * Resolve + render the marketplace extension card's icon (cinatra#1325), in this
+ * order:
  *
  *   manifest.logo → client icon map → catalog icon_url → vendor logo → first letter
  *
  * The pure `resolveCardIconChain` (client-safe model) owns the ORDER; this
  * client component owns the two NODE tiers, which cannot live in the model:
- *   - the client-icon-map brand mark — resolved HERE from the shared
- *     `connectorBrandIcon` leaf (the SAME map `/connectors` reads), gated to
- *     `kind === "connector"` so a non-connector package that happens to share a
- *     slug basename can never borrow a brand mark (codex round-0);
+ *   - the client-icon-map brand mark — resolved HERE from the
+ *     `connectorBrandIcon` leaf, gated to `kind === "connector"` so a
+ *     non-connector package that happens to share a slug basename can never
+ *     borrow a brand mark (codex round-0);
  *   - the first letter of the extension's name (cinatra#4517, design
  *     `specs/app-extensions.html` §I.2), for every kind. It takes the place of the
  *     model's `kind-emblem`; a name without a letter keeps the `kindEmblem` of the
@@ -126,8 +115,7 @@ function firstLetterOf(name: string): string | null {
  *
  * A connector with a mapped brand mark drops the catalog/vendor `<img>` tiers
  * (the brand node always renders and sits above them in the order), so the card
- * resolves the identical connector identity `/connectors` does — never the
- * letter.
+ * then draws that mark and never the letter.
  */
 export function MarketplaceCardIcon({
   card,
@@ -144,21 +132,10 @@ export function MarketplaceCardIcon({
       ? connectorBrandIcon(card.iconSlug)
       : null;
   const chain = resolveCardIconChain(card, { hasClientIcon: brand !== null });
-  const letter = firstLetterOf(card.displayName);
   // The letter takes its colour from the tile. Its type here is that of the default
   // theme; the retro stylesheet holds the retro type. The name stands beside the tile,
   // so the letter is decoration.
-  const letterOrEmblem = letter ? (
-    <span
-      aria-hidden="true"
-      data-slot="extension-card-letter"
-      className="font-sans text-xl leading-none font-semibold"
-    >
-      {letter}
-    </span>
-  ) : (
-    kindEmblem
-  );
+  const letterOrEmblem = <ExtensionNameLetter name={card.displayName} fallback={kindEmblem} />;
   const emblem = chain.emblem === "client-icon" ? brand : letterOrEmblem;
   return (
     <ExtensionCardIconImage

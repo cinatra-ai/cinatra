@@ -13,10 +13,6 @@
  * and the instance identity (a made-up namespace).
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/declarative-source-publish-record-6400.test.ts
- *
- * Tests that hold before and after the change for agent_registry_publish:
- * red-first-pin: agent_registry_publish: a member's call publishes nothing and records nothing
- * red-first-pin: agent_registry_publish: a version the registry already held is not recorded
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -379,6 +375,7 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     expect(out.published).toBe(true);
     expect(out.notRecorded?.code).toBe("license_refused");
     expect(out.notRecorded?.error).toMatch(/not recorded/);
+    expect(out.notRecorded?.error).toContain("package.json names no license.");
     expect(state.metadata.size).toBe(0);
     expect(await judge(COURIER)).toBe("hidden");
   });
@@ -394,7 +391,7 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
     expect(answers).toEqual({
       "MIT OR Apache-2.0": "recorded",
       "BUSL-1.1": "recorded",
-      UNLICENSED: "recorded",
+      UNLICENSED: expect.stringContaining("holds no license text"),
       "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
       Freeware: "recorded",
       "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
