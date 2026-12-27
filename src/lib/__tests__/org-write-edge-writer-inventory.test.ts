@@ -353,6 +353,7 @@ describe("newly registered stores — writer-set lockstep", () => {
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
+      expect(existsSync(file), file).toBe(true);
       const detected = exportedSegments(file).filter((s) => RAW_VERBS.test(s.body)).map((s) => s.name).sort();
       expect(detected).toEqual(writers);
       expect(registryWriters(file)).toEqual(detected);
