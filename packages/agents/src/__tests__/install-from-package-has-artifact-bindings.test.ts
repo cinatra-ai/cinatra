@@ -168,7 +168,6 @@ vi.mock("../oas-compiler", () => ({
       gatedSteps: [],
       hasArtifactBindings: HAS_ARTIFACT_BINDINGS,
       artifactBindings: ARTIFACT_BINDINGS,
-      cinatraConfig: null,
     },
   }),
 }));

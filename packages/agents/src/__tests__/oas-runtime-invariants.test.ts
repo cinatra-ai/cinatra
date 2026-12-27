@@ -1858,7 +1858,7 @@ describe("publish gates of the pinned flows: compiler and runtime loader agree (
   const GATE_PREFIX = "cinatra_publish_gate__";
 
   /** What a mount or a compile reads of an agent's folder. */
-  const AGENT_FILES = [FLOW_REL, "package.json", "cinatra.json", ".cinatra-published.json", ".cinatra-in-progress.json"];
+  const AGENT_FILES = [FLOW_REL, "package.json", ".cinatra-published.json", ".cinatra-in-progress.json"];
 
   /** The bytes of a file at a commit, undecoded. Only git objects are read, as in the shared reader. */
   function pinnedBytes(dir: string, sha: string, rel: string): Buffer {

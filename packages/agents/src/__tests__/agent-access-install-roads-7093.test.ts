@@ -139,7 +139,6 @@ vi.mock("../oas-compiler", () => ({
       agentSpecVersion: "26.1.0",
       triggerMode: "full",
       gatedSteps: [],
-      cinatraConfig: null,
     },
   }),
 }));

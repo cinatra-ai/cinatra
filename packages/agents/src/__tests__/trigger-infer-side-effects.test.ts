@@ -327,8 +327,6 @@ describe("CompiledAgentOas type extensions + discriminated-union shape", () => {
         publishingSteps: [],
         // cinatra#4150 — the publish card's rows per declared node.
         publishRows: {},
-        // Sibling cinatra.json metadata.
-        cinatraConfig: null,
       },
     };
     if (fake.ok) {

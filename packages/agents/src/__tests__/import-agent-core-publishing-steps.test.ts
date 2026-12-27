@@ -54,7 +54,6 @@ vi.mock("../oas-compiler", () => ({
       hasArtifactBindings: false,
       artifactBindings: null,
       publishingSteps: PUBLISHING_STEPS,
-      cinatraConfig: null,
     },
   }),
 }));
