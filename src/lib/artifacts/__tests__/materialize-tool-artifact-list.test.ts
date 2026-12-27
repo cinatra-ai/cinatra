@@ -239,6 +239,21 @@ describe("materializeToolArtifactList (cinatra#5276)", () => {
     expect((createSemanticArtifactMock.mock.calls[0][0] as { title: string }).title).toBe("Third");
   });
 
+  it("a key conflict does not promise that a repeat files the rest", async () => {
+    const list = await loadListFiling();
+    claimMaterializationMock
+      .mockImplementationOnce(claimMaterializationMock.getMockImplementation()!)
+      .mockImplementationOnce(async () => {
+        throw new Error("artifact_materializations claim has a different member key");
+      });
+    const failed = await list({ ...BASE, members: THREE });
+    expect(failed).toMatchObject({ ok: false, reason: "member_refused", memberIndex: 1 });
+    if (failed.ok) return;
+    expect(failed.error).toContain("different member key");
+    expect(failed.error).toContain("Members 0 to 0 stay filed as unreviewed drafts.");
+    expect(failed.error).not.toContain("a repeat of the step");
+  });
+
   it("a refusal of the single filing's own checks stops the call at that member", async () => {
     const list = await loadListFiling();
     const outcome = await list({

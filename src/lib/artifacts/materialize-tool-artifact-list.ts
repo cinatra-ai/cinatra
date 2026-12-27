@@ -90,6 +90,9 @@ export async function materializeToolArtifactList(
       installedCopyReads,
     });
     if (!outcome.ok) {
+      // The ledger refuses another member key under the same identity, so a
+      // repeat meets that refusal again and promises nothing about the rest.
+      const rest = outcome.error.includes("different member key") ? "." : "; a repeat of the step files only the rest.";
       return {
         ok: false,
         reason: outcome.reason ?? "member_refused",
@@ -97,7 +100,7 @@ export async function materializeToolArtifactList(
         error:
           `member ${index} of the list was not filed: ${outcome.error}. ` +
           (index > 0
-            ? `Members 0 to ${index - 1} stay filed as unreviewed drafts; a repeat of the step files only the rest.`
+            ? `Members 0 to ${index - 1} stay filed as unreviewed drafts${rest}`
             : "Nothing was filed."),
       };
     }
