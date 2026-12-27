@@ -701,7 +701,7 @@ async function driveTurn(args: {
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   const abort = new AbortController();
-  const stopKeeping = keepAnswer(runId, (order) => abort.abort(new Error(`assistant answer ${order}`)));
+  const keeping = keepAnswer(runId, (order) => abort.abort(new Error(`assistant answer ${order}`)));
   try {
     // The caller's FULL actor context (teams, project grants) — resolved
     // server-side from the verified identity, exactly like the legacy MCP
@@ -722,6 +722,7 @@ async function driveTurn(args: {
       // browser one.
       turnIdentity: { turnId, runId },
       signal: abort.signal,
+      beforeTool: keeping.beforeTool,
       send: (event, data) => {
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
@@ -746,7 +747,7 @@ async function driveTurn(args: {
     await finalizeTurn(runId, { error: generic });
     return { ok: false, code: "TURN_FAILED", message: generic };
   } finally {
-    stopKeeping();
+    keeping.stop();
   }
 
   if (runtimeError) {

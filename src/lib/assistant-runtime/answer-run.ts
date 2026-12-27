@@ -32,11 +32,13 @@ const ORDER_MS = 1_000;
 /** How long an assistant may go on after its answer was ended. */
 const LEAVE_MS = 5_000;
 
-/** Lets the assistant answer. `identity` names the row and the log of the answer. */
+/** Lets the assistant answer. `identity` names the row and the log of the answer.
+ *  `beforeTool` is asked before a tool starts (see `keepAnswer`). */
 export type AnswerProducer = (
   send: (event: string, data: unknown) => void,
   signal: AbortSignal,
   identity: { turnId: string; runId: string },
+  beforeTool: () => Promise<void>,
 ) => Promise<void>;
 
 export type RunningAnswer = {
@@ -52,10 +54,22 @@ export type RunningAnswer = {
 
 /**
  * Renew the answer of a run, and say once when the run has to end: somebody asked
- * for it, or the answer was closed. Returns the end of the renewals.
+ * for it, or the answer was closed.
+ *
+ * `stop` ends the renewals. `beforeTool` looks at once, and rejects when the run
+ * has to end or when it cannot know. A process that stood still needs this: it can
+ * wake up in front of a tool, and another answer can have the place.
  */
-export function keepAnswer(runId: string, onOrder: (order: Exclude<AnswerOrder, "go-on">) => void): () => void {
+export function keepAnswer(
+  runId: string,
+  onOrder: (order: Exclude<AnswerOrder, "go-on">) => void,
+): { stop: () => void; beforeTool: () => Promise<void> } {
   let on = true;
+  const end = (order: Exclude<AnswerOrder, "go-on">): void => {
+    if (!on) return;
+    on = false;
+    onOrder(order);
+  };
   void (async () => {
     for (let beat = 1; ; beat += 1) {
       await delay(ORDER_MS, undefined, { ref: false });
@@ -65,12 +79,19 @@ export function keepAnswer(runId: string, onOrder: (order: Exclude<AnswerOrder, 
         console.error(`[answer-run] run ${runId} could not be renewed:`, err instanceof Error ? err.message : err);
         return "go-on" as const;
       });
-      if (!on) return;
-      if (order !== "go-on") return onOrder(order);
+      if (order !== "go-on") return end(order);
     }
   })();
-  return () => {
-    on = false;
+  return {
+    stop: () => {
+      on = false;
+    },
+    beforeTool: async () => {
+      const order = await checkAnswer(runId, { renew: false });
+      if (order === "go-on") return;
+      end(order);
+      throw new Error(`assistant answer ${order}`);
+    },
   };
 }
 
@@ -140,16 +161,16 @@ export async function startAnswer(
 
   const leave = (reason: Error): void => {
     // No renewal from here on: a new message must not take this answer for alive.
-    stopKeeping();
+    keeping.stop();
     left = true;
     abort.abort(reason);
   };
-  const stopKeeping = keepAnswer(runId, (order) => leave(new Error(`assistant answer ${order}`)));
+  const keeping = keepAnswer(runId, (order) => leave(new Error(`assistant answer ${order}`)));
 
   const produced = (async () => {
     adapter.start();
     try {
-      await produce(adapter.send, abort.signal, { turnId, runId });
+      await produce(adapter.send, abort.signal, { turnId, runId }, keeping.beforeTool);
       // An assistant that was cut off and says nothing on its end did not finish.
       if (!adapter.terminal) abort.signal.throwIfAborted();
       adapter.ensureTerminal();
@@ -175,7 +196,7 @@ export async function startAnswer(
     await adapter.drain().catch((err) => {
       logFailure = logFailure ?? err;
     });
-    stopKeeping();
+    keeping.stop();
     if (logFailure !== null) {
       console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
     }

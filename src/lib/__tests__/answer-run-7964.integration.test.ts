@@ -7,6 +7,7 @@
  *
  *   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<scratch Redis> pnpm test:server-owned-answer
  */
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
@@ -41,6 +42,34 @@ function ask(threadId: string, runProducer: Producer, messageId?: string, signal
     runProducer,
     ...(messageId ? { answer: { messageId, promptMessageId: "p-1" } } : {}),
   } as Parameters<Route["streamAgUiChatTurn"]>[0]);
+}
+
+/**
+ * Stop this whole process with a signal, for longer than the lease of its answer.
+ * Meanwhile another process does what the claim of another server does.
+ */
+function standStill(threadId: string): void {
+  const other = spawnSync(process.execPath, ["-e", `
+    const [dsn, turns, threadId, stopped] = process.argv.slice(1);
+    const { Client } = require("pg");
+    (async () => {
+      const db = new Client({ connectionString: dsn });
+      await db.connect();
+      process.kill(Number(stopped), "SIGSTOP");
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const lost = await db.query("UPDATE " + turns + " SET status = 'error', end_reason = 'lost'"
+          + " WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < now()", [threadId]);
+        await db.query("INSERT INTO " + turns + " (id, thread_id, run_id, status, answer_slot, lease_expires_at)"
+          + " VALUES ('other', $1, 'other', 'running', 'conversation', now() + interval '1 hour')", [threadId]);
+        console.log("closed " + lost.rowCount);
+      } finally {
+        process.kill(Number(stopped), "SIGCONT");
+        await db.end();
+      }
+    })();
+  `, DB_URL, TURNS, threadId, String(process.pid)], { encoding: "utf8" });
+  expect(other.stdout.trim(), other.stderr).toBe("closed 1");
 }
 
 /** An assistant that says something, and ends when the test says so. */
@@ -170,6 +199,34 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await turns(threadId)).toMatchObject([
       { status: "error", end_reason: "lost", text: null },
       { status: "completed", end_reason: "done", text: "The second answer" },
+    ]);
+  });
+
+  it("starts no tool when the process stood still and another answer has the place", async () => {
+    const threadId = await conversation();
+    const { startAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const ran: string[] = [];
+    const tool = async (name: string, beforeTool: () => Promise<void>) => {
+      await beforeTool();
+      ran.push(name);
+    };
+    const answer = await startAnswer({
+      threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1", several: false, leaseMs: 500,
+      produce: async (send, signal, _identity, beforeTool) => {
+        send("text", { content: "Before the pause" });
+        await tool("before the pause", beforeTool);
+        standStill(threadId);
+        // The process wakes up right in front of the next tool.
+        await tool("after the pause", beforeTool).catch(() => {});
+        expect(signal.aborted).toBe(true);
+      },
+    });
+    if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
+    await answer.ended;
+    expect(ran).toEqual(["before the pause"]);
+    expect(await turns(threadId)).toMatchObject([
+      { status: "error", end_reason: "lost", text: null },
+      { run_id: "other", status: "running" },
     ]);
   });
 

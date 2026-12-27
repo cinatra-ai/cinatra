@@ -67,6 +67,22 @@ describe("the run of an answer", () => {
     });
   });
 
+  it("looks at its order before a tool, and ends when it has no place or cannot know", async () => {
+    const asked: unknown[] = [];
+    const answer = await run(async (_send, signal, _identity, beforeTool) => {
+      const look = () => beforeTool().then(() => "start", (err: Error) => err.message);
+      asked.push(await look());
+      store.checkAnswer.mockRejectedValueOnce(new Error("no database"));
+      asked.push(await look(), signal.aborted);
+      store.checkAnswer.mockResolvedValue("ended");
+      asked.push(await look(), signal.aborted);
+    });
+    await answer.ended;
+    expect(asked).toEqual(["start", "no database", false, "assistant answer ended", true]);
+    expect(store.checkAnswer).toHaveBeenCalledWith("r-1", { renew: false });
+    expect(types().at(-1)).toBe("RUN_ERROR");
+  });
+
   it("takes the place of the conversation, but none when several assistants answer", async () => {
     await (await run(async () => {})).ended;
     await (await run(async () => {}, true)).ended;
@@ -87,9 +103,9 @@ describe("the run of an answer", () => {
 
   it("closes an answer without an assistant that does not obey, and keeps its text", async () => {
     let signal: AbortSignal | undefined;
-    const answer = await run(async (send, given, identity) => {
+    const answer = await run(async (send, given, ...rest) => {
       signal = given;
-      return hangs(send, given, identity);
+      return hangs(send, given, ...rest);
     });
     answer.leave(new Error("the page went away"));
     expect(signal?.aborted).toBe(true);
@@ -117,9 +133,9 @@ describe("the run of an answer", () => {
   it("goes on when one renewal fails", async () => {
     store.checkAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue("go-on");
     let signal: AbortSignal | undefined;
-    const answer = await run(async (send, given, identity) => {
+    const answer = await run(async (send, given, ...rest) => {
       signal = given;
-      return hangs(send, given, identity);
+      return hangs(send, given, ...rest);
     });
     await vi.advanceTimersByTimeAsync(3_100);
     expect(store.checkAnswer).toHaveBeenCalledTimes(3);

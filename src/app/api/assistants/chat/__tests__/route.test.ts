@@ -555,6 +555,8 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     await readSse(res);
     expect(runChatTurn).toHaveBeenCalledTimes(1);
     expect(runChatTurn.mock.calls[0][0].sessionId).toBe("th-durable");
+    // Its tools ask first whether the answer still has its place (cinatra#7964).
+    expect(runChatTurn.mock.calls[0][0].beforeTool).toBeTypeOf("function");
   });
 
   it("hands the DURABLE thread id to a SELECTED assistant's runtime as its session", async () => {
@@ -569,6 +571,7 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     await readSse(res);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     expect(runAssistantTurn.mock.calls[0][1].sessionId).toBe("th-durable");
+    expect(runAssistantTurn.mock.calls[0][1].beforeTool).toBeTypeOf("function");
   });
 
   it("freezes the creating human's scopes on the new thread's own insert", async () => {

@@ -578,8 +578,9 @@ describe("assistant_send", () => {
   it("ends the work when its answer was closed by somebody else (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("ended");
     let reason: unknown;
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal }) => {
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; beforeTool: () => Promise<void> }) => {
       await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
+      await expect(args.beforeTool()).rejects.toThrow("ended");
       reason = args.signal.reason;
       throw args.signal.reason;
     });

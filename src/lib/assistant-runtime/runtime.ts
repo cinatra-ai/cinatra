@@ -60,6 +60,7 @@ import {
   issueTurnLentActionGrant,
   type TurnBoundCard,
 } from "@/lib/lifecycle/bound-card-binding";
+import { askBeforeTools } from "./ask-before-tools";
 import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
@@ -225,6 +226,9 @@ export type RunChatTurnArgs = {
   /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
    *  promptly instead of running to completion with nobody listening. */
   signal?: AbortSignal;
+  /** Asked before each tool that core runs itself. It rejects when this answer has
+   *  to end, and the tool does not start (cinatra#7964). */
+  beforeTool?: () => Promise<void>;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -1696,11 +1700,14 @@ export async function runAssistantTurn(
     conversationOnlyNotice,
   };
 
+  const offered = { tools, binding: chatExecutionObserver.binding };
+  const asking = args.beforeTool ? askBeforeTools(args.beforeTool, offered) : offered;
+
   try {
     await stream({
       provider: adapter.provider,
       actorContext,
-      ...chatExecutionObserver.binding,
+      ...asking.binding,
       // An explicit `model` pref overrides the connection default; absent, the
       // field is omitted so the call is byte-identical to the legacy chat.
       ...(modelPrefs.model ? { model: modelPrefs.model } : {}),
@@ -1719,7 +1726,7 @@ export async function runAssistantTurn(
           ? { attachments: m.attachments }
           : {}),
       })),
-      tools,
+      tools: asking.tools,
       // Per-message attachments flow through `messages[].attachments`;
       // stream resolves each user turn independently. Only the
       // resolver ports cross here.

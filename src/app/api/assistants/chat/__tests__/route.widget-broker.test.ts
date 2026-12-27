@@ -241,6 +241,8 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     await producer(send, undefined);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     const [cfg, args] = runAssistantTurn.mock.calls[0];
+    // Its tools ask first whether the answer still has its place (cinatra#7964).
+    expect(args.beforeTool).toBeTypeOf("function");
     expect(cfg).toEqual({ systemSkillId: "@cinatra-ai/chat:wordpress-authoring-core" });
     expect(args.platformRole).toBe("member");
     expect(args.userId).toBe("user-7");
