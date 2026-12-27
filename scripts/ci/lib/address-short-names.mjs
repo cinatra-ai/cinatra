@@ -21,7 +21,7 @@ export function connectorDeclaredNames(manifests) {
 
 /** The text of a string or a template, also as a type. `${…}` stands for a substitution, so a part that
  *  touches one is a longer part and no name. */
-function writtenText(node) {
+export function writtenText(node) {
   if (ts.isStringLiteralLike(node)) return node.text;
   if (!ts.isTemplateExpression(node) && !ts.isTemplateLiteralTypeNode(node)) return null;
   return node.head.text + node.templateSpans.map((span) => "${…}" + span.literal.text).join("");

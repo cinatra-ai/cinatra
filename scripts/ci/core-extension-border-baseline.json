@@ -63,7 +63,8 @@
     "vendor-name-in-stack-file",
     "vendor-client-in-bundle-externals",
     "vendor-name-in-docker-and-config-file",
-    "vendor-name-in-docker-lock-file"
+    "vendor-name-in-docker-lock-file",
+    "vendor-name-in-raw-sql-table"
   ],
   "entries": [
     {
@@ -6567,6 +6568,26 @@
       "rule": "vendor-name-in-docker-lock-file",
       "key": "docker/wordpress/pins.lock::entry wpCli.url carries github",
       "reason": "The pin record of the WordPress image is in core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-table",
+      "key": "src/lib/drizzle-store.ts::table anthropic_skill_lease carries anthropic",
+      "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-table",
+      "key": "src/lib/drizzle-store.ts::table anthropic_skill_sync carries anthropic",
+      "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-table",
+      "key": "src/lib/drizzle-store.ts::table nango_connection carries nango",
+      "reason": "The table of the connection service stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-table",
+      "key": "src/lib/skill-lifecycle-schema.ts::table anthropic_skill_reconcile_outbox carries anthropic",
+      "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     }
   ]
 }

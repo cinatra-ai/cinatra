@@ -346,6 +346,7 @@ import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNa
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
+import { rawSqlTables } from "./lib/raw-sql-table-names.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -5749,6 +5750,7 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5802,6 +5804,17 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value);
   }
   return out;
+}
+
+/** One finding for each table that raw SQL in the file declares after an outside vendor. */
+function rawSqlTableFindings(file, text, combined, baselineKeys) {
+  const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
+  return (sf ? rawSqlTables(sf) : []).flatMap(({ name, plain, line }) => {
+    const names = positionMatches(plain, combined);
+    return names.length ? [positionFinding({
+      rule: VENDOR_RAW_SQL_TABLE_RULE, file, line, label: `table ${name}`, message: "core declares a table after an outside vendor",
+    }, names, baselineKeys)] : [];
+  });
 }
 
 /** Read host ids throughout the file and SDK members in declarations and written types. */
@@ -6194,6 +6207,8 @@ export const KNOWN_RULES = new Set([
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
   "vendor-name-in-docker-lock-file",
+  // cinatra#7326: a table that raw SQL declares.
+  "vendor-name-in-raw-sql-table",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -6564,6 +6579,7 @@ export function scanRepository({
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          positions.push(...rawSqlTableFindings(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -6649,6 +6665,9 @@ export function scanRepository({
   for (const { file, json } of outsideRootsFiles(repoRoot)) {
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+    if (vendors && combined.size && file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`)) {
+      positions.push(...rawSqlTableFindings(file, text, combined, baseline.keys));
+    }
   }
   // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
   for (const file of manifestJsonFiles(repoRoot)) {
