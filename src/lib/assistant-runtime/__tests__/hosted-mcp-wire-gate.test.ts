@@ -871,7 +871,7 @@ describe("a tool call the provider runs itself is reported to the host (cinatra#
   type Recording = { name: string; args: string; result: string };
   const chat = {
     name: "agent_run",
-    args: JSON.stringify({ agentId: "agent-7642" }),
+    args: JSON.stringify({ packageName: "@example/draft-writer-agent", inputParams: "{}" }),
     result: '{"runId":"run-7642"}',
   };
   const widget = {
