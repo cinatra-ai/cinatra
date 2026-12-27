@@ -70,6 +70,29 @@ it("the gate reads unpublished source and published code, leaving repository too
   expect(listed(files)).toEqual([refusal(chat, "lib/run.js"), refusal(chat, "src/private.ts"), refusal(chat, "tools/run.js")]);
 });
 
+it.each([
+  ["a relative import", 'import { ask } from "../shared/chat"; ask();'],
+  ["the name of the built file", 'import { ask } from "../shared/chat.js"; ask();'],
+  ["a re-export", 'export * from "../shared/chat.ts";'],
+  ["import()", 'const { ask } = await import("../shared/chat");'],
+  ["require()", 'const { ask } = require("../shared/chat");'],
+])("the gate reads an unpublished file the package loads by %s", (_, code) => {
+  const files = { ...fixture(code), "shared/chat.ts": `export const ask = () => ${request}` };
+  expect(gate(files)).toEqual([refusal(chat, "shared/chat.ts")]);
+});
+
+it("the gate follows more than one step, from published code outside src too", () => {
+  const files = { ...fixture("export {};"), "lib/run.js": 'import "../shared/index.js";', "shared/index.ts": 'import "./chat/ask";',
+    "shared/chat/ask.ts": `import "../index"; ${dispatch}` };
+  expect(gate(files)).toEqual([refusal(starts, "shared/chat/ask.ts")]);
+});
+
+it("the gate leaves out a file that only a type import, a test or repository tooling names", () => {
+  const files = { ...fixture('import type { Ask } from "../shared/chat";'), "src/index.test.ts": 'import "../shared/chat";',
+    "src/__tests__/helper.ts": 'import "../shared/chat";', "tools/run.js": 'import "../shared/chat";', "shared/chat.ts": request };
+  expect(gate(files)).toEqual([]);
+});
+
 async function scan(files, pkg = connector) {
   const rules = await import("../lib/conformance-rules.mjs");
   expect(rules.connectorWorkFindings).toBeTypeOf("function");
@@ -104,6 +127,17 @@ it.each([
   ['fetch?.("/api/chat");', chat],
   ['ctx?.fetch("/api/chat");', chat],
   ['ctx?.["fetch"]("/api/chat");', chat],
+  ['fetch(("/api/chat"));', chat],
+  ['fetch("/api/chat" as const);', chat],
+  ['fetch("/api/assistants/chat" as string);', chat],
+  ['fetch(<string>"/api/chat");', chat],
+  ['fetch("/api/chat" satisfies string);', chat],
+  ['fetch("/api/chat"!);', chat],
+  ['fetch((("/api/chat" as unknown) as string)!);', chat],
+  ['(fetch)("/api/chat");', chat],
+  ['(ctx.fetch as typeof fetch)("/api/chat");', chat],
+  ['ctx.fetch!("/api/chat");', chat],
+  ['ctx["fetch" as const]("/api/chat");', chat],
 ])("reports %s", async (code, rule) => {
   expect(await scan({ "run.ts": code })).toEqual([refusal(rule, "run.ts")]);
 });
@@ -119,9 +153,10 @@ it.each([
   'type Route = "/api/assistants/chat";',
   'fetch(base + "/api/chat");',
   'const route = `/api/chat`; fetch(route);',
-  'fetch(("/api/chat"));',
-  'fetch("/api/chat" as const);',
-  '(fetch)("/api/chat");',
+  'fetch("/api/chat/undo-candidate" as const);',
+  'fetch((base + "/api/chat") as string);',
+  'fetch(url as string, "/api/chat" as const);',
+  '(prefetch as typeof fetch)("/api/chat");',
   'fetch("/api/chat/undo-candidate");',
   'fetch("/api/chat?key=1");',
   'fetch("/api/assistants/chat#part");',

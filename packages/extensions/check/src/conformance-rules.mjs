@@ -1465,9 +1465,11 @@ export function uiImportFindings(pkg, files, readText) {
  * type imports), also read contentEditorDispatch as any identifier or whole string.
  * Read /api/chat or /api/assistants/chat only as the first argument of
  * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
+ * Parentheses, type assertions, satisfies and ! around the route, the callee or
+ * the key "fetch" are looked through: they are gone when the code runs.
  *
- * Ignore comments and escaped spellings. Do not follow constants, wrapped,
- * built or longer routes, or SDK imports via import(), require or another module.
+ * Ignore comments and escaped spellings. Do not follow constants, built or
+ * longer routes, or SDK imports via import(), require or another module.
  */
 export const CONNECTOR_WORK_RULES = Object.freeze({
   startsAgent: "connector.starts-agent",
@@ -1488,10 +1490,15 @@ function connectorWorkInFile(rel, text) {
     const source = literal(statement.moduleSpecifier);
     return source === sdk || source?.startsWith(sdk + "/");
   });
+  const unwrap = (node) => {
+    let n = node;
+    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
+    return n;
+  };
   const isFetch = (callee) =>
     (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
     (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
-    (ts.isElementAccessExpression(callee) && literal(callee.argumentExpression) === "fetch");
+    (ts.isElementAccessExpression(callee) && literal(unwrap(callee.argumentExpression)) === "fetch");
 
   const found = new Set();
   const visit = (node) => {
@@ -1500,7 +1507,7 @@ function connectorWorkInFile(rel, text) {
       found.add(CONNECTOR_WORK_RULES.startsAgent);
     }
     if (ts.isCallExpression(node) && node.arguments.length &&
-      CHAT_ROUTES.includes(literal(node.arguments[0])) && isFetch(node.expression)) {
+      CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
     ts.forEachChild(node, visit);
@@ -1509,14 +1516,36 @@ function connectorWorkInFile(rel, text) {
   return found;
 }
 
+/** Only a file that spells a capability or a chat path needs the parser. */
+const spellsConnectorWork = (text) => [DISPATCH_ID, DISPATCH_KEY, ...CHAT_ROUTES].some((word) => text.includes(word));
+
+/** Is `rel` a file the two rules read: code, no declaration, no test, no dependency? */
+const isConnectorWorkFile = (rel) => isUiImportFile(rel) && !/(?:^|\/)(?:__tests__|node_modules)\//.test(rel);
+
+/**
+ * The files of a connector's folder the two rules read (cinatra#7330):
+ * everything under `src/`, everything published, and what those files load at
+ * run time from elsewhere in the package (`filesLoadedFrom`), published or not:
+ * the build of the server entry takes such a file from the folder.
+ */
+export function connectorWorkFiles(pkg, files, published, readText) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const packed = new Set(published);
+  const code = files.filter(isConnectorWorkFile);
+  const start = code.filter((rel) => rel.startsWith("src/") || packed.has(rel));
+  const others = code.filter((rel) => !start.includes(rel) && spellsConnectorWork(readText(rel)));
+  if (others.length === 0) return start;
+  const loaded = filesLoadedFrom(pkg, files, start, readText);
+  return [...start, ...others.filter((rel) => loaded.has(rel))];
+}
+
 export function connectorWorkFindings(pkg, files, readText) {
   if (kindOf(pkg) !== CONNECTOR_KIND) return [];
   const found = [];
   for (const rel of [...new Set(files)].sort()) {
-    if (!isUiImportFile(rel) || /(?:^|\/)(?:__tests__|node_modules)\//.test(rel)) continue;
+    if (!isConnectorWorkFile(rel)) continue;
     const text = readText(rel);
-    // Only files that spell a capability or a chat path need the parser.
-    if (!text.includes(DISPATCH_ID) && !text.includes(DISPATCH_KEY) && !CHAT_ROUTES.some((route) => text.includes(route))) continue;
+    if (!spellsConnectorWork(text)) continue;
     for (const rule of connectorWorkInFile(rel, text)) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
@@ -2553,21 +2582,33 @@ function packageFileOf(pkg, files, from, spec) {
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
+/** The code files `start` loads at run time, itself included, followed through the package's own files: each path with its specifiers. */
+function filesLoadedFrom(pkg, files, start, readText) {
+  const all = new Set(files);
+  const queue = new Set(start);
+  const loaded = new Map();
+  for (const rel of queue) {
+    if (!CODE_FILE_RE.test(rel)) continue;
+    const specs = runtimeModuleSpecifiers(rel, readText(rel));
+    loaded.set(rel, specs);
+    for (const spec of specs) {
+      const next = packageFileOf(pkg, all, rel, spec);
+      if (next !== null) queue.add(next);
+    }
+  }
+  return loaded;
+}
+
 /** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
 export function hostPeerValueImportFindings(pkg, files, readText) {
   const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
-  const all = new Set(files);
-  if (!entry?.rel || !all.has(entry.rel)) return [];
-  const queue = [entry.rel];
+  if (!entry?.rel || !files.includes(entry.rel)) return [];
   const found = [];
-  for (const rel of queue) {
-    if (!CODE_FILE_RE.test(rel)) continue;
-    for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
+  for (const [rel, specs] of filesLoadedFrom(pkg, files, [entry.rel], readText)) {
+    for (const spec of specs) {
       if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
         found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
       }
-      const next = packageFileOf(pkg, all, rel, spec);
-      if (next !== null && !queue.includes(next)) queue.push(next);
     }
   }
   return found;

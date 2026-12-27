@@ -89,6 +89,7 @@ import {
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
+  connectorWorkFiles,
   connectorWorkFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
@@ -1202,9 +1203,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
     const published = resolvePacklist(packageDir).files ?? inScope;
-    const packed = new Set(published);
-    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
-    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
+    findings.push(...connectorWorkFindings(pkg, connectorWorkFiles(pkg, regularFiles, published, readText), readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
