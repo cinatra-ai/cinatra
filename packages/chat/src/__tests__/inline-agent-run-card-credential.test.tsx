@@ -244,7 +244,8 @@ describe("the review-slot reader asks with the host's own credential", () => {
     );
 
     const read = panelProps.current!.readReviewSlot as () => Promise<unknown>;
-    await expect(read()).resolves.toEqual({
+    // red-first-expect: The reader carries the order of the review and the publish decision
+    expect(await read(), "The reader carries the order of the review and the publish decision").toEqual({
       ref: "lcr-park",
       awaiting: false,
       producedReviewPark: true,
