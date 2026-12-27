@@ -406,9 +406,6 @@
     "packages/agents/src/__tests__/publish-gate-mcp-road.test.ts": {
       "@cinatra-ai/web-research-agent": 2
     },
-    "packages/agents/src/__tests__/publish-gate-resume-roads.test.ts": {
-      "@cinatra-ai/web-research-agent": 1
-    },
     "packages/agents/src/__tests__/read-llm-requirement-from-mount.test.ts": {
       "@cinatra-ai/media-transcript-agent": 1
     },

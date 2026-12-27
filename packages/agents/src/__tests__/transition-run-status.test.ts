@@ -40,6 +40,7 @@ const shared = vi.hoisted(() => ({
   updateCalls: 0,
   // 1-indexed update-call ordinal whose write should REJECT (meta-write-failure sim).
   failOnUpdateCall: null as number | null,
+  keptConversation: false,
   expireRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
 }));
@@ -89,10 +90,6 @@ vi.mock("../db", async () => {
       },
     }),
   });
-  const tx = wrapTxWithOrgWriteKernel(
-    { update, insert, execute: async () => ({ rows: [] }) },
-    shared.kernelAnswers,
-  );
   // cinatra#2485 C: the `→queued` dispatch edge now asserts the run's install
   // scope before the org-write guard runs, so the fake answers the guard's two
   // reads — the run row and its org-scoped template.
@@ -100,6 +97,7 @@ vi.mock("../db", async () => {
   const select = () => ({
     from: (table: unknown) => ({
       where: () => ({
+        for: async () => [{ id: "run-1" }],
         limit: async () =>
           table === agentRuns
             ? [{ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-1" }]
@@ -117,6 +115,10 @@ vi.mock("../db", async () => {
       }),
     }),
   });
+  const tx = wrapTxWithOrgWriteKernel(
+    { select, update, insert, execute: async () => ({ rows: shared.keptConversation ? [{}] : [] }) },
+    shared.kernelAnswers,
+  );
   return {
     db: {
       select,
@@ -194,6 +196,7 @@ function derivationCapture() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  shared.keptConversation = false;
   shared.setPayloads.length = 0;
   shared.updateTables.length = 0;
   shared.wheres.length = 0;
@@ -279,6 +282,14 @@ describe("transitionRunStatus — POST-COMMIT side-effects (§1b, codex #2/#13, 
     expect(cas.status).toBe("running");
     expect(cas.executionAttemptId).toBe("att-xyz");
     expect(cas.executionDeadlineAt).toBeDefined();
+  });
+
+  it("extends the log only when Stop kept the conversation", async () => {
+    await transitionRunStatus(RUN, "pending_approval", "stopped", undefined, SESSION);
+    shared.keptConversation = true;
+    await transitionRunStatus(RUN, "pending_approval", "stopped", undefined, SESSION);
+    await transitionRunStatus(RUN, "running", "stopped", undefined, SESSION);
+    expect(expireRunStream.mock.calls).toEqual([[RUN], [RUN, 30 * 24 * 3600], [RUN]]);
   });
 
   it("success terminal (non-derivation) fires expireRunStream AND dispatchRunWaitTransition once each", async () => {
@@ -415,14 +426,12 @@ describe("mid-attempt wait marker stamping (#1938)", () => {
 });
 
 describe("working time across human waits (#7240)", () => {
-  // red-first-expect: executionSecondsLeft
   it("saves seconds in SQL and keeps the deadline while waiting", async () => {
     await transitionRunStatus(RUN, "running", "pending_approval", undefined, SESSION);
     expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", expect.any(SQL));
     expect(shared.setPayloads[0]).not.toHaveProperty("executionDeadlineAt");
   });
 
-  // red-first-expect: executionSecondsLeft
   it.each([
     ["queued", "pending_approval"],
     ["queued", "running"],

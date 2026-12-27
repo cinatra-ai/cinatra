@@ -1,6 +1,6 @@
 /**
  * cinatra#5989 — REAL-store proofs of the kept conversation of a waiting run, against the canonical bootstrap DDL and
- * the migration twin: encrypted, used once, only by its own run, and gone when the run ends, is stopped or is deleted.
+ * the migration twin. Only the matching unanswered pause can survive Stop.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \
@@ -150,6 +150,19 @@ describe.skipIf(!HAS_DB)("the kept conversation of a waiting run, on Postgres", 
     expect(await rowsOf(key.runId)).toHaveLength(1);
     await transitions.transitionRunStatus(key.runId, "pending_approval", to, { error: "ended" }, authority);
     expect(await rowsOf(key.runId)).toEqual([]);
+  });
+
+  it("keeps the encrypted conversation of the exact stopped pause for its later answer", async () => {
+    const taskId = `task-${randomUUID()}`; // unique across runs
+    const key = await seedRun({ taskId });
+    await keep(key, { taskId });
+    const authority = { orgId: ORG, can: () => true };
+    await transitions.transitionRunStatus(key.runId, "running", "pending_approval", { pauseTaskId: taskId }, authority);
+    await transitions.transitionRunStatus(key.runId, "pending_approval", "stopped", undefined, authority);
+    expect(await rowsOf(key.runId)).toHaveLength(1);
+    await admin.query(`UPDATE ${RUNS} SET status = 'pending_approval' WHERE id = $1`, [key.runId]);
+    expect(await store.takeWaitingConversation(key)).toEqual({ outcome: "found", conversation: TEXT });
+    expect(await store.takeWaitingConversation(key)).toEqual({ outcome: "none" });
   });
 
   it("goes with its run", async () => {

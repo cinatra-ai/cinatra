@@ -1,18 +1,5 @@
 /**
- * cinatra#6455 — every road that answers a paused step runs the one decision
- * check, the resume of a stopped run included.
- *
- * A run stopped while it waited at a step that declares a decision still sits
- * at that step in its context, and the resume after a stop sends its fixed
- * text into that context, which answers no decision. The resume reads the
- * paused step through the same check the other roads call and, as for a
- * declared choice, puts the run back to stopped and sends nothing. The same
- * check refuses an answer that changes a fact shown read-only, names a
- * property the step does not declare, or answers a declaration that cannot be
- * read, with its reason. Setup follows stop-resume-choice-step-5290.test.ts;
- * the agent, its flow and its step are made up.
- *
- * red-first-expect: expected true to be false
+ * Resume refuses a declared decision. Only an answer is checked against it.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -26,15 +13,20 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  readAgentRunsByParent: vi.fn(async () => []),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
   transitionRunStatus: vi.fn(async () => undefined),
+  resumeStoppedRun: vi.fn(async () => true),
   setAgentRunTokenHash: vi.fn(async () => undefined),
   RunTransitionError: class RunTransitionError extends Error {
     code = "stale_from_status";
   },
+}));
+vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: vi.fn(), isResumeBindingCurrent: vi.fn(async () => true) }));
+vi.mock("../artifact-review-gate-store", () => ({ listReviewGatesForRun: vi.fn(async () => []) }));
+vi.mock("../db", () => ({
+  db: { execute: async () => ({ rows: [{ archivedAt: null }] }), select: () => ({ from: () => ({ where: async () => [] }) }) },
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
@@ -51,7 +43,8 @@ vi.mock("../wayflow-url", () => ({
   createWayflowFetch: vi.fn(() => globalThis.fetch),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("../run-transition", () => ({ resumeStoppedRun: storeMock.resumeStoppedRun }));
+vi.mock("../waiting-conversation-store", () => ({ hasWaitingConversation: vi.fn(async () => true) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -73,7 +66,9 @@ const pause = vi.hoisted(() => ({
 }));
 vi.mock("../agent-run-hitl-prompts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  readDurableHitlGateForContinue: async () => pause.gate,
+  readDurableHitlGateForContinue: async () => pause.gate && ({
+    reviewTaskId: "wayflow-task-1", xRenderer: "question", ...pause.gate,
+  }),
   hasHitlPromptForStep: async () => pause.answered,
 }));
 
@@ -116,72 +111,62 @@ function unreadableSchema(): Record<string, unknown> {
 function useSteps(schema: Record<string, unknown>) {
   storeMock.readAgentTemplateById.mockResolvedValue({
     id: "tmpl-1",
-    packageName: "@example-org/made-up-quill-agent",
+    packageName: "@example/made-up-quill-agent",
     approvalPolicy: { steps: [{ stepNumber: 1 }, { stepNumber: 2, schema }] },
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  const row = { status: "stopped", executionAttemptId: null as string | null };
-  storeMock.transitionRunStatus.mockImplementation((async (_id: string, _from: string, to: string, meta?: { dispatch?: { attemptId?: string } }) => {
-    row.status = to;
-    if (meta?.dispatch?.attemptId) row.executionAttemptId = meta.dispatch.attemptId;
-    return undefined;
-  }) as never);
   storeMock.readAgentRunById.mockImplementation(async () => ({
-    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: row.status, a2aContextId: "ctx-1",
-    a2aTaskId: "task-1", error: "stopped by operator", executionAttemptId: row.executionAttemptId,
+    id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1",
+    a2aTaskId: "task-1", error: "stopped by operator", executionAttemptId: "attempt-1",
   }));
   storeMock.readRunPauseSteps.mockResolvedValue(null);
   pause.gate = null;
   pause.answered = false;
 });
 
-const lastMove = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 3)).at(-1);
-
-describe("cinatra#6455 — the resume after a stop runs the decision check", () => {
-  it("refuses a run stopped at a step that still waits for its decision, puts it back to stopped and sends nothing", async () => {
+describe("cinatra#6455 — a stopped decision cannot reopen", () => {
+  it("refuses a run stopped at a step that still waits for its decision, leaves it stopped and sends nothing", async () => {
     useSteps(reviewSchema());
     pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect((outcome as { error?: string }).error).toBe('Decision answer rejected: "verdict" has no answer');
+    expect(outcome).toEqual({ ok: false, error: "no-context" });
     expect(sendTask).not.toHaveBeenCalled();
-    expect(lastMove()).toEqual(["queued", "stopped"]);
+    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
   });
 
-  it("refuses a run stopped at a step whose decision cannot be read, with the reason", async () => {
+  it("refuses an unreadable decision without judging an answer", async () => {
     useSteps(unreadableSchema());
     pause.gate = { inputSchema: unreadableSchema(), values: { ...GIVEN } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect((outcome as { error?: string }).error).toBe(
-      'Decision answer rejected: the step\'s decision cannot be read: "verdict" declares an answer whose value is not a text',
-    );
+    expect(outcome).toEqual({ ok: false, error: "no-context" });
     expect(sendTask).not.toHaveBeenCalled();
-    expect(lastMove()).toEqual(["queued", "stopped"]);
+    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
   });
 
-  it("resumes a run stopped after its decision was answered", async () => {
+  it("refuses a run stopped after its decision was answered", async () => {
     useSteps(reviewSchema());
     pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN } };
     pause.answered = true;
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
-  it("resumes a run whose last task recorded no pause", async () => {
+  it("refuses a run whose last task recorded no pause", async () => {
     useSteps(reviewSchema());
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("resumes a run stopped at a step of a flow that declares no decision", async () => {
     useSteps({ type: "object", properties: { note: { type: "string", title: "Note" } } });
     pause.gate = { inputSchema: { type: "object", properties: { note: { type: "string" } } }, values: {} };
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(sendTask).not.toHaveBeenCalled();
   });
 });
 

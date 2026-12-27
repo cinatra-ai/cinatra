@@ -58,7 +58,6 @@ beforeEach(() => {
 });
 
 describe("mintResumeRunTokenMetadata — the carrier primitive", () => {
-  // red-first-expect: to deeply equal
   it("returns metadata carrying the RAW token under the reserved key", async () => {
     const { mintResumeRunTokenMetadata } = await import(
       "../wayflow-run-token-carrier"
@@ -183,7 +182,6 @@ describe("a publish release names its decision in the resume message (cinatra#37
     expect(typeof prepared.metadata[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
-  // red-first-expect: expected undefined to be true
   it("cinatra#5989: the publish release's resume is marked as an answer", async () => {
     const prepared = await prepare({ publishDecisionId: "decision-2" });
     expect(prepared.metadata["__cinatra_answer__"]).toBe(true);
@@ -192,7 +190,6 @@ describe("a publish release names its decision in the resume message (cinatra#37
 
 describe("every WayFlow resume sendTask site is wired to the carrier", () => {
   const SITES = [
-    "orchestrator-actions.ts",
     "review-task-actions.ts",
     "artifact-review-resume-delivery.ts",
     "run-resume-under-claim.ts",

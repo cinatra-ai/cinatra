@@ -28,7 +28,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import { captureHitlPromptForContinue, hasHitlPromptForStep, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
+import { captureHitlPromptForContinue, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
 import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
@@ -49,10 +49,8 @@ export const CHOICE_STOP_RESUME_REFUSAL =
 
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
- * as the text a refusal carries, or null. Shared by every road that answers a
- * paused flow step: Continue, the resume tool and the resume after a stop.
- * `resumeText` is the text the road sends into the flow, as the road made it:
- * what the flow receives is what is checked. The step is read the way the pause
+ * as the text a refusal carries, or null. After Stop, any declared choice
+ * prevents reopening. The step is read the way the pause
  * read it (execution.ts): the steps bound to the run's source, else the
  * template's; a flow with no step that declares a choice reads nothing more.
  * Then the step by the pause's verified gate node, else by the step number the
@@ -65,27 +63,13 @@ export const CHOICE_STOP_RESUME_REFUSAL =
  * values, and only when the verified node is the step's gate node (the pause's
  * own rule); else they are not known here, and the picks are checked against
  * the declaration only.
- *
- * `afterStop`: the resume of a stopped run, which answers whatever the run's
- * last task waits at. A task with no gate record never paused (a run stopped
- * before any pause), and a gate the run already answered (its answer is
- * recorded under the task: `hasHitlPromptForStep`) waits no more: both are
- * nothing to check. A step that still waits for a pick is refused with its own
- * sentence.
  */
 export async function choiceAnswerRefusalForPause(input: {
   run: { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
   taskId: string;
-  /** The text the road sends into the flow. */
-  resumeText: string;
-  /** The submitted values, on a road that has them. */
-  values?: unknown;
-  /** The template's steps, when the caller has read the template; read here otherwise. */
   templateSteps?: unknown;
-  /** The resume of a stopped run (see above). */
-  afterStop?: boolean;
-}): Promise<string | null> {
-  const { run, taskId, resumeText, values } = input;
+} & ({ afterStop: true; values: Record<string, unknown> } | { afterStop?: false; resumeText: string; values?: unknown })): Promise<string | null> {
+  const { run, taskId } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
   const steps = bound
     ? (bound.approvalPolicy as { steps?: unknown }).steps
@@ -94,8 +78,7 @@ export async function choiceAnswerRefusalForPause(input: {
       : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
   const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
   if (!declaresAChoice) return null;
-  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
-  if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
+  const gate = input.afterStop ? input : await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
   const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
   const recordedStep = gate?.values?.stepNumber;
@@ -108,15 +91,15 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
+  if (input.afterStop) return CHOICE_STOP_RESUME_REFUSAL;
   const gateValues = gate?.values;
   const rowsFrom = choice.declaration.rowsFrom;
   const rows =
     node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
       ? (gateValues[rowsFrom] ?? [])
       : undefined;
-  const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
-  if (refusal === null) return null;
-  return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
+  const refusal = choiceAnswerRefusal(choice.declaration, input, rows);
+  return refusal === null ? null : `Choice answer rejected: ${refusal}.`;
 }
 
 /**
@@ -124,8 +107,8 @@ export async function choiceAnswerRefusalForPause(input: {
  * answer the decision that step declares, or null; same call shape as the
  * check of a declared choice above (the pause, and the text the flow will
  * receive). Every road that answers a paused step calls it: Continue, the
- * widget submit and the A2A resume route (through the approval core), the
- * resume tool and the resume after a stop (cinatra#6455).
+ * widget submit and the A2A resume route (through the approval core), and
+ * the resume tool.
  *
  *  - The run's flow steps are read the way the pause reads them (those bound to
  *    the run's source, else the template's). A flow none of whose steps
@@ -138,12 +121,6 @@ export async function choiceAnswerRefusalForPause(input: {
  *    told from a step that declares nothing, and the flow declares a decision.
  *  - A record: its stored schema and values decide (`declaredDecisionRefusal`).
  *
- * `afterStop`: the resume of a stopped run, which answers whatever the run's
- * last task waits at, as for a declared choice. A task with no gate record
- * never paused, and a gate the run already answered waits no more: both are
- * nothing to check. A step that still waits for its decision is checked on the
- * resume's fixed text, which answers no decision.
- *
  * Stated limit: a decision declared only inside a child flow's gate is not in
  * the run's steps, so it is not checked here.
  */
@@ -154,8 +131,6 @@ export async function decisionAnswerRefusalForPause(input: {
   resumeText: string;
   /** The template's steps, when the caller has read the template; read here otherwise. */
   templateSteps?: unknown;
-  /** The resume of a stopped run (see above). */
-  afterStop?: boolean;
 }): Promise<string | null> {
   const { run, taskId, resumeText } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
@@ -173,7 +148,6 @@ export async function decisionAnswerRefusalForPause(input: {
   } catch {
     return "the paused step's record cannot be read, so its decision cannot be checked; stop the run and start it again";
   }
-  if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
   return declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
 }

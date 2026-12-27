@@ -13,14 +13,14 @@
  *
  *   (a) the artifact-review resume delivery (pending_approval -> running, same attempt),
  *   (b) the MCP `agent_run_resume` primitive (pending_approval -> running, same attempt),
- *   (c) the stopped-orchestrator resume (stopped -> queued -> running, fresh attempt):
- *       its resume must carry the binding to that attempt in the same transaction
- *       as its `queued -> running` claim, or refuse.
+ *   (c) the stopped-orchestrator resume (stopped -> queued -> running -> pending_approval).
+ *       It carries the binding to a fresh attempt and waits for the person's answer.
  *
  * And, per road, that a stale or foreign attempt is still refused. The routes'
  * own use of the check is pinned in their unit tests; this file reads the check
  * directly, the way the routes do.
  *
+ * Requires Redis for the run log.
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   CINATRA_TEST_DB_URL=postgres://user:pass@localhost:5432/db \
  *     pnpm --filter @cinatra-ai/agents test:integration resume-legs-run-source-3745
@@ -29,6 +29,8 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vites
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Redis } from "ioredis";
+import * as log from "../../../a2a/src/event-log";
 import { Client } from "pg";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -59,38 +61,27 @@ const h = vi.hoisted(() => ({
   taskId: "",
   callbacks: [] as unknown[],
   handled: [] as Array<{ fromStatus: string }>,
-  onSend: null as null | (() => Promise<unknown>),
-  sendError: null as null | Error,
   sends: 0,
-  // The attempt each sent message named (cinatra#3745), null when it named none.
-  sentAttempts: [] as Array<unknown>,
-  // Runs once inside the next carrier call, before the carrier builds its metadata.
-  onMint: null as null | (() => Promise<void>),
-  // The real carrier (real token store and run read) instead of the fixed token.
-  realMint: false,
-  staleRead: null as unknown,
-  mintError: null as null | Error,
-  createError: null as null | Error,
+  events: [] as Array<Record<string, unknown>>,
+  publish: vi.fn(async (_id: string, _event: unknown) => {}),
   runPatch: null as null | Record<string, unknown>,
 }));
 
-vi.mock("@cinatra-ai/a2a", () => ({
-  createExternalA2AClient: vi.fn(async () => {
-    if (h.createError) throw h.createError;
-    return {
-      sendTask: vi.fn(async (params?: { message?: { metadata?: Record<string, unknown> } }) => {
-        h.sends++;
-        h.sentAttempts.push(params?.message?.metadata?.["__cinatra_execution_attempt__"] ?? null);
-        if (h.onSend) h.callbacks.push(await h.onSend());
-        if (h.sendError) throw h.sendError;
-        return { id: `task-next-${randomUUID()}`, contextId: h.contextId, status: { state: "completed" } };
-      }),
-    };
-  }),
+vi.mock("@cinatra-ai/a2a", async () => ({
+  persistRunStream: (await import("../../../a2a/src/event-log")).persistRunStream,
+  createInProcessA2AClient: vi.fn(),
+  resolveWayflowGateNodeClaim: async () => null,
+  readRecentRunEventsReverse: async () => h.events.slice().reverse().map(event => ({ event })),
+  createExternalA2AClient: vi.fn(async () => ({
+    sendTask: vi.fn(async () => {
+      h.sends++;
+      h.callbacks.push(await callback());
+      return { id: `task-next-${randomUUID()}`, contextId: h.contextId, status: { state: "completed" } };
+    }),
+  })),
   resolveRunIdByWayflowTaskId: vi.fn(async () => null),
   resolveLatestWayflowGateTaskId: vi.fn(async () => h.taskId),
-  // The terminal edge's best-effort stream expiry (a stop is terminal).
-  expireRunStream: vi.fn(async () => undefined),
+  expireRunStream: vi.fn((await import("../../../a2a/src/event-log")).expireRunStream),
 }));
 vi.mock("../execution", () => ({
   handleWayflowTaskState: vi.fn(async (input: { fromStatus: string }) => {
@@ -100,18 +91,9 @@ vi.mock("../execution", () => ({
     h.handled.push({ fromStatus: input.fromStatus });
   }),
 }));
-vi.mock("../wayflow-run-token-carrier", async (orig) => {
-  const actual = await orig<typeof import("../wayflow-run-token-carrier")>();
-  return {
-    mintResumeRunTokenMetadata: vi.fn(async (...args: Parameters<typeof actual.mintResumeRunTokenMetadata>) => {
-      if (h.mintError) throw h.mintError;
-      const stall = h.onMint;
-      h.onMint = null;
-      if (stall) await stall();
-      return h.realMint ? actual.mintResumeRunTokenMetadata(...args) : { cinatra_run_token: "token" };
-    }),
-  };
-});
+vi.mock("../wayflow-run-token-carrier", () => ({
+  mintResumeRunTokenMetadata: vi.fn(async () => ({ cinatra_run_token: "token" })),
+}));
 vi.mock("../wayflow-url", () => ({
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
   WAYFLOW_A2A_TIMEOUT_MS: 86_400_000,
@@ -135,16 +117,10 @@ vi.mock("../store", async (orig) => {
       h.runPatch = null;
       return run && patch ? { ...run, ...patch } : run;
     },
-    // A read taken before another writer moved the run (the race the claim closes).
-    readAgentRunByTaskId: async (taskId: string) => {
-      const stale = h.staleRead as Awaited<ReturnType<typeof actual.readAgentRunByTaskId>> | null;
-      h.staleRead = null;
-      return stale ?? actual.readAgentRunByTaskId(taskId);
-    },
     readAgentTemplateById: vi.fn(async () => ({
       id: "tpl-3745",
       name: "Resume template",
-      packageName: "@cinatra-ai/resume-test-agent",
+      packageName: "@example/resume-test-agent",
       sourceType: "internal",
       status: "published",
       type: "leaf",
@@ -154,13 +130,6 @@ vi.mock("../store", async (orig) => {
     writeHitlPrompt: vi.fn(async () => undefined),
   };
 });
-vi.mock("../artifact-review-gate-store", async (orig) => ({
-  ...(await orig<typeof import("../artifact-review-gate-store")>()),
-  listReviewGatesForRun: vi.fn(async () => [
-    { runId: h.runId, orgId: ORG, reviewTaskId: `wayflow-${h.taskId}`, status: "resolved",
-      pinnedTargets: [{ artifactId: "post", representationRevisionId: "r1" }] },
-  ]),
-}));
 vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({
   mintAgentRunExecutionAuthority: () => ({ orgId: ORG, can: () => true }),
 }));
@@ -183,7 +152,16 @@ vi.mock("../auth-policy", async (orig) => ({
   enforceRunAccess: vi.fn(async () => undefined),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
+vi.mock("@/lib/background-jobs", () => ({
+  enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {}, cancelBackgroundJob: vi.fn(),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async () => ({
+  ...await import("../../../agent-ui-protocol/src/ag-ui-subscriber"),
+  publishAgUiEvent: h.publish,
+}));
+
+const redis = new Redis(process.env.REDIS_URL ?? "redis://localhost:6379", { lazyConnect: true });
+const stream = () => `cinatra:a2a:events:${h.runId}`;
 
 let serde: typeof import("../agent-run-serde");
 let transitions: typeof import("../run-transition");
@@ -246,9 +224,19 @@ async function callback(signedAttempt?: string | null): Promise<Callback> {
   }
 }
 
+async function storeQuestion(decision = false, values: Record<string, unknown> = {}) {
+  const { writeDurableHitlGateArtifact } = await import("../store");
+  await writeDurableHitlGateArtifact({
+    runId: h.runId, reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question",
+    inputSchema: { type: "object", properties: decision
+      ? { verdict: { type: "string", "x-required": true, oneOf: [{ const: "keep", title: "Keep" }, { const: "skip", title: "Skip" }] } }
+      : { note: { type: "string" } } }, values,
+  });
+}
+
 /** A run that dispatched for real: running under attempt A, its graph bound to A
  *  by the real first-dispatch bind, then moved to `toStatus` by the real CAS. */
-async function seedDispatchedRun(toStatus: "pending_approval" | "stopped" | "failed") {
+async function seedDispatchedRun(toStatus: "running" | "pending_approval" | "stopped" | "failed", minSelected?: number) {
   h.runId = `run-${randomUUID()}`;
   h.contextId = `ctx-${randomUUID()}`;
   h.taskId = `task-${randomUUID()}`;
@@ -260,8 +248,22 @@ async function seedDispatchedRun(toStatus: "pending_approval" | "stopped" | "fai
     [h.runId, ORG, USER, attemptA, h.contextId, h.taskId],
   );
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: h.runId, executionAttemptId: attemptA,
-    policy: attestation().policy, authority: AUTHORITY as never });
-  await transitions.transitionRunStatus(h.runId, "running", toStatus, undefined, AUTHORITY as never);
+    policy: attestation().policy, authority: AUTHORITY as never,
+    pauseSteps: minSelected === undefined ? undefined : { approvalPolicy: { steps: [{
+      stepNumber: 2, choiceGateNode: "pick-quills", choice: {
+        rowsFrom: "quills", selection: "one", minSelected, question: "Which quills?",
+        submitLabel: "Continue", emptyText: "No quills.", errorText: "Cannot read quills.",
+      },
+    }] } },
+  });
+  if (toStatus === "stopped") {
+    await storeQuestion();
+    await saveConversation();
+    await transitions.transitionRunStatus(h.runId, "running", "pending_approval", { pauseTaskId: h.taskId }, AUTHORITY as never);
+    await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
+  } else if (toStatus !== "running") {
+    await transitions.transitionRunStatus(h.runId, "running", toStatus, undefined, AUTHORITY as never);
+  }
   return attemptA;
 }
 
@@ -344,23 +346,561 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!HAS_DB) return;
+  redis.disconnect();
+  await log.__disconnectSharedEventLogPublisher();
   await admin((c) => c.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`));
   await dbMod?.agentBuilderPool?.end?.().catch(() => {});
 });
 
+async function recordEvent(_id: string, event: unknown) {
+  h.events.push(event as Record<string, unknown>);
+}
+
 beforeEach(() => {
+  h.events = [];
+  h.publish.mockReset().mockImplementation(recordEvent);
   h.callbacks = [];
   h.handled = [];
-  h.onSend = callback;
-  h.sendError = null;
   h.sends = 0;
-  h.sentAttempts = [];
-  h.onMint = null;
-  h.realMint = false;
-  h.staleRead = null;
-  h.mintError = null;
-  h.createError = null;
   h.runPatch = null;
+});
+
+const race = { ok: false, error: "race condition — run status changed" };
+const failed = { ok: false, error: "resume failed" };
+
+async function reopen() {
+  const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+  return resumeStoppedOrchestratorAction(h.runId);
+}
+
+async function saveConversation(taskId = h.taskId, contextId = h.contextId) {
+  const result = await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}".agent_run_waiting_conversations
+       (run_id, org_id, context_id, task_id, flow_sha256, ciphertext, iv)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [h.runId, ORG, contextId, taskId, "a".repeat(64), randomUUID(), randomUUID()],
+  );
+  expect(result.rows).toHaveLength(1);
+  return result.rows[0];
+}
+
+async function savedConversation() {
+  const result = await pool(`SELECT * FROM "${q(TEST_SCHEMA)}".agent_run_waiting_conversations WHERE run_id = $1`, [h.runId]);
+  return result.rows[0];
+}
+
+async function expectSaved(status: string, attempt: string, saved: unknown) {
+  expect(await rows()).toEqual({ status, runAttempt: attempt, boundAttempt: attempt });
+  const result = await pool(
+    `SELECT w.* FROM "${q(TEST_SCHEMA)}".agent_run_waiting_conversations w
+     JOIN "${q(TEST_SCHEMA)}".agent_runs r ON r.id = w.run_id AND r.a2a_task_id = w.task_id
+     WHERE r.id = $1`, [h.runId],
+  );
+  expect(result.rows).toEqual([saved]);
+}
+
+describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
+  const schema = `"${q(TEST_SCHEMA)}"`;
+  const question = () => ({ type: "INTERRUPT", reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question" });
+
+  async function stop() {
+    const { cancelOrchestratorAction } = await import("../orchestrator-actions");
+    return cancelOrchestratorAction(h.runId);
+  }
+
+  async function storeReview() {
+    const reviewTaskId = `wayflow-${h.taskId}#2`;
+    await pool(`INSERT INTO ${schema}.artifact_review_gates (id, run_id, org_id, review_task_id, pinned_targets)
+      VALUES ($1, $2, $3, $4, '[{"artifactId":"post","representationRevisionId":"r1"}]'::jsonb)`,
+      [randomUUID(), h.runId, ORG, reviewTaskId]);
+    return reviewTaskId;
+  }
+
+  async function prepare(kind: string) {
+    const min = kind === "optional choice" ? 0 : kind === "required choice" ? 1 : undefined;
+    const running = kind === "gate before parking" || kind === "working";
+    await seedDispatchedRun(running ? "running" : "pending_approval", min);
+    if (kind === "flow review" || kind === "finished output review") {
+      await storeReview();
+    } else if (kind !== "working") {
+      await storeQuestion(kind === "decision", { stepNumber: 2 });
+    }
+    if (kind === "open question") {
+      vi.stubEnv("CINATRA_ENCRYPTION_KEY", "1".repeat(64));
+      const { keepWaitingConversation } = await import("../waiting-conversation-store");
+      expect(await keepWaitingConversation({
+        runId: h.runId, contextId: h.contextId, taskId: h.taskId, flowSha256: "a".repeat(64), conversation: "first",
+      })).toBe(true);
+    } else if (kind !== "working") {
+      await saveConversation(kind === "earlier task" ? randomUUID() : h.taskId,
+        kind === "other context" ? randomUUID() : h.contextId);
+    }
+    if (kind === "finished output review") {
+      await pool(`UPDATE ${schema}.agent_runs SET produced_review_park = '{}' WHERE id = $1`, [h.runId]);
+    }
+    if (kind === "answered question") {
+      await pool(`INSERT INTO ${schema}.agent_run_hitl_prompts (id, run_id, agent_id, step_key, message)
+        VALUES ($1, $2, 'tpl-3745', $3, 'Keep')`, [randomUUID(), h.runId, h.taskId]);
+    }
+
+    if (kind === "publish decision") {
+      await pool(`INSERT INTO ${schema}.agent_run_publish_decisions
+        (id, org_id, run_id, node_id, gate_task_id, surfaced_values, expires_at)
+        VALUES ($1, $2, $3, 'publish', $4, '{}', now() + interval '1 day')`,
+        [randomUUID(), ORG, h.runId, h.taskId]);
+    }
+    await log.xaddRunEvent(h.runId, { type: "RUN_STARTED" });
+    h.publish.mockImplementation(async (id, event) => {
+      await log.xaddRunEvent(id, event as Record<string, unknown>);
+      await recordEvent(id, event);
+    });
+  }
+
+  async function expectExpiry(seconds: number) {
+    await vi.waitFor(async () => {
+      const ttl = await redis.ttl(stream());
+      if (seconds === -1) expect(ttl).toBe(-1);
+      else {
+        expect(ttl).toBeGreaterThan(seconds - 30);
+        expect(ttl).toBeLessThanOrEqual(seconds);
+      }
+    });
+  }
+
+  async function answerAndParkAgain() {
+    expect(await resumeByMcp()).not.toHaveProperty("error");
+    expect((await rows()).status).toBe("running");
+    const { takeWaitingConversation, keepWaitingConversation } = await import("../waiting-conversation-store");
+    const key = { runId: h.runId, contextId: h.contextId, flowSha256: "a".repeat(64) };
+    expect(await takeWaitingConversation(key)).toEqual({ outcome: "found", conversation: "first" });
+    h.taskId = randomUUID();
+    await storeQuestion();
+    expect(await keepWaitingConversation({ ...key, taskId: h.taskId, conversation: "next" })).toBe(true);
+    const saved = await savedConversation();
+    expect(saved.task_id).toBe(h.taskId);
+    await transitions.transitionRunStatus(h.runId, "running", "pending_approval",
+      { pauseTaskId: h.taskId }, AUTHORITY as never);
+    await log.xaddRunEvent(h.runId, question());
+    return saved;
+  }
+
+  const archive = () => pool('UPDATE public."organization" SET "archivedAt" = now() WHERE id = $1', [ORG]);
+  const stopChild = (id: string) => pool(`UPDATE ${schema}.agent_runs SET status = 'stopped' WHERE id = $1`, [id]);
+
+  it.each([
+    // State, event after Stop, kept, can resume, action error
+    ["open question", "Resume", true, true, null],
+    ["flow review", "Resume", true, true, null],
+    ["optional choice", "Resume", true, false, "choice"],
+    ["required choice", "Resume", true, false, "choice"],
+    ["decision", "Resume", true, false, "no-context"],
+    ["publish decision", "Resume", true, false, "publish_decision_required"],
+    ["gate before parking", "Resume", false, false, "no-context"],
+    ["finished output review", "Resume", false, false, "no-context"],
+    ["answered question", "Resume", false, false, "no-context"],
+    ["working", "Resume", false, false, "no-context"],
+    ["earlier task", "Resume", false, false, "no-context"],
+    ["other context", "Resume", false, false, "no-context"],
+    ["expired", "Resume", true, false, "no-context"],
+    ["stopped child", "Resume", true, false, "no-context"],
+    ["archived organization", "Resume", true, false, "Forbidden"],
+    ["open question", "two Resumes", true, true, null],
+    ["open question", "Stop after Resume", true, true, null],
+    ["open question", "answer and next question", true, true, null],
+    ["open question", "archive before write", true, true, "Forbidden"],
+    ["open question", "child Stop before write", true, true, "no-context"],
+    ["open question", "publication fails", true, true, null],
+  ] as const)("%s — Stop, check, %s", async (kind, event, kept, allowed, error) => {
+    const { canResumeStoppedOrchestratorAction: canResume } = await import("../orchestrator-actions");
+    const expiry = kept ? 30 * 86400 : 3600;
+    vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
+    try {
+      await prepare(kind);
+      expect(await stop()).toEqual({ ok: true });
+      const stopped = await rows();
+      expect(stopped.status).toBe("stopped");
+      await expectExpiry(expiry);
+      if (kind === "expired") {
+        await pool(`UPDATE ${schema}.agent_run_waiting_conversations SET created_at = now() - interval '31 days'
+          WHERE run_id = $1`, [h.runId]);
+      }
+      if (kind === "archived organization") await archive();
+      if (kind === "stopped child") await stopChild(await seedChild());
+      const saved = await savedConversation();
+      expect(Boolean(saved)).toBe(kept);
+      expect(await canResume(h.runId)).toBe(allowed);
+      h.publish.mockClear();
+      h.events = [];
+      if (event === "archive before write" || event === "child Stop before write") {
+        const child = event === "child Stop before write" ? await seedChild() : null;
+        vi.mocked(serde.assertAgentRunDispatchAuthorized)
+          .mockResolvedValueOnce(undefined)
+          .mockImplementationOnce(async () => {
+            if (child) await stopChild(child);
+            else await archive();
+          });
+      }
+      if (event === "publication fails") h.publish.mockRejectedValueOnce(new Error("offline"));
+      if (event === "two Resumes") await concurrentResumes();
+      else {
+        const reason = error === "choice" ? (await import("../run-resume-under-claim")).CHOICE_STOP_RESUME_REFUSAL : error;
+        expect(await reopen()).toEqual(reason ? { ok: false, error: reason } : { ok: true });
+      }
+      expect(await savedConversation()).toEqual(saved);
+      expect(h.publish).toHaveBeenCalledTimes(error ? 0 : 1);
+      if (error) {
+        expect(await rows()).toEqual(stopped);
+        await expectExpiry(expiry);
+        expect(await canResume(h.runId)).toBe(false);
+        return;
+      }
+      const attempt = (await rows()).runAttempt!;
+      await expectSaved("pending_approval", attempt, saved);
+      if (event !== "answer and next question") await expectExpiry(-1);
+      expect(await canResume(h.runId)).toBe(false);
+      if (event === "Stop after Resume") {
+        expect(await stop()).toEqual({ ok: true });
+        await expectSaved("stopped", attempt, saved);
+        await expectExpiry(expiry);
+        expect(await canResume(h.runId)).toBe(true);
+      }
+      if (event === "answer and next question") {
+        const next = await answerAndParkAgain();
+        await expectSaved("pending_approval", attempt, next);
+        await expectExpiry(-1);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      if (kind === "archived organization" || event === "archive before write") {
+        await pool('UPDATE public."organization" SET "archivedAt" = NULL WHERE id = $1', [ORG]);
+      }
+      await redis.del(stream());
+    }
+  }, 15_000);
+
+  async function seedChild() {
+    const id = randomUUID();
+    await pool(`INSERT INTO ${schema}.agent_runs (id, template_id, org_id, status, input_params, run_by, parent_run_id)
+      VALUES ($1, 'tpl-3745', $2, 'running', '{}', $3, $4)`, [id, ORG, USER, h.runId]);
+    return id;
+  }
+
+  it("blocks a child stop until Resume commits", async () => {
+    await seedDispatchedRun("stopped");
+    const child = await seedChild();
+    await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
+      CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
+      WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.pause_park()`);
+    try {
+      await admin(async holder => {
+        await holder.query("SELECT pg_advisory_lock(3745, 7462)");
+        const resumed = reopen();
+        let stopping: ReturnType<typeof pool> | undefined;
+        try {
+          const parked = await vi.waitFor(async () => {
+            const waiting = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query ILIKE 'update %agent_runs%'`);
+            expect(waiting.rows).toHaveLength(1);
+            return waiting.rows[0].pid;
+          }, { timeout: 3000 });
+          const update = `UPDATE ${schema}.agent_runs SET status = 'stopped' WHERE id = $1`;
+          stopping = pool(update, [child]);
+          await vi.waitFor(async () => {
+            const blocked = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE $1::int = ANY(pg_blocking_pids(pid)) AND query = $2`, [parked, update]);
+            expect(blocked.rows).toHaveLength(1);
+          }, { timeout: 3000 });
+        } finally {
+          await holder.query("SELECT pg_advisory_unlock(3745, 7462)");
+          expect(await resumed).toEqual({ ok: true });
+          if (stopping) expect((await stopping).rowCount).toBe(1);
+        }
+      });
+    } finally {
+      await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
+    }
+    expect((await rows()).status).toBe("pending_approval");
+    expect(h.events).toMatchObject([question()]);
+  }, 10_000);
+
+  it("preserves the ended leg through Stop, Resume, Stop and starts one leg for the answer", async () => {
+    const { runExecutionIsOver } = await import("../run-status");
+    const { claimPause } = await import("../run-pause-claim");
+    await seedDispatchedRun("pending_approval");
+    await storeQuestion();
+    await saveConversation();
+    await pool(`UPDATE ${schema}.agent_runs SET execution_leg = 4, execution_leg_ended_at = now()
+      WHERE id = $1`, [h.runId]);
+    async function readLeg() {
+      const result = await pool(`SELECT status, execution_attempt_id AS "executionAttemptId",
+        execution_leg AS "executionLeg", execution_leg_ended_at AS "executionLegEndedAt",
+        pause_generation AS generation FROM ${schema}.agent_runs WHERE id = $1`, [h.runId]);
+      return result.rows[0];
+    }
+    expect(await stop()).toEqual({ ok: true });
+    const before = await readLeg();
+    const ended = { executionLeg: 4, executionLegEndedAt: before.executionLegEndedAt };
+    expect(ended.executionLegEndedAt).not.toBeNull();
+    expect(await reopen()).toEqual({ ok: true });
+    expect(await readLeg()).toMatchObject({ status: "pending_approval", ...ended });
+    expect(await stop()).toEqual({ ok: true });
+    const stopped = await readLeg();
+    expect(stopped).toMatchObject({ status: "stopped", ...ended });
+    expect(runExecutionIsOver({ ...stopped, parkedOnItsOwnWork: false })).toBe(true);
+
+    expect(await reopen()).toEqual({ ok: true });
+    const generation = Number((await readLeg()).generation);
+    const claim = await claimPause({ runId: h.runId, orgId: ORG, generation }, AUTHORITY as never);
+    if (claim.kind !== "claimed") throw new Error(claim.reason);
+    await transitions.transitionRunStatus(h.runId, "pending_approval", "running",
+      { pauseFence: { token: claim.token, generation } }, AUTHORITY as never);
+    expect(await readLeg()).toMatchObject({ status: "running", executionLeg: 5, executionLegEndedAt: null });
+  });
+
+  it("publishes the Continue record exactly once after commit", async () => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    const { readDurableHitlGateForContinue } = await import("../agent-run-hitl-prompts");
+    const gate = await readDurableHitlGateForContinue(h.runId, question().reviewTaskId);
+    let atPublish: Awaited<ReturnType<typeof rows>> | undefined;
+    h.publish.mockImplementationOnce(async (id, event) => {
+      atPublish = await rows(); // another connection sees only committed changes
+      await recordEvent(id, event);
+    });
+    expect(await reopen()).toEqual({ ok: true });
+    const after = await rows();
+    expect(atPublish).toEqual(after);
+    expect(after.runAttempt).toBeTruthy();
+    expect(after.runAttempt).not.toBe(prior);
+    await expectSaved("pending_approval", after.runAttempt!, saved);
+    expect(h.publish).toHaveBeenCalledTimes(1);
+    expect(h.events).toMatchObject([{ ...question(), schema: gate!.inputSchema, values: gate!.values }]);
+  });
+
+  it("publishes the pending review sibling that Continue reads", async () => {
+    await seedDispatchedRun("stopped");
+    await pool(`DELETE FROM ${schema}.agent_run_hitl_gates WHERE run_id = $1`, [h.runId]);
+    const reviewTaskId = await storeReview();
+    const { readReviewGate } = await import("../artifact-review-gate-store");
+    const review = await readReviewGate(h.runId, reviewTaskId);
+    expect(review?.status).toBe("pending");
+    vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
+    try {
+      expect(await reopen()).toEqual({ ok: true });
+      expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId, values: { reviewTaskId } }]);
+      expect(await readReviewGate(h.runId, reviewTaskId)).toEqual(review);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([false, true])("no gate row means no-context even with an event-only question (%s)", async logged => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    await pool(`DELETE FROM ${schema}.agent_run_hitl_gates WHERE run_id = $1`, [h.runId]);
+    if (logged) {
+      h.events.push({ channel: "ag-ui", ...question(), schema: {}, values: {} });
+      const { readLatestAgUiInterrupt } = await import("@cinatra-ai/agent-ui-protocol/server");
+      expect(await readLatestAgUiInterrupt(h.runId)).toMatchObject({ reviewTaskId: question().reviewTaskId });
+    }
+    const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
+    expect(await reopen()).toEqual({ ok: false, error: "no-context" });
+    await expectSaved("stopped", prior, saved);
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
+  it.each(["queued", "running", "pending_approval", "commit"])("rolls back a failure at %s", async stage => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    const deferred = stage === "commit";
+    await pool(`CREATE FUNCTION ${schema}.reject_edge() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'edge failed'; END; $$;
+      CREATE ${deferred ? "CONSTRAINT" : ""} TRIGGER reject_edge AFTER UPDATE ON ${schema}.agent_runs
+      ${deferred ? "DEFERRABLE INITIALLY DEFERRED" : ""} FOR EACH ROW
+      WHEN (NEW.status = '${deferred ? "pending_approval" : stage}') EXECUTE FUNCTION ${schema}.reject_edge()`);
+    try {
+      expect(await reopen()).toEqual(failed);
+      await expectSaved("stopped", prior, saved);
+      expect(h.publish).not.toHaveBeenCalled();
+    } finally {
+      await pool(`DROP TRIGGER reject_edge ON ${schema}.agent_runs; DROP FUNCTION ${schema}.reject_edge()`);
+    }
+  });
+
+  it("loses a stale task claim without touching the current task", async () => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    const current = h.taskId;
+    h.taskId = randomUUID();
+    await storeQuestion();
+    h.runPatch = { a2aTaskId: h.taskId };
+    h.taskId = current;
+    expect(await reopen()).toEqual({ ok: false, error: "no-context" });
+    await expectSaved("stopped", prior, saved);
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
+  async function concurrentResumes() {
+    await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
+      CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
+      WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.pause_park()`);
+    try {
+      await admin(async holder => {
+        await holder.query("SELECT pg_advisory_lock(3745, 7462)");
+        const first = reopen();
+        let second: ReturnType<typeof reopen> | undefined;
+        try {
+          let parked = 0;
+          await vi.waitFor(async () => {
+            const waiting = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query ILIKE 'update %agent_runs%'`);
+            expect(waiting.rows).toHaveLength(1);
+            parked = waiting.rows[0].pid;
+          }, { timeout: 3000 });
+          // The second Resume reads "stopped" while the first is uncommitted,
+          // and then waits for the first one's own backend.
+          second = reopen();
+          await vi.waitFor(async () => {
+            const behind = await holder.query(
+              "SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [parked]);
+            expect(behind.rows).toHaveLength(1);
+          }, { timeout: 3000 });
+        } finally {
+          await holder.query("SELECT pg_advisory_unlock(3745, 7462)");
+        }
+        expect(await first).toEqual({ ok: true });
+        expect(await second).toEqual(race);
+      });
+    } finally {
+      await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
+    }
+    expect(h.events).toMatchObject([question()]);
+  }
+
+  it("a hung publication leaves the wait committed and the lock free", async () => {
+    await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    h.publish.mockImplementationOnce(async () => {
+      await new Promise<void>(() => {});
+    });
+    expect(await reopen()).toEqual({ ok: true });
+    expect(h.publish).toHaveBeenCalledTimes(1);
+    await expectSaved("pending_approval", (await rows()).runAttempt!, saved);
+    await admin(c => c.query(`SELECT id FROM ${schema}.agent_runs WHERE id = $1 FOR UPDATE NOWAIT`, [h.runId]));
+  }, 12_000);
+
+  it("Stop during the park sees stopped and changes nothing", async () => {
+    const prior = await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
+      CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
+      WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.pause_park()`);
+    try {
+      await admin(async holder => {
+        await holder.query("SELECT pg_advisory_lock(3745, 7462)");
+        const resumed = reopen();
+        try {
+          await vi.waitFor(async () => {
+            const waiting = await holder.query(`SELECT pid FROM pg_stat_activity
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query ILIKE 'update %agent_runs%'`);
+            expect(waiting.rows).toHaveLength(1);
+          }, { timeout: 3000 });
+          expect(await stop()).toEqual({ ok: true });
+          await expectSaved("stopped", prior, saved);
+          expect(h.publish).not.toHaveBeenCalled();
+        } finally {
+          await holder.query("SELECT pg_advisory_unlock(3745, 7462)");
+          expect(await resumed).toEqual({ ok: true });
+        }
+        await expectSaved("pending_approval", (await rows()).runAttempt!, saved);
+        expect(h.events).toMatchObject([question()]);
+      });
+    } finally {
+      await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
+    }
+  }, 10_000);
+
+  it("Resume waits for Stop to set the expiry and clears it before publishing", async () => {
+    await prepare("question");
+    const { expireRunStream } = await import("@cinatra-ai/a2a");
+    let resumed: ReturnType<typeof reopen> | undefined;
+    let stoppedTtl: number | undefined;
+    let publishedTtl: number | undefined;
+    h.publish.mockImplementation(async (id, event) => {
+      if ((event as { type: string }).type === "INTERRUPT") publishedTtl = await redis.ttl(stream());
+      await log.xaddRunEvent(id, event as Record<string, unknown>);
+    });
+    vi.mocked(expireRunStream).mockImplementationOnce(async (id, seconds) => {
+      resumed = reopen();
+      await vi.waitFor(async () => {
+        const blocked = await pool(`SELECT 1 FROM pg_stat_activity holder, pg_stat_activity waiter
+          WHERE holder.pid = ANY(pg_blocking_pids(waiter.pid))
+            AND holder.query ILIKE '%agent_runs%for update%'
+            AND waiter.query ILIKE 'update %agent_runs%set %'
+            AND holder.datname = current_database()`);
+        expect(blocked.rows).toHaveLength(1);
+      }, { timeout: 3000 });
+      await log.expireRunStream(id, seconds);
+      stoppedTtl = await redis.ttl(stream());
+    });
+    try {
+      expect(await stop()).toEqual({ ok: true });
+      expect(await resumed).toEqual({ ok: true });
+      expect(stoppedTtl).toBeGreaterThan(30 * 86400 - 30);
+      expect(publishedTtl).toBe(-1);
+      await expectExpiry(-1);
+    } finally {
+      await redis.del(stream());
+    }
+  }, 10_000);
+
+  it("a retried run has no expiry on its log", async () => {
+    await prepare("working");
+    const { requireAuthSession } = await import("@/lib/auth-session");
+    vi.mocked(requireAuthSession).mockResolvedValueOnce({ user: { id: USER } } as never);
+    try {
+      await transitions.transitionRunStatus(h.runId, "running", "failed", { error: "boom" }, AUTHORITY as never);
+      await expectExpiry(3600);
+      const { resetAgentRun } = await import("../run-actions");
+      expect(await resetAgentRun({ runId: h.runId })).toEqual({ ok: true });
+      expect((await rows()).status).toBe("pending_input");
+      await expectExpiry(-1);
+    } finally {
+      await redis.del(stream());
+    }
+  }, 10_000);
+
+  it("Stop waits on the publishing backend and emits its stopped frame last", async () => {
+    await seedDispatchedRun("stopped");
+    const saved = await savedConversation();
+    let stopping: ReturnType<typeof stop> | undefined;
+    let blockedPid: number | undefined;
+    h.publish.mockImplementationOnce(async (id, event) => {
+      const holder = await pool(`SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+        WHERE l.relation = $1::regclass AND l.mode = 'RowShareLock' AND l.granted
+          AND a.state = 'idle in transaction' AND a.query ILIKE '%agent_runs%for update%'`,
+        [`${schema}.agent_runs`]);
+      expect(holder.rows).toHaveLength(1);
+      const pid = holder.rows[0].pid;
+      stopping = stop();
+      await vi.waitFor(async () => {
+        const waiting = await pool(`SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+          AND $1::int = ANY(pg_blocking_pids(pid)) AND query ILIKE 'update %agent_runs%set %'`, [pid]);
+        expect(waiting.rows).toHaveLength(1);
+        blockedPid = waiting.rows[0].pid;
+      }, { timeout: 3000 });
+      await recordEvent(id, event);
+    });
+    expect(await reopen()).toEqual({ ok: true });
+    expect(await stopping).toEqual({ ok: true });
+    expect(blockedPid).toBeDefined();
+    expect(h.events).toMatchObject([question(), { type: "RUN_FINISHED", status: "stopped" }]);
+    await expectSaved("stopped", (await rows()).runAttempt!, saved);
+  }, 10_000);
 });
 
 describe.skipIf(!HAS_DB)("(a) the artifact-review resume delivery", () => {
@@ -407,6 +947,13 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     const attemptA = await seedDispatchedRun("stopped");
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
+    expect(h.sends).toBe(0);
+    expect((await rows()).status).toBe("pending_approval");
+    const { readDurableHitlGateForContinue } = await import("../agent-run-hitl-prompts");
+    expect(await readDurableHitlGateForContinue(h.runId, `wayflow-${h.taskId}`)).toMatchObject({
+      runId: h.runId, reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question",
+    });
+    await resumeByMcp();
     expect(h.callbacks).toHaveLength(1);
     const cb = h.callbacks[0] as Callback;
     expect(cb).toMatchObject({ admitted: true, current: true, status: "running" });
@@ -433,56 +980,10 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     const state = await rows();
     expect(state.runAttempt).not.toBe(attemptA);
     expect(state.boundAttempt).toBe(state.runAttempt);
+    await resumeByMcp();
     expect(await callback(attemptA)).toMatchObject({ admitted: false, code: "run_source_mismatch",
       cause: "step_tool_run_source_inactive" });
     expect(await callback()).toMatchObject({ admitted: true, current: true });
-  });
-
-  // cinatra#3745 pre-2 finding 1: resume R1 claims attempt B and stalls before its message is built; the
-  // run is stopped and resume R2 claims attempt C, carrying the binding to C. R1's task must never go out
-  // labeled C (its run credential stays valid, so a C label would be admitted), and R1's failure must not
-  // move the run that R2 now runs.
-  it("a delayed resume never labels its task with the attempt of a later resume", async () => {
-    await seedDispatchedRun("stopped");
-    h.realMint = true;
-    h.onSend = () => callback((h.sentAttempts.at(-1) as string | null) ?? "");
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    let attemptB: string | null = null;
-    let second: unknown;
-    h.onMint = async () => {
-      attemptB = (await rows()).runAttempt;
-      await transitions.transitionRunStatus(h.runId, "running", "stopped", undefined, AUTHORITY as never);
-      second = await resumeStoppedOrchestratorAction(h.runId);
-    };
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
-    expect(second).toEqual({ ok: true });
-    const after = await rows();
-    expect(after.status).toBe("running");
-    expect(after.runAttempt).not.toBe(attemptB);
-    expect(after.boundAttempt).toBe(after.runAttempt);
-    // Only R2 sent, labeled with its own attempt, and only its callback is admitted.
-    expect(h.sends).toBe(1);
-    expect(h.sentAttempts).toEqual([after.runAttempt]);
-    expect(h.callbacks).toEqual([{ admitted: true, current: true, ...after }]);
-  });
-
-  it("a delayed resume whose send fails never stops the attempt of a later resume", async () => {
-    await seedDispatchedRun("stopped");
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    let second: unknown;
-    // R1's send is in flight: the run is stopped and resumed again (R2), then R1's send fails.
-    h.onSend = async () => {
-      h.onSend = callback;
-      await transitions.transitionRunStatus(h.runId, "running", "stopped", undefined, AUTHORITY as never);
-      second = await resumeStoppedOrchestratorAction(h.runId);
-      h.sendError = new Error("wayflow unreachable");
-      return "r1-send";
-    };
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
-    expect(second).toEqual({ ok: true });
-    const after = await rows();
-    expect(after).toEqual({ status: "running", runAttempt: after.runAttempt, boundAttempt: after.runAttempt });
-    expect(h.callbacks).toEqual([{ admitted: true, current: true, ...after }, "r1-send"]);
   });
 
   // cinatra#3745: the policy a run's tool call is checked against is read in the
@@ -492,6 +993,7 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     const { policy, attestation: pair } = attestation();
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     await resumeStoppedOrchestratorAction(h.runId);
+    await resumeByMcp();
     const { runAttempt } = await rows();
     expect(runAttempt).not.toBe(attemptA);
     await expect(serde.readCurrentRunStepToolPolicy(h.runId, ORG, { ...pair, executionAttemptId: attemptA }))
@@ -511,40 +1013,32 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
 });
 
 describe.skipIf(!HAS_DB)("the claim's other exits", () => {
-  it("(c) a binding held by a foreign attempt sends nothing and puts the run back to stopped", async () => {
+  it("(c) a foreign binding leaves the run stopped and sends nothing", async () => {
     await seedDispatchedRun("stopped");
     const foreign = await rebindToForeignAttempt();
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    const { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
     expect(h.sends).toBe(0);
     expect(await rows()).toMatchObject({ status: "stopped", boundAttempt: foreign });
   });
 
-  it("(c) a failed send puts the run back to stopped, and its binding stays on the attempt that dispatched", async () => {
-    await seedDispatchedRun("stopped");
-    h.sendError = new Error("wayflow unreachable");
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
-    const after = await rows();
-    expect(after.status).toBe("stopped");
-    expect(after.boundAttempt).toBe(after.runAttempt);
-    // A second resume carries it forward again from that attempt.
-    h.sendError = null;
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
-    expect(h.callbacks.at(-1)).toMatchObject({ admitted: true, current: true, status: "running" });
-  });
-
   it("(c) a run that was never bound stays unbound: the resume is not a first bind", async () => {
     h.runId = `run-${randomUUID()}`;
     h.contextId = `ctx-${randomUUID()}`;
+    h.taskId = randomUUID();
     await pool(
       `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs"
-         (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id)
-       VALUES ($1, 'tpl-3745', $2, 'stopped', '{}', $3, $4, $5)`,
-      [h.runId, ORG, USER, randomUUID(), h.contextId],
+         (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, a2a_task_id)
+       VALUES ($1, 'tpl-3745', $2, 'stopped', '{}', $3, $4, $5, $6)`,
+      [h.runId, ORG, USER, randomUUID(), h.contextId, h.taskId],
     );
+    await storeQuestion();
+    await saveConversation();
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
+    expect(h.sends).toBe(0);
+    await resumeByMcp();
     expect(h.callbacks).toMatchObject([{ admitted: false, code: "run_source_mismatch", boundAttempt: null }]);
   });
 });
@@ -685,7 +1179,7 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
       await holder.query("COMMIT");
       expect(await resumed).toEqual({ ok: true });
       const after = await rows();
-      expect(after.status).toBe("running");
+      expect(after.status).toBe("pending_approval");
       expect(after.runAttempt).not.toBe(attemptA);
       expect(after.boundAttempt).toBe(after.runAttempt);
     } finally {
@@ -694,15 +1188,16 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
     }
   });
 
-  it("T11 (c) the prior attempt comes from the locked run row, never from the caller", async () => {
+  it("T11 (c) a stale attempt cannot claim the locked row", async () => {
     const attemptB = await seedDispatchedRun("stopped");
-    // The caller's snapshot carries attempt A; the locked row carries B, bound to B.
-    h.runPatch = { executionAttemptId: randomUUID() };
-    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
-    const after = await rows();
-    expect(after.status).toBe("running");
-    expect(after.runAttempt).not.toBe(attemptB);
-    expect(after.boundAttempt).toBe(after.runAttempt);
+    const saved = await savedConversation();
+    const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    const stale = { executionAttemptId: randomUUID() };
+    h.runPatch = stale;
+    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
+    h.runPatch = stale;
+    expect(await reopen()).toEqual(race);
+    await expectSaved("stopped", attemptB, saved);
+    expect(h.publish).not.toHaveBeenCalled();
   });
 });

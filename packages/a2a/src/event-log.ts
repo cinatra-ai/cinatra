@@ -164,6 +164,11 @@ export async function expireRunStream(
   await r.expire(streamKey(runId), ttlSeconds);
 }
 
+/** Clear the expiry when a stopped run waits again. */
+export async function persistRunStream(runId: string): Promise<void> {
+  await getPublisher().persist(streamKey(runId));
+}
+
 /**
  * Bounded reverse-read for REST callers.
  *
