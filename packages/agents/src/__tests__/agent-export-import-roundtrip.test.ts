@@ -478,6 +478,21 @@ describe("agent_export -> agent_import round trip", () => {
     expect(state.updateCalls).toHaveLength(1);
     expect(state.updateCalls[0].id).toBe(first.templateId);
   });
+
+  it("refuses an archive of an installed package and writes no template", async () => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const exported = await runExport("tpl-1");
+    const { readInstalledExtensionsByPackageName } = await import(
+      "@cinatra-ai/extensions/canonical-store"
+    );
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValueOnce([{ status: "active" }] as never);
+
+    expect(await runImport(exported.zipBase64 as string)).toEqual({
+      error: `Import failed: "${PACKAGE_NAME}" is already installed. Nothing was changed.`,
+    });
+    expect([state.createCalls, state.updateCalls, state.versionCalls]).toEqual([[], [], []]);
+  });
 });
 
 // ---------------------------------------------------------------------------
