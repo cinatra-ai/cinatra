@@ -13,8 +13,15 @@ const session = (shared.__cinatraExtensionSession ??= new AsyncLocalStorage<Sess
 
 export class ExtensionLockLost extends Error {
   constructor() {
-    super("The extension lifecycle database connection was lost.");
+    // People read this sentence. The technical cause goes to the log in markLost.
+    super("This was interrupted. Try again.");
   }
+}
+
+function markLost(state: Session, error?: unknown) {
+  if (state.released || state.lost) return;
+  state.lost = true;
+  console.error("[extension-lifecycle] The database connection of the lock was lost.", error ?? "");
 }
 
 function openClient() {
@@ -25,9 +32,8 @@ function openClient() {
     keepAlive: true,
   });
   const state: Session = { client, lost: false };
-  const lost = () => { if (!state.released) state.lost = true; };
-  client.on("error", lost);
-  client.on("end", lost);
+  client.on("error", (error) => markLost(state, error));
+  client.on("end", () => markLost(state));
   return state;
 }
 
@@ -52,8 +58,8 @@ export async function assertExtensionLifecycleLockHeld() {
   if (!state.lost) {
     try {
       await beforeDeadline(state.client.query("SELECT 1"), Date.now() + 5000, new Error());
-    } catch {
-      state.lost = true;
+    } catch (error) {
+      markLost(state, error);
     }
   }
   if (state.lost) throw new ExtensionLockLost();

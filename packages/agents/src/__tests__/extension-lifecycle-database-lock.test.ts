@@ -23,7 +23,7 @@ async function change() {
 }
 
 beforeEach(() => { db.calls = []; });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("pins one transaction and uses only local settings before acquisition", async () => {
   const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
@@ -72,6 +72,7 @@ it("lets a start step wait longer than a person's change", async () => {
 });
 
 it("reports a loss that the work swallowed", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
   const { assertExtensionLifecycleLockHeld, ExtensionLockLost } = await import("../extension-lifecycle-database-lock");
   const write = vi.fn();
@@ -84,6 +85,10 @@ it("reports a loss that the work swallowed", async () => {
       } catch { /* a best-effort step */ }
     }
     return "done";
-  })).rejects.toBeInstanceOf(ExtensionLockLost);
+  })).rejects.toMatchObject({
+    constructor: ExtensionLockLost, message: "This was interrupted. Try again.",
+  });
   expect(write).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledOnce();
+  expect(log.mock.calls[0]![0]).toContain("database connection of the lock was lost");
 });
