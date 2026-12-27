@@ -905,10 +905,10 @@ export async function canEditExtension(
     // Legacy fallback for kinds without an owner anchor yet (agent/skill).
     if (actor.platformRole === "platform_admin") return true;
     if (uid != null) {
-      const { readExtensionInstalledBy, readExtensionCoOwners } = await import("./permissions-store");
-      const installedBy = await readExtensionInstalledBy(kind, resourceId);
+      const store = await import("./permissions-store");
+      const installedBy = await store.readExtensionInstalledBy(kind, resourceId);
       if (installedBy === uid) return true;
-      const coOwners = await readExtensionCoOwners(kind, resourceId);
+      const coOwners = await store.readExtensionCoOwners(kind, resourceId);
       if (coOwners.some((c) => c.userId === uid)) return true;
     }
   }
