@@ -1536,7 +1536,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts", "src/lib/assistant-mcp.ts"],
   },
 
   {

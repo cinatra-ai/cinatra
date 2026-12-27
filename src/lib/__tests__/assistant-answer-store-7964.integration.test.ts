@@ -212,6 +212,15 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(got.map((g) => g.kind)).toEqual(["started", "started", "started"]);
   });
 
+  it("writes the turn of the person before the answer, and nothing for a refused claim", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId, { withQuestion: true });
+    keepAlive(runId);
+    expect((await claim(threadId, { withQuestion: true })).kind).toBe("taken");
+    const { rows } = await db.query(`SELECT role, status FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at, id`, [threadId]);
+    expect(rows).toEqual([{ role: "user", status: "completed" }, { role: "assistant", status: "running" }]);
+  });
+
   it("is not blocked by old running rows, and does not touch them", async () => {
     const threadId = await conversation();
     await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id) VALUES ($1, $3, $1), ($2, $3, $2)`,

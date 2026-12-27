@@ -71,6 +71,9 @@ export async function claimAnswer(input: {
    *  conversation that is stored as one with several takes no slot either: a page
    *  from before cinatra#7964 does not say it. */
   slot: string | null;
+  /** Also write the turn of the person before the answer, for a caller that keeps
+   *  no transcript. A refused claim writes nothing. */
+  withQuestion?: boolean;
   /** Ends the wait (it throws) when nobody waits for the claim any more. */
   signal?: AbortSignal;
   leaseMs?: number;
@@ -120,6 +123,14 @@ export async function claimAnswer(input: {
                   ORDER BY same_message DESC LIMIT 1`,
           values: [input.threadId, input.messageId, input.slot],
         },
+        ...(input.withQuestion
+          ? [{
+              text: `INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
+                     SELECT $1, thread_id, 'user', 'completed', created_at - interval '1 millisecond'
+                       FROM ${TURNS} WHERE id = $2`,
+              values: [randomUUID(), turnId],
+            }]
+          : []),
       ],
     });
     if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
