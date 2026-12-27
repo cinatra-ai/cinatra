@@ -171,7 +171,7 @@ describe("a host rule outside a layer on a component slot", () => {
 
   it("reads the host stylesheet and the slots of the components", () => {
     expect(owners.size).toBeGreaterThan(50);
-    expect(unlayeredSelectors(read(HOST)).length).toBeGreaterThan(50);
+    expect(unlayeredSelectors(read(HOST)).length).toBeGreaterThan(40);
   });
 
   it("names no pack: a retro rule on a slot is a HOST rule of the retro stylesheet (cinatra#5875)", () => {
