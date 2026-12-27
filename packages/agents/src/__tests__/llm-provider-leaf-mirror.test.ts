@@ -8,7 +8,7 @@
 // `@cinatra-ai/sdk-extensions` would invert the orchestration → agents
 // layering). `@cinatra-ai/agents` is the ONE package that may import BOTH, so
 // this is where the two are proven byte-for-byte equivalent: same ABI version,
-// same closed vocabularies, IDENTICAL accept/reject verdict on a battery of
+// same provider id pattern and vocabularies, IDENTICAL accept/reject verdict on a battery of
 // inputs, and the declarations the provider connectors ship (the generated map)
 // parse cleanly under the leaf.
 // A change to either side that breaks the mirror turns this red — the leaf and
@@ -16,6 +16,7 @@
 import { describe, it, expect } from "vitest";
 import {
   LLM_PROVIDER_ABI_VERSION as HOST_ABI,
+  LLM_PROVIDER_ID_PATTERN as HOST_PATTERN,
   LLM_PROVIDERS as HOST_PROVIDERS,
   LLM_CAPABILITIES as HOST_CAPS,
   NATIVE_MCP_STATUSES as HOST_STATUSES,
@@ -27,6 +28,7 @@ import {
 import { generatedLlmProviderDeclarationEntries } from "./helpers/activated-llm-provider-declarations";
 import {
   LLM_PROVIDER_ABI_VERSION as LEAF_ABI,
+  LLM_PROVIDER_ID_PATTERN as LEAF_PATTERN,
   LLM_PROVIDERS as LEAF_PROVIDERS,
   LLM_CAPABILITIES as LEAF_CAPS,
   NATIVE_MCP_STATUSES as LEAF_STATUSES,
@@ -42,6 +44,7 @@ describe("cinatra.llmProvider leaf ↔ host model — vocabulary parity", () => 
     expect(LEAF_ABI).toBe(HOST_ABI);
   });
   it("the provider / capability / native_mcp-status / approval vocabularies are identical", () => {
+    expect(LEAF_PATTERN).toBe(HOST_PATTERN);
     expect([...LEAF_PROVIDERS]).toEqual([...HOST_PROVIDERS]);
     expect([...LEAF_CAPS]).toEqual([...HOST_CAPS]);
     expect([...LEAF_STATUSES]).toEqual([...HOST_STATUSES]);
@@ -67,14 +70,19 @@ const withTransport = (transport: unknown): Record<string, unknown> => ({
 });
 
 // A battery spanning valid catalogs + every rejection axis (bad abiVersion,
-// unknown provider/status/approval, non-boolean caps, missing key, empty
+// malformed provider id, unknown status/approval, non-boolean caps, missing key, empty
 // arrays, default∉allowed, extraneous keys at each strict level, garbage). The
 // two schemas MUST agree on EVERY one — the mirror's core guarantee.
 // cinatra#5115: core keeps no hand-written copy; the connectors' declarations
 // come from the generated map.
 const CONNECTOR_DECLARATIONS = (await generatedLlmProviderDeclarationEntries()).map((e) => e.declaration);
 
+const madeUp = { ...withTransport(undefined), provider: "made-up-provider" };
+const malformed = { ...madeUp, provider: "made_up" };
+
 const BATTERY: unknown[] = [
+  madeUp,
+  malformed,
   ...CONNECTOR_DECLARATIONS,
   withTransport(undefined),
   withTransport("hosted_shell"),
@@ -84,7 +92,7 @@ const BATTERY: unknown[] = [
   withTransport(7),
   { abiVersion: 1, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native", transports: ["http"], approval: "approval_required" } }, models: { default: "a", allowed: ["a", "b"] } },
   { abiVersion: 2, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
-  { abiVersion: 1, provider: "mistral", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
+  { abiVersion: 1, provider: "made-up-provider", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
   { abiVersion: 1, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "maybe" } }, models: { default: "a", allowed: ["a"] } },
   { abiVersion: 1, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native", approval: "sometimes" } }, models: { default: "a", allowed: ["a"] } },
   { abiVersion: 1, provider: "openai", capabilities: { function_tools: "yes", media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
@@ -103,6 +111,13 @@ const BATTERY: unknown[] = [
 ];
 
 describe("cinatra.llmProvider leaf ↔ host model — accept/reject parity", () => {
+  it("both schemas accept a made-up provider and refuse a malformed id", () => {
+    for (const schema of [LeafSchema, HostSchema]) {
+      expect(schema.safeParse(madeUp).success).toBe(true);
+      expect(schema.safeParse(malformed).success).toBe(false);
+    }
+  });
+
   it.each(BATTERY.map((input, i) => [i, input]))("input #%i: host and leaf agree on accept/reject", (_i, input) => {
     const hostOk = HostSchema.safeParse(input).success;
     const leafOk = parseLlmProvider(input).ok;

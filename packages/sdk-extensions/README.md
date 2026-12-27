@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.17.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.19.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -155,6 +155,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   not known), the unit the service bills for and the quantity. The host stores
   the cost as given under the package name of the emitting extension; it drops
   a malformed event and counts it in its log (cinatra#5066).
+- **`2.19.0`** — the `provider` field of `cinatra.llmProvider` accepts any id
+  that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
+  provider's declaration and models. It does not yet offer or call that provider
+  (cinatra#5115, cinatra#5116). Older hosts do not record it.
 
 ### ABI-evolution policy
 

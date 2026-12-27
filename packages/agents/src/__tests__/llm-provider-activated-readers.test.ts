@@ -23,6 +23,7 @@ import {
   canProviderSatisfyCapability,
   declarationSatisfiesCapability,
   defaultCapableProviders,
+  defaultModelIdFor,
   describeCapabilityRequirement,
   findActivatedLlmProviderDeclaration,
   providersForCapability,
@@ -99,6 +100,33 @@ async function shapes(): Promise<{
 }
 
 describe("installation shapes — the readers answer from the activated declarations", () => {
+  it("records a made-up provider and its models without offering it or accepting it in agent JSON", async () => {
+    const provider = "made-up-provider";
+    const models = ["made-up-model", "another-model"];
+    const declaration = madeUpLlmProviderDeclaration(provider, {
+      models,
+      defaultCapable: true,
+      wizardEligible: true,
+      function_tools: true,
+      media_input: true,
+      native_mcp: "native",
+    });
+    record([{ packageName: "@example-org/made-up-connector", declaration }]);
+    expect(findActivatedLlmProviderDeclaration(provider)).toEqual(declaration);
+    expect((await allowedModelIdsFor())(provider)).toEqual(models);
+    expect(defaultModelIdFor(provider)).toBe(models[0]);
+    expect(defaultCapableProviders()).not.toContain(provider);
+    expect(wizardEligibleProviders()).not.toContain(provider);
+    for (const capability of LLM_CAPABILITIES) {
+      expect(providersForCapability(capability)).not.toContain(provider);
+      expect(describeCapabilityRequirement(capability)).not.toContain(provider);
+    }
+    // Told by its message; another test file pins the code of this finding.
+    const refused = scanOasForLlmMetadata(oas({ preferredProvider: provider }));
+    expect(refused).toHaveLength(1);
+    expect(refused[0]?.message).toContain("Unknown preferredProvider");
+  });
+
   it("no provider connector active: every reader answers empty", async () => {
     expectNothingActive();
     await expectReadersAnswerFrom([]);
