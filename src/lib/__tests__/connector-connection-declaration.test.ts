@@ -251,7 +251,7 @@ describe("the install road", () => {
     expect(await install("connector", { ...DECLARED, ...KEYS })).toEqual({ begun: 1, error: null });
   });
 
-  // red-first-pin: install accepts a name without the optional ordinaryWord flag
+  // red-first-pin: installs a connector that names its outside system
   it("installs a connector that names its outside system", async () => {
     expect(await install("connector", { outsideSystem: { name: "examplecrm" } })).toEqual({ begun: 1, error: null });
   });
