@@ -109,7 +109,7 @@ export async function groupTestResult({ event, ref, repository, sha, before, req
   const no = (group_reason) => ({ tested_in_group: false, group_run: "", group_reason });
   if (event !== "push" || ref !== "refs/heads/main") return no("Only pushes to main can reuse queue tests.");
   // e2e-app-suites also calls this CLI, but runs its own tests.
-  if (workflowRef && !workflowRef.startsWith(`${repository}/${STEPS_BROWSER_WORKFLOW}@`)) {
+  if (!workflowRef?.startsWith(`${repository}/${STEPS_BROWSER_WORKFLOW}@`)) {
     return no("Only build-image can reuse its queue tests.");
   }
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") || !/^[a-f0-9]{40}$/.test(sha ?? "")) {

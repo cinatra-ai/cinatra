@@ -203,9 +203,13 @@ describe("a gate's comparison base follows the event", () => {
 // strings with what is recorded here; nothing evaluates them. A change to one of
 // them needs this record changed on purpose.
 describe("queue reuse in the main build", () => {
-  const { jobs } = parseYaml(read("build-image.yml"));
-  // The only place of the workflow that names the queue's answer.
-  const NAMES_THE_ANSWER = ["detect.outputs.tested_in_group"];
+  const workflow = parseYaml(read("build-image.yml"));
+  const { jobs } = workflow;
+  // The only place that reads the queue's answer: the build job hands every
+  // result and output it waits on to its gate script.
+  const READS_OF_THE_ANSWER = [
+    "jobs.build.steps.Gate every selected prerequisite and explain intentional skips.env.CI_NEEDS",
+  ];
   // Jobs with a condition of their own: the image path, the three jobs that
   // start on every candidate and then follow a skip output step by step, and
   // the release jobs.
@@ -240,17 +244,48 @@ describe("queue reuse in the main build", () => {
     }));
   };
 
-  it("names the queue's answer in one place only, never in a condition", () => {
+  // The places whose expression reads the answer, among `if`, `with` and `env`
+  // of the workflow, its jobs and their steps. An `if` is an expression as a
+  // whole; in `with` and `env` only what stands between ${{ and }} is one.
+  const READS = /\b(?:tested_in_group|group_run)\b|\btoJSON\(\s*needs\b/;
+  const readers = ({ jobs: all, ...top }) => {
     const found = [];
-    const walk = (value, place) => {
-      if (typeof value === "string") {
-        if (value.includes("tested_in_group")) found.push(place);
-      } else if (value && typeof value === "object") {
-        for (const [key, inner] of Object.entries(value)) walk(inner, `${place}.${key}`);
+    const look = (place, owner) => {
+      if (owner.if !== undefined && READS.test(String(owner.if))) found.push(`${place}if`);
+      for (const block of ["with", "env"]) {
+        for (const [name, value] of Object.entries(owner[block] ?? {})) {
+          const expressions = String(value).match(/\$\{\{[\s\S]*?\}\}/g) ?? [];
+          if (expressions.some((expression) => READS.test(expression))) found.push(`${place}${block}.${name}`);
+        }
       }
     };
-    for (const [id, job] of Object.entries(jobs)) walk(job, id);
-    expect(found).toEqual(NAMES_THE_ANSWER);
+    look("", top);
+    for (const [id, job] of Object.entries(all)) {
+      look(`jobs.${id}.`, job);
+      for (const [index, step] of (job.steps ?? []).entries()) look(`jobs.${id}.steps.${step.name ?? index}.`, step);
+    }
+    return found;
+  };
+
+  it("reads the queue's answer in the recorded places only", () => {
+    expect(readers(workflow)).toEqual(READS_OF_THE_ANSWER);
+  });
+
+  it("sees a read in a condition or a value, and none in a name or plain text", () => {
+    const sample = parseYaml([
+      "jobs:",
+      "  a:",
+      "    if: needs.detect.outputs.group_run != ''",
+      "    env: { NOTE: tested_in_group is only mentioned }",
+      "    steps:",
+      "      - name: Explain tested_in_group",
+      "        run: echo group_run",
+      "      - if: ${{ needs.detect.outputs.tested_in_group != 'true' }}",
+      "        run: exit 0",
+      "      - uses: owner/action@v1",
+      "        with: { answer: \"${{ needs['detect'].outputs['group_run'] }}\" }",
+    ].join("\n"));
+    expect(readers(sample)).toEqual(["jobs.a.if", "jobs.a.steps.1.if", "jobs.a.steps.2.with.answer"]);
   });
 
   it("gives every job without a condition of its own one that follows a skip output", () => {

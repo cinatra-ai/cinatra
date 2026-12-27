@@ -332,6 +332,7 @@ test("only a push to main looks up the exact queue commit and reports the newest
   };
   for (const override of [{ ref: "refs/tags/v1" }, { ref: "refs/heads/topic" },
     { workflowRef: "org/repo/.github/workflows/e2e-app-suites.yml@refs/heads/main" },
+    { workflowRef: undefined }, { workflowRef: "" },
     { event: "workflow_dispatch" }, { event: "pull_request" }, { event: "merge_group" }]) {
     const result = await groupTestResult({ ...mainPush, ...override, request });
     assert.equal(result.tested_in_group, false);
