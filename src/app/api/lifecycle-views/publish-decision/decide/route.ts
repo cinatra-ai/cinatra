@@ -25,8 +25,8 @@ import {
 // directory up does not admit here); the run read through its access door and bound to this widget session; then the
 // SAME decision roads the app's card takes (run.execute then run.approveHitl, one guarded decision write naming this
 // person, then the run released to its publishing step or stopped).
-// A late answer is "not_open". An Allow that could not show the items or resumed nothing asks for a "reread".
-// Other refusals are "failed".
+// A late answer is "not_open". An Allow that could not show the items or resumed nothing, and an answer that met a
+// decision still parked, ask for a "reread". Other refusals are "failed".
 // ---------------------------------------------------------------------------
 
 const requestSchema = z

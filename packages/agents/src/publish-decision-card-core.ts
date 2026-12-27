@@ -184,8 +184,8 @@ export async function resolvePublishDecisionCardStateForActor(input: {
 // approvePublishDecision and Do not allow is declinePublishDecision, the roads that check run.execute then
 // run.approveHitl, write the one decision (who and when, and a decline's note) through the decision store's guarded
 // write, and release the run to its publishing step or stop it. The site widget's answer takes the same two roads for
-// the widget's reader. A late answer is "not_open". If the items could not be shown or Allow resumed nothing,
-// the card reads again. Other refusals and faults are "failed".
+// the widget's reader. A late answer is "not_open". If the items could not be shown, Allow resumed nothing or the
+// decision is still parked, the card reads again. Other refusals and faults are "failed".
 // ---------------------------------------------------------------------------
 
 /** A card's answer as sent: the run, the decision the card shows, the answer and the note (a decline's only). */
@@ -207,7 +207,9 @@ function outcomeOf(answer: PublishDecisionAnswer | PublishApproveAnswer): Publis
   if (!answer.ok) {
     if (answer.code === PUBLISH_DECISION_ITEMS_NOT_SHOWN) return "reread";
     if (answer.code === PUBLISH_REVIEW_NOT_APPROVED) return "failed";
-    return "not_open";
+    // A decision that is still parked is not closed: another Allow holds the run's pause, or a sender that died and
+    // whose hold has not run out, or the card's decision is not the newest any more. The card reads again.
+    return answer.currentStatus === "parked" ? "reread" : "not_open";
   }
   return "resumed" in answer && !answer.resumed ? "reread" : "decided";
 }

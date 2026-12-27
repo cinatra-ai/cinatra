@@ -69,8 +69,6 @@ export const PUBLISH_REVIEW_NOT_APPROVED = "publish_review_not_approved";
 export const PUBLISH_DECISION_ITEMS_NOT_SHOWN = "publish_decision_items_not_shown";
 export const PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT =
   "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.";
-/** The same refusal of an Allow again: the card of an allowed change offers no Do not allow. */
-const PUBLISH_DECISION_ITEMS_NOT_SHOWN_AGAIN_TEXT = "The items of this change could not be shown, so it cannot be allowed.";
 /** cinatra#4150 W4: the stop surfaced more than a decision record holds. The run ends failed with this fixed text,
  *  before any record is written: nothing is decided, and the step and every step after it do not run. A pack keeps its
  *  surfaced values small (bounded lists, artifact references, never whole bodies). */
@@ -768,8 +766,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       }
       if (answer === ITEMS_NOT_SHOWN) {
         await giveBack();
-        return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN,
-          message: answerOn ? PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT : PUBLISH_DECISION_ITEMS_NOT_SHOWN_AGAIN_TEXT };
+        return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
       }
       if (answer.outcome !== "won") {
         await giveBack();

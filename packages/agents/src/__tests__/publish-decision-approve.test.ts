@@ -194,6 +194,36 @@ describe("Allow from the site widget (cinatra#4758)", () => {
   });
 });
 
+// cinatra#7708: while one Allow holds the run's pause, the decision is still parked. A second press must not be told that
+// the request closed: the first one can still be refused.
+describe("two presses of Allow that overlap (cinatra#7708)", () => {
+  const who = { actor: ACTOR, roleHints: ROLE_HINTS } as never;
+  const allow = () => decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who);
+
+  it("the second reads the card again, and the request stays open when the first is then refused", async () => {
+    // The pause claim as the run row keeps it: one holder at a time.
+    let held = false;
+    claims.claimPause.mockImplementation(async () => (held ? refused("held") : ((held = true), CLAIMED)));
+    claims.releasePauseClaim.mockImplementation(async () => ((held = false), "released"));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision());
+    // The first press waits under the claim, in the review read that then refuses it.
+    let goOn!: () => void;
+    const waiting = new Promise<void>((resolve) => { goOn = resolve; });
+    reviewSeam.listReviews.mockImplementationOnce(async () => { await waiting; return []; });
+
+    const first = allow();
+    await vi.waitFor(() => expect(reviewSeam.listReviews).toHaveBeenCalled());
+    expect(await allow()).toBe("reread");
+    goOn();
+    expect(await first).toBe("failed");
+
+    expect(claims.claimPause).toHaveBeenCalledTimes(2);
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(await publishDecisionCardStateForRun(run() as never, who)).toMatchObject({ state: "pending", decisionId: "d1" });
+  });
+});
+
 // gate A was answered elsewhere and gate B opened before this card re-read; Allow
 // pressed on the stale card A must leave B untouched: no claim, no decision write, no send. Both doors run for real.
 describe("a stale card never approves a newer gate", () => {

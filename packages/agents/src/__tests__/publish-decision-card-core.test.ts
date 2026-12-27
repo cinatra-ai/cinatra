@@ -154,6 +154,13 @@ describe("which card a run shows", () => {
     expect(card).not.toHaveProperty("runEnded");
   });
 
+  it("a stopped run whose unused release is another decision's keeps the usual approved card", async () => {
+    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d2");
+    const card = await readReleased("stopped");
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+  });
+
   // red-first-pin: a running run keeps the usual approved card without checking the release
   it("a running run keeps the usual approved card without checking the release", async () => {
     const card = await readReleased("running");
@@ -535,6 +542,9 @@ describe("the card's answer (cinatra#4758)", () => {
     [{ ok: false, code: "publish_decision_items_not_shown" }, "reread"],
     [{ ok: false, code: "publish_review_not_approved" }, "failed"],
     [{ ok: true, resumed: false }, "reread"],
+    [{ ok: false, code: "publish_decision_not_open", currentStatus: "parked" }, "reread"],
+    [{ ok: false, code: "publish_decision_not_open", currentStatus: "released" }, "not_open"],
+    [{ ok: false, code: "publish_decision_not_open", currentStatus: null }, "not_open"],
   ] as const)("Allow maps %o to %s", async (answer, outcome) => {
     access.approvePublishDecision.mockResolvedValue(answer);
     expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve" }, WHO)).toBe(outcome);
