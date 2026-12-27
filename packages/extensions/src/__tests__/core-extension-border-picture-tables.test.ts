@@ -84,6 +84,8 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["an imported image file", 'import mark from "./quill.svg";', "mark", true],
     ["an imported component this file draws", 'import { QuillMark } from "./marks";\nconst top = <QuillMark />;', "QuillMark", true],
     ["an imported value with a capital that is not drawn here", 'import { QuillPolicySchema } from "./policy";', "QuillPolicySchema", false],
+    ["a component of the file in memo", "const QuillMark = memo(() => <svg />);", "QuillMark", true],
+    ["a component of the file in forwardRef", "const QuillMark = React.forwardRef((p, ref) => <svg ref={ref} />);", "QuillMark", true],
     ["a component of the file", "function QuillMark() { return <svg />; }", "QuillMark", true],
     ["a function of the file that returns text", 'function QuillLabel() { return "Quill"; }', "QuillLabel", false],
     ["a constant of the file", "const mark = <svg />;", "mark", true],
@@ -104,10 +106,29 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a destructured name like a constant of the file", 'const mark = <svg />; function List(p: P) { const { mark } = p; return ["quillpress", mark]; }', false],
     ["a constant of another function", 'function A() { const mark = <svg />; return mark; } function B() { const mark = "Quill"; return ["quillpress", mark]; }', false],
     ["a constant of another block", 'function A() { const mark = "Quill"; if (x) { const mark = <svg />; } return ["quillpress", mark]; }', false],
+    ["a constant after a catch of the same name", 'const mark = <svg />; function A() { try { b(); } catch (mark) { c(mark); } return ["quillpress", mark]; }', true],
     ["a var of an inner block", 'function A() { if (x) { var mark = <svg />; } return ["quillpress", mark]; }', true],
   ];
   it.each(SCOPES)("resolves %s", (_name, text, picture) => {
     expect(scan(text)).toEqual(picture ? ["1 quillpress (pair)"] : []);
+  });
+
+  // An imported mark is drawn out of the table, not by its own name: how a file writes an icon table most often.
+  const mark = 'import { QuillMark } from "./marks";\n';
+  const DRAWN: [string, string, string[]][] = [
+    ["a table read by its key", 'const T = { quillpress: QuillMark }; const L = ({ s }: P) => { const Icon = T[s]; return <Icon />; };', ["2 quillpress (object key)"]],
+    ["a table read by its key, with a fallback", 'const T = { quillpress: QuillMark }; const L = ({ s }: P) => { const Icon = T[s] ?? Globe; return <Icon />; };', ["2 quillpress (object key)"]],
+    ["a member of the table as the tag", "const T = { quillpress: QuillMark }; const top = <T.quillpress />;", ["2 quillpress (object key)"]],
+    ["a Map", 'const T = new Map([["quillpress", QuillMark]]); const L = ({ s }: P) => { const Icon = T.get(s); return <Icon />; };', ["2 quillpress (pair)"]],
+    ["the entries of a table", "const T = { quillpress: QuillMark }; const list = Object.entries(T).map(([s, Icon]) => <Icon key={s} />);", ["2 quillpress (object key)"]],
+    ["a property of a row as the tag", 'const T = [{ name: "quillpress", icon: QuillMark }]; const list = T.map((row) => <row.icon />);', ["2 quillpress (record)"]],
+    ["a renamed property of a row", 'const T = [{ name: "quillpress", icon: QuillMark }]; const list = T.map(({ icon: Icon }) => <Icon />);', ["2 quillpress (record)"]],
+    ["a property of a row that is found", 'const T = [{ name: "quillpress", icon: QuillMark }]; const Icon = T.find(f)?.icon; const top = <Icon />;', ["2 quillpress (record)"]],
+    ["another property of the row", 'const T = [{ name: "quillpress", schema: QuillMark, icon: Globe }]; const list = T.map((row) => <row.icon />);', []],
+    ["another table of the file", "const T = { quillpress: QuillMark }; const U = { site: Globe }; const L = ({ s }: P) => { const Icon = U[s]; return <Icon />; };", []],
+  ];
+  it.each(DRAWN)("knows an imported value that is drawn out of %s", (_name, text, rows) => {
+    expect(scan(mark + text)).toEqual(rows);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {

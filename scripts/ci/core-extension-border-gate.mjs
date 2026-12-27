@@ -4343,22 +4343,25 @@ function scopeOf(node, functionScoped) {
 /** Reads what a name of the file stands for where it is used, as `{ value, image }`, or null for a name
  *  the file does not declare. `value` is the initializer of a variable or the function itself, and null
  *  for a parameter, a destructured name, a class and an import; `image` is true for an import that is a
- *  picture: a value import of an image file, or one this file draws as JSX (`<Mark />`). The spelling of
- *  an imported name says nothing: a schema and a component are both written with a capital. */
+ *  picture: a value import of an image file, or one this file draws as JSX, by its own name (`<Mark />`)
+ *  or out of a table (`const Icon = ICONS[slug]` and `<Icon />`, or `<row.icon />`). The spelling of an
+ *  imported name says nothing: a schema and a component are both written with a capital. */
 function nameReader(sf) {
   const scopes = new Map();
   const declare = (scope, name, entry) => {
     if (!scopes.has(scope)) scopes.set(scope, new Map());
     scopes.get(scope).set(name, entry);
   };
-  const imports = [];
-  const drawn = [];
+  const tags = [];
   walk(sf, (n) => {
     if (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) {
       if (!ts.isIdentifier(n.name)) return;
       const root = ts.isBindingElement(n) ? ts.walkUpBindingElementsAndPatterns(n) : n;
-      const scope = scopeOf(root, ts.isParameter(root) || (ts.getCombinedNodeFlags(root) & ts.NodeFlags.BlockScoped) === 0);
-      declare(scope, n.name.text, { value: ts.isVariableDeclaration(n) ? (n.initializer ?? null) : null, image: false });
+      const functionScoped = ts.isParameter(root) || ((ts.getCombinedNodeFlags(root) & ts.NodeFlags.BlockScoped) === 0 && !ts.isCatchClause(root.parent));
+      const entry = { value: ts.isVariableDeclaration(n) ? (n.initializer ?? null) : null, image: false };
+      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) entry.property = (n.propertyName ?? n.name).text;
+      else if (ts.isParameter(root)) entry.rows = callbackRows(root.parent);
+      declare(scopeOf(root, functionScoped), n.name.text, entry);
     } else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) {
       declare(scopeOf(n, false), n.name.text, { value: ts.isFunctionDeclaration(n) ? n : null, image: false });
     } else if (ts.isImportDeclaration(n) && n.importClause && !n.importClause.isTypeOnly && ts.isStringLiteral(n.moduleSpecifier)) {
@@ -4366,12 +4369,10 @@ function nameReader(sf) {
       const { name, namedBindings } = n.importClause;
       const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.filter((e) => !e.isTypeOnly) : [];
       for (const { text } of [...(name ? [name] : []), ...named.map((e) => e.name)]) {
-        const entry = { value: null, image };
-        declare(sf, text, entry);
-        imports.push(entry);
+        declare(sf, text, { value: null, image, imported: true });
       }
-    } else if ((ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) && ts.isIdentifier(n.tagName)) {
-      drawn.push(n.tagName);
+    } else if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      tags.push(n.tagName);
     }
   });
   const read = (id) => {
@@ -4381,8 +4382,64 @@ function nameReader(sf) {
     }
     return null;
   };
-  for (const entry of drawn.map(read)) if (entry && imports.includes(entry)) entry.image = true;
+  markDrawnImports(sf, tags, read);
   return read;
+}
+
+/** The list a callback runs over (`LIST` of `LIST.map((row) => ...)`), or null for any other function. */
+function callbackRows(fn) {
+  const call = fn.parent;
+  return call && ts.isCallExpression(call) && call.arguments.includes(fn) && ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : null;
+}
+
+/** Marks each import that a JSX tag of the file draws. It follows a tag back to what it stands for: a
+ *  name, a condition, a property (`row.icon`, `{ icon: Icon }`: every import the file writes under that
+ *  key), and a row of a table (`ICONS[slug]`, `MARKS.get(slug)`, the parameter of `LIST.map(...)`). */
+function markDrawnImports(sf, tags, read) {
+  const seen = new Set();
+  const properties = new Set();
+  const value = (x) => {
+    const n = unwrap(x);
+    if (ts.isIdentifier(n)) name(n);
+    else if (ts.isConditionalExpression(n)) [n.whenTrue, n.whenFalse].forEach(value);
+    else if (ts.isBinaryExpression(n)) [n.left, n.right].forEach(value);
+    else if (ts.isPropertyAccessExpression(n)) properties.add(n.name.text);
+    else if (ts.isElementAccessExpression(n)) rows(n.expression);
+    else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "get") rows(n.expression.expression);
+  };
+  const name = (id) => {
+    const entry = read(id);
+    if (!entry || seen.has(entry)) return;
+    seen.add(entry);
+    if (entry.imported) entry.image = true;
+    else if (entry.property) properties.add(entry.property);
+    else if (entry.rows) rows(entry.rows);
+    else if (entry.value) value(entry.value);
+  };
+  const rows = (x) => {
+    const n = unwrap(x);
+    if (seen.has(n)) return;
+    seen.add(n);
+    if (ts.isIdentifier(n)) {
+      const table = read(n)?.value;
+      if (table) rows(table);
+    } else if (ts.isNewExpression(n) || ts.isCallExpression(n)) {
+      if (n.arguments?.length) rows(n.arguments[0]);
+    } else if (ts.isObjectLiteralExpression(n)) {
+      n.properties.map(memberValue).forEach((v) => v && value(v));
+    } else if (ts.isArrayLiteralExpression(n)) {
+      n.elements.forEach((e) => (ts.isArrayLiteralExpression(unwrap(e)) ? unwrap(e).elements.forEach(value) : value(e)));
+    }
+  };
+  for (const tag of tags) if (!ts.isIdentifier(tag) || /^[A-Z_$]/.test(tag.text)) value(tag);
+  for (let size = -1; size !== properties.size; ) {
+    size = properties.size;
+    walk(sf, (n) => {
+      if (!ts.isObjectLiteralElementLike(n) || !properties.has(memberKey(n))) return;
+      const v = memberValue(n);
+      if (v) value(v);
+    });
+  }
 }
 
 /** Whether a value holds a picture: JSX, an image address, a name that stands for one (nameReader), a
@@ -4415,6 +4472,7 @@ function isPicture(node, readName, seen = new Set()) {
   }
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
   if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
+  if (ts.isCallExpression(n) && /^(?:React\.)?(?:memo|forwardRef)$/.test(n.expression.getText())) return holds(n.arguments[0]);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
   return false;

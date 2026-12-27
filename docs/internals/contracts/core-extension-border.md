@@ -1788,12 +1788,15 @@ name, the names the manifest declares (`MANIFEST_NAME_FIELDS`), the display name
 A picture is one of these:
 
 - JSX, or an image address (`data:image/…`, or a text that ends in an image file extension)
-- an imported image file, or an imported component that this file draws as JSX itself
-- a component or a constant of the same file that holds a picture, at the top or inside a function
+- an imported image file, or an imported component that this file draws as JSX: by its own name
+  (`<LinkedInMark />`) or out of the table (`const Icon = ICONS[slug]` and `<Icon />`, `<row.icon />`,
+  `ICONS.get(slug)`, the parameter of `ROWS.map(…)`)
+- a function component, also inside `memo` or `forwardRef`, or a constant of the same file that holds a
+  picture, at the top or inside a function
 
 It is also read inside a nested object, an array, a function or method that returns it, and a condition
-(`a ? b : c`, `a && b`, `a || b`, `a ?? b`). A name is read as what it stands for at the place where it
-is used, so a parameter named like a constant of the file is not that constant. An imported name is
+(`a ? b : c`, `a && b`, `a || b`, `a ?? b`). The name of a picture is read as what it stands for at the
+place where it is used, so a parameter named like a constant of the file is not that constant. An imported name is
 never judged by its spelling: `{ name: "linkedin", schema: SomePolicySchema }` passes.
 
 What passes on purpose:
@@ -1817,7 +1820,12 @@ Next stage:
 - A display name compared in a condition or a `switch` that returns a picture (the short names there are
   read by the vendor short-name rules).
 - An imported component beside a name in a file that does not draw it (`{ linkedin: LinkedInMark }` in a
-  file of data only). Nothing in that file tells it from another imported value.
+  file of data only). Nothing in that file tells it from another imported value. The same for a mark that
+  is drawn in the file, but reached through a function (`const Icon = iconFor(slug)`) or a `for` loop.
+- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
+- A picture put into a `Map` with `.set("linkedin", …)`, spread into a row, given to a `let` later, or
+  held by a class component or the result of another call.
+- A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
 - A picture made without JSX (`createElement`) or reached through a property (`marks.linkedin`).
 - An image file or a hand-drawn mark in core with no extension's name beside it.
 
