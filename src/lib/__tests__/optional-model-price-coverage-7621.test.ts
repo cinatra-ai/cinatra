@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import requiredLock from "../../../cinatra-required-extensions.lock.json";
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 import { computeLlmCostUsd } from "../../../packages/metric-cost-api/src/pricing";
 import { __resetCapabilityRegistry } from "@/lib/extension-capabilities-registry";
 import { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } from "@/lib/generated/extensions.server";
@@ -66,7 +67,9 @@ const coreHasPrice: HasPrice = async (provider, model) => {
   return cost !== null;
 };
 
-describe("optional model price coverage (#7621)", () => {
+// The run with only the required extensions has no optional connector to read.
+// Every other run reads them, and there an empty reading fails.
+describe.skipIf(requiredOnlyTree())("optional model price coverage (#7621)", () => {
   const optional = optionalDeclarations(
     GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS as Record<string, Declaration>,
     new Set(requiredLock.packages.map(({ packageName }) => packageName)),
