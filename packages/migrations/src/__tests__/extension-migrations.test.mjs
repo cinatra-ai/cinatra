@@ -131,6 +131,7 @@ describe("the proxy's two rewrites and the role switch", () => {
   });
 
   it("asks before every write, the commit included, and lets only a rollback through", async () => {
+    // red-first-expect: instead of rejecting
     const run = [];
     const proxy = createExtensionRoleClient({
       raw: { query: async (sql) => { run.push(String(sql)); return { rows: [] }; } },
