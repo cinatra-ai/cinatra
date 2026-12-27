@@ -245,8 +245,8 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     const [cfg, args] = runAssistantTurn.mock.calls[0];
     expect(widgetSiteAgentPackage).not.toHaveBeenCalled();
     expect(args.widgetSiteAgent).toBeTypeOf("function");
-    widgetSiteAgentPackage.mockResolvedValueOnce("@cinatra-ai/wordpress-agent");
-    await expect(args.widgetSiteAgent()).resolves.toBe("@cinatra-ai/wordpress-agent");
+    widgetSiteAgentPackage.mockResolvedValueOnce("@example/site-agent");
+    await expect(args.widgetSiteAgent()).resolves.toBe("@example/site-agent");
     expect(widgetSiteAgentPackage).toHaveBeenCalledExactlyOnceWith("wordpress-content-editor");
     expect(cfg).toEqual({ systemSkillId: "@cinatra-ai/chat:wordpress-authoring-core" });
     expect(args.platformRole).toBe("member");
