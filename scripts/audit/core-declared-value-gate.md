@@ -74,6 +74,7 @@ reads JSON with comments, including `tsconfig.json`.
 
 The check looks for model ids as whole words in these texts. A tagged template
 whose written text differs from its cooked text counts only as a whole text.
+CRLF line ends are read as LF.
 
 - String literals, including sentences, SQL, quoted keys and JSX attributes.
 - Templates without substitutions.

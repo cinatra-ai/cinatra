@@ -1971,7 +1971,9 @@ export function exactStringLiterals(source) {
  *  line offsets in multiline text are reliable when it matches the source.
  *  The fixed parts of a template with a substitution (head, middles, tail) come
  *  too. Each has a `part` that says on which sides a substitution stands. */
-export function fixedTextPieces({ file, text }) {
+export function fixedTextPieces({ file, text: source }) {
+  // The parser gives a template's text with LF line ends, whatever the file has.
+  const text = source.replace(/\r\n?/g, "\n");
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];

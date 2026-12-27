@@ -228,12 +228,15 @@ describe("model ids", () => {
   ])("does not read %s", (_, template) =>
     passes({ files: { "src/example.tsx": template.replace("ID", MODEL) } }));
 
-  it.each([
-    ["written escapes around the id", "const x = String.raw`\\nID\\n`;"],
-    ["carriage returns around the id", "const x = tag`\r\nID\r\n`;"],
-  ])("does not trim a tagged template with %s", (_, template) =>
-    passes({ files: { "src/example.tsx": template.replace("ID", "example_id") },
+  it("does not trim a tagged template with written escapes around the id", () =>
+    passes({ files: { "src/example.tsx": "const x = String.raw`\\nexample_id\\n`;" },
       cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }));
+
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])("reads tagged templates in a file with %s line ends", async (_, end) => {
+    const source = ["const x = tag`", "Use example-5", "or ${a}`;", "const y = tag`", "Use example-5", "`;"].join(end);
+    await refuses({ source, cinatra: { llmProvider: { models: { allowed: ["example-5"] } } } },
+      `model id :: ${FILE} :: example-5 at ${FILE}:2,5 (${PACK})`);
+  });
 
   it("still reports a tagged template whose whole text is the id", () =>
     refuses({ files: { "src/example.tsx": "const x = tag`example\\_id`;" },
