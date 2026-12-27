@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
 import {
   passthroughStepRefusalText, readPassthroughStepRefusal, RUN_ACTION_REFUSED, WRITTEN_PASSTHROUGH_URL,
-} from "../passthrough-step-refusal";
+} from "../agent-run-token";
 
 const prefix = `error executing POST request to ${HOST_PASSTHROUGH_URL}: 403, `;
 const code = "passthrough_step_unverified";

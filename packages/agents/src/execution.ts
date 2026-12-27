@@ -50,7 +50,6 @@ import {
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
-import { readPassthroughStepRefusal } from "@/lib/passthrough-step-refusal";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
@@ -632,6 +631,7 @@ import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLate
 import {
   mintRunToken,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
+  readPassthroughStepRefusal,
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";

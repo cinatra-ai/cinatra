@@ -18,7 +18,7 @@
 
 import { carriesZodMarker } from "@/lib/passthrough-refusal";
 
-export { passthroughStepRefusalText, RUN_ACTION_REFUSED } from "./passthrough-step-refusal";
+export { passthroughStepRefusalText, RUN_ACTION_REFUSED } from "@/lib/agent-run-token";
 
 const REFUSAL_CLASS_NAMES: ReadonlySet<string> = new Set([
   "OutwardActionRefusal", "ArtifactActionCheckRefusal", "RunStepToolPolicyRefusal",
