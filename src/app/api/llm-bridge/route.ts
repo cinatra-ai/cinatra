@@ -93,7 +93,7 @@ import {
 // attachments degrade to the Decision-A manifest (turn proceeds).
 import { buildBridgeAttachmentResolverPorts } from "./attachment-resolver-ports";
 import { parseUserEnvelope, UserEnvelopeParseError } from "./user-envelope";
-import { isPlainSchema, readOpenOutputs, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
+import { isPlainSchema, readOpenOutputs, requiredOutputMismatch, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
 import {
@@ -2778,25 +2778,34 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     if (openOutputs?.removed.length) {
       console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(openOutputs.removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
     }
-    if (openOutputs?.mismatch) {
+    // An answer that is no JSON goes out as text.
+    let parsed: unknown;
+    let prose = false;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { output: text };
+      prose = true;
+    }
+    const mismatch = openOutputs?.mismatch ?? requiredOutputMismatch(text, parsed, body.output_schema, prose);
+    if (mismatch) {
       console.warn(
-        `[llm-bridge] ${openOutputs.mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
+        `[llm-bridge] ${mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
           `(422 ${STEP_OUTPUT_MISMATCH})`,
       );
       return NextResponse.json(
         {
           error: "The step's answer does not hold its declared outputs",
           code: STEP_OUTPUT_MISMATCH,
-          message: openOutputs.mismatch,
+          message: mismatch,
         },
         { status: 422 },
       );
     }
 
-    // An answer that is no JSON, or that cannot be written as JSON again, goes out as text.
+    // An answer that cannot be written as JSON again goes out as text.
     let response: Response;
     try {
-      const parsed = JSON.parse(text);
       response = NextResponse.json(
         skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? { ...parsed, skillSelection }

@@ -967,6 +967,22 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
     nativeFetchSpy?.mockRestore();
   });
 
+  // red-first-pin: hands on an empty transcript for a step that requires outputs
+  it.each([
+    ["a web address the provider reads", "https://media.example.com/watch?v=abc", "generate"],
+    ["an uploaded file", "https://example.com/clip.mp3", "generateFromMediaFile"],
+  ] as const)("hands on an empty transcript for a step that requires outputs: %s", async (_road, url, method) => {
+    if (method === "generateFromMediaFile") {
+      nativeFetchSpy?.mockImplementation(async () => streamingResponse([512], { "content-type": "audio/mpeg" }));
+    }
+    adapterMock[method].mockResolvedValueOnce(modelResult(""));
+    const res = await POST(mediaReq(url, {
+      output_schema: { type: "object", properties: { transcript: { type: "string" } }, required: ["transcript"] },
+    }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: "" });
+  });
+
   it("NATIVE-URL-PATH: answers 422 STEP_DECLARED_FAILURE on an unlisted error.code", async () => {
     adapterMock.generate.mockResolvedValueOnce(modelResult(FAILURE_ANSWER));
     const res = await POST(mediaReq("https://media.example.com/watch?v=abc"));
