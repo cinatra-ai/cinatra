@@ -96,8 +96,10 @@ describe("a name that differs from an expected one only in capitals", () => {
     const files = packageOf(kind, options);
     expect(named(inList({ ...files, [spelled]: text }))).toEqual([[spelled, exact]]);
     expect(named(inList({ ...files, [exact]: text }))).toEqual([]);
-    // Beside the exact name it is none.
+    // Beside the exact name it is none, nor is one that differs in folder and file.
     expect(named(inList({ ...files, [exact]: text, [spelled]: text }))).toEqual([]);
+    const every = exact.replace(/(^|\/)[a-z]/g, (start) => start.toUpperCase());
+    expect(named(inList({ ...files, [exact]: text, [every]: text }))).toEqual([]);
   });
 
   it.each([
@@ -141,12 +143,22 @@ describe("a name that differs from an expected one only in capitals", () => {
 
   it("asks for an old agent definition only where the check judges it", () => {
     const withDefinition = packageOf("agent", { files: { "cinatra/config.json": null, "cinatra/oas.json": "{}" } });
-    expect(named(inList({ ...withDefinition, "Agent.json": "{}", "cinatra/Config.json": ASSISTANT }))).toEqual([["cinatra/Config.json", "cinatra/config.json"]]);
+    expect(named(inList({ ...withDefinition, "Agent.json": "{}", "cinatra/Agent.json": "{}", "cinatra/Config.json": ASSISTANT }))).toEqual([["cinatra/Config.json", "cinatra/config.json"]]);
   });
 
   it("asks a connector for no setup page and a skill for no configuration", () => {
     expect(named(inList(packageOf("connector", { files: { "src/Setup-page.tsx": code, "cinatra/OAS.json": "{}" } })))).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
-    expect(named(inList(packageOf("skill", { files: { "src/Setup-page.tsx": code, "notes/Config.json": "{}" } })))).toEqual([["src/Setup-page.tsx", "src/setup-page.tsx"]]);
+    expect(named(inList(packageOf("skill", { files: { "src/Setup-page.tsx": code, "cinatra/Config.json": "{}" } })))).toEqual([["src/Setup-page.tsx", "src/setup-page.tsx"]]);
+  });
+
+  it.each([
+    ["Skills/made-up/SKILL.md", "Skills", "skills", ["agent"], ["connector", "artifact", "skill"]],
+    ["Src/notes.md", "Src", "src", ["agent"], ["connector", "artifact", "skill"]],
+    ["src/Components/ui/button.ts", "src/Components/ui", "src/components/ui", ["agent", "skill"], ["connector", "artifact"]],
+  ])("asks for the folder of %s only the kinds the check reads it from", (file, spelled, exact, read, unread) => {
+    const of = (kind) => named(inList(packageOf(kind, { files: { [file]: "" } })));
+    for (const kind of read) expect(of(kind), kind).toEqual([[spelled, exact]]);
+    for (const kind of unread) expect(of(kind), kind).toEqual([]);
   });
 });
 

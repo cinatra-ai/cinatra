@@ -20,7 +20,8 @@
 //     agent, a skill or a workflow. One finding per spelling of the folder.
 //
 // NOT A FINDING: a name beside the exact one. For a folder that is asked of each
-// file: `Skills/a.md` is none where `skills/a.md` stands too.
+// file: `Skills/a.md` is none where `skills/` holds that file too, in whatever
+// capitals. `otherSpellings` answers both.
 // LIMITS: not read are the names an import statement spells, the targets of a
 // display's `exports` key, a flow file whose ending is not `.json`, and a name
 // that differs in more than capitals.
@@ -65,8 +66,11 @@ function listing(files) {
   return {
     files: [...fileSet].sort(),
     has: (name) => names.has(name),
-    /** The spellings of `name` in the list; none when the exact name is there. */
-    otherSpellings: (name) => (names.has(name) ? [] : (spellings.get(lower(name)) ?? [])),
+    /** The spellings of `name` in the list; none when one of them is `place` or stands in the folder `place`. */
+    otherSpellings: (name, place = name) => {
+      const all = spellings.get(lower(name)) ?? [];
+      return all.some((spelled) => spelled === place || spelled.startsWith(`${place}/`)) ? [] : all;
+    },
     exactTree: { isFile: (rel) => fileSet.has(rel), exists: (rel) => names.has(rel) },
     lowerTree: { isFile: (rel) => lowerFiles.has(rel), exists: (rel) => spellings.has(rel) },
   };
@@ -170,7 +174,7 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
         const spelled = rel.slice(0, folder.length);
         if (spelled === folder || rel[folder.length] !== "/" || lower(spelled) !== folder || reported.has(rel)) continue;
         const right = folder + rel.slice(folder.length);
-        if (takes(right) && !list.has(right)) add(spelled, folder, "a folder the check reads");
+        if (takes(right) && list.otherSpellings(right, folder).length > 0) add(spelled, folder, "a folder the check reads");
       }
     }
   }
