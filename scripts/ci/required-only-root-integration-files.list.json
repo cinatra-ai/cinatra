@@ -5,7 +5,7 @@
     "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": {
       "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": "cinatra#4853"
     },
-    "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {},
+    "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts": {},
     "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts": {},
     "src/lib/__tests__/integration/install-batch-compensation-scope.integration.test.ts": {},
     "src/lib/__tests__/integration/org-write-archive-race.integration.test.ts": {},
@@ -27,7 +27,7 @@
       "CINATRA_DB_INTEGRATION_TESTS": "1",
       "VITEST_MAX_WORKERS": "3"
     },
-    "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {
+    "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts": {
       "CINATRA_DB_INTEGRATION_TESTS": "1",
       "VITEST_MAX_WORKERS": "3"
     },
@@ -76,10 +76,10 @@
       "job": "extension-lifecycle-db-tests",
       "step": "Blog-pipeline install-record heal DB test (cinatra#2536)"
     },
-    "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {
+    "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts": {
       "workflow": "build-image.yml",
       "job": "extension-lifecycle-db-tests",
-      "step": "Lifecycle DB tests (demotion migration + fresh-prod seeding)"
+      "step": "Lifecycle DB tests (demotion ledger entry + fresh-prod seeding)"
     },
     "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts": {
       "workflow": "build-image.yml",
