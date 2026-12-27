@@ -33,10 +33,10 @@ export function coreRoutes(files) {
 
 const origin = "http://core.invalid";
 
-function pathname(text, joined, base) {
+function pathname(text, joined) {
   try {
     if (joined) return text.startsWith("/") ? new URL(origin + text).pathname : undefined;
-    const url = new URL(text, origin + (base || "/"));
+    const url = new URL(text, origin + "/");
     if (url.origin === origin) return url.pathname;
   } catch {
     return undefined;
@@ -45,7 +45,6 @@ function pathname(text, joined, base) {
 
 const fields = new Set(["instanceUrl", "serverUrl", "siteUrl"]);
 
-const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
 const helper = /^(?:trim|strip|normali[sz]e|canonicali[sz]e|parse|resolve|String$)/;
 
 function fileChecker(sf) {
@@ -64,8 +63,6 @@ function fileChecker(sf) {
   return ts.createProgram([sf.fileName], options, host).getTypeChecker();
 }
 
-// Undefined means no address. Null means an address whose path is incomplete.
-// Keep the original pieces so a later join can distinguish expressions from text.
 function addressReader(sf, unwrap) {
   let checker;
   const values = new WeakMap();
@@ -74,51 +71,43 @@ function addressReader(sf, unwrap) {
     const decl = checker.getSymbolAtLocation(id)?.valueDeclaration;
     if (!decl || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) ||
         !ts.isVariableDeclarationList(decl.parent) || (decl.flags & ts.NodeFlags.Ambient) ||
-        (decl.parent.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const || !decl.initializer) return;
+        (decl.parent.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const || !decl.initializer) return false;
     const init = unwrap(decl.initializer);
     if (values.has(init)) return values.get(init);
-    values.set(init, undefined); // Stop cycles.
-    const [first, parts] = splitJoin(init, unwrap);
-    let result = savedAddress(first);
-    if (result && parts.length) {
-      result = result.concat(parts);
-      if (pathText(result, "${}", true) === undefined) result = null;
-    }
+    values.set(init, false); // Stop cycles.
+    const result = savedAddress(init);
     values.set(init, result);
     return result;
   }
   function savedAddress(expr) {
     const e = unwrap(expr);
-    if (!e) return;
-    if (ts.isIdentifier(e)) return fields.has(e.text) ? [] : constant(e);
+    if (!e) return false;
+    if (ts.isIdentifier(e)) return fields.has(e.text) || constant(e);
     if (ts.isBinaryExpression(e)) {
       if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) return savedAddress(e.left);
-      return;
+      return false;
     }
     if (ts.isNewExpression(e)) {
       const ctor = unwrap(e.expression);
       if (ts.isIdentifier(ctor) && ctor.text === "URL" && e.arguments?.length === 1) return savedAddress(e.arguments[0]);
-      return;
+      return false;
     }
     if (ts.isCallExpression(e)) {
       const callee = unwrap(e.expression);
       const method = nameOf(callee, unwrap);
       const name = ts.isIdentifier(callee) ? callee.text : method;
-      if (name && helper.test(name)) {
-        const address = savedAddress(e.arguments[0]);
-        if (address !== undefined) return address;
-      }
+      if (name && helper.test(name) && savedAddress(e.arguments[0])) return true;
       if (["replace", "replaceAll", "trim", "trimEnd"].includes(method) ||
           (method === "toString" && !e.arguments.length)) return savedAddress(callee.expression);
-      return;
+      return false;
     }
     const field = nameOf(e, unwrap);
-    if (fields.has(field)) return [];
-    if (["href", "pathname"].includes(field)) return savedAddress(e.expression);
-    if (field === "origin" && savedAddress(e.expression) !== undefined) return [];
+    return fields.has(field) || (["origin", "href", "pathname"].includes(field) && savedAddress(e.expression));
   }
   return savedAddress;
 }
+
+const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
 
 // Only descend the left spine. A right-hand addition is a separate join.
 function operands(e, unwrap, leftSpine) {
@@ -126,7 +115,7 @@ function operands(e, unwrap, leftSpine) {
   while (addition(e)) {
     parts.push(unwrap(e.right));
     e = unwrap(e.left);
-    if (addition(e)) leftSpine?.add(e);
+    if (addition(e)) leftSpine.add(e);
   }
   // A standalone template still belongs to the URL reader and gets its own visit.
   if (parts.length && ts.isTemplateExpression(e)) return [];
@@ -141,39 +130,18 @@ function pieces(e) {
   return parts;
 }
 
-function splitJoin(e, unwrap, leftSpine) {
-  if (ts.isTemplateExpression(e) && !e.head.text) return [e.templateSpans[0].expression, pieces(e).slice(2)];
-  const [first, ...rest] = operands(e, unwrap, leftSpine);
-  return [first, rest.flatMap(pieces)];
-}
-
-function pathText(parts, marker, requireFull, text = "") {
-  for (const part of parts) {
-    if (typeof part === "string") {
-      text += part;
-      if (/[?#]/.test(part)) break;
-    } else if (text.endsWith("/")) text += marker;
-    else return requireFull ? undefined : text;
-  }
-  return text;
-}
-
-function readPath(base, parts, joined) {
-  if (base === undefined) return;
-  if (base === null) {
-    if (joined || !pathText(parts, "", false).startsWith("/")) return;
-    base = [];
-  }
+function readPath(parts, joined) {
   // Keep the marker distinct from literal text, including across operands.
-  const literals = base.concat(parts).filter((part) => typeof part === "string").join("");
+  const literals = parts.filter((part) => typeof part === "string").join("");
   let marker = "__dynamic__";
   while (literals.includes(marker)) marker += "_";
-  const own = pathText(base, marker, true);
-  const prefix = joined ? own : "";
-  if (/[?#]/.test(prefix)) return;
-  const text = pathText(parts, marker, false, prefix);
-  if (!text.slice(prefix.length).split(/[?#]/)[0]) return;
-  const path = pathname(text, joined, own);
+  let text = "";
+  for (const part of parts) {
+    if (typeof part === "string") text += part;
+    else if (text.endsWith("/")) text += marker;
+    else break;
+  }
+  const path = pathname(text, joined);
   const first = path && segments(path)[0];
   if (first && !first.startsWith(marker)) return path.replaceAll(marker, "${}");
 }
@@ -188,15 +156,16 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     findings.push({ file: sf.fileName, line, name: enclosingName(n), path });
   }
   walk(sf, (n) => {
-    if ((ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n) ||
-        (addition(n) && !leftSpine.has(n))) {
-      const [first, parts] = splitJoin(n, unwrap, leftSpine);
-      report(n, readPath(savedAddress(first), parts, true));
-    } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL") {
-      const base = savedAddress(n.arguments?.[1]);
-      if (base === undefined) return;
+    if (ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n &&
+        savedAddress(n.templateSpans[0].expression)) {
+      report(n, readPath(pieces(n).slice(2), true));
+    } else if (addition(n) && !leftSpine.has(n)) {
+      const [first, ...rest] = operands(n, unwrap, leftSpine);
+      if (savedAddress(first)) report(n, readPath(rest.flatMap(pieces), true));
+    } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
+        savedAddress(n.arguments?.[1])) {
       const arg = unwrap(n.arguments[0]);
-      report(n, readPath(base, operands(arg, unwrap, leftSpine).flatMap(pieces), false));
+      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(pieces), false));
     }
   });
   return findings;

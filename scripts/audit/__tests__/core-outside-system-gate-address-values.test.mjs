@@ -34,6 +34,41 @@ function check(source, baseStage, headStage, paths) {
 }
 
 describe("connected address values", () => {
+  const bases = [
+    ["plain", "", false],
+    ["trailing slash", "/agents/", false],
+    ["query", "/agents?q", false],
+    ["fragment", "/agents#f", false],
+    ["trimmed address", "", true],
+    ["trimmed path", "/agents/", true],
+  ];
+  const joins = [
+    ['base + "/executions"', (base) => new URL(base + "/executions")],
+    ['`${base}/executions`', (base) => new URL(`${base}/executions`)],
+    ['new URL("executions", base)', (base) => new URL("executions", base)],
+    ['new URL("/executions", base)', (base) => new URL("/executions", base)],
+  ];
+  const cases = bases.flatMap(([label, suffix, trim]) => {
+    const expression = suffix ? `siteUrl + "${suffix}"` : "siteUrl";
+    const initializer = trim ? `trimTrailingSlashes(${expression})` : expression;
+    const value = "https://site.example" + suffix;
+    const base = trim ? value.replace(/\/+$/, "") : value;
+    const uses = [...joins];
+    if (label === "query") {
+      uses.push(['new URL(base).pathname + "/kites"', (base) => new URL(new URL(base).pathname + "/kites", base)]);
+    }
+    return uses.map(([join, build]) => [label, join, initializer, !suffix, build(base).pathname]);
+  });
+
+  it.each(cases)("%s with %s", (_, join, initializer, isAddress, path) => {
+    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 2, 2, []);
+    const served = ["/agents", "/agents/executions"].includes(path);
+    const expected = isAddress && !served;
+    if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:2 open ${path}`);
+    expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
+    expect(r.ok).toBe(!expected);
+  });
+
   it.each([
     ["helper", '`${trimEndSlashes(siteUrl)}/kites/view`', `
       cacheKey(siteUrl) + "/other";
@@ -52,15 +87,14 @@ describe("connected address values", () => {
       try {} catch (base) { base + "/other" }
       const a = b, b = a, self = self;
       a + "/other"; self + "/other";`],
-    ["template constant", 'const root = `${siteUrl ?? other}${suffix}`; new URL("/kites/view", root)',
-      'const skip = tag`${siteUrl}`; skip + "/other"'],
+    ["template suffix", 'const root = `${siteUrl ?? other}${suffix}`; new URL("/kites/view", root)',
+      'const skip = tag`${siteUrl}`; skip + "/other"', null],
     ["addition constant", 'const base = siteUrl + "/agents"; base + "/api/health"',
-      'base + "/executions"', "open /agents/api/health"],
+      'trimTrailingSlashes(base) + "/kites/view"', null],
     ["path through a parsed address", 'const root = (serverUrl || other) + "/agents"; new URL(root).href + "/kites"',
-      'new URL(root).origin + "/api/health"', "open /agents/kites"],
-    ["template with a path", 'const root = `${siteUrl}/wp-json`; `${root}/kites`', "", "open /wp-json/kites"],
-    ["relative URL", 'const root = siteUrl + "/agents/executions"; new URL("kites", root)', "",
-      "open /agents/kites"],
+      'new URL(root).origin + "/kites"', null],
+    ["template with a path", 'const root = `${siteUrl}/wp-json`; `${root}/kites`', "", null],
+    ["relative URL", 'const root = siteUrl + "/agents/executions"; new URL("kites", root)', "", null],
     ["limit on an unknown path", 'const root = (serverUrl || other) + suffix; root + "/kites/view"',
       'const skip = other + siteUrl; skip + "/other"; (other ?? siteUrl) + "/other"', null],
     ["computed method name", 'const base = siteUrl; class C { [base + "/kites/view"](base: string) {} }',
@@ -69,7 +103,7 @@ describe("connected address values", () => {
       "", "read /kites/view"],
     ["earlier parameter", 'const base = siteUrl; function read(base: string, x = base + "/kites/view") {}',
       "", null],
-    ["query or fragment", 'const base = siteUrl + "/kites/view"',
+    ["the join at the declaration", 'const base = siteUrl + "/kites/view"',
       'base + ""; base + "?q"; `${base}#top`; new URL("?q", base)'],
     ["parsed URL", 'new URL("/kites/view", new URL(siteUrl)["origin"])', `
       const parsed = new URL(siteUrl);

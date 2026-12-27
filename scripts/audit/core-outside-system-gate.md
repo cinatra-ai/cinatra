@@ -160,10 +160,10 @@ Stage 2 also follows these values in the same file. It reads no types.
   This excludes `hostname`, `host`, `search`, `port` and `protocol`.
 - For `??` and `||`, only the left operand decides.
 - For other names, the compiler resolves each use to a declaration in one file.
-  Only a plain `const name = initializer` supplies a value. Cycles stop the read.
-  A constant carries the address's own path, including any text or segments
-  appended by a template or `+` chain. Saved fields start with an empty path.
-  The reads above keep the path except for `origin`, which clears it.
+  The rule follows a plain `const name = initializer` only when the initializer
+  is an address as described above, including another such constant. Cycles
+  stop the read. A `+` chain or template does not supply an address. The rule
+  still checks the join where the constant is declared.
 
 Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
 non-null assertions) around an expression do not change it.
@@ -185,11 +185,9 @@ Every template is checked independently against A, even at the start of an exclu
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 
-Before checking core routes, A and B join the own path and the added text and
-require a leading `/`. C resolves against the own path on `http://core.invalid`
-and keeps only same-origin results. The URL class normalizes the pathname.
-The first nonempty segment must not start with the marker. Adding nothing,
-only a query or only a fragment does not report the path again.
+A and B require the added text to start with `/`. C resolves the first argument
+against `http://core.invalid/` and keeps only same-origin results. The URL class
+normalizes the pathname. The first nonempty segment must not start with the marker.
 
 Skip paths matched by a `src/app` page or route file in the host scan list (`.ts`, `.tsx`, `.js`,
 `.jsx`), client pages included. Ignore empty path segments, route groups and parallel slots. Static
@@ -203,16 +201,15 @@ a stale record fails the gate.
 
 ### Limit
 
-If an expression before `?` or `#` does not follow a slash, the constant's own
-path is not known in full. Later uses are skipped unless the first argument
-to `new URL` starts with `/` and replaces that path.
-
 The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path
 that core does not serve.
 
 ### Not read, next stage
 
+- Uses of a constant made by appending a path, query, fragment or suffix to
+  an address with `+` or a template. This includes uses through a helper,
+  `new URL`, `href`, `origin` or `pathname`.
 - Tagged templates.
 - A `+` chain beginning with a template with substitutions, in any position.
 - The operands of a right-side addition as part of the outer path.
