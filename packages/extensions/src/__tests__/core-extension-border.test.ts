@@ -9478,6 +9478,24 @@ describe("vendor names in stack files", () => {
     expect(scan(`docker/build/${name}`, "RUN quill")).toEqual([]);
   });
 
+  it.each([
+    ["a key", '{"use quill":true}', '{"use lamp":true}', 'entry "use quill"'],
+    ["a string value without whitespace", '{"note":"quill"}', '{"note":"use quill"}', "entry note"],
+    ["a value in a deeper list", '{"steps":{"all":["quill"]}}', '{"steps":{"all":["quills"]}}', "entry steps.all"],
+  ])("reads %s of a JSON file under docker/", (_, refused, accepted, place) => {
+    const file = "docker/build/settings.json";
+    expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
+    expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it("reports a JSON file under docker/ that does not parse", () => {
+    expect(scan("docker/build/settings.json", "{")).toHaveLength(1);
+  });
+
+  it.each(["tests/nested/settings.json", "pins.lock", "seed.php", "loader.py.txt"])("reads nothing from docker/build/%s", (name) => {
+    expect(scan(`docker/build/${name}`, '{"note":"quill"}')).toEqual([]);
+  });
+
   it("gives the same name in a second Dockerfile its own recorded key", () => {
     const files = { "docker/a/Dockerfile": "RUN quill", "docker/b/Dockerfile": "RUN quill" };
     const entries = Object.keys(files).map((file) => ({ rule: dockerAndConfig, key: `${file}::text carries quill` }));

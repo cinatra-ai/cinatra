@@ -1815,6 +1815,8 @@ Both rules use the same combined names and whole word comparison as the three po
   it reads every key and each string value without whitespace. In
   `config/build-config.manifest.json` it skips the top-level `//` member and
   the `comment` members of items in `next*Packages` lists.
+- In `.json` files under `docker/`, outside folders named `tests`, it reads keys
+  and string values in the same way (cinatra#7328, stage 4).
 
 Each rule splits each string or build line at every character except Unicode letters,
 decimal digits, `.`, `_` and `-`. It reads the text as written and again with
@@ -1850,8 +1852,9 @@ Each line is a place. A name counts once per line. Its first matching line gets
 `<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
 ` (occurrence 3)` and so on.
 
-The next stage covers Python and other source files under `docker/`, patches and
-README files. Neither rule reads them yet.
+The next stage covers Python and PHP source files under `docker/`, read with a
+parser of the language, and the files named `pins.lock` and `<name>.Dockerfile`.
+No rule reads them yet, nor patches and README files.
 
 ### `vendor-client-in-bundle-externals` (cinatra#7328, stage 2)
 
