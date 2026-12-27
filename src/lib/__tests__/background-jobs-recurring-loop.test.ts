@@ -38,7 +38,16 @@ vi.mock("@cinatra-ai/objects/graphiti-projector", () => ({
   processProjectionOutbox: processProjectionOutboxMock,
 }));
 
-import { runRecurringLoop } from "@/lib/background-jobs-registry";
+vi.mock("@/lib/authz/audit", () => ({
+  enforceAuditRetention: vi.fn(async () => ({ cutoffIso: "", retentionDays: 30, deleted: 0 })),
+}));
+vi.mock("@cinatra-ai/agents", () => ({
+  dropOldWaitingConversations: vi.fn(async () => 0),
+  dropExpiredProposalInputs: vi.fn(async () => 0),
+}));
+
+import { BACKGROUND_JOB_REGISTRY, runRecurringLoop } from "@/lib/background-jobs-registry";
+import { AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID } from "@/lib/background-jobs-names";
 import {
   BACKGROUND_JOB_NAMES,
   GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID,
@@ -163,6 +172,21 @@ describe("runRecurringLoop error policy (cinatra#849)", () => {
     warn.mockRestore();
     error.mockRestore();
   });
+});
+
+it.each(["none", "audit", "waiting"])("AUDIT_RETENTION_ENFORCE sweeps proposals with earlier failure: %s", async failure => {
+  const { enforceAuditRetention } = await import("@/lib/authz/audit");
+  const { dropOldWaitingConversations, dropExpiredProposalInputs } = await import("@cinatra-ai/agents");
+  vi.mocked(dropExpiredProposalInputs).mockClear();
+  const error = new Error(failure);
+  if (failure === "audit") vi.mocked(enforceAuditRetention).mockRejectedValueOnce(error);
+  if (failure === "waiting") vi.mocked(dropOldWaitingConversations).mockRejectedValueOnce(error);
+  const id = AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID;
+  const job = makeLoopJob(id, vi.fn());
+  const handler = BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.AUDIT_RETENTION_ENFORCE];
+  await expect(handler.handle(job, id)).rejects.toBeInstanceOf(DelayedError);
+  expect(dropExpiredProposalInputs).toHaveBeenCalledTimes(1);
+  if (failure !== "none") await vi.waitFor(() => expect(captureMock.mock.calls[0]?.[0]).toBe(error));
 });
 
 describe("GRAPHITI_PROJECTION_REPAIR loop survives a failing cycle (the reported case)", () => {

@@ -31,7 +31,6 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 vi.mock("@cinatra-ai/agents/db", () => ({
   db: {
     insert: () => ({ values: insert }),
-    delete: () => ({ where: async () => undefined }),
   },
 }));
 vi.mock("@cinatra-ai/mcp-server/credentials", async (original) => ({

@@ -235,20 +235,67 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect(await proposalStore.readProposalInputs(key)).toBeUndefined();
   });
 
-  it("keeps one input row through Adjust and an expired card", async () => {
-    const { service, token, key } = await propose();
+  const overflow = JSON.parse("1e400");
+  it.each([
+    ["required number", "number", true, overflow],
+    ["optional number", "number", false, overflow],
+    ["object", "object", true, { nested: overflow }],
+    ["list", "array", true, [overflow]],
+    ["serialization throws", "object", true, { nested: BigInt(1) }],
+  ] as const)("refuses an unstorable input (%s)", async (_, type, required, amount) => {
+    const templateId = await seedTemplate({
+      properties: { amount: { type } }, required: required ? ["amount"] : [],
+    });
+    const { proposeTriggerSchedule } = await import("../trigger-schedule-propose");
+    expect(await proposeTriggerSchedule({ ...actor, templateId, schedule, inputParams: { amount } })).toEqual({
+      ok: false, reason: "cannot_start",
+      message: 'Run cannot start: input "amount" has a value that cannot be stored.',
+    });
+    expect((await client.query(`SELECT 1 FROM ${inputs} WHERE template_id = $1`, [templateId])).rows).toHaveLength(0);
+    expect(await countRuns(templateId)).toBe(0);
+  });
+
+  const cases = ["none", "valid"].flatMap(values =>
+    ["fresh", "expired"].flatMap(age =>
+      ["renew", "Confirm", "cleanup"].map(action => ({ values, age, action }))));
+  it.each(cases)("$values inputs, $age row, $action", async ({ values, age, action }) => {
+    const { service, token, templateId, key } = await propose(values === "valid");
+    const expired = age === "expired";
+    if (expired) {
+      await client.query(`UPDATE ${inputs} SET expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
+    }
+    if (action === "cleanup") {
+      await proposalStore.dropExpiredProposalInputs();
+      const kept = await client.query(`SELECT 1 FROM ${inputs} WHERE consume_key = $1`, [key]);
+      expect(kept.rows).toHaveLength(expired ? 0 : 1);
+      return;
+    }
+    if (action === "Confirm") {
+      const result = await service.confirmTriggerScheduleProposal(actor, token);
+      if (expired) expect(result).toEqual({ ok: false, error: service.PROPOSAL_REFUSALS.invalid });
+      else expect(result).toMatchObject({ ok: true });
+      expect(await countRuns(templateId)).toBe(expired ? 0 : 1);
+      return;
+    }
+    if (expired) {
+      for (const renew of [service.adjustTriggerSchedule, service.reproposeExpiredSchedule]) {
+        expect(await renew({ ...actor, priorToken: token, schedule })).toEqual({ ok: false, reason: "ref_refused" });
+      }
+      return;
+    }
+    const keptInputs = JSON.stringify(values === "valid" ? inputParams : {});
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
     try {
       const adjusted = await service.adjustTriggerSchedule({ ...actor, priorToken: token, schedule });
       if (!adjusted.ok) throw new Error(adjusted.reason);
       expect(await proposalStore.readProposalInputs(key)).toMatchObject({
-        inputParams: JSON.stringify(inputParams), expiresAt: new Date(adjusted.expiresAt * 1000),
+        inputParams: keptInputs, expiresAt: new Date(adjusted.expiresAt * 1000),
       });
       clock.mockReturnValue((adjusted.expiresAt + 1) * 1000);
       const fresh = await service.reproposeExpiredSchedule({ ...actor, priorToken: adjusted.token, schedule });
       if (!fresh.ok) throw new Error(fresh.reason);
       expect(await proposalStore.readProposalInputs(key)).toMatchObject({
-        inputParams: JSON.stringify(inputParams), expiresAt: new Date(fresh.expiresAt * 1000),
+        inputParams: keptInputs, expiresAt: new Date(fresh.expiresAt * 1000),
       });
       expect(await service.confirmTriggerScheduleProposal(actor, fresh.token)).toMatchObject({ ok: true });
     } finally {
@@ -308,7 +355,7 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     const { service, templateId, token, key } = await propose();
     await client.query(`UPDATE ${inputs} SET expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
     await client.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET input_schema = '{}' WHERE id = $1`, [templateId]);
-    if (when === "after") await propose(false);
+    if (when === "after") await proposalStore.dropExpiredProposalInputs();
     const kept = await client.query(`SELECT 1 FROM ${inputs} WHERE consume_key = $1`, [key]);
     expect(kept.rows).toHaveLength(when === "after" ? 0 : 1);
     for (const renew of [service.adjustTriggerSchedule, service.reproposeExpiredSchedule]) {
@@ -320,13 +367,14 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect(await countRuns(templateId)).toBe(0);
   });
 
-  it("keeps an empty row through cleanup and confirms eight days after row expiry", async () => {
-    const { service, templateId, token, key } = await propose(false);
-    await client.query(`UPDATE ${inputs} SET expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
+  it("leaves another user's expired proposal for the daily cleanup", async () => {
+    const { key } = await propose();
+    await client.query(`UPDATE ${inputs} SET user_id = 'another', expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
     await propose();
-    expect(await proposalStore.readProposalInputs(key)).toMatchObject({ inputParams: "{}" });
-    expect(await service.confirmTriggerScheduleProposal(actor, token)).toMatchObject({ ok: true });
-    expect(await countRuns(templateId)).toBe(1);
+    const kept = async () => (await client.query(`SELECT 1 FROM ${inputs} WHERE consume_key = $1`, [key])).rows;
+    expect(await kept()).toHaveLength(1);
+    expect(await proposalStore.dropExpiredProposalInputs()).toBeGreaterThan(0);
+    expect(await kept()).toHaveLength(0);
   });
 
   it("ONE TRANSACTION: Confirm commits the consume edge, the run and the install intent together", async () => {

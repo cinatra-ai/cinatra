@@ -40,7 +40,7 @@ export function triggerScheduleProposalSchemaQueries(
 ): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');
   return [
-    // Keep {} until Confirm. Clean up stated inputs seven days after expiry.
+    // Clean up all unconfirmed rows seven days after token expiry.
     { text: `CREATE TABLE IF NOT EXISTS "${s}"."trigger_schedule_proposal_inputs" (
       consume_key text PRIMARY KEY,
       org_id text NOT NULL,

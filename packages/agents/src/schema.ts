@@ -1697,7 +1697,7 @@ export const agentRunTriggers = cinatraSchema.table("agent_run_triggers", {
 // All three are bootstrapped by src/lib/trigger-schedule-proposal-schema.ts.
 // ---------------------------------------------------------------------------
 
-// Every proposal keeps a row. Only stated inputs expire.
+// Every unconfirmed proposal row expires seven days after its token, even with no inputs.
 export const triggerScheduleProposalInputs = cinatraSchema.table(
   "trigger_schedule_proposal_inputs",
   {
@@ -1715,7 +1715,7 @@ export const triggerScheduleProposalInputs = cinatraSchema.table(
 
 export function proposalInputsExpired() {
   const inputs = triggerScheduleProposalInputs;
-  return sql`(${inputs.inputParams} <> '{}' AND ${inputs.expiresAt} < now() - interval '7 days')`;
+  return sql`(${inputs.expiresAt} < now() - interval '7 days')`;
 }
 
 /**

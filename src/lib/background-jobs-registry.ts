@@ -1107,8 +1107,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     },
     payloadSchema: looseObject(),
     async handle(job) {
-      // Delete authz audit events older than the configured retention window,
-      // then self-reschedule for tomorrow.
+      // Sweep audit events, old waiting conversations and expired proposal rows daily.
       const ONE_DAY_MS = 24 * 60 * 60 * 1000;
       await runRecurringLoop({
         job,
@@ -1118,15 +1117,18 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         run: async () => {
           // Cycle errors propagate to runRecurringLoop, which reports them to
           // the error reporter and always re-delays (cinatra#849).
-          const { enforceAuditRetention } = await import("@/lib/authz/audit");
-          const result = await enforceAuditRetention();
-          console.log(
-            `[audit-retention] swept: cutoff=${result.cutoffIso} retentionDays=${result.retentionDays} deleted=${result.deleted}`,
-          );
-          // cinatra#5989: the conversations of runs that wait longer than the longest age (the same kind of delete:
-          // a global cutoff over org-attributed rows, outside the kernel write universe).
-          const { dropOldWaitingConversations } = await import("@cinatra-ai/agents");
-          console.log(`[waiting-conversations] swept: deleted=${await dropOldWaitingConversations()}`);
+          // Both agent deletes use global cutoffs over org-attributed rows outside the kernel write universe.
+          const { dropOldWaitingConversations, dropExpiredProposalInputs } = await import("@cinatra-ai/agents");
+          try {
+            const { enforceAuditRetention } = await import("@/lib/authz/audit");
+            const result = await enforceAuditRetention();
+            console.log(
+              `[audit-retention] swept: cutoff=${result.cutoffIso} retentionDays=${result.retentionDays} deleted=${result.deleted}`,
+            );
+            console.log(`[waiting-conversations] swept: deleted=${await dropOldWaitingConversations()}`);
+          } finally {
+            console.log(`[proposal-inputs] swept: deleted=${await dropExpiredProposalInputs()}`);
+          }
         },
       });
     },

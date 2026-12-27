@@ -191,6 +191,7 @@ export type {
 // Trigger gate, schedule, and release job.
 export { runAgentRunTriggerReleaseJob } from "./trigger-release-job";
 export { dropOldWaitingConversations } from "./run-transition";
+export { dropExpiredProposalInputs } from "./trigger-schedule-proposal-store";
 export {
   scheduleTrigger,
   cancelTriggerSchedule,

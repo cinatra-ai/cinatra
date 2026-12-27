@@ -158,6 +158,11 @@ export async function spendProposalWithinTx(
   });
 }
 
+export async function dropExpiredProposalInputs(): Promise<number> {
+  const result = await db.delete(triggerScheduleProposalInputs).where(proposalInputsExpired());
+  return result.rowCount ?? 0;
+}
+
 export async function readProposalInputs(consumeKey: string) {
   const [row] = await db.select().from(triggerScheduleProposalInputs)
     .where(and(eq(triggerScheduleProposalInputs.consumeKey, consumeKey), not(proposalInputsExpired()))).limit(1);

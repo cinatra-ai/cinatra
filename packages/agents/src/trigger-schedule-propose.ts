@@ -22,6 +22,7 @@ import "server-only";
 // constants rather than importing the zod registry into the producer graph.
 // ---------------------------------------------------------------------------
 
+import { isDeepStrictEqual } from "node:util";
 import { and, eq, not } from "drizzle-orm";
 import { db } from "./db";
 import { proposalInputsExpired, triggerScheduleProposalInputs as inputs } from "./schema";
@@ -106,8 +107,8 @@ export type ProposeScheduleResult =
   | { ok: false; reason: "missing_inputs"; missing: Record<string, unknown>[] };
 
 /**
- * Mint a proposal. Creates no run, no trigger and no schedule; it keeps the
- * stated inputs until Confirm, and at most seven days after the token expires.
+ * Mint a proposal. Creates no run, no trigger and no schedule. Its row is
+ * usable until Confirm or seven days after the token expires, whichever comes first.
  *
  * The template must be visible to the caller. Inputs are judged as an immediate start.
  * The schedule must be one the scheduling step could have produced. Whether the reader may
@@ -174,11 +175,36 @@ async function mintProposal(
     eq(inputs.templateId, template.id),
     not(proposalInputsExpired()),
   );
-  let supplied = input.inputParams ?? {};
+  let serialized: string;
+  let supplied: Record<string, unknown>;
   if (prior) {
     const [row] = await db.select().from(inputs).where(prior).limit(1);
     if (!row) return { ok: false, reason: "ref_refused" };
-    supplied = JSON.parse(row.inputParams);
+    serialized = row.inputParams;
+    supplied = JSON.parse(serialized);
+  } else {
+    const stated = input.inputParams ?? {};
+    const cannotStore = (name: string): ProposeScheduleResult => ({
+      ok: false, reason: "cannot_start",
+      message: `Run cannot start: input "${name}" has a value that cannot be stored.`,
+    });
+    const names = Object.keys(stated);
+    let current = names[0] ?? "";
+    try {
+      // Remember the enclosing input if serialization throws inside a nested value.
+      serialized = JSON.stringify(stated, function (key, value) {
+        if (this === stated) current = key;
+        return value;
+      });
+      supplied = JSON.parse(serialized);
+      for (const name of names) {
+        if (!Object.hasOwn(supplied, name) || !isDeepStrictEqual(stated[name], supplied[name])) {
+          return cannotStore(name);
+        }
+      }
+    } catch {
+      return cannotStore(current);
+    }
   }
   let open: string[];
   try {
@@ -237,13 +263,12 @@ async function mintProposal(
       .returning({ key: inputs.consumeKey });
     if (!renewed) return { ok: false, reason: "ref_refused" };
   } else {
-    await db.delete(inputs).where(proposalInputsExpired());
     await db.insert(inputs).values({
       consumeKey: minted.consumeKey,
       userId: input.userId,
       orgId: input.orgId,
       templateId: template.id,
-      inputParams: JSON.stringify(supplied),
+      inputParams: serialized,
       expiresAt,
     });
   }
