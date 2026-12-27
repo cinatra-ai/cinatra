@@ -4004,6 +4004,8 @@ export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCu
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
 export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+// cinatra#6472: a model step's answer, filed after the person's send.
+export { consumePersonSentAnswer } from "./person-sent-answer";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
 export { readDecisionOfRun } from "./publish-decision-store";

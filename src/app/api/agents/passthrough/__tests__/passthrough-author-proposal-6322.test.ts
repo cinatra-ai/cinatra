@@ -19,6 +19,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   fileAuthorRunProposal: vi.fn(),
+  checkAuthorRunProposal: vi.fn(),
+  consumePersonSentPassthroughAnswer: vi.fn(),
   genericHandler: vi.fn(),
 }));
 
@@ -27,6 +29,7 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: h.readAgentRunById,
   // No publishing step governs this call: the check answers true and claims nothing.
   publishCallAllowed: async () => true,
+  checkAuthorRunProposal: h.checkAuthorRunProposal,
   fileAuthorRunProposal: h.fileAuthorRunProposal,
 }));
 vi.mock("@/lib/primitive-handlers", () => ({
@@ -50,6 +53,8 @@ vi.mock("@cinatra-ai/llm/actor-context", () => ({
 }));
 vi.mock("@/lib/extension-host-context", () => ({
   prepareDeclaredRunToolArguments: async (_tool: string, input: unknown) => input,
+  consumePersonSentPassthroughAnswer: h.consumePersonSentPassthroughAnswer,
+  runActionRefusalClassCode: (err: { code?: string }) => err.code ?? null,
   OutwardActionRefusal: class OutwardActionRefusal extends Error {
     constructor(readonly code: string) { super(code); this.name = "OutwardActionRefusal"; }
   },
@@ -75,6 +80,8 @@ function proposeRequest() {
 beforeEach(() => {
   h.readAgentRunById.mockReset().mockImplementation(async () => ({ ...RUN }));
   h.genericHandler.mockReset().mockResolvedValue({ ok: true });
+  h.checkAuthorRunProposal.mockReset().mockResolvedValue({ ok: true, draft: {} });
+  h.consumePersonSentPassthroughAnswer.mockReset().mockResolvedValue(undefined);
   h.fileAuthorRunProposal.mockReset().mockResolvedValue({
     ok: true,
     result: { requestId: "req-1", status: "proposed", packageName: "@example-org/x-agent" },
@@ -97,13 +104,32 @@ afterAll(() => {
   vi.resetModules();
 });
 
-describe("cinatra#6322: the author run's draft reaches the proposal filer only under a released decision", () => {
-  it("files nothing for a call no publishing step governs (no released publish decision)", async () => {
+describe("cinatra#6472: without a publish card the author run's draft is filed only after the person's send", () => {
+  it("files the draft once the person's send is proven for exactly this input", async () => {
+    const res = await POST(proposeRequest());
+    expect(res.status).toBe(200);
+    expect(h.consumePersonSentPassthroughAnswer).toHaveBeenCalledExactlyOnceWith("agent_creation_request_propose", { draft: DRAFT });
+    expect(h.fileAuthorRunProposal).toHaveBeenCalledTimes(1);
+    expect(h.consumePersonSentPassthroughAnswer.mock.invocationCallOrder[0]).toBeLessThan(h.fileAuthorRunProposal.mock.invocationCallOrder[0]!);
+    // Never the generic handler: that would skip the role check.
+    expect(h.genericHandler).not.toHaveBeenCalled();
+  });
+
+  it("files nothing when the send is not proven, and says why", async () => {
+    h.consumePersonSentPassthroughAnswer.mockRejectedValue(
+      Object.assign(new Error("refused"), { name: "RunStepToolPolicyRefusal", code: "passthrough_step_answer_not_sent" }));
     const res = await POST(proposeRequest());
     expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ code: "proposal_needs_a_released_decision" });
+    expect(await res.json()).toEqual({ code: "passthrough_step_answer_not_sent", error: "No person sent this answer on, so it is not filed." });
     expect(h.fileAuthorRunProposal).not.toHaveBeenCalled();
-    // Never the generic handler either: that would skip the role check.
     expect(h.genericHandler).not.toHaveBeenCalled();
+  });
+
+  it("does not use the send for a draft the host refuses", async () => {
+    h.checkAuthorRunProposal.mockResolvedValue({ ok: false, status: 422, code: "draft_not_typed", error: "not a typed draft" });
+    const res = await POST(proposeRequest());
+    expect(res.status).toBe(422);
+    expect(h.consumePersonSentPassthroughAnswer).not.toHaveBeenCalled();
+    expect(h.fileAuthorRunProposal).not.toHaveBeenCalled();
   });
 });

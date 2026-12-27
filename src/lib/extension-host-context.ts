@@ -2028,7 +2028,7 @@ import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
-  RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
+  RunStepToolPolicyRefusal, consumePersonSentAnswer, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, OUTWARD_BELONGS_TO_ARGUMENT,
   type PlannedOutwardDeclaration, type PlannedPassthroughStep }
@@ -2556,4 +2556,13 @@ export async function consumePassthroughOutwardCall(toolName: string, args: unkn
     owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
     subject: null, args });
   return consumeOutwardRunAction(checked);
+}
+
+/** cinatra#6472: a filing step's call without a publish card. The arguments must be the answer of the flow's model step
+ * that the person sent on, and the send is used up (`consumePersonSentAnswer`), on the request's own frame. */
+export async function consumePersonSentPassthroughAnswer(toolName: string, args: unknown): Promise<void> {
+  const { runId, orgId, authority, proof } = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
+    owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
+    subject: null, args });
+  await consumePersonSentAnswer({ runId, orgId, authority, proof, toolName, sent: args });
 }

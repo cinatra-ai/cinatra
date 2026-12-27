@@ -3,11 +3,12 @@
  *
  * The chat does not draft a new agent itself. It recognises the request,
  * confirms it with the person and starts the agent that holds the
- * `agent-author` role as a run. That run drafts the agent and shows the draft
- * on its publish card; once the person releases it, the run's last flow step
- * posts the draft to `agent_creation_request_propose` on the deterministic
- * passthrough, which uses the release up and hands the call here with the run
- * the bridge binding proved.
+ * `agent-author` role as a run. That run drafts the agent and shows the person
+ * what it drafted; once the person sends it on, or releases it on a publish
+ * card, the run's last flow step posts the draft to
+ * `agent_creation_request_propose` on the deterministic passthrough, which uses
+ * that decision up and hands the call here with the run the bridge binding
+ * proved.
  *
  * What this function guarantees:
  *   - Only a run of the package bound to the `agent-author` role files. The
@@ -18,10 +19,11 @@
  *   - It is an agent, and it ships no skill: an agent package carries no
  *     SKILL.md; behaviour guidance lives in a skill package the agent declares
  *     as a dependency.
- *   - What is filed is what the person released: the passthrough rebuilds the
- *     step's one argument from the publish card's released text and refuses any
- *     other argument, and `checkAuthorRunProposal` refuses a bad draft before
- *     the release is used.
+ *   - What is filed is what the person decided on: the passthrough compares the
+ *     step's one argument with the recorded answer of the model step the person
+ *     sent on (cinatra#6472), or rebuilds it from the publish card's released
+ *     text, and refuses any other argument. `checkAuthorRunProposal` refuses a
+ *     bad draft before the person's decision is used.
  *   - The proposal is filed by the run's owner through the SAME handler the
  *     chat used, so the creation review runs and the row waits at `proposed`.
  *     The administrator's instant grant is withheld (`delegatedRestricted`),
@@ -84,8 +86,8 @@ export type AuthorRunProposalCheck =
 /**
  * Every refusal of the filing, with no write: the run's owner, the role of the
  * run's package, the typed draft, the agent kind and the empty skill list. The
- * passthrough asks it BEFORE it uses the person's release, so a draft the host
- * would refuse leaves the release unused; `fileAuthorRunProposal` asks it again.
+ * passthrough asks it BEFORE it uses the person's decision, so a draft the host
+ * would refuse leaves the decision unused; `fileAuthorRunProposal` asks it again.
  */
 export async function checkAuthorRunProposal(params: {
   run: AuthorRun;
@@ -135,7 +137,7 @@ export async function checkAuthorRunProposal(params: {
 export async function fileAuthorRunProposal(params: {
   /** The run the bridge binding proved. */
   run: AuthorRun;
-  /** The author step's draft: on the passthrough, the text the person released on the publish card. */
+  /** The author step's draft, as the passthrough proved it. */
   draft: unknown;
   /** The primitive actor of the run's owner (built from the run row). */
   actor: Record<string, unknown>;
