@@ -42,20 +42,20 @@ const ISSUE_RE = /^cinatra#\d+$/;
 
 /** The lifecycle code, by repo-relative path. */
 export const CODE_PATTERNS = Object.freeze([
-  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field)[^/]*\.tsx?$/,
-  /^packages\/agents\/src\/result-renderers\/[^/]+\.tsx?$/,
-  /^packages\/chat\/src\/.+\.tsx?$/,
-  /^src\/app\/agents\/(.+\/)?review\/.+\.tsx?$/,
-  /^src\/app\/lifecycle\/.+\.tsx?$/,
-  /^src\/lib\/lifecycle\/.+\.tsx?$/,
+  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field)[^/]*\.[jt]sx?$/,
+  /^packages\/agents\/src\/result-renderers\/.+\.[jt]sx?$/,
+  /^packages\/chat\/src\/.+\.[jt]sx?$/,
+  /^src\/app\/agents\/(.+\/)?review\/.+\.[jt]sx?$/,
+  /^src\/app\/lifecycle\/.+\.[jt]sx?$/,
+  /^src\/lib\/lifecycle\/.+\.[jt]sx?$/,
 ]);
 const CODE_ROOTS = ["packages/agents/src", "packages/chat/src", "src/app/agents", "src/app/lifecycle", "src/lib/lifecycle"];
-const TEST_RE = /(^|\/)__tests__\/|\.test\.tsx?$/;
+const TEST_RE = /(^|\/)__tests__\/|\.test\.[jt]sx?$/;
 
 /** The elements that draw rows or raw content. */
 export const DRAWING_ELEMENTS = Object.freeze(new Set(["Table", "PaginatedTable", "table", "pre"]));
 /** The modules that read an item's content. */
-const CONTENT_READER_RE = /(^|\/)(artifact-representation-text|artifact-pinned-text|artifact-content-channel|artifact-content-substance-reader)$/;
+const CONTENT_READER_RE = /(^|\/)(artifact-representation-text|artifact-pinned-text|artifact-content-channel|artifact-content-substance-reader)(\.[jt]sx?)?$/;
 /** The drawings of rows, cards and text sections a run hands over. */
 const RESULT_DRAWING_RE = /(^|\/)result-renderers(\/|$)/;
 
@@ -79,7 +79,7 @@ function isTypeOnly(node) {
 
 /** The refused places of one lifecycle file: one string per place. */
 export function placesIn(source, file) {
-  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.jsx?$/.test(file) ? ts.ScriptKind.JSX : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
   const imported = (specifier) => {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
@@ -87,11 +87,16 @@ export function placesIn(source, file) {
     if (RESULT_DRAWING_RE.test(specifier.text)) out.push("import of a run result drawing");
   };
   const walk = (n) => {
-    if ((ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) && ts.isIdentifier(n.tagName) && DRAWING_ELEMENTS.has(n.tagName.text)) {
-      out.push(`<${n.tagName.text}>`);
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      // `<Table>` and the member form `<Ui.Table>`.
+      const tag = ts.isPropertyAccessExpression(n.tagName) ? n.tagName.name : n.tagName;
+      if (ts.isIdentifier(tag) && DRAWING_ELEMENTS.has(tag.text)) out.push(`<${tag.text}>`);
     }
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && !isTypeOnly(n)) imported(n.moduleSpecifier);
-    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) imported(n.arguments[0]);
+    if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
+      imported(n.arguments[0]);
+    }
+    if (ts.isImportEqualsDeclaration(n) && !n.isTypeOnly && ts.isExternalModuleReference(n.moduleReference)) imported(n.moduleReference.expression);
     ts.forEachChild(n, walk);
   };
   walk(sf);

@@ -82,6 +82,30 @@ describe("what the check refuses in lifecycle code", () => {
     expect(text(r)).toContain(`+ ${file} :: import of a run result drawing (1 found, 0 listed)`);
   });
 
+  it("an import of a reader written with its file ending, and by require", () => {
+    const file = "src/lib/lifecycle/a.ts";
+    for (const source of [
+      'import { r } from "@/lib/artifacts/artifact-representation-text.ts";\n',
+      'const r = require("@/lib/artifacts/artifact-representation-text");\n',
+      'import r = require("@/lib/artifacts/artifact-representation-text");\n',
+    ]) {
+      expect(text(check({ files: { [file]: source } })), source).toContain(`+ ${file} :: import of an item content reader (1 found, 0 listed)`);
+    }
+  });
+
+  it("a file at any depth under the result renderers", () => {
+    const file = "packages/agents/src/result-renderers/cards/detail.tsx";
+    const r = check({ files: { [file]: "export const C = () => <Ui.Table />;\n" } });
+    expect(text(r)).toContain(`+ ${file} :: <Table> (1 found, 0 listed)`);
+  });
+
+  it("a .js and a .jsx file of the chat package", () => {
+    for (const file of ["packages/chat/src/message-preview.jsx", "packages/chat/src/message-preview.js"]) {
+      const r = check({ files: { [file]: "export const C = () => <pre>x</pre>;\n" } });
+      expect(text(r), file).toContain(`+ ${file} :: <pre> (1 found, 0 listed)`);
+    }
+  });
+
   it("nothing outside the lifecycle files", () => {
     for (const file of ["packages/agents/src/version-diff-view.tsx", "src/app/artifacts/[id]/page.tsx", "packages/agents/src/__tests__/review.tsx"]) {
       expect(isLifecycleFile(file), file).toBe(false);

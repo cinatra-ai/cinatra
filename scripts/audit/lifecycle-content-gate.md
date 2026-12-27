@@ -9,29 +9,32 @@ it. An agent files an item and passes that item on.
 
 ## What it reads
 
-Lifecycle code, by repo-relative path, tests (`__tests__/`, `*.test.ts(x)`)
+Lifecycle code, by repo-relative path: the `.ts`, `.tsx`, `.js` and `.jsx` files
+of the places below, tests (`__tests__/`, `*.test.` with one of those endings)
 excluded:
 
 - `packages/agents/src/` : files directly in it whose name starts with
   `publish-decision`, `review`, `agent-hitl`, `agentic-run`, `hitl`, `run`,
   `verification`, `lifecycle`, `a2ui` or `schema-field`
-- `packages/agents/src/result-renderers/`
-- `packages/chat/src/` (every file)
-- `src/app/agents/**/review/`
-- `src/app/lifecycle/`
-- `src/lib/lifecycle/`
+- `packages/agents/src/result-renderers/` (at any depth)
+- `packages/chat/src/` (at any depth)
+- `src/app/agents/**/review/` (at any depth)
+- `src/app/lifecycle/` (at any depth)
+- `src/lib/lifecycle/` (at any depth)
 
 Flow files: `cinatra/*.json` (root a Flow) of every pinned pack, read at the
-pinned commit by the reader the other checks over pinned packs use.
+pinned commit by the reader the other checks over pinned packs use. In a tree
+that holds only the required extensions, the flow files of the other packs are
+not read; the check names those packs.
 
 | What is refused, unless recorded | Where |
 | --- | --- |
-| a `<Table>` element | lifecycle code |
+| a `<Table>` element (each element also as a member, `<Ui.Table>`) | lifecycle code |
 | a `<PaginatedTable>` element | lifecycle code |
 | a `<table>` element | lifecycle code |
 | a `<pre>` element | lifecycle code |
-| an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader` (static, dynamic or re-export; a type-only import is not one) | lifecycle code |
-| an import from `result-renderers` (same forms) | lifecycle code |
+| an import of `artifact-representation-text`, `artifact-pinned-text`, `artifact-content-channel` or `artifact-content-substance-reader` (static, with or without a file ending, dynamic `import()`, `require()`, `import x = require()` or re-export; a type-only import is not one) | lifecycle code |
+| an import whose path goes through `result-renderers` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 
 ## The recorded list
@@ -39,7 +42,8 @@ pinned commit by the reader the other checks over pinned packs use.
 `scripts/audit/lifecycle-content-gate.recorded.json` holds today's places, each
 with a count. It only shrinks: a new place or a higher count fails, a place that
 is gone fails until its entry is lowered or removed, and against the base branch
-(`LIFECYCLE_CONTENT_BASE`, else the pull request's base) growth fails.
+(`LIFECYCLE_CONTENT_BASE`, else the pull request's base) growth fails. A run with
+no base, such as a run on `main`, does not compare with one.
 `--census` prints what the check finds.
 
 ## Limits of this stage
@@ -50,6 +54,9 @@ Not read, and so not caught:
 - rows passed to a form on a screen;
 - rows or content drawn without one of the elements above (a self-made list of
   blocks, a table inside an HTML string);
+- an element under another name (an alias), or made by a `createElement` call
+  (next stage);
+- an import whose path is not written as one plain string;
 - content read through another module than the four named, or through a
   re-export elsewhere;
 - a new list row in an agent's repository until core pins that commit;
