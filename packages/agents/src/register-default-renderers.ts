@@ -31,7 +31,6 @@ import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
-import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -117,10 +116,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // chooser keeps the step's Continue held until a pick is made. The floor
   // below commits no pick, so a binding it draws does not hold.
   "blog-idea-selection": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true, holdsContinueUntilPicked: true },
-  "campaign-recipients-review": {
-    renderer: CampaignRecipientsReviewRenderer,
-    bareAliases: ["campaign-recipients-review"],
-  },
   "context-selector": {
     renderer: ContextSelectorRenderer,
     bareAliases: ["context-selector"],
