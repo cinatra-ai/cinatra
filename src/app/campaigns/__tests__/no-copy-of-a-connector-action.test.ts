@@ -1,11 +1,11 @@
 // Core's half of the connector access guard tests (cinatra#7621): core's own
 // action modules hold no copy of an action that a connector owns and guards.
-// The rule already holds on main, so each case is pinned:
+// These cases already hold on main, so each is pinned:
 // red-first-pin: reads public export names and ignores comments and private declarations
 // red-first-pin: finds exports in the campaigns module
 // red-first-pin: keeps connector actions out of both core modules
 // red-first-pin: keeps campaigns from reaching the removed provider action, even via a local alias
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
@@ -88,4 +88,13 @@ it("keeps campaigns from reaching the removed provider action, even via a local 
     ts.forEachChild(node, visit);
   }
   visit(campaigns);
+});
+
+it("leaves a connector's own source to the connector's own test", () => {
+  const folder = "src/app/campaigns/__tests__";
+  const readers = readdirSync(folder).filter((name) =>
+    /["'`]extensions\/[\w-]+\/[\w-]+-connector\//.test(readFileSync(`${folder}/${name}`, "utf8")),
+  );
+  // This one goes when the pinned connector holds its own guard test (cinatra#7621).
+  expect(readers).toEqual(["github-actions-extension-gate.test.ts"]);
 });
