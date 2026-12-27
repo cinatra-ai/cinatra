@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 import * as recurrence from "../trigger-recurrence";
 import { scheduleTrigger } from "../trigger-schedule";
 
-const upsert = vi.hoisted(() => vi.fn(async (): Promise<object | undefined> => ({ id: "queued" })));
+const upsert = vi.hoisted(() => vi.fn(async (id: string, opts: { pattern: string; tz: string }) =>
+  await strategy(SET_AT, opts) === undefined ? undefined : { id }));
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release" },
   ensureBackgroundJobRuntime: async () => ({ queue: { upsertJobScheduler: upsert } }),
@@ -23,7 +24,7 @@ async function installed(choice: Partial<RecurringConfig>, setOn: string, timezo
   const selection = { ...DEFAULT_RECURRING_CONFIG, ...choice };
   const schedule = recurrence.storedSchedule({ selection, setOn }, timezone);
   await scheduleTrigger({ runId: "run", triggerType: "recurring", ...schedule, timezone });
-  return (upsert.mock.calls.at(-1) as unknown[])[1] as { pattern: string; tz: string };
+  return upsert.mock.calls.at(-1)![1];
 }
 
 async function nextTwelve(choice: Partial<RecurringConfig>, at = SET_AT): Promise<string[]> {
@@ -150,12 +151,14 @@ it("refuses a stored choice without a time zone -7453", async () => {
   }
 });
 
-it("returns undefined for a broken pattern or cron -7453", async () => {
-  expect(recurrence.recurrencePattern).toBeTypeOf("function");
+it("rejects registration without a next time and accepts a good cron -7453", async () => {
   const pattern = recurrence.recurrencePattern({ selection: { ...DEFAULT_RECURRING_CONFIG, weekdays: [1] }, setOn: "2026-02-31" });
+  const register = (cronExpression: string) =>
+    scheduleTrigger({ runId: "run", triggerType: "recurring", cronExpression, timezone: ZONE });
   for (const bad of [pattern, pattern.slice(0, -1), "broken"]) {
-    expect(await strategy(SET_AT, { pattern: bad, tz: ZONE })).toBeUndefined();
+    await expect(register(bad)).rejects.toThrow("The queue found no next time for this schedule.");
   }
+  await expect(register("0 9 * * *")).resolves.toEqual({ jobSchedulerId: "trigger-release-run" });
 });
 
 it("refuses an impossible date before installing a scheduler -7453", async () => {
@@ -170,7 +173,7 @@ it("refuses an impossible date before installing a scheduler -7453", async () =>
 it("passes a raw cron through the scheduler and the cron reader -7453", async () => {
   const pattern = "0 9 1,15 * *";
   await scheduleTrigger({ runId: "run", triggerType: "recurring", cronExpression: pattern, timezone: ZONE });
-  const opts = (upsert.mock.calls.at(-1) as unknown[])[1] as { pattern: string; tz: string };
+  const opts = upsert.mock.calls.at(-1)![1];
   expect(opts).toEqual({ pattern, tz: ZONE });
   expect(await strategy(SET_AT, opts)).toBe(Date.parse("2026-01-15T08:00Z"));
 });

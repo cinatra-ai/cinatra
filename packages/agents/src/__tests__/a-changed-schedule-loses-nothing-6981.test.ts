@@ -107,7 +107,10 @@ vi.mock("@/lib/background-jobs", () => ({
     }),
   ensureBackgroundJobRuntime: async () => ({
     queue: {
-      upsertJobScheduler: async (id: string, repeat: { pattern: string }) => at("register", () => void state.schedulers.set(id, repeat.pattern)),
+      upsertJobScheduler: async (id: string, repeat: { pattern: string }) => at("register", () => {
+        state.schedulers.set(id, repeat.pattern);
+        return { id };
+      }),
       removeJobScheduler: async (id: string) => at("remove the job", () => state.schedulers.delete(id)),
       getJob: async (id: string) => {
         const job = state.jobs.find((held) => held.id === id);

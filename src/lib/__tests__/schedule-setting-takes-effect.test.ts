@@ -221,7 +221,10 @@ vi.mock("@/lib/background-jobs", async () => ({
         id: string,
         repeat: { pattern: string; tz: string },
         template: { name: string; data: Record<string, unknown> },
-      ) => void state.schedulers.set(id, { id, ...repeat, name: template.name, data: template.data, from: Date.now() }),
+      ) => {
+        state.schedulers.set(id, { id, ...repeat, name: template.name, data: template.data, from: Date.now() });
+        return { id };
+      },
       removeJobScheduler: async (id: string) => void state.schedulers.delete(id),
       getJob: async () => null,
     },

@@ -16,7 +16,6 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
-  createOrUpdateRunTrigger,
   readRunTriggerByRunId,
   deleteRunTriggerByRunId,
   stopRunTriggerInDb,
@@ -25,6 +24,7 @@ import {
   type TriggerRecord,
 } from "./trigger-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { removeUnnamedJob, RowNotWrittenError, writeRow } from "./trigger-schedule-change";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
@@ -1160,31 +1160,6 @@ async function installSchedule(
   return { jobSchedulerId };
 }
 
-/** The row certainly does not carry the change; `cause` is the store's own failure. */
-class RowNotWrittenError extends Error {}
-
-/**
- * The one write that is the change. A write can land and still report a failure, so then
- * the row itself is asked. A row that cannot be read either keeps both jobs: whichever it
- * names starts the run, the other one starts nothing.
- */
-async function writeRow(next: CreateOrUpdateTriggerInput): Promise<void> {
-  try {
-    await createOrUpdateRunTrigger(next);
-  } catch (err) {
-    let row: TriggerRecord | null;
-    try {
-      row = await readRunTriggerByRunId(next.runId);
-    } catch {
-      throw err;
-    }
-    const landed = next.jobSchedulerId
-      ? row?.jobSchedulerId === next.jobSchedulerId
-      : row?.triggerType === "immediate" && row.releasedAt?.getTime() === next.releasedAt?.getTime();
-    if (!landed) throw new RowNotWrittenError("the schedule row was not written", { cause: err });
-  }
-}
-
 /** The answer to a "start now", under the claim. `null`: it is done and the row says so. */
 async function startNow(
   next: CreateOrUpdateTriggerInput,
@@ -1281,15 +1256,6 @@ async function heldForSkillChoice(run: AskedRun): Promise<boolean> {
 
 async function removeReplacedJob(runId: string, old: TriggerRecord | null): Promise<void> {
   if (old?.jobSchedulerId) await removeUnnamedJob(runId, { jobSchedulerId: old.jobSchedulerId, triggerType: old.triggerType });
-}
-
-/** A job no row names starts nothing, so a failure here costs nothing. A recurring one removes itself at its next time. */
-async function removeUnnamedJob(runId: string, job: Parameters<typeof cancelTriggerSchedule>[0]): Promise<void> {
-  try {
-    await cancelTriggerSchedule(job);
-  } catch (err) {
-    console.warn("[setRunTriggerForActor] a job that no schedule names could not be removed, for run", runId, err);
-  }
 }
 
 

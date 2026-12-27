@@ -12,7 +12,7 @@ import "server-only";
 // are a parallel surface scoped to the trigger-agent's tool list.
 // ---------------------------------------------------------------------------
 
-import { judgeRecurrence, recurringToolFields } from "@cinatra-ai/agents/trigger-recurrence";
+import { recurringToolFields } from "@cinatra-ai/agents/trigger-recurrence";
 import {
   setRunTriggerForActor,
   getRunTriggerForActor,
@@ -54,11 +54,8 @@ export function createTriggerHandlers() {
       if (!actor) return { error: "unauthorized" };
       const parsed = triggerConfigSetSchema.safeParse(request.input);
       if (!parsed.success) {
-        const input = request.input as Record<string, unknown> | null;
-        if (input?.triggerType === "recurring" && input.selection !== undefined) {
-          const result = judgeRecurrence({ selection: input.selection }, input.timezone, Date.now());
-          if ("error" in result) return { error: result.error };
-        }
+        const issue = parsed.error.issues.find(issue => issue.code === "custom");
+        if (issue) return { error: issue.message };
         throw parsed.error;
       }
       const args = parsed.data;

@@ -37,7 +37,8 @@ import {
   readAgentTemplateById,
 } from "./store";
 import { runSetupIsOpen } from "./run-waits-for-schedule";
-import { firstScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
+import { removeUnnamedJob, RowNotWrittenError, writeRow } from "./trigger-schedule-change";
+import { firstScheduleId, newScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
 import {
   advanceAgentRun,
   clearRunLifecycleMoment,
@@ -752,10 +753,9 @@ async function agentRunConfigBlockForTrigger(run: {
 //       pre-PM `!enabled` short-circuit + the recurring scheduler removal — keep
 //       it purely PM-authoritative per tick).
 //
-//   rescheduled → "skip" this tick — never fire the OLD tick after learning of a
-//       change (refresh-then-skip). RECURRING re-arms via scheduleTrigger/
-//       upsertJobScheduler with the PM cron + persists it. A scheduled ONE-SHOT
-//       in the FUTURE is NOT re-armed inline (the in-flight deterministic-id job
+//   rescheduled → "skip" this tick after a successful refresh. RECURRING registers
+//       a new job, writes its id and the PM cron, then removes the old job.
+//       A scheduled ONE-SHOT in the FUTURE is NOT re-armed inline (the in-flight job
 //       is active + retained, so re-add would no-op/diverge); instead it PERSISTS
 //       the new instant + clears releasedAt + skips, and the reconcile loop
 //       (#318) re-arms the delayed job. now/past → fire.
@@ -918,22 +918,33 @@ async function checkPmStateBeforeFire(
           const refreshed = await withTriggerClaim(runId, async (live) => {
             if (!live || live.stoppedAt) return false;
             if (triggerRevision(live) !== decisionRevision) return false;
-            const result = await scheduleTrigger({
+            // The row changes jobs only after the queue has taken the new one (./trigger-service).
+            const next = {
               runId,
-              triggerType: "recurring",
+              triggerType: "recurring" as const,
               cronExpression: pm.cronExpression!,
               timezone: trigger.timezone,
-              // The same job, so the queue replaces its times and no second one stands.
-              jobSchedulerId: live.jobSchedulerId ?? undefined,
-            });
-            await createOrUpdateRunTrigger({
-              runId,
+              jobSchedulerId: newScheduleId(runId),
+            };
+            let registered;
+            try {
+              registered = await scheduleTrigger(next);
+            } catch (err) {
+              await removeUnnamedJob(runId, next);
+              throw err;
+            }
+            try {
+              await writeRow({ ...next, ...registered, recurrence: null, enabled: true });
+            } catch (err) {
+              if (err instanceof RowNotWrittenError) {
+                await removeUnnamedJob(runId, next);
+                throw err.cause;
+              }
+              throw err;
+            }
+            await removeUnnamedJob(runId, {
               triggerType: "recurring",
-              cronExpression: pm.cronExpression!,
-              recurrence: null,
-              timezone: trigger.timezone,
-              enabled: true,
-              jobSchedulerId: result.jobSchedulerId,
+              jobSchedulerId: live.jobSchedulerId ?? firstScheduleId(runId),
             });
             return true;
           });

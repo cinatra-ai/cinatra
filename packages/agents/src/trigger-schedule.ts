@@ -104,7 +104,7 @@ export async function scheduleTrigger(
     }
     const runtime = await ensureBackgroundJobRuntime();
     const id = args.jobSchedulerId ?? firstScheduleId(args.runId);
-    await runtime.queue.upsertJobScheduler(
+    const job = await runtime.queue.upsertJobScheduler(
       id,
       { pattern, tz: args.timezone },
       {
@@ -116,6 +116,7 @@ export async function scheduleTrigger(
         },
       },
     );
+    if (!job) throw new Error("The queue found no next time for this schedule.");
     return { jobSchedulerId: id };
   }
 

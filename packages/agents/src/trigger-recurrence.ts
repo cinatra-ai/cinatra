@@ -994,7 +994,7 @@ export function makeRepeatStrategy<T extends RepeatOptions>(
       }
       if (typeof next === "number" && Number.isFinite(next)) return next;
     } catch {
-      // Invalid schedules and parser failures have the same outcome.
+      // The worker also asks for the next time and retries a throw, so only registration (./trigger-schedule) treats a missing time as a failure.
     }
     console.error("[trigger] cannot compute next repeat time");
     return undefined;
