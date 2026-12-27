@@ -14,7 +14,10 @@
  *   Files: `.ts` and `.tsx` under `src/` and `packages/<name>/src/`, without
  *   tests, fixtures and declaration files.
  *   The block: `metadata.cinatra` or `<x>.metadata.cinatra`, with `.`, `?.` or
- *   `["…"]`; and a `const` in the same function whose initializer is the block.
+ *   `["…"]`. The fallback `block ?? {}` also counts as the block.
+ *   A `const` initialized with the block counts wherever it is in scope, even
+ *   inside a callback or other nested function, unless a nearer declaration
+ *   hides it.
  *   Brackets and the casts `as`, `<T>`, `!` and `satisfies` are looked through.
  *   A key named directly at the block:
  *     - `block.key`, `block?.key` and `block["key"]`;
@@ -27,9 +30,8 @@
  *   holds an `it` or `test` call of exactly that title that is not marked `skip`
  *   or `todo` on the call, nor stands in a `describe` marked so.
  *
- * NEXT STAGE. Not read, and no failure. First, two ordinary forms: a `const` of
- * the block read inside a callback of the same function, and the fallback
- * `metadata?.cinatra ?? {}`. Then:
+ * NEXT STAGE. Not read, and no failure.
+ *   - `block || {}` and a fallback to a non-empty object or a variable;
  *   - the block through an import, a parameter (also one that takes it apart),
  *     the result of a function, a variable that is no `const`, a choice
  *     (`ok ? block : {}`), a `metadata` kept under another name, a nested
@@ -148,17 +150,21 @@ function isNoRead(node) {
 export function declaredKeys(rel, text) {
   const sf = parse(rel, text);
   const scopes = scopesOf(sf);
-  /** The `const` a name means, when it stands in the same function. */
+  /** Follow the nearest declaration of a name only if it is a `const`. */
   const constOf = (id) => {
     for (let n = id.parent; n; n = n.parent) {
       const d = scopes.get(n)?.get(id.text);
       if (d) return ts.isVariableDeclaration(d) && d.initializer && (d.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? d : null;
-      if (ts.isFunctionLike(n)) return null;
+      if (ts.isFunctionExpression(n) && n.name?.text === id.text) return null;
     }
     return null;
   };
   const isBlock = (node, depth = 0) => {
     const n = plain(node);
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+      const fallback = plain(n.right);
+      return ts.isObjectLiteralExpression(fallback) && fallback.properties.length === 0 && isBlock(n.left, depth);
+    }
     if (ts.isIdentifier(n)) {
       const d = depth < 9 ? constOf(n) : null;
       return Boolean(d) && isBlock(d.initializer, depth + 1);

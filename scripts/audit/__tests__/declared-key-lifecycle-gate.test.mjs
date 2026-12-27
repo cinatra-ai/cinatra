@@ -86,6 +86,22 @@ describe("a declared key core reads is on the list", () => {
     expect((await run({ [NEW]: fine })).text).toContain("OK");
   });
 
+  it.each([
+    ["a const in a callback", `function f() { const c = node.metadata.cinatra; return rows.map(() => c.newKey); }`],
+    ["an empty object fallback", `const { newKey } = metadata?.cinatra ?? ({} as Block);`],
+  ])("%s fails without the key and passes with it listed", async (_form, text) => {
+    const r = await run({ [NEW]: text });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain(`+ newKey, read in ${NEW}`);
+    const listed = list({ knownKey: { crosses: [proof()] }, newKey: { crossesNone: "none" } });
+    expect((await run({ [NEW]: text, [LIST]: listed })).text).toContain("OK");
+  });
+
+  it("a callback parameter hides the outer const", async () => {
+    const text = `function f() { const c = node.metadata.cinatra; return rows.map(c => c.newKey); }`;
+    expect((await run({ [NEW]: text })).text).toContain("OK");
+  });
+
   it("a TSX file is read, and a test, a fixture, a declaration file and a package's other folders are not", async () => {
     const text = `const v = node.metadata.cinatra.newKey;`;
     expect((await run({ "packages/made-up/src/view.tsx": `${text}\nexport const V = () => <p>{v}</p>;` })).text).toContain("+ newKey, read in packages/made-up/src/view.tsx");

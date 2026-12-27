@@ -23,7 +23,6 @@
       "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
     },
     "approvalPolicy": {
-      "remark": "not read by stage 1",
       "crossesNone": "Read only when a package is published, and only when the compiler gives no policy; a run reads the compiled one."
     },
     "artifactReview": {
@@ -82,7 +81,6 @@
       "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
     },
     "executionProvider": {
-      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "schedule",
@@ -335,7 +333,6 @@
       ]
     },
     "riskClass": {
-      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "schedule",
