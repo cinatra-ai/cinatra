@@ -34,7 +34,8 @@ workspace packages.
 A file must be on the list when it takes one of them in one of these ways:
 
 - **By name** from any module: `import { a }`, `export { a } from`, `import("...").A` as a type,
-  `const { a } = await import("...")`, `(await import("...")).a`, and the same with `require`. What
+  `const { a } = await import("...")`, `(await import("...")).a`, the same with `require`,
+  `import("...").then(({ a }) => ...)` and `const [{ a }] = await Promise.all([import("...")])`. What
   counts is the declaration behind the name. Another name, a subpath or a file in between changes
   nothing. A harmless function of the same module does not count, and neither does a function of the
   same name declared elsewhere.
@@ -79,7 +80,8 @@ Each row is one test with the same number.
 - A table or a type of core's own for the tasks of a project is not seen when it uses no contract of
   the SDK.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
-  (`import * as m`, `const m = await import("...")`, `export * from`). A name taken from it is.
+  (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
+  `export * from`). A name taken from it is.
 - A writer imported by value counts also when the file uses it only as a type; `import type` does not.
 - A recorded file that is renamed counts as new. Its write is removed first, by the issue it names.
 - A listed file can add a further write without a change of the list. The check does not read calls.

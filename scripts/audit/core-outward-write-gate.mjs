@@ -110,16 +110,30 @@ const inCore = (rel) => /^(src|packages)\//.test(rel) && !rel.includes("node_mod
 export const isCoreFile = (rel) =>
   inCore(rel) && /\.tsx?$/.test(rel) && !/(^|\/)(__tests__|tests|__fixtures__|fixtures|e2e)\//.test(rel) && !/\.(test|spec)\.tsx?$/.test(rel);
 
-/** The names of `const { a, b: c } = await import("m")` and `(await import("m")).a` (also `require`), or null when the module is taken as a whole. */
-function namesTaken(call) {
-  let at = call;
-  let loaded = call.expression.kind !== ts.SyntaxKind.ImportKeyword;
-  while (ts.isAwaitExpression(at.parent) || ts.isParenthesizedExpression(at.parent) || ts.isAsExpression(at.parent)) {
-    at = at.parent;
-    loaded ||= ts.isAwaitExpression(at);
+/** The outermost of `await x`, `(x)` and `x as T` around an expression. */
+const around = (n) => (ts.isAwaitExpression(n.parent) || ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) ? around(n.parent) : n);
+const bound = (n) => (ts.isVariableDeclaration(n.parent) && n.parent.initializer === n ? n.parent.name : null);
+
+/** What a module loaded by `import("m")` or `require("m")` is bound to: `const <here> = await import("m")`, `import("m").then((<here>) => ...)`, or its place in `const [<here>] = await Promise.all([import("m")])`. */
+function boundTo(call) {
+  const up = call.parent;
+  if (ts.isPropertyAccessExpression(up) && up.name.text === "then" && ts.isCallExpression(up.parent)) {
+    const next = up.parent.arguments[0];
+    return next && (ts.isArrowFunction(next) || ts.isFunctionExpression(next)) ? next.parameters[0]?.name : null;
   }
-  if (loaded && ts.isPropertyAccessExpression(at.parent)) return [at.parent.name.text];
-  const to = ts.isVariableDeclaration(at.parent) && at.parent.initializer === at ? at.parent.name : null;
+  if (ts.isArrayLiteralExpression(up) && ts.isCallExpression(up.parent) && up.parent.expression.getText() === "Promise.all") {
+    const all = bound(around(up.parent));
+    const place = all && ts.isArrayBindingPattern(all) ? all.elements[up.elements.indexOf(call)] : null;
+    return place && ts.isBindingElement(place) && !place.dotDotDotToken ? place.name : null;
+  }
+  return bound(around(call));
+}
+
+/** The names a file takes from a module it loads, `{ a, b: c }` or `(await import("m")).a`, or null when it takes the module as a whole. */
+function namesTaken(call) {
+  const at = around(call);
+  if (ts.isPropertyAccessExpression(at.parent) && (at !== call || call.expression.kind !== ts.SyntaxKind.ImportKeyword)) return [at.parent.name.text];
+  const to = boundTo(call);
   if (!to || !ts.isObjectBindingPattern(to)) return null;
   const names = to.elements.map((e) => (e.dotDotDotToken ? null : (e.propertyName ?? e.name).text));
   return names.every((n) => typeof n === "string") ? names : null;

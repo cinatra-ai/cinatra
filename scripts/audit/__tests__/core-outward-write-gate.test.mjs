@@ -93,7 +93,7 @@ it("1 a file imports a writer by value, also under another name or over another 
 it("2 a file takes the file of a writer or a contract as a whole", () => {
   const forms = {
     a: `import * as hooks from "@cinatra-ai/webhooks/outbound";\nexport const f = hooks.deliverOutbound;`,
-    b: `export const f = () => import("@cinatra-ai/webhooks/outbound").then(({ deliverOutbound: send }) => send({}));`,
+    b: `export const f = () => import("@cinatra-ai/webhooks/outbound").then((hooks) => hooks.deliverOutbound({}));`,
     c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/webhooks/outbound"); return rest; };`,
     d: `export const f = () => require("@cinatra-ai/webhooks/outbound");`,
     e: `import hooks = require("@cinatra-ai/webhooks/outbound");\nexport const f = hooks;`,
@@ -115,6 +115,20 @@ it("2 a file that names what it takes is judged by that, also over a file in bet
     "src/lib/g.ts": `export const f = async () => (await import("@/lib/own/mail")).address;`,
     "src/lib/own/mail.ts": `export { sendPlatformEmail } from "@/lib/email-system";\nexport const address = 1;`,
   })).toEqual(["src/lib/a.ts deliverOutbound", "src/lib/b.ts deliverOutbound", "src/lib/f.ts pushSkillStoreToGitHub", "src/lib/own/mail.ts sendPlatformEmail"]);
+}, 120_000);
+
+it("2 a name taken in then() or from Promise.all is read, over a file in between and from the file itself", () => {
+  expect(found({
+    "src/lib/own/other.ts": `export const other = 1;`,
+    "src/lib/a.ts": `export const f = () => import("@cinatra-ai/skills").then(({ pushSkillStoreToGitHub: push }) => push(1));`,
+    "src/lib/b.ts": `export const f = async () => { const [{ other }, { deliverOutbound }] = await Promise.all([import("./own/other"), import("@cinatra-ai/webhooks")]); return deliverOutbound(other); };`,
+    "src/lib/c.ts": `export const f = () => import("@/lib/email-system").then(function ({ sendPlatformEmail }) { return sendPlatformEmail(1); });`,
+    // Harmless functions of the same files, and the writer's name at another place of the list.
+    "src/lib/d.ts": `export const f = () => import("@cinatra-ai/webhooks/outbound").then(({ describe }) => describe);`,
+    "src/lib/e.ts": `export const f = async () => { const [{ describe }, { other }] = await Promise.all([import("@cinatra-ai/webhooks/outbound"), import("./own/other")]); return [describe, other]; };`,
+    "src/lib/g.ts": `export const f = async () => { const [{ verifyInbound }, { sendPlatformEmail }] = await Promise.all([import("@cinatra-ai/webhooks"), import("./own/mail")]); return [verifyInbound, sendPlatformEmail]; };`,
+    "src/lib/own/mail.ts": `export const sendPlatformEmail = 1;`,
+  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/c.ts sendPlatformEmail"]);
 }, 120_000);
 
 it("2 a file in between that is taken as a whole is not followed (a stated limit)", () => {
