@@ -1,6 +1,7 @@
-import { requireAuthSession } from "@/lib/auth-session";
+import { isPlatformAdmin, requireAuthSession } from "@/lib/auth-session";
 import { betterAuthDb, betterAuthUsers } from "@/lib/better-auth-db";
 import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-store";
+import { admitActorToThread } from "@/lib/assistant-thread-read";
 import { eq } from "drizzle-orm";
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
@@ -55,12 +56,20 @@ export default async function UserProfilePage({ params }: Props) {
   // PR2 CUTOVER (cinatra#1037 P5.6): the profile's shared-thread list is served
   // from the structured store, scoped to the VIEWER's active org + the profile
   // user as owner (#134 org-scoped audience — a cross-org thread is never
-  // surfaced). Durable-content only, createdAt DESC, top 5.
+  // surfaced). Durable-content only, createdAt DESC, top 5. Of these the viewer
+  // sees the chats they may use, by the chat's own check (cinatra#7807).
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
   const sharedThreads = activeOrgId
-    ? listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 5)
+    ? listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 5).filter(
+        (thread) =>
+          admitActorToThread({
+            threadId: thread.id,
+            actorUserId: session.user.id,
+            isPlatformAdmin: isPlatformAdmin(session),
+          }) !== null,
+      )
     : [];
 
   const initials = (profileUser.name ?? profileUser.email ?? "?")

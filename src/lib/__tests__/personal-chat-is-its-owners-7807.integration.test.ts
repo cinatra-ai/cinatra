@@ -323,20 +323,21 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
     });
   };
 
-  const replaced: [Way, "personal" | "team", Person][] = [
-    ["read", "personal", "owner"], ["name in the page", "personal", "owner"], ["rename", "personal", "owner"],
-    ["pause an assistant", "personal", "owner"], ["delete", "personal", "owner"],
-    ["read", "team", "member"], ["name in the page", "team", "member"], ["rename", "team", "member"],
-    ["pause an assistant", "team", "member"], ["delete", "team", "organization administrator"],
-  ];
-  it.each(replaced)("%s: a %s chat that another person's replaces after the check", async (way, chat, person) => {
+  const replaced: [Way, "personal" | "team", Person, "checkAndRead" | "checkAndWrite"][] = [];
+  for (const [chat, person] of [["personal", "owner"], ["team", "member"]] as const) {
+    for (const way of ["read", "name in the page", "rename", "pause an assistant"] as const) {
+      replaced.push([way, chat, person, "checkAndRead"]);
+    }
+    replaced.push(["rename", chat, person, "checkAndWrite"]);
+    replaced.push(["delete", chat, chat === "team" ? "organization administrator" : person, "checkAndWrite"]);
+  }
+  it.each(replaced)("%s: a %s chat of %s that another person's replaces in between (%s)", async (way, chat, person, moment) => {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     const id = randomUUID();
     const write = (owned: Owned, text: string) =>
       upsertChatThreadInDatabase({ ...payload(id, text), ...owned }, { orgId: org, assistantMirrorOrgId: org });
     write(chat === "team" ? { teamId: team } : own, "original");
     signIn(person);
-    const moment = way === "delete" ? "checkAndWrite" : "checkAndRead";
     between[moment] = () => {
       removeNow(id);
       write({ ownerUserId: idOf("outsider") }, "meanwhile");
@@ -350,7 +351,7 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
     expect(answer).toBe(await take(way, randomUUID()));
   });
 
-  it("a profile lists the chats it listed before: not a chat that names a team", async () => {
+  it("a profile lists a personal chat for its owner only, and as before no chat that names a team", async () => {
     const { upsertChatThreadInDatabase } = await import("@/lib/database");
     const { default: Profile } = await import("@/app/users/[userId]/page");
     // The newest chats: the page shows five.
@@ -358,10 +359,11 @@ describe.skipIf(!HAS_DB)("who may use a chat (cinatra#7807)", () => {
       ({ ...payload(randomUUID(), title), createdAt, ownerUserId: idOf("owner") });
     upsertChatThreadInDatabase(chat("plain chat", "2026-03-01T00:00:00.000Z"), { orgId: org, assistantMirrorOrgId: org });
     upsertChatThreadInDatabase({ ...chat("chat with a team", "2026-03-02T00:00:00.000Z"), teamId: team });
-    for (const viewer of ["member", "owner"] as const) {
+    for (const viewer of ["owner", "member", "workspace administrator"] as const) {
       signIn(viewer);
       const html = renderToStaticMarkup(await Profile({ params: Promise.resolve({ userId: idOf("owner") }) }));
-      expect(html).toContain("plain chat");
+      expect(html.includes("plain chat")).toBe(viewer === "owner");
+      expect(html.includes("Recent Conversations")).toBe(viewer === "owner");
       expect(html).not.toContain("chat with a team");
     }
   });

@@ -11,6 +11,7 @@ import {
   resolveOrgRoleForUser,
   isPlatformAdmin,
 } from "@/lib/auth-session";
+import { saveForCheckedOwner } from "@/lib/assistant-thread-save";
 import { admitActorToThread, readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
@@ -209,8 +210,8 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
   // A title-only rename is not conversational activity — preserve the existing
   // updatedAt (carried in the reconstructed payload) so renaming does NOT bump
   // the thread to the top of the activity-sorted sidebar (#283). createdAt is
-  // likewise preserved.
-  upsertChatThreadInDatabase({
+  // likewise preserved. The write holds the owner and the team that were read.
+  saveForCheckedOwner({
     ...thread,
     id: threadId,
     title: newTitle,
