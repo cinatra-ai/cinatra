@@ -2910,7 +2910,7 @@ function heldFlows(node: Obj): unknown[] {
 }
 
 /** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. */
-function placeNodes(root: Obj): Map<Obj, Placement[]> {
+function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => void): Map<Obj, Placement[]> {
   const placed = new Map<Obj, Placement[]>();
   const seenFlows = new Set<Obj>();
   const visitFlow = (flow: Obj, outer: readonly Obj[], isRoot: boolean): void => {
@@ -2918,6 +2918,7 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
     seenFlows.add(flow);
     const own = flow.$referenced_components;
     const scopes = isObj(own) ? [own, ...outer] : outer;
+    onFlow?.(flow, scopes);
     for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
       const ref = componentRefId(entry);
       const node = resolveHeldComponent(entry, scopes);
@@ -2932,6 +2933,30 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
   };
   visitFlow(root, [], true);
   return placed;
+}
+
+type StepDataEdge = { source: Obj; output: string; destination: Obj; input: string };
+
+/** The written data edges between steps of the same flow, at any depth, both ends resolved in that flow's scopes. A
+ *  flow without a list of data edges, which the runtime connects by equal names, gives none. */
+export function readStepDataEdges(document: unknown): StepDataEdge[] {
+  if (!isObj(document) || document.component_type !== "Flow") return [];
+  const edges: StepDataEdge[] = [];
+  try {
+    placeNodes(document, (flow, scopes) => {
+      if (!Array.isArray(flow.nodes) || !Array.isArray(flow.data_flow_connections)) return;
+      for (const entry of flow.data_flow_connections) {
+        const edge = resolveHeldComponent(entry, scopes);
+        if (!edge) continue;
+        const { source_output: output, destination_input: input } = edge;
+        if (typeof output !== "string" || !output || typeof input !== "string" || !input) continue;
+        const source = resolveHeldComponent(edge.source_node, scopes);
+        const destination = resolveHeldComponent(edge.destination_node, scopes);
+        if (source && destination) edges.push({ source, output, destination, input });
+      }
+    });
+  } catch { return []; }
+  return edges;
 }
 
 /**
@@ -3232,8 +3257,30 @@ export function findOptionalStepOfFailure(
   stepId: string,
   kind: OptionalFailureKind,
 ): { step: string; wrapper: string } | null {
+  const found = innermostOptionalStepOfFailure(document, stepId, kind);
+  return found ? { step: found.step, wrapper: found.wrapper } : null;
+}
+
+/**
+ * cinatra#6415: the title of the declared step a tolerated failure belongs to, for the run page: the `name` of the
+ * step `findOptionalStepOfFailure` finds, as its wrapper's own scopes resolve it (a nested flow's step, not another
+ * of the same key elsewhere in the document). Null when there is no such step or it carries no name.
+ */
+export function findOptionalStepTitleOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): string | null {
+  return innermostOptionalStepOfFailure(document, stepId, kind)?.name ?? null;
+}
+
+function innermostOptionalStepOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): { step: string; wrapper: string; name: string | null } | null {
   if (!isObj(document)) return null;
-  const candidates: Array<{ wrapper: Obj; step: string; held: ReadonlySet<Obj> }> = [];
+  const candidates: Array<{ wrapper: Obj; step: string; name: string | null; held: ReadonlySet<Obj> }> = [];
   const visit = (value: unknown, scopes: readonly Obj[]): void => {
     if (Array.isArray(value)) return value.forEach((v) => visit(v, scopes));
     if (!isObj(value)) return;
@@ -3255,7 +3302,11 @@ export function findOptionalStepOfFailure(
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
         const held = subtreeOf(flow, inner);
         if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {
-          candidates.push({ wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)) });
+          const name = only.node?.name;
+          candidates.push({
+            wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)),
+            name: typeof name === "string" && name.trim() !== "" ? name.trim() : null,
+          });
         }
       }
     }
@@ -3269,5 +3320,5 @@ export function findOptionalStepOfFailure(
   // The innermost: the wrapper that holds no other candidate's wrapper.
   const innermost = candidates.filter((c) => !candidates.some((o) => o !== c && c.held.has(o.wrapper)));
   if (innermost.length !== 1) return null;
-  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string };
+  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string, name: innermost[0]!.name };
 }

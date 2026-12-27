@@ -424,7 +424,7 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
   it("Test 7: RunStop returns error when enforceRunAccess throws", async () => {
     storeMock.readAgentRunById.mockResolvedValueOnce({ ...FAKE_RUN, status: "running" });
     authPolicyMock.enforceRunAccess.mockImplementation(async (_run, _actor, op) => {
-      if (op === "execute") {
+      if (op === "cancel") {
         throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
       }
     });
@@ -441,7 +441,7 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
     expect(authPolicyMock.enforceRunAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: "run-1" }),
       ACTOR,
-      "execute",
+      "cancel",
       undefined,
     );
   });
