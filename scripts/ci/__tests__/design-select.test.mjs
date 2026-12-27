@@ -274,6 +274,7 @@ describe("3. WIDEN — a global change still runs the whole suite", () => {
     ["a dependency change", "pnpm-lock.yaml"],
     ["the package manifest", "package.json"],
     ["a pinned conformance manifest", "tests/e2e/design/conformance/manifests/marketplace.json"],
+    ["the temporary predecessor file", "tests/e2e/design/conformance-predecessors.json"],
     ["the suite config", "tests/e2e/config/design.config.ts"],
     ["an app layout", "src/app/layout.tsx"],
     ["the generated extension manifest", "src/lib/generated/extensions.client.tsx"],

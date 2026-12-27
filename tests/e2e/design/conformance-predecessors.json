@@ -1,0 +1,23 @@
+{
+  "$comment": "Temporary exact retro hash pairs for the default-theme publication window. Once all five URLs serve the new pins, delete this file, remove its global path and selector entries, and retire predecessor handling and its tests in both live checks. Keep the staged retro manifests.",
+  "app": {
+    "manifestSha256": "00694dc534c18440c619b3ec714c76fae260f8e033e7e5296f9c3b9403993779",
+    "specContentHash": "sha256:c959a23aca9f3b893c31844ba2a7d5b727054fec71dd2add094fcec3f4d608e1"
+  },
+  "app-components": {
+    "manifestSha256": "d1d40b0ce41546e684b23f2c745ac7e5db24300936e24159e85008c796470bfb",
+    "specContentHash": "sha256:52064f5cab16a1f6cf38f74ba18deb611435a72a144759cc609d2295de8dd874"
+  },
+  "app-extensions": {
+    "manifestSha256": "ff6d8a88640b11775987ae198478422832ac9f8a937817cc47e451559a45f755",
+    "specContentHash": "sha256:ae65659105825fa14424663ab8dd878ac058a58b02701bbdfd8633e54dfab20f"
+  },
+  "app-connectors": {
+    "manifestSha256": "95cfeb3b26c46a077b0109eedd014b452f2296ac41b4bc6f75370367b489d292",
+    "specContentHash": "sha256:7ff9807a9d270fc7d1bcbd26d6e7c19ad2e59b631a139fd2e9b472c4d93b8dc4"
+  },
+  "app-notifications": {
+    "manifestSha256": "1769529688d866ab7e7bb4e3d5e88a6fc07bd33b78cb048c57427c994f8cffd1",
+    "specContentHash": "sha256:289d16be9b0eeea30c39b95357348d9d299f818ce16c6f47a8b2f7b361209b73"
+  }
+}

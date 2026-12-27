@@ -7,13 +7,9 @@
  *
  * SPEC PIN. Every §I claim below is held against
  * `design/specs/app-connectors.html` 0.7.0 at design@3d33cc800 — the exact
- * spec bytes this repo adopted in cinatra#2355 (epic #2353). The adoption is
- * mechanical, never transcribed: the conformance artifact under
- * `tests/e2e/design/conformance/manifests/app-connectors.json` is the
- * generator's VERBATIM output for that commit (sha256 b0aada80a8…,
- * contentHash sha256:9f28d508…), both hashes pinned in
- * `tests/e2e/design/conformance-pins.json`, and the live render is checked
- * against the spec by the design-conformance functional-acceptance suite. What
+ * spec bytes this repo adopted in cinatra#2355 (epic #2353). The current
+ * default-theme manifest is pinned in `tests/e2e/design/conformance-pins.json`.
+ * The functional-acceptance suite also grades the staged retro drawing. What
  * THIS file adds is the source-level half — the decisions a rendered check
  * cannot see (which module a glyph comes from, which predicate a filter uses,
  * what a class name means) — so a regression names itself at the line that

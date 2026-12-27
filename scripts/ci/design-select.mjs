@@ -384,7 +384,8 @@ export const WIDENING_RULES = [
       p === `${DESIGN_SUITE_DIR}/conformance/allowlist.json` ||
       p === `${DESIGN_SUITE_DIR}/conformance/testid-contract.json` ||
       p === `${DESIGN_SUITE_DIR}/conformance/surface-readiness.json` ||
-      p === `${DESIGN_SUITE_DIR}/conformance-pins.json`,
+      p === `${DESIGN_SUITE_DIR}/conformance-pins.json` ||
+      p === `${DESIGN_SUITE_DIR}/conformance-predecessors.json`,
   },
   {
     id: "suite-config",

@@ -59,6 +59,7 @@
     "extension-listing-card-restore": { "$ref": "extension-listing-card" },
     "extension-listing-card-installing": { "$ref": "extension-listing-card" },
     "extension-listing-card-incompatible": { "$ref": "extension-listing-card" },
+    "extension-listing-card-no-logo": { "$ref": "extension-listing-card" },
     "suggestion-accepted": { "$ref": "suggestion-chip" },
     "review-card-email-body": { "$ref": "review-target-header" },
     "review-card-mixed-kind": { "$ref": "review-target-header" },

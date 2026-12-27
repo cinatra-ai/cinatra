@@ -53,7 +53,7 @@ describe("manifestPack", () => {
     expect(Object.values(MANIFEST_PACK_IDS).sort()).toEqual(["neutral", "retro"]);
   });
 
-  it("every committed manifest is graded in retro or, from its pack folder, in the default pack", async () => {
+  it("every committed manifest is graded in retro or the default pack", async () => {
     const { loadSpecPins, loadPinnedManifests, loadUnpinnedManifests, manifestPack } = await loader();
     const pins = loadSpecPins();
     const all = [...loadPinnedManifests(pins).map((pm) => pm.manifest), ...loadUnpinnedManifests(pins)];
@@ -64,12 +64,18 @@ describe("manifestPack", () => {
     for (const m of all) if (!neutral.includes(m.spec)) expect(manifestPack(m), m.spec).toBe("retro");
   });
 
-  it("stages a default-pack twin for every retro drawing committed here", async () => {
-    const { listCommittedManifestFiles } = await loader();
+  it("keeps exactly one twin in the other pack for each top-level drawing", async () => {
+    const { listCommittedManifestFiles, loadSpecPins, loadPinnedManifests, manifestPack } = await loader();
+    const pins = loadSpecPins();
+    const pinned = new Set(pins.manifests.map((pin) => pin.file));
     const files = listCommittedManifestFiles();
-    const retro = files.filter((file) => !file.includes("/"));
-    expect(retro).toContain("app.json");
-    expect(files.filter((file) => file.startsWith("shadcn-neutral/"))).toEqual(retro.map((file) => `shadcn-neutral/${file}`));
+    const top = files.filter((file) => !file.includes("/"));
+    expect(top).toContain("app.json");
+    for (const pm of loadPinnedManifests(pins)) {
+      expect(manifestPack(pm.manifest), pm.pin.id).toBe("neutral");
+    }
+    const twins = top.map((file) => pinned.has(file) ? `retro/${file}` : `shadcn-neutral/${file}`);
+    expect(files.filter((file) => file.includes("/"))).toEqual(twins.sort());
     expect(files).toEqual([...files].sort());
   });
 });

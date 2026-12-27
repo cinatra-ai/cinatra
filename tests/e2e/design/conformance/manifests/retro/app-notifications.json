@@ -1,8 +1,7 @@
 {
-  "schemaVersion": "1.1.0",
-  "pack": "shadcn-neutral",
-  "spec": "specs/shadcn-neutral/app-notifications.html",
-  "contentHash": "sha256:8c9fbde922d50cfcd7ea6a50f8b65055d87076a1068b213b1bec0c0ca2429ef5",
+  "schemaVersion": "1.0.0",
+  "spec": "specs/app-notifications.html",
+  "contentHash": "sha256:289d16be9b0eeea30c39b95357348d9d299f818ce16c6f47a8b2f7b361209b73",
   "surfaces": [
     {
       "id": "notifications-list",

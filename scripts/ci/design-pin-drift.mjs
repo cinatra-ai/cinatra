@@ -2,7 +2,7 @@
 // Design conformance PIN-DRIFT gate (cinatra#3057).
 //
 // The design-system source of truth decides how the app must look. This repo
-// proves conformance against PINNED copies of the published conformance
+// proves conformance against PINNED copies of the generated conformance
 // manifests (tests/e2e/design/conformance-pins.json). Nothing told anyone when
 // a published manifest no longer matched its pin, so the app could keep
 // testing against an older manifest indefinitely and no check said a word.
@@ -17,11 +17,8 @@
 //   schema-failure parses, but is not a conformance manifest: schemaVersion is
 //                  not "1.0.0" or "1.1.0", a 1.1.0 names no pack (or a 1.0.0
 //                  names one), or contentHash is missing/not sha256:<64 hex>
-//   drift          the published bytes do not hash to manifestSha256, or the
-//                  published contentHash differs from specContentHash — BOTH
-//                  compared unconditionally, so neither hash can hide behind
-//                  the other
-//   match          both hashes agree
+//   drift          neither permitted pair matches both hashes
+//   match          both hashes agree with the pin or its temporary predecessor
 //
 // WHAT IT PRINTS. Pin ids, files, published URLs, hashes, outcome names, and
 // the rule for moving a pin. Nothing else about the upstream source: a hash
@@ -39,7 +36,7 @@
 //       A file SHARED by every pin is attributed per pin rather than to all of
 //       them (cinatra#3421): the pin file and the path map by the ENTRY that
 //       changed, the shared driver file by the DRIVER BLOCK that changed. Only
-//       the checker and the workflow touch every id.
+//       the checker, workflow and predecessor file touch every id.
 //   push to main / workflow_dispatch
 //       red on ANY non-match outcome.
 //
@@ -75,6 +72,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // ---------------------------------------------------------------------------
 
 export const PINS_PATH = "tests/e2e/design/conformance-pins.json";
+export const PREDECESSORS_PATH = "tests/e2e/design/conformance-predecessors.json";
 export const MAP_PATH = "scripts/ci/design-pin-drift.paths.json";
 export const CHECKER_PATH = "scripts/ci/design-pin-drift.mjs";
 export const WORKFLOW_PATH = ".github/workflows/gates.yml";
@@ -100,7 +98,7 @@ export const MANIFEST_DIR = "tests/e2e/design/conformance/manifests/";
  * ids still answers with every id (`changedMapPinIdsBetween`), so nothing the
  * map can say about itself narrows the rule.
  */
-export const GLOBAL_PATHS = Object.freeze([CHECKER_PATH, WORKFLOW_PATH]);
+export const GLOBAL_PATHS = Object.freeze([CHECKER_PATH, WORKFLOW_PATH, PREDECESSORS_PATH]);
 
 /** Exactly the keys a pin entry may carry. Anything else is refused. */
 export const PIN_ENTRY_KEYS = Object.freeze([
@@ -169,6 +167,33 @@ export function loadPins(repoRoot = REPO_ROOT) {
   return JSON.parse(readFileSync(resolve(repoRoot, PINS_PATH), "utf8"));
 }
 
+function loadPredecessors(pinIds, read = readFileSync) {
+  let raw;
+  try {
+    raw = read(resolve(REPO_ROOT, PREDECESSORS_PATH), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
+  const entries = JSON.parse(raw);
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+    throw new Error("expected an object keyed by pin id");
+  }
+  for (const [id, entry] of Object.entries(entries)) {
+    if (id === "$comment" && typeof entry === "string") continue;
+    if (!pinIds.includes(id)) throw new Error("unknown predecessor key");
+    if (
+      !entry || typeof entry !== "object" || Array.isArray(entry) ||
+      Object.keys(entry).some((key) => key !== "manifestSha256" && key !== "specContentHash") ||
+      typeof entry.manifestSha256 !== "string" || !SHA256_HEX.test(entry.manifestSha256) ||
+      typeof entry.specContentHash !== "string" || !PREFIXED_SHA256.test(entry.specContentHash)
+    ) {
+      throw new Error(`invalid predecessor hash pair for ${id}`);
+    }
+  }
+  return entries;
+}
+
 export function loadMap(repoRoot = REPO_ROOT) {
   const map = JSON.parse(readFileSync(resolve(repoRoot, MAP_PATH), "utf8"));
   const declared = JSON.stringify(map.globalPaths);
@@ -176,7 +201,7 @@ export function loadMap(repoRoot = REPO_ROOT) {
     throw new Error(
       `${MAP_PATH} declares globalPaths ${declared}, but the checker's own set is ` +
         `${JSON.stringify([...GLOBAL_PATHS])}. The map may not narrow the rule that ` +
-        "makes a change to the checker or the workflow touch every pin.",
+        "makes a change to a global path touch every pin.",
     );
   }
   return map;
@@ -229,7 +254,7 @@ export function checkPinsStructure(pins) {
         fail(
           id,
           `pin entry carries "${key}", which is not one of ${PIN_ENTRY_KEYS.join(", ")}. ` +
-            "Every value in this public file is a published URL or the hash of a published " +
+            "Every value in this public file is a published URL or the hash of a generated " +
             "artifact; a free-text or structured provenance note is not one, and a hash " +
             "mismatch proves different, not behind.",
         );
@@ -270,7 +295,7 @@ export function checkPinsStructure(pins) {
  * Classify ONE fetched manifest against its pin. `fetched` is
  * `{ ok, status, body }` or `{ ok: false, status, error }`.
  */
-export function classifyPin({ pin, url, fetched }) {
+export function classifyPin({ pin, url, fetched, predecessors = {} }) {
   const base = {
     id: pin.id,
     file: pin.file,
@@ -341,6 +366,20 @@ export function classifyPin({ pin, url, fetched }) {
   const manifestMoved = publishedManifestSha256 !== pin.manifestSha256;
   const contentMoved = publishedSpecContentHash !== pin.specContentHash;
   if (manifestMoved || contentMoved) {
+    const previous = predecessors[pin.id];
+    if (
+      previous?.manifestSha256 === publishedManifestSha256 &&
+      previous.specContentHash === publishedSpecContentHash
+    ) {
+      return {
+        ...base,
+        publishedManifestSha256,
+        publishedSpecContentHash,
+        outcome: "match",
+        matchedPredecessor: true,
+        detail: "published manifest matches the temporary predecessor",
+      };
+    }
     const moved = [
       manifestMoved ? "manifestSha256" : null,
       contentMoved ? "specContentHash" : null,
@@ -374,7 +413,7 @@ async function defaultFetchManifest(url) {
 }
 
 /** Fetch and classify every pin, in pin-file order. */
-export async function runCheck({ pins, fetchManifest = defaultFetchManifest }) {
+export async function runCheck({ pins, predecessors, fetchManifest = defaultFetchManifest }) {
   const results = [];
   for (const pin of pins.manifests) {
     const url = publishedUrlFor(pins, pin);
@@ -386,7 +425,7 @@ export async function runCheck({ pins, fetchManifest = defaultFetchManifest }) {
       // the URL are what a reader needs, and they are already here.
       fetched = { ok: false, status: 0 };
     }
-    results.push(classifyPin({ pin, url, fetched }));
+    results.push(classifyPin({ pin, url, fetched, predecessors }));
   }
   return results;
 }
@@ -402,7 +441,7 @@ function pathTouches(touched, mapped) {
 /**
  * Which pin ids a diff touches.
  *
- *   - the checker or the workflow  -> EVERY id (they change what the gate
+ *   - global paths                 -> EVERY id (they change what the gate
  *     itself decides, so no pin's silence is trustworthy any more);
  *   - a mapped path                -> that pin's id;
  *   - the pin file                 -> the ids whose ENTRY changed
@@ -946,6 +985,7 @@ export async function runCli({
   argv = [],
   env = {},
   fetchManifest,
+  readPredecessors,
   runGit = git,
   log = console.log,
   logError = console.error,
@@ -979,6 +1019,14 @@ export async function runCli({
         `[${pinIds.join(", ")}] — every pin needs a path list before this gate can decide ` +
         "which diffs adopt it.",
     );
+    return 2;
+  }
+
+  let predecessors;
+  try {
+    predecessors = loadPredecessors(pinIds, readPredecessors);
+  } catch (err) {
+    logError(`ERROR: could not load ${PREDECESSORS_PATH}: ${err.message}`);
     return 2;
   }
 
@@ -1071,8 +1119,10 @@ export async function runCli({
     }
   }
 
-  const results = await runCheck(fetchManifest ? { pins, fetchManifest } : { pins });
+  const results = await runCheck({ pins, predecessors, fetchManifest });
   log(formatTable(results));
+  const previous = results.filter((r) => r.matchedPredecessor).map((r) => r.id);
+  if (previous.length) log(`::notice::Matched only by predecessor: ${previous.join(", ")}`);
   log("");
 
   const verdict = decide({ event, results, touchedPinIds });
@@ -1086,7 +1136,7 @@ export async function runCli({
   if (!verdict.red) {
     log(
       verdict.warning.length === 0
-        ? `ok: all ${results.length} published conformance manifests match their pins.`
+        ? `ok: all ${results.length} published conformance manifests match their pins${previous.length ? " or predecessors" : ""}.`
         : `ok (warnings only): ${verdict.warning.length} pin(s) differ from the published ` +
             "manifest, and this diff adopts none of them.",
     );

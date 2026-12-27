@@ -46,6 +46,7 @@ import {
   MOVE_RULE,
   PIN_ENTRY_KEYS,
   PINS_PATH,
+  PREDECESSORS_PATH,
   WORKFLOW_PATH,
   changedMapPinIdsBetween,
   changedPinIdsBetween,
@@ -149,10 +150,8 @@ const FROZEN_PUBLISHED_2026_09_12 = path.join(FIXTURES, "published-2026-09-12");
  */
 const FROZEN_PUBLISHED_2026_08_28 = path.join(FIXTURES, "published-2026-08-28");
 /**
- * Every capture directory, NEWEST FIRST. Each reconciliation and each adoption
- * freezes the body it adopted in a capture of its own beside its own receipt,
- * so the ADOPTED body of a pin is the one in the newest capture that carries
- * its file: `published-2026-10-02` holds the app body alone, like
+ * Historical captures, newest first. Each receipt records only the files
+ * fetched on that date. For example, `published-2026-10-02` holds the app body alone, like
  * `published-2026-09-10`, that the 2026-10-02 round re-pinned hashes-only after
  * the design source changed one sentence of the application drawing (the two
  * bodies that gained a surface that day are not adopted, so not frozen here),
@@ -195,9 +194,8 @@ const CAPTURES = [
   FROZEN_PUBLISHED_2026_08_28,
 ];
 /**
- * Positive checker input: the committed canonical manifests. Publication
- * identity is checked by the required upstream-drift road; its evidence stays
- * private. Historical HTTP snapshots remain immutable negative inputs here.
+ * The committed manifests supply the current and predecessor bytes.
+ * Historical HTTP snapshots remain immutable records of earlier fetches.
  */
 const adoptedBodyFor = (file) =>
   readFileSync(path.join(REPO_ROOT, "tests/e2e/design/conformance/manifests", file));
@@ -543,17 +541,11 @@ describe("criterion 1 — the five outcomes are reported, never silently passed"
         const parsed = JSON.parse(bytes.toString("utf8"));
         expect(parsed.schemaVersion, row.file).toBe(row.schemaVersion);
         expect(parsed.contentHash, row.file).toBe(row.contentHash);
+        // The captured bytes determine identity, regardless of capture date.
         if (bytes.equals(adoptedBodyFor(row.file))) {
-          // The adopted row IS the pin: this receipt is the provenance of the
-          // adoption — the pins name bytes whose fetch is recorded, not bytes
-          // someone typed. The row is judged by its BYTES, not by which
-          // directory it sits in, because a body that did not move between two
-          // fetches is the adopted body in both of their captures.
           expect(row.sha256, row.file).toBe(pin.manifestSha256);
           expect(row.contentHash, row.file).toBe(pin.specContentHash);
         } else {
-          // A row a later capture superseded stays exactly as it was fetched,
-          // and is a drift input now rather than the pin.
           expect(row.sha256, row.file).not.toBe(pin.manifestSha256);
           expect(row.contentHash, row.file).not.toBe(pin.specContentHash);
         }
@@ -581,14 +573,8 @@ describe("criterion 1 — the five outcomes are reported, never silently passed"
   });
 
   it("EVERY dated published capture receipt still describes its own frozen bytes", () => {
-    // The receipt of the newest round is checked above against the pins; the
-    // receipts of the earlier rounds are checked here against THEMSELVES. A
-    // reconciliation retargets the suite's zero-drift input to its own frozen
-    // set, and without this the previous rounds' receipts would stop being
-    // read at all — a historical body could be edited, or its receipt deleted,
-    // and nothing would say so. Historical rows are deliberately NOT compared
-    // with the current pins: naming bytes the pins have since moved past is
-    // exactly what an archived round is for.
+    // Discover archived rounds independently of CAPTURES. Their receipts
+    // describe the bytes fetched then, even when publication has moved on.
     const rounds = readdirSync(FIXTURES, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name.startsWith("published-"))
       .map((entry) => entry.name)
@@ -1202,8 +1188,8 @@ describe("criterion 2 — the trigger rule", () => {
     expect(verdict.warning).toHaveLength(5);
   });
 
-  it("a diff touching the checker or the workflow is red for EVERY drifted pin", () => {
-    for (const global of [CHECKER_PATH, WORKFLOW_PATH]) {
+  it("a diff touching any global path is red for EVERY drifted pin", () => {
+    for (const global of [CHECKER_PATH, WORKFLOW_PATH, PREDECESSORS_PATH]) {
       const touchedPinIds = resolveTouchedPinIds({ touchedPaths: [global], map });
       expect(touchedPinIds, global).toEqual(ALL_IDS);
       const verdict = decide({ event: "pull_request", results: driftedAll, touchedPinIds });
@@ -1259,7 +1245,7 @@ describe("criterion 2 — the trigger rule", () => {
     // every id, and `loadMap` refuses a declared set the checker disagrees
     // with before any of this is reached.
     expect(resolveTouchedPinIds({ touchedPaths: [MAP_PATH], map: tampered })).toEqual(ALL_IDS);
-    expect(GLOBAL_PATHS).toEqual([CHECKER_PATH, WORKFLOW_PATH]);
+    expect(GLOBAL_PATHS).toEqual([CHECKER_PATH, WORKFLOW_PATH, PREDECESSORS_PATH]);
   });
 
   it("changedPinIdsBetween names the entries that moved, and a moved base URL moves every pin", () => {
@@ -1311,7 +1297,7 @@ describe("criterion 2 — the trigger rule", () => {
     for (const p of map.globalPaths) {
       expect(() => readFileSync(path.join(REPO_ROOT, p)), p).not.toThrow();
     }
-    expect(map.globalPaths).toEqual([CHECKER_PATH, WORKFLOW_PATH]);
+    expect(map.globalPaths).toEqual([CHECKER_PATH, WORKFLOW_PATH, PREDECESSORS_PATH]);
   });
 
   it("every pin's committed manifest copy is one of its mapped paths", () => {
@@ -1375,7 +1361,7 @@ describe("criterion 2 — the trigger rule", () => {
 // ---------------------------------------------------------------------------
 
 /** Runs the real CLI body with the fetch, git and streams injected. */
-async function cli({ argv = [], env = {}, fetchManifest, gitOut = {} } = {}) {
+async function cli({ argv = [], env = {}, readPredecessors, fetchManifest, gitOut = {} } = {}) {
   const out = [];
   const err = [];
   const gitCalls = [];
@@ -1411,11 +1397,78 @@ async function cli({ argv = [], env = {}, fetchManifest, gitOut = {} } = {}) {
     env,
     fetchManifest: fetchManifest ?? fixtureFetcher(SUPERSEDED),
     runGit,
+    readPredecessors,
     log: (line) => out.push(String(line)),
     logError: (line) => err.push(String(line)),
   });
   return { exitCode, out: out.join("\n"), err: err.join("\n"), gitCalls };
 }
+
+describe("temporary publication predecessors", () => {
+  const retro = (file) => adoptedBodyFor(`retro/${file}`);
+  const previous = JSON.parse(readFileSync(path.join(REPO_ROOT, PREDECESSORS_PATH), "utf8"));
+
+  it("records exactly the five pins and both hashes of their retro bytes", () => {
+    expect([...ALL_IDS].sort()).toEqual([
+      "app", "app-components", "app-connectors", "app-extensions", "app-notifications",
+    ]);
+    expect(Object.keys(previous).sort()).toEqual(["$comment", ...ALL_IDS].sort());
+    for (const pin of pins.manifests) {
+      const body = retro(pin.file);
+      expect(previous[pin.id]).toEqual({
+        manifestSha256: createHash("sha256").update(body).digest("hex"),
+        specContentHash: JSON.parse(body.toString()).contentHash,
+      });
+    }
+  });
+
+  it("matches the same id and names only predecessor matches in the notice", async () => {
+    const fetchManifest = fixtureFetcher((file) => ({
+      body: file === "app.json" ? retro(file) : adoptedBodyFor(file),
+    }));
+    const results = await runCheck({ pins, fetchManifest, predecessors: previous });
+    expect(byId(results, "app")).toMatchObject({ outcome: "match", detail: expect.stringMatching(/predecessor/) });
+    const run = await cli({ fetchManifest });
+    expect(run.exitCode).toBe(0);
+    expect(run.out.split("\n").filter((line) => line.startsWith("::notice::"))).toEqual([
+      "::notice::Matched only by predecessor: app",
+    ]);
+  });
+
+  it.each([
+    ["another id", retro("app-components.json"), previous.app],
+    ["only contentHash", Buffer.concat([retro("app.json"), Buffer.from("\n")]), previous.app],
+    ["only byte hash", retro("app.json"), { ...previous.app, specContentHash: previous["app-components"].specContentHash }],
+    ["a third body", readFileSync(path.join(SUPERSEDED, "app.json")), previous.app],
+  ])("rejects %s", async (_, body, entry) => {
+    const results = await runCheck({
+      pins,
+      predecessors: { ...previous, app: entry },
+      fetchManifest: fixtureFetcher(() => ({ body })),
+    });
+    expect(byId(results, "app").outcome).toBe("drift");
+  });
+
+  it("reports drift when the predecessor file is absent", async () => {
+    const run = await cli({
+      readPredecessors: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
+      fetchManifest: fixtureFetcher((file) => ({ body: retro(file) })),
+    });
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain("DRIFT");
+  });
+
+  it.each([
+    { unknown: previous.app },
+    { app: { ...previous.app, extra: true } },
+    { app: { ...previous.app, manifestSha256: "bad" } },
+    { app: { ...previous.app, specContentHash: previous.app.manifestSha256 } },
+  ])("exits 2 for malformed predecessor data %j", async (invalid) => {
+    const run = await cli({ readPredecessors: () => JSON.stringify({ ...previous, ...invalid }) });
+    expect(run.exitCode).toBe(2);
+    expect(run.err).toContain(PREDECESSORS_PATH);
+  });
+});
 
 describe("criterion 2 — the CLI turns that rule into a diff, an annotation and an exit code", () => {
   it("diffs the branch against its merge base with the resolved base (three dots)", async () => {
@@ -1493,6 +1546,7 @@ describe("criterion 2 — the CLI turns that rule into a diff, an annotation and
     expect(run.exitCode).toBe(0);
     expect(run.out).not.toContain("::error");
     expect(run.out).not.toContain("::warning");
+    expect(run.out).not.toContain("::notice::");
     expect(run.out).toContain("ok: all 5 published conformance manifests match their pins.");
   });
 });
@@ -1577,9 +1631,9 @@ describe("cinatra#3421 — a shared-file touch is attributed per pin, not to eve
     }
   });
 
-  it("the CHECKER and the workflow still touch every pin, and an unreadable shared file still does", () => {
-    expect(GLOBAL_PATHS).toEqual([CHECKER_PATH, WORKFLOW_PATH]);
-    for (const global of [CHECKER_PATH, WORKFLOW_PATH]) {
+  it("all global paths still touch every pin, and an unreadable shared file still does", () => {
+    expect(GLOBAL_PATHS).toEqual([CHECKER_PATH, WORKFLOW_PATH, PREDECESSORS_PATH]);
+    for (const global of [CHECKER_PATH, WORKFLOW_PATH, PREDECESSORS_PATH]) {
       expect(resolveTouchedPinIds({ touchedPaths: [global], map }), global).toEqual(ALL_IDS);
     }
     // Fail-closed, unchanged: a shared file whose changed part cannot be

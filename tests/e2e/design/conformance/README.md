@@ -79,19 +79,18 @@ The fence and the reasons for each of its three refusals live in
 
 ## Spec pinning (`conformance-pins.json`)
 
-Each manifest is pinned twice: `manifestSha256` (sha256 of the committed
+Each pin checks two hashes. `manifestSha256` (sha256 of the committed
 verbatim generated artifact under `manifests/`) and `specContentHash` (the
-manifest's embedded spec-source hash). Any mismatch is a distinct
-`PIN INTEGRITY` red.
+manifest's embedded spec-source hash) must both agree. A mismatch fails
+`PIN INTEGRITY`.
 
 **Repo-pin fallback → published switch (no code change):** while
 `source: "repo"`, the suite verifies against the committed artifact only.
-Once the docs wave publishes the manifests under
-`https://docs.cinatra.ai/references/design/conformance/`, flip `source` to
-`"published"` — the suite then also fetches the published manifest and a
-byte-hash mismatch is a distinct `UPSTREAM DRIFT` red (upstream regenerated
-the manifest: review the spec change, re-pin, and adjust coverage in the same
-PR).
+With `source: "published"` it also fetches the published manifest. During the
+default-theme rollout, only the pin's byte hash or the same id's exact byte
+hash in `../conformance-predecessors.json` passes that check. Any other
+body fails `UPSTREAM DRIFT`. Delete the predecessor file once all five URLs
+serve the new pins. Local integrity always requires the new hashes.
 
 Adopting a new upstream manifest = replace the file under `manifests/`
 verbatim + update both hashes in `conformance-pins.json` in the same commit. The
@@ -107,14 +106,12 @@ the change, drivers and harness mounts included, and a hash-only re-pin is
 refused. See
 [`docs/internals/contracts/design-conformance-pin-drift.md`](../../../../docs/internals/contracts/design-conformance-pin-drift.md).
 
-## Committed but not yet pinned: what a wave may drive
+## Staged manifests and driver coverage
 
-A drawing whose manifest is committed under `manifests/` but is NOT named in
-`conformance-pins.json` is mid-adoption: one wave at a time lands its drivers,
-and the pin — the ratchet — is granted only once every surface of that drawing
-is covered. Until then `functional-acceptance.spec.ts` generates the same
-battery for the surfaces that DO have a driver, and a surface no wave has
-reached yet simply has no test.
+Staged manifests include the retro copies of pinned drawings and pages
+still gaining drivers. For both groups, `functional-acceptance.spec.ts`
+runs the existing drivers. A new page joins the pin gate once every
+surface is covered.
 
 That is not a licence to write a driver for a surface the product does not have
 yet. The standing rule for every adoption wave:
@@ -245,16 +242,16 @@ REMOVE the corresponding exemption in the same PR.
 ## Packs (cinatra#4728, cinatra#5614)
 
 A manifest names the theme pack its drawing is graded in: a `1.0.0` manifest
-carries no `pack` and reads as retro, a `1.1.0` manifest names its pack. The
-committed copies mirror the design source's `conformance/` folder, so a drawing
-of another pack sits in that pack's folder. The design source names the default
+carries no `pack` and reads as retro, a `1.1.0` manifest names its pack.
+The design source names the default
 theme `shadcn-neutral`; the application ships it as `neutral`
 (`scripts/design/pack-map.json`), and `MANIFEST_PACK_IDS` in `manifest-loader.ts`
 maps the one to the other. The design source's older pack `neutral` is not the
 default theme, and a manifest that names it is refused.
-`manifests/shadcn-neutral/<page>.json` is the copy of
-`conformance/shadcn-neutral/<page>.json`, one for each retro drawing committed
-here. A pin or a STAGED record names it by that path.
+The five top-level pins grade the default theme. Their former bytes under
+`manifests/retro/` keep the retro theme covered. The three unpinned pages
+keep their retro copies at the top level and their default copies under
+`manifests/shadcn-neutral/`.
 
 The suite opens every page in the default pack, `neutral` (the cookie in
 `tests/e2e/config/design.config.ts`). The retro pack stays graded:
@@ -275,11 +272,7 @@ since the application emits the same `data-conformance-id` whichever pack is on.
 The pack-independent checks (allowlist, composer family, pin integrity,
 duplicate surfaces) run once.
 
-The default pack's manifests are **staged, not pinned**: the design source has
-not published them, the pin follows publication (the ratified order of the
-conformance lifecycle: publish, drive, pin), and the `design-pin-drift` job
-fetches the published copy of every pin, so it is red for a pin it cannot fetch.
-Their bytes are locked by the STAGED record in
+The STAGED record locks the bytes of every unpinned manifest in
 `scripts/design/__tests__/conformance-manifest-staging.test.mjs`. A staged
 manifest generates a test only for an aspect a driver declares; the ratchet that
 makes every declared aspect a test starts with the pin.

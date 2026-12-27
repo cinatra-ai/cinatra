@@ -146,6 +146,7 @@ describe("cinatra#6443: a change that cannot reach the drawn app selects no desi
       "src/lib/notes.md",
       "pnpm-lock.yaml",
       "tests/e2e/design/conformance-pins.json",
+      "tests/e2e/design/conformance-predecessors.json",
       "scripts/ci/design-select.mjs",
       "scripts/ci/__tests__/design-select-file-kinds.test.mjs",
     ]) {

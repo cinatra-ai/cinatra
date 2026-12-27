@@ -8,8 +8,8 @@
 // while allowlist.json is a shrink-only ratchet that may not gain entries".
 //
 // This file pins that adoption where it can be checked without booting a
-// browser: the committed artifact really is the published bytes, both pin
-// hashes agree with it, every gained surface is declared with the shape the
+// browser: both pin hashes agree with the committed artifact,
+// every gained surface is declared with the shape the
 // drivers answer, each has a registered driver, and the allowlist gained
 // nothing.
 

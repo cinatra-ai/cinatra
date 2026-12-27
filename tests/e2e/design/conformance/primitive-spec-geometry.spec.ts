@@ -40,9 +40,8 @@ import { openInPack } from "../pack-state";
 openInPack(test, "retro");
 
 /**
- * The pinned app-connectors spec §I — the toolbar's segmented filter. The exact
- * pin is conformance-pins.json's `app-connectors` entry (unchanged by this
- * spec); its `$specCommit` names the source these two values were read from.
+ * The toolbar readings come from the retro connectors drawing. Its
+ * manifest is staged under manifests/retro/app-connectors.json.
  */
 const SPEC_TOGGLE_RADIUS_PX = "7px";
 /** …and the closing CTA ("the outline variant at the small size, 32px tall"). */

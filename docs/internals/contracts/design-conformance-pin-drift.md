@@ -1,7 +1,7 @@
 # The design conformance pin-drift check (`design-pin-drift`)
 
 The design-system source of truth decides how the app must look. This repo
-proves it conforms by testing against **pinned** copies of the published
+proves it conforms by testing against **pinned** copies of the generated
 conformance manifests — `tests/e2e/design/conformance-pins.json` and the
 verbatim artifacts beside it under
 `tests/e2e/design/conformance/manifests/`. The suite that consumes them is
@@ -11,7 +11,7 @@ this page documents the gate that watches the pins themselves.
 
 Until cinatra#3057 nothing told anyone when a published manifest no longer
 matched its pin. The functional-acceptance suite carried an `UPSTREAM DRIFT`
-assertion, but it is skipped while a pin says `source: "repo"` (all five do),
+assertion, but it was skipped for `source: "repo"` (all five at the time),
 and its workflow runs only on a path-filtered `pull_request` and never on
 `main`. So the assertion had never run once, and all five published manifests
 had moved away from their pins with no check saying a word.
@@ -33,9 +33,15 @@ For every entry in `conformance-pins.json` the checker fetches
 | --- | --- |
 | `http-failure` | a network error, or a non-2xx status |
 | `invalid-json` | the body does not parse as JSON (an HTML error page, for instance) |
-| `schema-failure` | it parses but is not a conformance manifest: `schemaVersion` is not `"1.0.0"`, or `contentHash` is missing or not `sha256:<64 hex>` |
-| `drift` | the published bytes do not hash to `manifestSha256`, **or** the published `contentHash` differs from `specContentHash` — both compared unconditionally, so neither hash can hide behind the other |
-| `match` | both hashes agree |
+| `schema-failure` | the object lacks a valid `sha256:<64 lowercase hex>` content hash or a supported shape (1.0.0 without a pack, 1.1.0 with a kebab-case pack id) |
+| `drift` | neither the pin nor its temporary predecessor matches both hashes |
+| `match` | both hashes agree with one permitted pair for this id |
+
+During the default-theme rollout, [conformance-predecessors.json](../../../tests/e2e/design/conformance-predecessors.json)
+records the previous byte and spec hashes for each pin. The checker tries the
+pin first and names any predecessor matches in a notice. A missing file
+disables this fallback. Invalid JSON, unknown ids or keys, and malformed
+hash pairs stop the gate with exit `2`. Local integrity still checks the pin alone.
 
 It prints a per-pin table (id, file, pinned and published hashes, outcome) and,
 for every non-`match` pin, a block naming the pin id, the manifest file, the
@@ -78,7 +84,7 @@ refuses a mapped path that no longer exists, so the map cannot rot quietly.
   than what one pin adopts.
 - **A diff that touches the shared driver file** touches the ids whose **driver
   block** changed. The paragraph below states how a block is attributed.
-- **A diff that touches the checker or the workflow** touches every id. Those
+- **A diff touching the checker, workflow or predecessor file** touches every id. Those
   change what the gate itself decides, so after such a change no pin's silence is
   trustworthy.
 - **A push to `main` or a `workflow_dispatch`** is red on **any** non-`match`
@@ -1134,6 +1140,19 @@ pin moved.
 | `app-connectors` | `match` | nothing — the served body is still the pinned artifact | none |
 | `app-notifications` | `match` | nothing — the served body is still the pinned artifact | none |
 
+## Default-theme adoption ahead of publication
+
+The five pins now cover `shadcn-neutral` (schema 1.1.0). The staged copies
+under `manifests/retro/` preserve the previous drawings for retro grading.
+Only `app-extensions` gains a surface. The existing card fixture and driver
+cover `extension-listing-card-no-logo`, including its display name and
+`kind:skill` state. It uses the shared listing-card test-ID contract.
+
+The functional suite also accepts the same id's predecessor byte hash for
+its three `published` pins. Once all five URLs serve the pinned bytes,
+delete the predecessor file and remove its global paths, selector rule,
+fallback code and temporary tests. Keep the staged retro drawings.
+
 ## Running it locally
 
 ```sh
@@ -1142,8 +1161,6 @@ node scripts/ci/design-pin-drift.mjs --event push-main
 pnpm exec vitest run --config vitest.config.ts scripts/ci/__tests__/design-pin-drift.test.mjs
 ```
 
-The unit suite needs no network: it runs the checker against the frozen
-published bodies, each pin served the body of the newest capture that carries
-its file (the adopted set — five `match`es), against the superseded bodies
-frozen beside each reconciliation (the drift sets), against the committed
-manifest copies, and against one fixture per failure outcome.
+The offline unit suite uses the committed pins for exact matches and the
+retro files for predecessor matches. It verifies historical fetch receipts
+against their own frozen bytes and uses superseded bodies for drift cases.

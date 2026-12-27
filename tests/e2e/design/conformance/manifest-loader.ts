@@ -127,6 +127,19 @@ export function loadSpecPins(): SpecPins {
   return JSON.parse(raw) as SpecPins;
 }
 
+/** Temporary publication window. Local integrity always uses the pin alone. */
+export function upstreamByteHashes(pin: SpecPin): string[] {
+  const hashes = [pin.manifestSha256];
+  try {
+    const raw = readFileSync(path.join(CONFORMANCE_DIR, "..", "conformance-predecessors.json"), "utf8");
+    const previous = JSON.parse(raw)[pin.id]?.manifestSha256;
+    if (typeof previous === "string") hashes.push(previous);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return hashes;
+}
+
 /**
  * Allowlist entry (shrink-only ratchet). WITHOUT `aspects`: the whole surface
  * is exempt (pre-#986 shape). WITH `aspects` (cinatra#986): ONLY the named
@@ -186,11 +199,10 @@ export function loadPinnedManifests(pins: SpecPins): PinnedManifest[] {
  */
 /**
  * Every manifest committed under manifests/, as the file name conformance-pins.json
- * would use for it. The directory mirrors the design source's `conformance/`
- * folder: a drawing graded in the retro pack sits at the top (`app.json`), a
- * drawing of another pack sits in that pack's folder (`shadcn-neutral/app.json`,
- * the default pack). One level of folders, sorted, so a generated test list is
- * deterministic.
+ * would use for it. Pinned drawings sit at the top (`app.json`); a staged drawing
+ * may sit there too, or in its pack's folder (`retro/app.json`,
+ * `shadcn-neutral/app-artifacts.json`). One level of folders, sorted, so a
+ * generated test list is deterministic.
  */
 export function listCommittedManifestFiles(): string[] {
   const dir = path.join(CONFORMANCE_DIR, "manifests");
