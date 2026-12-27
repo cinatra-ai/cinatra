@@ -1632,7 +1632,7 @@ describe("core/extension border — pack-step-kind-in-core", () => {
   it("the real table has no pack-named kind and only the recorded kinds are unused", () => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    const keys = ["final-list-review", "scrape-schema-review", "wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
+    const keys = ["wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
     for (const rule of ["pack-step-kind-in-core", "unused-step-kind"]) {
       const expected = rule === "unused-step-kind" ? keys : [];
       expect(doc.rules).toContain(rule);

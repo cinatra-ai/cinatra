@@ -2710,8 +2710,7 @@ pack stays in the universe after it leaves the locks until its kind is gone.
 A tree with no kind table fails closed. The `unused-step-kind` rule reads the
 same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
 a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
-which agents installed at runtime declare to identify setup forms, and
-`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+which agents installed at runtime declare to identify setup forms
 (cinatra#5849).
 The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an

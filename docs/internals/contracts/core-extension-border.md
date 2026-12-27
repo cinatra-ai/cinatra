@@ -932,9 +932,8 @@ a `cinatra.fieldRenderers[].kind` string in a package manifest pinned by either 
 or development lock. The gate reads both sets of manifests from `extensions/` and fails closed
 if a pinned manifest is unreadable. Direct registrations, bare aliases, flow references and
 runtime installations do not count. The ledger tracks each occurrence by file and kind.
-It has three entries (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
-declare to identify setup forms, and `final-list-review` and `scrape-schema-review`, which no
-pinned agent declares any more and a later change removes.
+It has one entry (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
+declare to identify setup forms.
 
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
