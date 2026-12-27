@@ -33,6 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { organizationOfCall } from "@cinatra-ai/mcp-server/caller-organization";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
@@ -66,7 +67,7 @@ export function roleHintsFromActorEnvelope(
   };
 }
 
-/** What an actor envelope says about its caller, as far as the platform role needs it. */
+/** What an actor envelope says about its caller, as far as the caller's rights need it. */
 export type CallerEnvelope = {
   actorType?: string;
   userId?: string | null;
@@ -75,15 +76,40 @@ export type CallerEnvelope = {
   oboCeiling?: unknown;
 };
 
-/** Whether the call is made for a person by something else: an agent, a run, a bounded or borrowed identity. */
-function actsOnBehalf(actor: CallerEnvelope): boolean {
-  if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) return true;
+type OrganizationCaller = CallerEnvelope & { orgId?: string | null };
+
+/** Whether a person calls for themselves, directly or in the chat: no agent, no run, no bounded or borrowed identity. */
+function isPersonalCall(actor: CallerEnvelope): boolean {
   const frame = mcpRequestContextStorage.getStore();
-  return Boolean(
-    frame &&
-      (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor || frame.a2aActorContext ||
-        frame.userIsCaller === false),
-  );
+  return actor.actorType !== "a2a" &&
+    actor.tokenScopes === undefined &&
+    actor.oboCeiling === undefined &&
+    !frame?.runId && !frame?.runAttempt && !frame?.oboCeiling &&
+    !frame?.a2aActorContext && frame?.userIsCaller !== false &&
+    (!frame?.delegatedActor || frame.delegatedActor.delegation === "chat");
+}
+
+/** Whether the call is made for a person by something else, the chat's model included. */
+function actsOnBehalf(actor: CallerEnvelope): boolean {
+  return !isPersonalCall(actor) || Boolean(mcpRequestContextStorage.getStore()?.delegatedActor);
+}
+
+/** The session of the request, only when it is the caller's own. */
+async function callerSession(actor: CallerEnvelope) {
+  const { getAuthSession } = await import("@/lib/auth-session");
+  const session = await getAuthSession();
+  return session?.user?.id === actor.userId ? session : undefined;
+}
+
+/** Delegated calls have only the organization their token states. */
+export async function resolveCallerOrganization(actor: OrganizationCaller): Promise<string | undefined> {
+  const personal = isPersonalCall(actor) && !mcpRequestContextStorage.getStore()?.delegatedActor;
+  return organizationOfCall({
+    orgId: actor.orgId,
+    userId: actor.userId,
+    readSession: personal ? async () => (await import("@/lib/auth-session")).getAuthSession() : undefined,
+    pool: async () => (await import("@/lib/better-auth-db")).betterAuthPool,
+  });
 }
 
 /**
@@ -110,17 +136,52 @@ export async function resolveCallerPlatformRole(
   if (!userId) return undefined;
   if (actsOnBehalf(actor)) return "member";
   try {
-    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-    const session = await getAuthSession();
-    if (session?.user?.id === userId) return isPlatformAdmin(session) ? "platform_admin" : "member";
+    const session = await callerSession(actor);
+    if (session) {
+      const { isPlatformAdmin } = await import("@/lib/auth-session");
+      return isPlatformAdmin(session) ? "platform_admin" : "member";
+    }
   } catch {
     // No request, or a failed session read: the stored role decides.
   }
   try {
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    return (await readUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
+    const { lookupUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await lookupUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
   } catch {
     return undefined;
+  }
+}
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "teamIds" | "projectGrants"> & {
+  organizationId?: string;
+  roleNames?: string[];
+};
+
+/**
+ * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the teams,
+ * project grants and role names of the caller's own user id in the resolved
+ * organization. These three are read only for a person's own call, and together:
+ * when one read fails, none of them is returned.
+ */
+export async function resolveCallerRights(actor: OrganizationCaller): Promise<CallerRights> {
+  const { userId } = actor;
+  const orgId = await resolveCallerOrganization(actor);
+  const platformRole = await resolveCallerPlatformRole(actor);
+  const rights: CallerRights = {
+    ...(orgId && { organizationId: orgId }),
+    ...(platformRole && { platformRole }),
+  };
+  if (!platformRole || !userId || !orgId || !isPersonalCall(actor)) return rights;
+
+  try {
+    const { readTeamsForUser, readProjectGrantsForUser } = await import("@/lib/better-auth-db");
+    const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    const projectGrants = await readProjectGrantsForUser(userId, orgId, { teamIds });
+    const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
+    return { ...rights, teamIds, projectGrants, roleNames };
+  } catch {
+    return rights;
   }
 }
 

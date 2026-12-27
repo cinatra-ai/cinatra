@@ -66,7 +66,7 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectGrantsForUser: vi.fn(async () => []),
-  readUserIsPlatformAdmin: vi.fn(async (userId: string) => userId === "user-admin"),
+  lookupUserIsPlatformAdmin: vi.fn(async (userId: string) => userId === "user-admin"),
 }));
 vi.mock("../../llm-matching/event-hooks", () => ({ enqueueInlineForSkill: vi.fn(), cleanupForSkill: vi.fn() }));
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {} }));

@@ -34,7 +34,7 @@
 // it is the `org_id` column of the matched service_accounts row, never a
 // caller-suppliable operand. The cookie and localhost-admin arms return
 // `orgId: null`: their org is resolved by the transport from
-// `session.activeOrganizationId` / the dev first-org fallback respectively, so
+// live session membership / the dev first-org fallback respectively, so
 // this function never overrides those coherent sources.
 //
 // Mirrors the existing resolvedOrgId fallback at index.tsx ~973-980 exactly.
@@ -43,7 +43,10 @@
 // ---------------------------------------------------------------------------
 
 import { mapMembershipRoleToOrgRole, type McpOrgRole } from "./auth-plugins";
+import { orgMembershipExists } from "./caller-organization";
 import type { ServiceAccountActorIdentity } from "./service-accounts";
+
+export { orgMembershipExists };
 
 export type ActorIdentityPool = {
   query<T = unknown>(
@@ -101,35 +104,6 @@ export type ResolvedActorIdentity = {
   userId: string | null;
   orgId: string | null;
 };
-
-/**
- * True iff a live `public.member` row exists for the exact `{orgId, userId}`
- * pair. Used to gate service-account org composition (#1545) so a stale
- * `service_accounts.org_id` never re-admits a creator whose membership was
- * revoked. FAIL-CLOSED: any DB error returns `false` (→ org-less at this arm),
- * so a transient failure can never admit an unverified org binding; the normal
- * boundary then denies `not_org_member` (absent a dev-only bypass).
- */
-export async function orgMembershipExists(input: {
-  orgId: string;
-  userId: string;
-  pool: ActorIdentityPool;
-}): Promise<boolean> {
-  const { orgId, userId, pool } = input;
-  try {
-    const result = await pool.query<{ one: number }>(
-      'SELECT 1 AS one FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2 LIMIT 1',
-      [orgId, userId],
-    );
-    return result.rows.length > 0;
-  } catch (error) {
-    // Fail CLOSED: a membership-check error must NOT compose the org.
-    console.warn("[actor-identity] org-membership existence check failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
-  }
-}
 
 /**
  * True iff a live `public.user` row exists for the exact `id`. Gates the human
@@ -258,7 +232,7 @@ export async function resolveActorIdentity(
   const { sessionUser, requestClientId, authHeader, bearerSignatureVerified, env, isLocalhost, readServiceAccount, pool } = input;
 
   // 1. Cookie session wins if present (regression preserved). Its org is
-  //    resolved by the transport from session.activeOrganizationId, so we
+  //    resolved by the transport from live session membership, so we
   //    return orgId:null here and never override that coherent source.
   if (sessionUser?.id) return { userId: sessionUser.id, orgId: null };
 
@@ -361,8 +335,8 @@ export async function resolveActorIdentity(
 // verified-Bearer service-account org onto the request frame (#1545). Pure and
 // synchronous so the precedence contract is directly unit-testable:
 //
-//   * A higher-precedence org (delegated OBO `orgId`, cookie
-//     `session.activeOrganizationId`, or the trusted-dev coherent pair) has
+//   * A higher-precedence org (delegated OBO `orgId`, verified
+//     session membership, or the trusted-dev coherent pair) has
 //     ALREADY been assigned to `currentOrgId` before this runs — it is NEVER
 //     overridden.
 //   * Otherwise the actor-identity org is adopted ONLY when it is paired with
@@ -413,7 +387,7 @@ export function pickServerDerivedOrgId(input: {
 // Bearer org composition precedence (#1545), SERVER-DERIVED ONLY — no arm reads
 // a caller-suppliable org operand:
 //   1. delegated OBO `orgId`                    (caller's `currentOrgId`)
-//   2. cookie `session.activeOrganizationId`    (caller's `currentOrgId`)
+//   2. verified session membership              (caller's `currentOrgId`)
 //   3. trusted-dev coherent `{userId, orgId}`   (dev only; caller's inputs)
 //   4a. human authorization_code sole-membership org (← #1592; `sub` arm)
 //   4b. verified-Bearer service-account `org_id` (← #1545; the service arm)

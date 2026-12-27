@@ -549,7 +549,7 @@ function skillResourceToCeilingFacets(
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
  * team:/project: visibility branch will deny legitimate members.
- * Callers must always resolve orgId from session first.
+ * Callers supply the organization for the membership lookup.
  *
  * NOTE: readTeamsForUser returns { id, name }[] — we map .id, NOT .teamId.
  */

@@ -1,71 +1,24 @@
 import { z } from "zod";
-import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
+import type { McpRequestContext, McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
-import {
-  readTeamsForUser,
-  readProjectGrantsForUser,
-  type ProjectGrant,
-} from "@/lib/better-auth-db";
+import { resolveCallerRights } from "@cinatra-ai/agents/frame-role-hints";
 import { createProjectsPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
 
-// Resolve role hints from the Better Auth session so the kernel
-// receives `platformRole` / `teamIds` / `projectIds` rather than the
-// bare `{userId, orgId}` envelope. Mirrors
-// `resolveRoleHintsFromSession` in agent-builder. Returns a partial
-// actor extension (`roles[]`, `teamRoles{}`) the registry merges into
-// the synthesized actor so `enforceResourceAccess.deriveRoleHints` can
-// see them. Failures fall back to undefined — the kernel then applies
-// its baseline rules (member-tier deny by default).
-async function resolveActorRoleExtensionFromSession(): Promise<{
-  roles?: string[];
-  teamIds?: string[];
-  projectIds?: string[];
-  projectGrants?: ProjectGrant[];
-} | undefined> {
-  try {
-    const session = await getAuthSession();
-    if (!session) return undefined;
-    const userId = session.user?.id ?? null;
-    const orgId = session.session?.activeOrganizationId ?? null;
-    const platformAdmin = isPlatformAdmin(session);
-    // Route through the canonical resolver. teamRoles is unavailable
-    // from public."teamMember" (no role column); the resolver degrades
-    // team-owned implicit grants to {read, team} — safe.
-    const teamIds = userId && orgId
-      ? (await readTeamsForUser(userId, orgId)).map((t) => t.id)
-      : [];
-    const projectGrants = userId && orgId
-      ? await readProjectGrantsForUser(userId, orgId, { teamIds })
-      : [];
-    const roles: string[] = [];
-    if (platformAdmin) roles.push("platform_admin");
-    // Merge per-scope role grants from the role_grant store. Resolver
-    // returns distinct role names; scope-narrowing is the per-resource
-    // resolver's responsibility.
-    if (userId && orgId) {
-      try {
-        const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
-        const extra = await resolveEffectiveRoleNamesForUser(userId, orgId);
-        for (const r of extra) {
-          if (!roles.includes(r)) roles.push(r);
-        }
-      } catch {
-        // role_grant table may not exist on legacy schemas — fall through.
-      }
-    }
-    return {
-      roles,
-      teamIds,
-      // Keep projectIds for back-compat consumers that still read the
-      // binary id list (auth-policy.ts :198 / :490-491 shortcuts).
-      projectIds: projectGrants.map((g) => g.projectId),
-      projectGrants,
-    };
-  } catch {
-    return undefined;
-  }
+async function resolveActorRoleExtension(frame?: McpRequestContext) {
+  const { organizationId, platformRole, roleNames, teamIds, projectGrants } = await resolveCallerRights(frame ?? {});
+  const roles = new Set<string>();
+  if (platformRole === "platform_admin") roles.add(platformRole);
+  for (const role of roleNames ?? []) roles.add(role);
+  return {
+    ...(organizationId && { organizationId, orgId: organizationId }),
+    ...(organizationId && frame?.orgId === organizationId && frame.orgRole && { orgRole: frame.orgRole }),
+    ...(platformRole && { platformRole }),
+    ...(roles.size && { roles: [...roles] }),
+    ...(teamIds?.length && { teamIds }),
+    ...(projectGrants?.length && { projectIds: projectGrants.map((grant) => grant.projectId) }),
+    ...(projectGrants && { projectGrants }),
+  };
 }
 
 const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
@@ -177,32 +130,14 @@ export function registerProjectsPrimitives(server: McpRuntimeToolServer) {
       },
       (async (input: unknown) => {
         const requestCtx = mcpRequestContextStorage.getStore();
-        const orgId = requestCtx?.orgId ?? null;
         const userId = requestCtx?.userId ?? null;
 
-        // Propagate platformRole from the MCP request context. The
-        // session-derived `roleExt.roles` lookup below also surfaces
-        // 'platform_admin', but transport-stamped `platformRole` is the
-        // canonical (cheaper, no DB round-trip) signal — match the
-        // pattern in objects / lists / dashboards.
-        const platformRole = requestCtx?.platformRole;
         const actorBase: Record<string, unknown> = {
-          actorType: platformRole ? "human" : "model",
+          ...(await resolveActorRoleExtension(requestCtx)),
+          actorType: requestCtx?.platformRole ? "human" : "model",
           source: "agent",
         };
         if (userId) actorBase.userId = userId;
-        if (orgId) {
-          actorBase.orgId = orgId;
-          // Mirror `organizationId` so `deriveRoleHints` can pick it up
-          // through either field name.
-          actorBase.organizationId = orgId;
-        }
-        if (platformRole) actorBase.platformRole = platformRole;
-        // Transport-resolved org-membership role, coherent with the
-        // orgId/userId read from the same request-context frame above.
-        // deriveRoleHints' direct fallback (enforce-resource-access.ts)
-        // consumes it so org-admin decisions evaluate natively over MCP.
-        if (requestCtx?.orgRole) actorBase.orgRole = requestCtx.orgRole;
         // Forward the agent-run OBO scope-ceiling chain from the request frame
         // (W1 stamps `McpRequestContext.oboCeiling` for agent-run-OBO
         // delegations only). Both the kernel gate (`projects_get/update/create`
@@ -211,18 +146,6 @@ export function registerProjectsPrimitives(server: McpRuntimeToolServer) {
         // `assertProjectWritable`, and the `projects_list` filter) consult
         // `actor.oboCeiling` to confine the delegated run (W2/#1051).
         if (requestCtx?.oboCeiling) actorBase.oboCeiling = requestCtx.oboCeiling;
-
-        // Forward Better Auth role hints (platform admin flag,
-        // team/project membership) into the actor envelope.
-        const roleExt = await resolveActorRoleExtensionFromSession();
-        if (roleExt?.roles && roleExt.roles.length > 0) actorBase.roles = roleExt.roles;
-        if (roleExt?.teamIds && roleExt.teamIds.length > 0) actorBase.teamIds = roleExt.teamIds;
-        if (roleExt?.projectIds && roleExt.projectIds.length > 0) actorBase.projectIds = roleExt.projectIds;
-        // Propagate the canonical project-grant axis alongside the
-        // binary projectIds so downstream consumers
-        // (buildActorContextFromPrimitive) see grants and derive the
-        // single-source-of-truth projectIds in-kernel.
-        if (roleExt?.projectGrants) actorBase.projectGrants = roleExt.projectGrants;
 
         const result = await handler({
           primitiveName: name,

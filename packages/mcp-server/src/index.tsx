@@ -55,6 +55,7 @@ import { McpClientDetailManager, McpClientsDashboard, type OAuthClientRecord } f
 import { McpCheckResultModal } from "./components/mcp-check-result-modal";
 import { McpConsentScreen } from "./components/mcp-consent-screen";
 import { writeMcpServerLogFile } from "@/lib/mcp-logging";
+import { organizationOfCall, type CallerSession } from "./caller-organization";
 import { betterAuthPool } from "@/lib/better-auth-db";
 import { readServiceAccountByClientId } from "./service-accounts";
 import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvedUserIsCaller } from "./actor-identity";
@@ -76,7 +77,7 @@ type BetterAuthLike = {
   api: object;
 };
 
-type SessionLike = {
+type SessionLike = CallerSession & {
   user: {
     email?: string | null;
     role?: string | null;
@@ -910,12 +911,8 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       !delegatedActor && rawToken && options.resolveDurableRunContext
         ? await options.resolveDurableRunContext(rawToken).catch((): DurableRunContextResolution => ({ outcome: "invalid" }))
         : undefined;
-    // Also carry orgId + userId from the better-auth session so tool handlers
-    // (e.g. objects_save) can enforce org-scoped writes. The
-    // session has already been authenticated by the enclosing MCP route handler;
-    // fetching it again here is cheap (better-auth caches the current request).
-    const sessionForActor = await options.getSession().catch(() => null);
-    const sessionUser = sessionForActor?.user as { id?: string | null; activeOrganizationId?: string | null; role?: string | null } | undefined;
+    const sessionForActor = delegatedActor ? null : await options.getSession().catch(() => null);
+    const sessionUser = sessionForActor?.user;
     // Resolve platformRole from the better-auth session role (a comma-separated
     // string per better-auth's admin plugin) so agent-side
     // registries (e.g. agents/src/mcp/registry.ts:buildActorFromMcpContext)
@@ -933,15 +930,16 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
           ? "platform_admin"
           : "member")
       : undefined;
-    // A delegated actor token's platformRole/org win over the (absent)
-    // hosted-MCP session. The dev bypass (resolved above) still wins over
-    // everything when explicitly enabled for the local operator.
     const resolvedPlatformRole: "platform_admin" | "member" | undefined =
       devAdminBypassActive
         ? "platform_admin"
         : delegatedActor?.platformRole ?? sessionPlatformRole;
-    let resolvedOrgId: string | null =
-      delegatedActor?.orgId ?? sessionUser?.activeOrganizationId ?? null;
+    let resolvedOrgId = (await organizationOfCall({
+      orgId: delegatedActor?.orgId,
+      userId: delegatedActor?.userId ?? sessionUser?.id,
+      readSession: async () => sessionForActor,
+      pool: betterAuthPool,
+    })) ?? null;
     // Trusted-dev-host fallback for cube identity. Runs FIRST so its
     // coherent `{adminUserId, adminOrgId}`
     // pair wins over the older A2A_DEV_BYPASS oldest-org fallback when both
