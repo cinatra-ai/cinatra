@@ -1503,20 +1503,23 @@ function fieldNameFindings(repoRoot) {
       const p = node.parent;
       let symbol, source;
       if (ts.isPropertyAccessExpression(p) && p.name === node) {
-        const parent = p.parent;
+        // Parentheses around the target keep it a plain write or delete.
+        const parent = ts.walkUpParenthesizedExpressions(p.parent);
         if (ts.isDeleteExpression(parent) ||
-            (ts.isBinaryExpression(parent) && parent.left === p && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)) return;
+            (ts.isBinaryExpression(parent) && ts.skipParentheses(parent.left) === p && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)) return;
         symbol = checker.getSymbolAtLocation(node);
         source = p.expression;
       } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
         const decl = p.parent.parent;
-        if (!ts.isParameter(decl) && !(ts.isVariableDeclaration(decl) && !ts.isForOfStatement(decl.parent.parent))) return;
+        if (!ts.isParameter(decl) && !ts.isVariableDeclaration(decl)) return;
         symbol = checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(p.parent)), node.text);
-        source = decl.initializer;
+        // A `for of` binding has no initializer; what it reads is the list.
+        const loop = decl.parent?.parent;
+        source = loop && ts.isForOfStatement(loop) ? loop.expression : decl.initializer;
       } else return;
 
       if (symbol?.declarations?.some((d) =>
-        !source || !ts.isPropertySignature(d) || !ts.isTypeLiteralNode(d.parent) ||
+        !source || !ts.isTypeLiteralNode(d.parent) ||
         d.getSourceFile() !== sf || d.pos < source.pos || d.end > source.end
       )) return;
       const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;

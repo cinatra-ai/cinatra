@@ -4837,10 +4837,15 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ["variable binding", "{ const { ink } = x; }", "{ const { ink } = note; }"],
       ["parameter binding", "function f({ ink: n }: any) {}", "function g({ ink: n }: Note) {}"],
       ["initializer type", "{ const { ink } = raw as { ink: number }; }", "{ const { ink } = raw as Note; }"],
+      ["for-of binding", "for (const { ink } of rows) {}", "for (const { ink } of notes) {}"],
+      ["for-of list type", "for (const { ink } of raw as { ink: number }[]) {}", "for (const { ink } of raw as Note[]) {}"],
+      ["parenthesized write", "", "(bag.ink) = 1;"],
+      ["parenthesized delete", "", "delete (bag.ink);"],
+      ["inline method type", "(raw as { ink(): number }).ink();", "(raw as Writer).ink();"],
     ])("%s", (_, refused, accepted) => {
       expect(read([
-        "interface Note { ink: number }",
-        "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null;",
+        "interface Note { ink: number } interface Writer { ink(): number }",
+        "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null, rows: any[], notes: Note[];",
         refused,
         accepted,
       ].join("\n"))).toEqual(refused ? [`${submitFile}:3 ink`] : []);

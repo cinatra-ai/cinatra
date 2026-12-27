@@ -1128,11 +1128,13 @@ import in a checked file fails the check.
 
 The gate reads dotted and optional property access except the left side of plain `=`
 and the operand of `delete`. It also reads identifier keys in top-level object bindings
-of variables and parameters, including renamed bindings and excluding rest elements.
+of variables (also `for of` variables) and parameters, including renamed bindings and
+excluding rest elements. Parentheses around a written or deleted property do not make
+it a read.
 It asks TypeScript for the symbol at the property name or, for bindings, the property
 on the non-nullable type of the pattern. The symbol needs at least one declaration.
-Only property signatures of type literals inside the receiver or binding initializer
-are excluded. Reads from `any`, `unknown` or an index signature alone fail.
+Only members of type literals inside the receiver, the binding initializer or the list
+of a `for of` are excluded. Reads from `any`, `unknown` or an index signature alone fail.
 
 Here `ink` belongs to one family, `x` is `any`, `raw` is `unknown` and `bag` has only a
 string index signature. `Note` declares `ink: number`, `note` is a `Note` and `maybe` is
@@ -1150,10 +1152,17 @@ a nullable `Note`.
 | Variable binding | `const { ink } = x` | `const { ink } = note` |
 | Parameter binding | `function f({ ink: n }: any) {}` | `function g({ ink: n }: Note) {}` |
 | Initializer type | `const { ink } = raw as { ink: number }` | `const { ink } = raw as Note` |
+| `for of` binding | `for (const { ink } of rows) {}` | `for (const { ink } of notes) {}` |
+| `for of` list type | `for (const { ink } of raw as { ink: number }[]) {}` | `for (const { ink } of raw as Note[]) {}` |
+| Parenthesized write | None | `(bag.ink) = 1` |
+| Parenthesized delete | None | `delete (bag.ink)` |
+| Inline method type | `(raw as { ink(): number }).ink()` | `(raw as Writer).ink()` |
 
 Stated limits.
 
-- The gate skips strings, computed keys, element access, assignment and nested patterns, and `for of` bindings.
+- The gate skips strings, computed keys, element access, and assignment and nested patterns.
+- Next stage: a property written inside an assignment pattern (`[bag.ink] = pair`) or behind a
+  type wrapper (`bag.ink! = 1`) is read, although it is only written.
 - It refuses even valid properties without declarations, such as those created by mapped types.
 - An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
 - A name declared by two unrelated families passes.
