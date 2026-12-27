@@ -2513,19 +2513,23 @@ export const VENDOR_CODE_DECISION_RULE = "vendor-short-name-decision-in-core-cod
  *  the camelCase word part `Type` or `Kind` (`sourceType`, `declaredType`, `sourceKind`). A
  *  comparison of a string with a tag reads the variant of a tagged value of core's own (where an
  *  installed package came from: `source.type === "github"`), not an extension's identity. */
-function isTagOperand(node) {
+function isTagOperand(node, excludedName) {
   const u = node && unwrap(node);
   if (!u) return false;
   let link = u;
-  while (ts.isPropertyAccessExpression(link)) link = link.expression;
+  while (ts.isPropertyAccessExpression(link)) {
+    if (excludedName?.test(link.name.text)) return false;
+    link = link.expression;
+  }
   if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
+  if (ts.isIdentifier(link) && excludedName?.test(link.text)) return false;
   const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
   return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
 }
 
-function exemptTag(readTags, sf) {
+function exemptTag(readTags) {
   if (readTags === "connection") {
-    return (node) => isTagOperand(node) && !/connector|connection/i.test(unwrap(node).getText(sf));
+    return (node) => isTagOperand(node, /connector|connection/i);
   }
   return readTags ? () => false : isTagOperand;
 }
@@ -2550,7 +2554,7 @@ export function scanVendorCodeDecisions({ file, text, vendors, readTags = false 
   if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const isTag = exemptTag(readTags, sf);
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -2619,7 +2623,7 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
 export function scanVendorLookups({ file, text, vendors, shortNames = new Map(), readTags = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const isTag = exemptTag(readTags, sf);
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -2681,7 +2685,7 @@ export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
 export function scanVendorIncludesArguments({ file, text, vendors, readTags = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const isTag = exemptTag(readTags, sf);
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
@@ -2788,7 +2792,7 @@ function literalListValues(node) {
 export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const isTag = exemptTag(readTags, sf);
+  const isTag = exemptTag(readTags);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -3115,13 +3119,14 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (declared) {
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, exemptTag(readTags, sf))).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, exemptTag(readTags))).has(`${decl.getStart(sf)}:${decl.end}`)) {
       table = name;
       lookup = true;
     } else return;
     n.properties.forEach((member, i) => {
       const key = keys[i];
       if (key === null || !vendors.has(key) || (lookup && portNames.has(key))) return;
+      if (vendors.get(key).literalOnly && ts.isIdentifier(member.name)) return;
       out.push(
         vendorFinding(
           key,

@@ -8780,7 +8780,10 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   it("adds a connector tag comparison and keeps existing host findings", () => {
     const read = (value: string) => scan(code(value), names(), names("quill"));
     expect(read('row.connectorKind === "quill"')).toMatchObject([{ rule: RULE }]);
+    expect(read('row /* source */.connectorKind === "quill"')).toMatchObject([{ rule: RULE }]);
     expect(read('source.type === "quill"')).toEqual([]);
+    expect(read('source /* connector metadata */.type === "quill"')).toEqual([]);
+    expect(read('row.source /* connection metadata */.type === "quill"')).toEqual([]);
     expect(read('slug === "quill"')).toMatchObject([{ rule: "vendor-short-name-decision-in-core" }]);
   });
 
@@ -8804,6 +8807,13 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     const read = (files: Record<string, string>) => scan(files, providers, vendors, ["quillLogin"]);
     expect(read(code('slug === "quillLogin"'))).toMatchObject([{ rule: RULE }]);
     expect(read(code('slug === "heron"'))).toEqual([]);
+    const table = (member: string) => read(code(`const quillLogin = 1; const labels: Record<string, unknown> = { ${member} };`));
+    expect(table("quillLogin: 1")).toEqual([]);
+    expect(table("quillLogin")).toEqual([]);
+    expect(table("quillLogin() { return 1; }")).toEqual([]);
+    expect(table("get quillLogin() { return 1; }")).toEqual([]);
+    expect(table('"quillLogin": 1')).toMatchObject([{ rule: RULE }]);
+    expect(table('["quillLogin"]: 1')).toMatchObject([{ rule: RULE }]);
     const files = { "src/lib/quillLogin.ts": "export const quillLoginClient = 1;" };
     const existing = scan(files, providers, vendors, []);
     expect(existing).toHaveLength(2);
