@@ -371,7 +371,8 @@ async function resolveRuntimeConfigForTarget(
   const linked = await resolveTemplateLinkedAssistantConfig(target.assistantUserId);
   if (linked.kind === "ok") {
     // P1.3 forward path: build from the persisted sidecar with defaults.
-    return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(linked.config) };
+    const runtimeConfig = buildAssistantRuntimeConfig(linked.config, { assistant: target.assistantUserId });
+    return { ok: true, runtimeConfig };
   }
   if (linked.kind === "invalid") {
     // A corrupt linked sidecar fails CLOSED — never fall back to the reference
