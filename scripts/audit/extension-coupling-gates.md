@@ -2715,8 +2715,8 @@ seeding them under the new name) would otherwise reset its floor. A rule is
 retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
-which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`) is not seen.
+which the ledger ratchet does not judge. The rule reads names only, so it
+misses a pack-specific kind whose words match no pack.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity

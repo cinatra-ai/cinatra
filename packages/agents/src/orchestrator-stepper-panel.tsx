@@ -1102,10 +1102,7 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (setup-form /
-    // scrape-schema-review / final-list-review) — snapshot exactly what was
-    // approved at this gate for the downstream continuation. Shared with
-    // agentic-run-panel via ./hitl-gate-submit.
+    // Only a declared setup form adds an empty approval note.
     const approvalNoteLift = liftRendererApprovalNote(
       interruptContext.xRenderer,
       answered,

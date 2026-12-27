@@ -206,8 +206,8 @@ const ABSENT = "@cinatra-test/pack-agent:absent-review";
  *  declares an output translator. */
 const ABSENT_OUTPUT = "@cinatra-test/pack-agent:output";
 const LIST = "@cinatra-test/pack-agent:list-picker";
-/** A component whose values the surfaces also send as a note. */
-const FINAL_LIST = "@cinatra-test/pack-agent:final-list-review";
+/** A mid-run component that submits the declared fields. */
+const FINAL_LIST = "@example-org/review-agent:review";
 const TASK = "wayflow-task-1";
 
 const text = { type: "string" };
@@ -338,6 +338,7 @@ beforeEach(() => {
   });
   fieldRendererRegistry.register({
     id: FINAL_LIST,
+    midRunHitl: true,
     priority: 100,
     condition: strict(FINAL_LIST),
     renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
@@ -507,7 +508,8 @@ it("conversation card: Continue waits for the paused question's minimum length a
   expect(sentText()).toBe("abcde");
 });
 
-it("stepper: the declared fields are what the run resumes with, also where the values travel as a note too", async () => {
+// red-first-pin: stepper: the declared fields of a mid-run component reach the run
+it("stepper: the declared fields of a mid-run component reach the run", async () => {
   ask(FINAL_LIST, { type: "object", properties: { listName: text, note: text }, required: ["listName"] });
   SURFACES.find(([name]) => name === "stepper")![1]();
   await waitFor(() => expect(document.body.textContent).toContain("Name it"));

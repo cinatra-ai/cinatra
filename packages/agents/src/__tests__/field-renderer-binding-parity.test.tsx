@@ -144,29 +144,25 @@ describe("resolution parity with the retired hand map", () => {
     __resetFieldRendererComponentMapForTests();
   });
 
-  const packageName = "@example-org/review-agent";
-  it.each([
-    [`${packageName}:scrape-schema-review`, "scrape-schema-review", 90],
-    [`${packageName}:final-list-review`, "final-list-review", 90],
-  ] as const)(
-    "migrated field-renderer binding %s resolves to the extension wrapper at the pre-cutover priority",
-    (id, kind, priority) => {
-      __setFieldRendererComponentMapForTests({
-        [id]: {
-          resolution: "guardedOptional",
-          packageName,
-          propsApiVersion: 1,
-          load: async () => ({ default: () => null }),
-        },
-      });
-      registerFieldRendererBindings([{ id, kind, priority }]);
-      const entry = resolveWith(id);
-      expect(entry, id).toBeTruthy();
-      expect(entry!.priority, id).toBe(priority);
-      const resolved = entry!.renderer as ComponentType & { displayName?: string };
-      expect(resolved.displayName).toBe(`ExtensionFieldRenderer(${id})`);
-    },
-  );
+  // red-first-pin: a bundled component resolves to the extension wrapper at its declared priority
+  it("a bundled component resolves to the extension wrapper at its declared priority", () => {
+    const packageName = "@example-org/review-agent";
+    const id = `${packageName}:review`;
+    __setFieldRendererComponentMapForTests({
+      [id]: {
+        resolution: "guardedOptional",
+        packageName,
+        propsApiVersion: 1,
+        load: async () => ({ default: () => null }),
+      },
+    });
+    registerFieldRendererBindings([{ id, kind: "context-selector", priority: 90 }]);
+    const entry = resolveWith(id);
+    expect(entry, id).toBeTruthy();
+    expect(entry!.priority, id).toBe(90);
+    const resolved = entry!.renderer as ComponentType & { displayName?: string };
+    expect(resolved.displayName).toBe(`ExtensionFieldRenderer(${id})`);
+  });
 
   it.each([
     "@cinatra-ai/list-curator-agent:scrape-schema-review",
@@ -330,7 +326,7 @@ describe("resolution parity with the retired hand map", () => {
     }
     // A field that names a binding gets it, whatever the field is called.
     const MADE_UP_SENDER = "@example-org/plinth-agent:sender";
-    registerFieldRendererBindings([{ id: MADE_UP_SENDER, kind: "final-list-review", priority: 100 }]);
+    registerFieldRendererBindings([{ id: MADE_UP_SENDER, kind: "context-selector", priority: 100 }]);
     const named = { type: "string", "x-renderer": MADE_UP_SENDER };
     expect(fieldRendererRegistry.resolve("plinth", named, CONNECTED_CONTEXT as never)?.id).toBe(MADE_UP_SENDER);
   });
@@ -450,12 +446,22 @@ describe("setup form kind facts (cinatra#5445)", () => {
 });
 
 describe("kind vocabulary cannot drift", () => {
+  it.each(["final-list-review", "scrape-schema-review"])(
+    "the renderer table and validator reject %s as a known kind",
+    (kind) => {
+      expect(knownFieldRendererKinds()).not.toContain(kind);
+      expect(KNOWN_FIELD_RENDERER_KINDS).not.toContain(kind);
+      const pkg = "@example-org/review-agent";
+      const result = validateFieldRendererDeclarations(pkg, [{ id: `${pkg}:review`, kind, priority: 90 }]);
+      expect(result.entries).toEqual([]);
+      expect(result.errors.join("\n")).toContain(`unknown kind "${kind}"`);
+    },
+  );
+
   it("the host and validator support only the remaining field renderer kinds", () => {
     const kinds = [
       "blog-idea-selection",
       "context-selector",
-      "final-list-review",
-      "scrape-schema-review",
       "wayflow-setup-form",
     ];
     expect(knownFieldRendererKinds()).toEqual(kinds);

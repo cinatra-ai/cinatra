@@ -147,8 +147,8 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
   it.each(["@example-org/review-agent"])(
     "%s: OAS gate renderer → compiled xRenderer → PACK wrapper",
     async (packageName) => {
-      const packId = `${packageName}:final-list-review`;
-      const binding = { id: packId, kind: "final-list-review", priority: 90, midRunHitl: true };
+      const packId = `${packageName}:review`;
+      const binding = { id: packId, kind: "context-selector", priority: 90, midRunHitl: true };
       __setFieldRendererComponentMapForTests({
         [packId]: {
           resolution: "guardedOptional",

@@ -24,8 +24,6 @@
 export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
   "blog-idea-selection",
   "context-selector",
-  "final-list-review",
-  "scrape-schema-review",
   "wayflow-setup-form",
 ]);
 

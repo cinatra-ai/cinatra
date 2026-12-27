@@ -281,31 +281,13 @@ describe("liftRendererApprovalNote", () => {
     expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
   });
 
-  it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {
-    const lift = liftRendererApprovalNote("@cinatra-ai/x:scrape-schema-review", {}, NOW);
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      type: "scrape-schema",
-      instructions: "",
-      outputSchema: { type: "object", properties: {} },
-      seedUrls: [],
-      snapshotAt: NOW,
-    });
-  });
-
-  it(":final-list-review lifts listName/memberRefs/memberCount with defaults", () => {
-    const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:final-list-review",
-      { listName: "Leads", memberRefs: [{ objectType: "person", objectId: "p1" }], memberCount: 1 },
-      NOW,
-    );
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      type: "final-list",
-      listName: "Leads",
-      memberRefs: [{ objectType: "person", objectId: "p1" }],
-      memberCount: 1,
-      snapshotAt: NOW,
-    });
-  });
+  it.each(["scrape-schema-review", "final-list-review"])(
+    "a renderer id ending in :%s lifts no approval note",
+    (suffix) => {
+      const id = `@example-org/review-agent:${suffix}`;
+      expect(liftRendererApprovalNote(id, { instructions: "Review", listName: "Spring" }, NOW)).toBeNull();
+    },
+  );
 
   it("returns null for renderers without a lift", () => {
     expect(liftRendererApprovalNote("@cinatra-ai/x:output", { a: 1 }, NOW)).toBeNull();

@@ -408,16 +408,8 @@ export function withContextSelectorEnvelope(
 // ---------------------------------------------------------------------------
 
 /**
- * Lift renderer-buffered values into a structured `approvalNote` snapshot
- * for the gates whose downstream continuation re-reads exactly what was
- * approved. Returns `{ approvalNote }` to merge into the resume payload,
- * or `null` when the renderer has no lift. The client-side fields are
- * advisory, not trusted. The cinatra server does not re-resolve them:
- * `approveReviewTaskInternal` (review-task-actions.ts) forwards the note as
- * the resume text. Resolving each id (e.g. via crm_list_get) is left to the
- * later workflow step that reads the note.
- *
- * `now` is injectable for tests; defaults to the current time.
+ * Return the empty approval note for a declared setup form, or null for
+ * any other renderer.
  */
 export function liftRendererApprovalNote(
   xRenderer: string,
@@ -427,50 +419,6 @@ export function liftRendererApprovalNote(
   // A step whose binding declares the setup form kind (cinatra#5445). Its note
   // is empty: core names no field of an agent's form (cinatra#5700).
   if (hasSetupFormBinding(xRenderer)) return { approvalNote: "{}" };
-  // Gate 1: scrape-schema-review — snapshot the operator-edited
-  // instructions + outputSchema + seedUrls exactly as approved.
-  if (xRenderer.endsWith(":scrape-schema-review")) {
-    const {
-      instructions = "",
-      outputSchema = { type: "object", properties: {} },
-      seedUrls = [],
-    } = buffered as {
-      instructions?: string;
-      outputSchema?: Record<string, unknown>;
-      seedUrls?: string[];
-    };
-    return {
-      approvalNote: JSON.stringify({
-        type: "scrape-schema",
-        instructions,
-        outputSchema,
-        seedUrls,
-        snapshotAt: now,
-      }),
-    };
-  }
-  // Gate 2: final-list-review — snapshot listName + LLM-built memberRefs;
-  // the server re-resolves members during crm_list_member_add.
-  if (xRenderer.endsWith(":final-list-review")) {
-    const {
-      listName = "",
-      memberRefs = [],
-      memberCount = 0,
-    } = buffered as {
-      listName?: string;
-      memberRefs?: Array<{ objectType: string; objectId: string }>;
-      memberCount?: number;
-    };
-    return {
-      approvalNote: JSON.stringify({
-        type: "final-list",
-        listName,
-        memberRefs,
-        memberCount,
-        snapshotAt: now,
-      }),
-    };
-  }
   return null;
 }
 
