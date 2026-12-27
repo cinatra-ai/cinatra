@@ -62,8 +62,7 @@
  *     packs without a flow. If an unknown id matches one or more unread
  *     development packs, the check lists them for the step and defers the
  *     decision until their kinds are known. A step may name another agent.
- *     The key is checked separately from delivery, which uses the same
- *     injected set for each step.
+ *     For delivery only, the first unread match stands in for that step.
  *   - The flow is read as pinned, not as the WayFlow loader rewrites it at
  *     mount time (the injected context subflows); the step's tool list is
  *     carried over unchanged by that rewrite. Whether a context gate runs for a
@@ -208,8 +207,8 @@
  *   (g) The route picks the agent whose assignments apply from the step's own
  *       `agent_id`, a step of an inline child flow included, and the real
  *       assignment resolver (src/lib/agents-store.ts) looks that agent up among
- *       the installed ones. A step that names no installed agent is a finding.
- *       Media steps go through the route too. We check the skill bodies in the
+ *       the installed ones. A step with no known or unread match is a finding.
+ *       Steps sending media must reach the media adapter. We check the skill bodies in the
  *       model's instructions. lifecycle-settings-media-step.test.ts checks
  *       both media calls.
  *       A declared skill dependency is found by the real resolver over the pinned
@@ -847,6 +846,14 @@ function agentIdentity(packageId: string): AgentIdentityCandidate {
   return { packageId, id: packageSlug, identifier: packageSlug, packageSlug };
 }
 
+function lookupStepAgent(raw: unknown, installed: AgentIdentityCandidate[], unread: AgentIdentityCandidate[]) {
+  const agentId = typeof raw === "string" ? raw.trim() : "";
+  const result = resolveCanonicalAgentPackageFrom(agentId, installed);
+  if (result.ok || result.reason !== "unknown") return { agentId, result, packs: [] };
+  const deferred = resolveCanonicalAgentPackageFrom(agentId, unread);
+  return { agentId, result, packs: deferred.ok ? [deferred.packageName] : deferred.matches ?? [] };
+}
+
 function agentIdFindings(
   name: string,
   flow: unknown,
@@ -858,16 +865,11 @@ function agentIdFindings(
   const steps = modelSteps(flow);
   for (const { id, node } of steps) {
     const raw = (node.data as { agent_id?: unknown } | null)?.agent_id;
-    const agentId = typeof raw === "string" ? raw.trim() : "";
-    const result = resolveCanonicalAgentPackageFrom(agentId, installed);
+    const { agentId, result, packs } = lookupStepAgent(raw, installed, unread);
     if (result.ok) continue;
-    if (result.reason === "unknown") {
-      const deferred = resolveCanonicalAgentPackageFrom(agentId, unread);
-      const packs = deferred.ok ? [deferred.packageName] : deferred.matches;
-      if (packs?.length) {
-        notRead.push(`${name}: ${FLOW_REL} ${id}: agent_id ${agentId}, packs not read: ${packs.join(", ")}`);
-        continue;
-      }
+    if (packs.length) {
+      notRead.push(`${name}: ${FLOW_REL} ${id}: agent_id ${agentId}, packs not read: ${packs.join(", ")}`);
+      continue;
     }
     const problem = result.reason === "empty" ? "missing agent_id" : `${result.reason} agent_id ${agentId}`;
     findings.push(`${name}: ${FLOW_REL} ${id}: ${problem}, so no assigned skill reaches the step`);
@@ -941,7 +943,11 @@ async function skillFindings(
   served: Served,
   setting: SkillSetting = ASSIGNED_SETTING,
   tree: ExtensionTree = madeUpTree,
+  unread: string[] = [],
 ): Promise<{ findings: string[]; steps: number; keptLists: string[] }> {
+  const known = bridge.installed;
+  const installed = known.map(agentIdentity);
+  const unreadPacks = unread.map(agentIdentity);
   const findings: string[] = [];
   const stepData = modelStepData(flow);
   const keptLists: string[] = [];
@@ -966,13 +972,28 @@ async function skillFindings(
     const listed = policy.kind === "declared" ? policy.tools.filter(served) : [];
     for (const data of stepData.get(stepId)!) {
       // (g) The set of skills the route hands this step: it reads the assignments of the agent the step names.
-      const handed = await throughRoute(data, tree, setting.selected());
-      if (!handed) {
-        const system = bridge.mediaCall?.system ?? "";
-        const lost = setting.expected.filter((id) => !system.includes(setting.body(id)));
+      const [pack] = lookupStepAgent(data.agent_id, installed, unreadPacks).packs;
+      let handed: Handed | null;
+      try {
+        if (pack) installAgents([...known, pack]);
+        handed = await throughRoute(data, tree, setting.selected());
+      } finally {
+        if (pack) installAgents(known);
+      }
+      if (data.media !== undefined) {
+        if (!bridge.mediaCall || handed) {
+          findings.push(`${name}: ${FLOW_REL} ${stepId}: the step sends media, but the route does not call the media adapter, so the model never gets the media`);
+          continue;
+        }
+        const { system } = bridge.mediaCall;
+        const lost = setting.expected.filter((id) => !system?.includes(setting.body(id)));
         if (lost.length > 0) {
           findings.push(`${name}: ${FLOW_REL} ${stepId}: the media call does not carry the ${setting.label} skill(s) ${lost.map(slugOf).join(", ")}`);
         }
+        continue;
+      }
+      if (!handed) {
+        findings.push(`${name}: ${FLOW_REL} ${stepId}: the route does not call the model orchestration`);
         continue;
       }
       if (setting === ASSIGNED_SETTING && bridge.readFor.length === 0) {
@@ -1637,6 +1658,33 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
   }, 60_000);
 
+  // red-first-pin: (g) a step that sends media but falls back to text is a finding
+  it("(g) a step that sends media but falls back to text is a finding", async () => {
+    const flow = flowOf([modelStep("listen", undefined, { ...MADE_UP_STEP, media: { url: MEDIA_URL, kind: "audio" }, cinatra_llm: {} })]);
+    const r = await skillFindings(MADE_UP, flow, () => false);
+    expect(r.findings).toEqual([
+      `${MADE_UP}: ${FLOW_REL} listen: the step sends media, but the route does not call the media adapter, so the model never gets the media`,
+    ]);
+  }, 60_000);
+
+  // red-first-pin: (g) an unread pack with the same short name leaves the installed agent's skills intact
+  it("(g) an unread pack with the same short name leaves the installed agent's skills intact", async () => {
+    const flow = flowOf([modelStep("write")]);
+    const r = await skillFindings(MADE_UP, flow, () => false, ASSIGNED_SETTING, madeUpTree, ["@other/made-up-agent"]);
+    expect(r.findings).toEqual([]);
+    expect(bridge.readFor).toEqual([MADE_UP]);
+  }, 60_000);
+
+  // red-first-pin: (g) an unread pack stands in only for the step that names it
+  it("(g) an unread pack stands in only for the step that names it", async () => {
+    const known = [...bridge.installed];
+    const flow = flowOf([modelStep("write", undefined, { agent_id: "unread-pack" })]);
+    const r = await skillFindings(MADE_UP, flow, () => false, ASSIGNED_SETTING, madeUpTree, ["@example/unread-pack"]);
+    expect(r.findings).toEqual([]);
+    expect(bridge.readFor).toEqual(["@example/unread-pack"]);
+    expect(bridge.installed).toEqual(known);
+  }, 60_000);
+
   it("an assigned context reaches an override slot of one item and an accumulating slot at every scope", async () => {
     const flow = flowOf([], [
       slotOf("voice", "@example/made-up-voice-artifact", "override", 1),
@@ -2090,8 +2138,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
 
   beforeEach(() => {
     const names = [...fleet.agents, ...fleet.configOnly].map((a) => a.name);
-    // (a) already lists steps naming missing development pins as not read.
-    installAgents([...names, ...fleet.notRead]);
+    installAgents(names);
   });
 
   it("reads the pinned agents and their flows", () => {
@@ -2150,7 +2197,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     let steps = 0;
     let kept = 0;
     for (const { name, flow, served } of fleet.agents) {
-      const r = await skillFindings(name, flow, served, ASSIGNED_SETTING, fleet.tree);
+      const r = await skillFindings(name, flow, served, ASSIGNED_SETTING, fleet.tree, fleet.notRead);
       findings.push(...r.findings);
       steps += r.steps;
       kept += r.keptLists.length;
@@ -2180,7 +2227,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     let steps = 0;
     let kept = 0;
     for (const { name, flow, served } of fleet.agents) {
-      const r = await skillFindings(name, flow, served, CHOSEN_SETTING, fleet.tree);
+      const r = await skillFindings(name, flow, served, CHOSEN_SETTING, fleet.tree, fleet.notRead);
       findings.push(...r.findings);
       steps += r.steps;
       kept += r.keptLists.length;
