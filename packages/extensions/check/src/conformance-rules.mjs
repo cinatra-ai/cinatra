@@ -929,6 +929,8 @@ export const AGENT_ROLE_RULES = Object.freeze({
 });
 
 const AGENT_KIND = "agent";
+/** A manifest of the agent kind: the one whose definition the manifest rules read and the install compiles. */
+export const isAgentManifest = (pkg) => kindOf(pkg) === AGENT_KIND;
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const absent = (v) => v === undefined || v === null;
 
@@ -3320,7 +3322,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
       });
     }
-  } else if (kind === "agent") {
+  } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).

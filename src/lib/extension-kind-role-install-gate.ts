@@ -117,6 +117,7 @@ import {
   extensionKindFindings,
   checkMoreRoleRules,
   fileListFindings,
+  isAgentManifest,
   isAgentPack,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
@@ -284,8 +285,9 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     ...checkAgentKindRoles(judged),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
-    // The step rule reads the one flow the compiler reads, and its calls only.
-    ...checkMoreRoleRules(judged, outsideModules, readText, { isFlowFile: (rel: string) => rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls }).filter(
+    // The step rule reads the one flow the compiler reads, and its calls only,
+    // and only for an agent: nothing compiles a definition of another kind.
+    ...checkMoreRoleRules(judged, outsideModules, readText, { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls }).filter(
       (f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule) && !(definitionReported && f.file === AGENT_DEFINITION_FILE && f.item === "json"),
     ),
     ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))),

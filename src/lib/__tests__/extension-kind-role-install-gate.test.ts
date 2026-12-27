@@ -440,6 +440,19 @@ describe("install road × the sharing panels rule and the other role rules (cina
     expect(r.begun).toBe(1);
   });
 
+  it.each(["connector", "artifact", "skill", "workflow"])("installs a %s whose definition path holds a sample of such a step: nothing compiles it", async (kind) => {
+    const r = await install(madeUpPackage(base(NAME, kind), { "cinatra/oas.json": STEP_CALLS_A_MODULE }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("refuses that step in a package installed as an agent, also when the manifest names no kind", async () => {
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: {} }, { "cinatra/oas.json": STEP_CALLS_A_MODULE });
+    const r = await install(dir, NAME, { expectedKind: "agent" });
+    expect((r.error as Error | null)?.message).toContain(`[${MORE_ROLE_RULES.extensionToolStep}] cinatra/oas.json`);
+    expect(r.begun).toBe(0);
+  });
+
   it("not yet at install: an agent with a UI dependency installs (cinatra#5107)", async () => {
     const dir = madeUpPackage({ ...base(NAME, "agent"), peerDependencies: { react: "*" } }, { "cinatra/oas.json": "{}\n" });
     const r = await install(dir, NAME);
