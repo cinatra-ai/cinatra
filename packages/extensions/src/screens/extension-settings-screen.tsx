@@ -311,7 +311,10 @@ export async function ExtensionSettingsScreen({
     "use server";
     const result = await submitExtensionForReviewAction({ packageName, packageVersion });
     if (!result.ok) {
-      throw new Error(`The marketplace submission of ${packageName} failed: ${result.code}`);
+      const error = "message" in result
+        ? result.message
+        : `The marketplace submission of ${packageName} failed: ${result.code}`;
+      return { ok: false as const, error };
     }
     redirect(MARKETPLACE_SUBMISSIONS_PATH);
   }
