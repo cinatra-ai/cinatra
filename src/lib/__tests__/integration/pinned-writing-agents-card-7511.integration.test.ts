@@ -75,6 +75,13 @@ type Handler = (input: unknown, extra: object) => Promise<{ isError?: boolean; c
 let tools: Record<string, { handler: Handler }>;
 let runtime: Awaited<ReturnType<typeof import("../../../../packages/mcp-server/src/runtime-server").createMcpRuntimeServer>>;
 
+/** What discovery takes from one served registration: whether it writes outside, and whether the run here serves it. */
+function readServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>, outward: Set<string>) {
+  const writes = readOutwardStatement(config).statement === "acts-outward";
+  // A declared outward tool counts whoever serves it. A connector's other tools are served too.
+  return { writes, served: writes || outward.has(name) || (!!owner && connectors.has(owner)) };
+}
+
 async function register(repo: string, absent: string[], outward: Set<string>) {
   const source = readFileSync(join(repo, "src/instrumentation.node.ts"), "utf8");
   for (const [, spec] of source.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec!);
@@ -105,8 +112,8 @@ async function register(repo: string, absent: string[], outward: Set<string>) {
       const stamp = readPrimitiveProvenance(config);
       const owner = stamp.kind === "resolved" && stamp.provenance.dispatchTarget?.kind !== "host"
         ? stamp.provenance.ownerPackage : boot.owner;
-      if ((!owner || !connectors.has(owner)) && !outward.has(name)) return;
-      const writes = readOutwardStatement(config).statement === "acts-outward";
+      const { writes, served } = readServed(name, config, owner, connectors, outward);
+      if (!served) return;
       if (writes && owner && connectors.has(owner)) writers.add(owner);
       if (writes) outward.add(name);
       if (writes || !configs.has(name)) configs.set(name, config);
@@ -211,21 +218,31 @@ async function writableTextForm() {
   throw new Error("No registered artifact type permits a text write for the test organization");
 }
 
-async function reviewedItem(runId: string) {
+type Item = { artifactId: string; representationRevisionId: string };
+
+/** `count` different items of one run, all approved in one review. */
+async function reviewedItems(runId: string, count: number): Promise<Item[]> {
   const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
-  const { artifactId, representationRevisionId } = await createSemanticArtifact({
-    ...await writableTextForm(),
-    orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
-    title: "Reviewed item", originKind: "agent_generated", skipFallbackClassification: true,
-    stream: Readable.from([Buffer.from(`Reviewed words ${runId}`)]),
-  });
-  const item = { artifactId, representationRevisionId };
+  const items: Item[] = [];
+  for (let i = 0; i < count; i++) {
+    const { artifactId, representationRevisionId } = await createSemanticArtifact({
+      ...await writableTextForm(),
+      orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
+      title: `Reviewed item ${i + 1}`, originKind: "agent_generated", skipFallbackClassification: true,
+      stream: Readable.from([Buffer.from(`Reviewed words ${i + 1} of ${runId}`)]),
+    });
+    items.push({ artifactId, representationRevisionId });
+  }
   const { emitArtifactReviewGate } = await import("../../../../packages/agents/src/artifact-review-gate-store");
-  const { gateId } = await emitArtifactReviewGate({ orgId, runId, reviewTaskId: randomUUID(), runGeneration: 0, targets: [item] });
+  const { gateId } = await emitArtifactReviewGate({ orgId, runId, reviewTaskId: randomUUID(), runGeneration: 0, targets: items });
   await admin.query(`UPDATE "${schema}".artifact_review_gates SET status='resolved', disposition='approve',
     fingerprint=$2, resolved_by=$3, resolved_at=now() WHERE id=$1`, [gateId, mac(gateId), userId]);
-  return item;
+  return items;
 }
+
+/** One item for each artifacts row, and one for a step without such a row. */
+const itemCount = (t: Pick<Trial, "rows" | "nodeId">) =>
+  Math.max(1, (t.rows[t.nodeId] ?? []).filter(row => row.kind === "artifacts").length);
 
 type Step = {
   component_type?: string;
@@ -237,22 +254,26 @@ type Call = { stepId: string; kind: "model" | "passthrough"; tool: string; reaso
 type Trial = Call & { nodeId: string; gate: Step; step: Step; templateId: string; flow: object; rows: PublishRowsMap };
 type Values = Record<string, unknown>;
 
-function inputs(t: Trial, item: Awaited<ReturnType<typeof reviewedItem>>) {
-  const declaration = readOutwardStatement(configs.get(t.tool)).declaration;
+function inputs(t: Trial, items: Item[], config: unknown) {
+  const declaration = readOutwardStatement(config).declaration;
   const values: Values = {};
   for (const input of t.gate.inputs ?? []) {
     values[input.title] = input.type === "array" ? [] : input.type === "object" ? {} :
       input.type === "integer" || input.type === "number" ? 7 : input.type === "boolean" ? true : "7";
   }
-  for (const row of t.rows[t.nodeId] ?? []) {
-    if (row.kind === "artifacts") values[row.input] = [item];
+  // The call is about the first item. Every other row holds its own, so a mix-up between rows is seen.
+  const item = items[0]!;
+  let next = 0;
+  for (const [index, row] of (t.rows[t.nodeId] ?? []).entries()) {
+    const own = `row-${index + 1}@example.test`;
+    if (row.kind === "artifacts") values[row.input] = [items[next++]];
     else if (row.kind === "list") {
-      const record = Object.fromEntries(row.columns.map(c => [c.field, "example@example.test"]));
+      const record = Object.fromEntries(row.columns.map(c => [c.field, `row-${index + 1}-${c.field}@example.test`]));
       for (const source of Object.values(declaration?.bind?.fromRow ?? {})) {
         if (source.input === row.input && source.key) record[source.key] = item.artifactId;
       }
       values[row.input] = [record];
-    } else values[row.input] ??= "example@example.test";
+    } else if (values[row.input] === undefined || values[row.input] === "7") values[row.input] = own;
   }
   const subject = declaration?.subject;
   const args = subject && subject !== "malformed"
@@ -314,7 +335,7 @@ async function exercise(t: Trial, allow: boolean) {
   const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
   const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId, orgId, executionAttemptId });
   expect(orgWriteAuthority).toBeDefined();
-  const { values, args } = inputs(t, await reviewedItem(runId));
+  const { values, args } = inputs(t, await reviewedItems(runId, itemCount(t)), configs.get(t.tool));
   const actions = await import("../../../../packages/agents/src/publish-decision-actions");
   const { readAgentRunById } = await import("../../../../packages/agents/src/store");
   const run = await readAgentRunById(runId);
@@ -369,6 +390,28 @@ type Agent = {
   };
   pkg: Pack;
 };
+
+it("reads an outward declaration from any package, not only from a connector", () => {
+  const connectors = new Set(["@made-up/chat-connector"]);
+  const read = (config: object, owner?: string) => readServed("made_up_send", config, owner, connectors, new Set());
+  expect(read({ outward: {} }, "@made-up/note-agent")).toEqual({ writes: true, served: true });
+  expect(read({ outward: {} })).toEqual({ writes: true, served: true });
+  expect(read({ outward: "none" }, "@made-up/note-agent")).toEqual({ writes: false, served: false });
+  expect(read({}, "@made-up/chat-connector")).toEqual({ writes: false, served: true });
+});
+
+it("gives each row of a publishing step its own item and value", () => {
+  const items = ["a", "b"].map(id => ({ artifactId: id, representationRevisionId: `${id}-1` }));
+  const rows = { publish: [
+    { kind: "artifacts", input: "first" }, { kind: "artifacts", input: "second" },
+    { kind: "text", input: "title" }, { kind: "text", input: "note" },
+  ] } as unknown as PublishRowsMap;
+  const gate = { inputs: rows.publish!.map(row => ({ title: row.input })) };
+  const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
+  expect(itemCount(trial)).toBe(2);
+  const { values } = inputs(trial, items, { outward: {} });
+  expect(values).toEqual({ first: [items[0]], second: [items[1]], title: "row-3@example.test", note: "row-4@example.test" });
+});
 
 it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow and delivers once on Allow", async () => {
   const { forEachPinnedAgentFlow, readOutwardSet, REPO_ROOT } =
