@@ -377,8 +377,50 @@ function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
   );
 }
 
+type SlotCarrier = {
+  packageName: unknown;
+  lines: unknown;
+  slots: Set<string>;
+  satisfied: Set<string>;
+};
+
+/** Match the loader's first other owner, even when a package appears twice. */
+function markSatisfiedSlots(carriers: SlotCarrier[]): boolean {
+  for (const parent of carriers) {
+    if (parent.lines == null) continue;
+    if (!Array.isArray(parent.lines)) return false;
+    const seen = new Set<string>();
+    for (const line of parent.lines) {
+      if (!isPlainObject(line) || Object.keys(line).length !== 3) return false;
+      const { childPackage, childSlotId, parentSlotId } = line;
+      if (
+        typeof childPackage !== "string" ||
+        !childPackage ||
+        typeof childSlotId !== "string" ||
+        !childSlotId ||
+        typeof parentSlotId !== "string" ||
+        !parent.slots.has(parentSlotId)
+      ) {
+        return false;
+      }
+      const key = JSON.stringify([childPackage, childSlotId]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const child = carriers.find(
+        (candidate) =>
+          candidate !== parent &&
+          candidate.packageName === childPackage &&
+          candidate.slots.has(childSlotId),
+      );
+      if (!child) return false;
+      child.satisfied.add(childSlotId);
+    }
+  }
+  return true;
+}
+
 type DeclarationScan = {
-  /** slotId → number of well-formed declaring occurrences across carriers. */
+  /** Count only declarations that still need a gate. */
   countBySlot: Map<string, number>;
   /** slotIds that can NEVER anchor via declaration: they appear in a
    *  malformed carrier (or malformed entry), or twice within one carrier —
@@ -393,8 +435,17 @@ function scanContextSlotDeclarations(oas: Record<string, unknown>): DeclarationS
   const countBySlot = new Map<string, number>();
   const tainted = new Set<string>();
 
-  const consumeCarrier = (raw: unknown): void => {
+  const carriers: SlotCarrier[] = [];
+  const consumeCarrier = (cin: Record<string, unknown>): void => {
+    const raw = cin["contextSlots"];
     if (raw === null || raw === undefined) return;
+    const seenHere = new Set<string>();
+    carriers.push({
+      packageName: cin["packageName"],
+      lines: cin["parentSatisfiedContextSlots"],
+      slots: seenHere,
+      satisfied: new Set(),
+    });
     if (!Array.isArray(raw)) {
       // Present-but-malformed carrier: nothing trustworthy to extract, and
       // nothing to taint by name — string slot ids inside a non-array shape
@@ -402,7 +453,6 @@ function scanContextSlotDeclarations(oas: Record<string, unknown>): DeclarationS
       // slot: absent counts never anchor.)
       return;
     }
-    const seenHere = new Set<string>();
     const wellFormed = raw.every(isWellFormedSlotEntry);
     for (const entry of raw) {
       const slotId =
@@ -419,7 +469,6 @@ function scanContextSlotDeclarations(oas: Record<string, unknown>): DeclarationS
         continue;
       }
       seenHere.add(slotId);
-      countBySlot.set(slotId, (countBySlot.get(slotId) ?? 0) + 1);
     }
   };
 
@@ -437,12 +486,20 @@ function scanContextSlotDeclarations(oas: Record<string, unknown>): DeclarationS
     // here is equally fail-closed: nothing can run to present a token.)
     if (isStrictFlowCarrier(rec)) {
       const cin = metadataCinatra(rec);
-      if (cin && "contextSlots" in cin) consumeCarrier(cin["contextSlots"]);
+      if (cin) consumeCarrier(cin);
     }
     for (const value of Object.values(rec)) walk(value);
   };
 
   walk(oas);
+  // A bad line prevents the entire document from mounting.
+  if (!markSatisfiedSlots(carriers)) return { countBySlot, tainted };
+  for (const { slots, satisfied } of carriers) {
+    for (const slotId of slots) {
+      if (satisfied.has(slotId)) continue;
+      countBySlot.set(slotId, (countBySlot.get(slotId) ?? 0) + 1);
+    }
+  }
   return { countBySlot, tainted };
 }
 
@@ -491,7 +548,7 @@ export type ContextNodeProvenance = {
  *   - it parses under the grammar `ctx-<slotId>-<kind>`,
  *   - NONE of the ids the loader's injection of that slot would generate
  *     exist in the installed bytes (verifier/injector collision parity),
- *   - the slot is declared EXACTLY once across all carriers, in a
+ *   - EXACTLY one declaration remains after parent satisfaction, in a
  *     well-formed declaration (malformed/duplicate carriers taint), and
  *   - NO marker (author-placed or loader-injected) exists for that slot —
  *     marker presence keeps the legacy path authoritative, mirroring the

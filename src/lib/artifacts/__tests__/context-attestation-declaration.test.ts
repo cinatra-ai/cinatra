@@ -5,6 +5,7 @@
 // fail-closed matrix, plus verifier/injector collision parity and the
 // declaration join in findBoundChildPackageForSlot.
 import { describe, it, expect } from "vitest";
+import gateCases from "../../../../docker/wayflow/tests/fixtures/context_gate_count.json";
 import {
   computeContextAttestationV2,
   evaluateContextAttestation,
@@ -15,6 +16,37 @@ import { findBoundChildPackageForSlot } from "../context-route-support";
 
 const KEY = "attest-key-under-test";
 const CTX = "conv-ctx-id-123";
+
+const pinned = new Set([
+  "first of two local slots",
+  "second of two local slots",
+  "one local slot",
+  "author placed gate",
+  "parent keeps its differently named slot",
+  "two unsatisfied children collide",
+]);
+type GateCase = (typeof gateCases)[number];
+const rows = gateCases.map<[string, GateCase]>((entry) => [entry.name, entry]);
+
+function checkGateCount(_name: string, { flow, slot, gates }: GateCase) {
+  const result = resolveContextNodeProvenance(
+    flow,
+    `ctx-${slot}-finalize_interactive`,
+    { allowDeclarationAnchor: true },
+  );
+  if (gates === 1) expect(result?.slotId).toBe(slot);
+  else expect(result).toBeNull();
+}
+
+it.each(rows.filter(([name]) => !pinned.has(name)))("%s", checkGateCount);
+
+// red-first-pin: first of two local slots
+// red-first-pin: second of two local slots
+// red-first-pin: one local slot
+// red-first-pin: author placed gate
+// red-first-pin: parent keeps its differently named slot
+// red-first-pin: two unsatisfied children collide
+it.each(rows.filter(([name]) => pinned.has(name)))("%s", checkGateCount);
 
 function slotDecl(slotId: string): Record<string, unknown> {
   return {

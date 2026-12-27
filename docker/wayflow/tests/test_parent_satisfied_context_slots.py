@@ -22,6 +22,8 @@ tests assert by id and by edge rather than by running a flow.
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
@@ -30,6 +32,31 @@ from context_subflow_injection import (
     ContextInjectionError,
     inject_context_subflows,
 )
+
+
+GATE_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "context_gate_count.json").read_text()
+)
+
+
+def _count_gates(node: Any, gate_id: str) -> int:
+    if isinstance(node, list):
+        return sum(_count_gates(item, gate_id) for item in node)
+    if not isinstance(node, dict):
+        return 0
+    match = node.get("component_type") == "InputMessageNode" and node.get("id") == gate_id
+    return int(match) + sum(_count_gates(item, gate_id) for item in node.values())
+
+
+@pytest.mark.parametrize("case", GATE_CASES, ids=lambda case: case["name"])
+def test_context_gate_count(case: Dict[str, Any]) -> None:
+    try:
+        mounted, _ = inject_context_subflows(case["flow"], case["name"])
+    except ContextInjectionError:
+        count = 0
+    else:
+        count = _count_gates(mounted, f"ctx-{case['slot']}-context_select_gate")
+    assert count == case["gates"]
 
 
 def _cref(value: Any) -> Any:

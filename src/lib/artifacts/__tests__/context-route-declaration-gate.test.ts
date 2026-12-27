@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vites
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import gateCases from "../../../../docker/wayflow/tests/fixtures/context_gate_count.json";
 
 vi.mock("server-only", () => ({}));
 
@@ -119,15 +120,18 @@ afterAll(() => {
   rmSync(MOUNT_ROOT, { recursive: true, force: true });
 });
 
-function attestedHeaders(extra: Record<string, string> = {}): Record<string, string> {
+function attestedHeaders(
+  extra: Record<string, string> = {},
+  node = NODE,
+): Record<string, string> {
   const exp = Math.floor(Date.now() / 1000) + 60;
   return {
     "x-cinatra-a2a-context-id": CTX_ID,
-    "x-cinatra-context-node": NODE,
+    "x-cinatra-context-node": node,
     "x-cinatra-context-attestation": `v2:${exp}:${computeContextAttestationV2(
       KEY,
       CTX_ID,
-      NODE,
+      node,
       exp,
     )}`,
     ...extra,
@@ -164,6 +168,30 @@ beforeEach(() => {
   resolveAgentRunMcpActor.mockResolvedValue({ platformRole: "member" });
   readAgentRunByContextId.mockResolvedValue(RUN);
   readAgentRunById.mockResolvedValue(RUN);
+});
+
+// red-first-pin: a signed composite node cannot claim another slot or package
+it("a signed composite node cannot claim another slot or package", async () => {
+  const { flow, slot } = gateCases[0];
+  const packageName = flow.metadata.cinatra.packageName;
+  const dir = join(MOUNT_ROOT, packageName.slice(1), "cinatra");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "oas.json"), JSON.stringify(flow));
+  readAgentTemplateById.mockResolvedValue({ packageName, ownerLevel: null, ownerId: null });
+  readAgentRunByTokenHash.mockResolvedValue(RUN);
+  const headers = attestedHeaders(
+    { "x-cinatra-run-token": "raw-token" },
+    `ctx-${slot}-resolve_context`,
+  );
+  // Both claims must take the composed-child path.
+  for (const claim of [
+    { parentPackageName: "@example/left", slotId: "other" },
+    { parentPackageName: "@example/right", slotId: slot },
+  ]) {
+    await expect(
+      deriveContextRouteContext(req(headers), { parentRunId: RUN.id, ...claim }, "resolve"),
+    ).rejects.toMatchObject({ status: 403 });
+  }
 });
 
 describe("declaration re-anchor is gated on the run-token path (route level)", () => {

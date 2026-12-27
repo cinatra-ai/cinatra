@@ -1,0 +1,988 @@
+[
+  {
+    "name": "one parent gate serves both children",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [
+            {"childPackage":"@example/left","childSlotId":"shared","parentSlotId":"shared"},
+            {"childPackage":"@example/right","childSlotId":"shared","parentSlotId":"shared"}
+          ]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [
+        {"$component_ref":"composite-start"},
+        {"$component_ref":"composite-work"},
+        {"$component_ref":"run-left"},
+        {"$component_ref":"run-right"},
+        {"$component_ref":"composite-end"}
+      ],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-run-right","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"run-right"}},
+        {"component_type":"ControlFlowEdge","name":"run-right-to-composite-end","from_node":{"$component_ref":"run-right"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "run-right": {"component_type":"FlowNode","id":"run-right","subflow":{"$component_ref":"right"},"metadata":{"cinatra":{"packageName":"@example/right"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        },
+        "right": {
+          "component_type": "Flow",
+          "id": "right",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/right",
+              "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"right-start"},
+          "nodes": [{"$component_ref":"right-start"},{"$component_ref":"right-work"},{"$component_ref":"right-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"right-start-to-right-work","from_node":{"$component_ref":"right-start"},"to_node":{"$component_ref":"right-work"}},
+            {"component_type":"ControlFlowEdge","name":"right-work-to-right-end","from_node":{"$component_ref":"right-work"},"to_node":{"$component_ref":"right-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "right-start": {"component_type":"StartNode","id":"right-start"},
+            "right-work": {
+              "component_type": "ApiNode",
+              "id": "right-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+            },
+            "right-end": {"component_type":"EndNode","id":"right-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 1
+  },
+  {
+    "name": "first of two local slots",
+    "flow": {
+      "component_type": "Flow",
+      "id": "solo",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/solo",
+          "contextSlots": [
+            {"slotId":"first","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"},
+            {"slotId":"second","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}
+          ]
+        }
+      },
+      "start_node": {"$component_ref":"solo-start"},
+      "nodes": [{"$component_ref":"solo-start"},{"$component_ref":"solo-work"},{"$component_ref":"solo-end"}],
+      "control_flow_connections": [
+        {"component_type":"ControlFlowEdge","name":"solo-start-to-solo-work","from_node":{"$component_ref":"solo-start"},"to_node":{"$component_ref":"solo-work"}},
+        {"component_type":"ControlFlowEdge","name":"solo-work-to-solo-end","from_node":{"$component_ref":"solo-work"},"to_node":{"$component_ref":"solo-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "solo-start": {"component_type":"StartNode","id":"solo-start"},
+        "solo-work": {
+          "component_type": "ApiNode",
+          "id": "solo-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"firstContextSlotBindings","type":"string"},{"title":"secondContextSlotBindings","type":"string"}]
+        },
+        "solo-end": {"component_type":"EndNode","id":"solo-end"}
+      }
+    },
+    "slot": "first",
+    "gates": 1
+  },
+  {
+    "name": "second of two local slots",
+    "flow": {
+      "component_type": "Flow",
+      "id": "solo",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/solo",
+          "contextSlots": [
+            {"slotId":"first","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"},
+            {"slotId":"second","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}
+          ]
+        }
+      },
+      "start_node": {"$component_ref":"solo-start"},
+      "nodes": [{"$component_ref":"solo-start"},{"$component_ref":"solo-work"},{"$component_ref":"solo-end"}],
+      "control_flow_connections": [
+        {"component_type":"ControlFlowEdge","name":"solo-start-to-solo-work","from_node":{"$component_ref":"solo-start"},"to_node":{"$component_ref":"solo-work"}},
+        {"component_type":"ControlFlowEdge","name":"solo-work-to-solo-end","from_node":{"$component_ref":"solo-work"},"to_node":{"$component_ref":"solo-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "solo-start": {"component_type":"StartNode","id":"solo-start"},
+        "solo-work": {
+          "component_type": "ApiNode",
+          "id": "solo-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"firstContextSlotBindings","type":"string"},{"title":"secondContextSlotBindings","type":"string"}]
+        },
+        "solo-end": {"component_type":"EndNode","id":"solo-end"}
+      }
+    },
+    "slot": "second",
+    "gates": 1
+  },
+  {
+    "name": "one local slot",
+    "flow": {
+      "component_type": "Flow",
+      "id": "solo",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/solo",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+        }
+      },
+      "start_node": {"$component_ref":"solo-start"},
+      "nodes": [{"$component_ref":"solo-start"},{"$component_ref":"solo-work"},{"$component_ref":"solo-end"}],
+      "control_flow_connections": [
+        {"component_type":"ControlFlowEdge","name":"solo-start-to-solo-work","from_node":{"$component_ref":"solo-start"},"to_node":{"$component_ref":"solo-work"}},
+        {"component_type":"ControlFlowEdge","name":"solo-work-to-solo-end","from_node":{"$component_ref":"solo-work"},"to_node":{"$component_ref":"solo-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "solo-start": {"component_type":"StartNode","id":"solo-start"},
+        "solo-work": {
+          "component_type": "ApiNode",
+          "id": "solo-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "solo-end": {"component_type":"EndNode","id":"solo-end"}
+      }
+    },
+    "slot": "shared",
+    "gates": 1
+  },
+  {
+    "name": "author placed gate",
+    "flow": {
+      "component_type": "Flow",
+      "id": "solo",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/solo",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+        }
+      },
+      "start_node": {"$component_ref":"solo-start"},
+      "nodes": [{"$component_ref":"solo-start"},{"$component_ref":"run-copy"},{"$component_ref":"solo-work"},{"$component_ref":"solo-end"}],
+      "control_flow_connections": [
+        {"component_type":"ControlFlowEdge","name":"solo-start-to-run-copy","from_node":{"$component_ref":"solo-start"},"to_node":{"$component_ref":"run-copy"}},
+        {"component_type":"ControlFlowEdge","name":"run-copy-to-solo-work","from_node":{"$component_ref":"run-copy"},"to_node":{"$component_ref":"solo-work"}},
+        {"component_type":"ControlFlowEdge","name":"solo-work-to-solo-end","from_node":{"$component_ref":"solo-work"},"to_node":{"$component_ref":"solo-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "solo-start": {"component_type":"StartNode","id":"solo-start"},
+        "run-copy": {"component_type":"FlowNode","id":"run-copy","subflow":{"$component_ref":"copy"},"metadata":{"cinatra":{"purpose":"author-placed-context-resolution-for-shared"}}},
+        "solo-work": {
+          "component_type": "ApiNode",
+          "id": "solo-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "solo-end": {"component_type":"EndNode","id":"solo-end"},
+        "copy": {
+          "component_type": "Flow",
+          "id": "copy",
+          "metadata": {"cinatra":{}},
+          "start_node": {"$component_ref":"copy-start"},
+          "nodes": [
+            {"$component_ref":"copy-start"},
+            {"$component_ref":"ctx-shared-resolve_context"},
+            {"$component_ref":"ctx-shared-context_select_gate"},
+            {"$component_ref":"ctx-shared-finalize_interactive"},
+            {"$component_ref":"copy-end"}
+          ],
+          "control_flow_connections": [
+            {
+              "component_type": "ControlFlowEdge",
+              "name": "copy-start-to-ctx-shared-resolve_context",
+              "from_node": {"$component_ref":"copy-start"},
+              "to_node": {"$component_ref":"ctx-shared-resolve_context"}
+            },
+            {
+              "component_type": "ControlFlowEdge",
+              "name": "ctx-shared-resolve_context-to-ctx-shared-context_select_gate",
+              "from_node": {"$component_ref":"ctx-shared-resolve_context"},
+              "to_node": {"$component_ref":"ctx-shared-context_select_gate"}
+            },
+            {
+              "component_type": "ControlFlowEdge",
+              "name": "ctx-shared-context_select_gate-to-ctx-shared-finalize_interactive",
+              "from_node": {"$component_ref":"ctx-shared-context_select_gate"},
+              "to_node": {"$component_ref":"ctx-shared-finalize_interactive"}
+            },
+            {
+              "component_type": "ControlFlowEdge",
+              "name": "ctx-shared-finalize_interactive-to-copy-end",
+              "from_node": {"$component_ref":"ctx-shared-finalize_interactive"},
+              "to_node": {"$component_ref":"copy-end"}
+            }
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "copy-start": {"component_type":"StartNode","id":"copy-start"},
+            "ctx-shared-resolve_context": {"component_type":"ApiNode","id":"ctx-shared-resolve_context","url":"{{CINATRA_BASE_URL}}/api/context-resolve","http_method":"POST","outputs":[]},
+            "ctx-shared-context_select_gate": {"component_type":"InputMessageNode","id":"ctx-shared-context_select_gate"},
+            "ctx-shared-finalize_interactive": {
+              "component_type": "ApiNode",
+              "id": "ctx-shared-finalize_interactive",
+              "url": "{{CINATRA_BASE_URL}}/api/context-finalize",
+              "http_method": "POST",
+              "inputs": [],
+              "data": {}
+            },
+            "copy-end": {"component_type":"EndNode","id":"copy-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 1
+  },
+  {
+    "name": "renamed child slot is satisfied",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"shared"}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "detail",
+    "gates": 0
+  },
+  {
+    "name": "parent keeps its differently named slot",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"shared"}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 1
+  },
+  {
+    "name": "parent slot is undeclared",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"missing"}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 0
+  },
+  {
+    "name": "child package is absent",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/absent","childSlotId":"detail","parentSlotId":"shared"}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 0
+  },
+  {
+    "name": "child slot is undeclared",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/left","childSlotId":"missing","parentSlotId":"shared"}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 0
+  },
+  {
+    "name": "duplicate satisfaction line",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [
+            {"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"shared"},
+            {"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"shared"}
+          ]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 0
+  },
+  {
+    "name": "unknown satisfaction key",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"shared","extra":true}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"composite-work"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 0
+  },
+  {
+    "name": "second definition of the same package keeps its gate",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {
+        "cinatra": {
+          "packageName": "@example/composite",
+          "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+          "parentSatisfiedContextSlots": [{"childPackage":"@example/left","childSlotId":"detail","parentSlotId":"shared"}]
+        }
+      },
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [
+        {"$component_ref":"composite-start"},
+        {"$component_ref":"composite-work"},
+        {"$component_ref":"run-left"},
+        {"$component_ref":"run-right"},
+        {"$component_ref":"composite-end"}
+      ],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-run-right","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"run-right"}},
+        {"component_type":"ControlFlowEdge","name":"run-right-to-composite-end","from_node":{"$component_ref":"run-right"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {
+          "component_type": "ApiNode",
+          "id": "composite-work",
+          "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+          "http_method": "POST",
+          "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+        },
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "run-right": {"component_type":"FlowNode","id":"run-right","subflow":{"$component_ref":"right"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        },
+        "right": {
+          "component_type": "Flow",
+          "id": "right",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"right-start"},
+          "nodes": [{"$component_ref":"right-start"},{"$component_ref":"right-work"},{"$component_ref":"right-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"right-start-to-right-work","from_node":{"$component_ref":"right-start"},"to_node":{"$component_ref":"right-work"}},
+            {"component_type":"ControlFlowEdge","name":"right-work-to-right-end","from_node":{"$component_ref":"right-work"},"to_node":{"$component_ref":"right-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "right-start": {"component_type":"StartNode","id":"right-start"},
+            "right-work": {
+              "component_type": "ApiNode",
+              "id": "right-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"detailContextSlotBindings","type":"string"}]
+            },
+            "right-end": {"component_type":"EndNode","id":"right-end"}
+          }
+        }
+      }
+    },
+    "slot": "detail",
+    "gates": 1
+  },
+  {
+    "name": "two unsatisfied children collide",
+    "flow": {
+      "component_type": "Flow",
+      "id": "composite",
+      "metadata": {"cinatra":{"packageName":"@example/composite","contextSlots":[]}},
+      "start_node": {"$component_ref":"composite-start"},
+      "nodes": [
+        {"$component_ref":"composite-start"},
+        {"$component_ref":"composite-work"},
+        {"$component_ref":"run-left"},
+        {"$component_ref":"run-right"},
+        {"$component_ref":"composite-end"}
+      ],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "composite-start-to-composite-work",
+          "from_node": {"$component_ref":"composite-start"},
+          "to_node": {"$component_ref":"composite-work"}
+        },
+        {"component_type":"ControlFlowEdge","name":"composite-work-to-run-left","from_node":{"$component_ref":"composite-work"},"to_node":{"$component_ref":"run-left"}},
+        {"component_type":"ControlFlowEdge","name":"run-left-to-run-right","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"run-right"}},
+        {"component_type":"ControlFlowEdge","name":"run-right-to-composite-end","from_node":{"$component_ref":"run-right"},"to_node":{"$component_ref":"composite-end"}}
+      ],
+      "data_flow_connections": [],
+      "$referenced_components": {
+        "composite-start": {"component_type":"StartNode","id":"composite-start"},
+        "composite-work": {"component_type":"ApiNode","id":"composite-work","url":"{{CINATRA_BASE_URL}}/api/llm-bridge","http_method":"POST","inputs":[]},
+        "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+        "run-right": {"component_type":"FlowNode","id":"run-right","subflow":{"$component_ref":"right"},"metadata":{"cinatra":{"packageName":"@example/right"}}},
+        "composite-end": {"component_type":"EndNode","id":"composite-end"},
+        "left": {
+          "component_type": "Flow",
+          "id": "left",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/left",
+              "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"left-start"},
+          "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+            {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "left-start": {"component_type":"StartNode","id":"left-start"},
+            "left-work": {
+              "component_type": "ApiNode",
+              "id": "left-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+            },
+            "left-end": {"component_type":"EndNode","id":"left-end"}
+          }
+        },
+        "right": {
+          "component_type": "Flow",
+          "id": "right",
+          "metadata": {
+            "cinatra": {
+              "packageName": "@example/right",
+              "contextSlots": [{"slotId":"shared","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]
+            }
+          },
+          "start_node": {"$component_ref":"right-start"},
+          "nodes": [{"$component_ref":"right-start"},{"$component_ref":"right-work"},{"$component_ref":"right-end"}],
+          "control_flow_connections": [
+            {"component_type":"ControlFlowEdge","name":"right-start-to-right-work","from_node":{"$component_ref":"right-start"},"to_node":{"$component_ref":"right-work"}},
+            {"component_type":"ControlFlowEdge","name":"right-work-to-right-end","from_node":{"$component_ref":"right-work"},"to_node":{"$component_ref":"right-end"}}
+          ],
+          "data_flow_connections": [],
+          "$referenced_components": {
+            "right-start": {"component_type":"StartNode","id":"right-start"},
+            "right-work": {
+              "component_type": "ApiNode",
+              "id": "right-work",
+              "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+              "http_method": "POST",
+              "inputs": [{"title":"sharedContextSlotBindings","type":"string"}]
+            },
+            "right-end": {"component_type":"EndNode","id":"right-end"}
+          }
+        }
+      }
+    },
+    "slot": "shared",
+    "gates": 0
+  }
+]
