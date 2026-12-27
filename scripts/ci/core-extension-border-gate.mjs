@@ -45,7 +45,7 @@
 // coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
 // and like the other literal readings they skip declaration files and the module names of
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
-// *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
+// *.fixture.*, *.mock.*, vitest.*, vite.config.*, playwright.config.*); no product file stands in them today.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
@@ -61,7 +61,7 @@
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
 // GENERATED_PATHS, src/lib/authz/__generated__ and src/lib/object-history/__generated__, and the
-// design fixture tree are not read), minus test, spec and fixture files by name. Every string value
+// design fixture tree are not read), minus test, spec, mock, story and fixture files by name. Every string value
 // and every object key is read after `JSON.parse` (a tsconfig/jsconfig through TypeScript's config
 // reader), never by text match; a file that does not parse is a finding ("form not read yet"). No
 // lockfile stands in these directories: the two extension locks and pnpm-lock.yaml are at the
@@ -220,8 +220,9 @@
 //
 // REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
 // `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
-// positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
-// (packages/connectors-catalog), one entry per file keyed by the file alone. The contract doc's sections state what is read and the limits.
+// positions of `pack-slug-in-core`, and a core module that reads the hand catalog of connectors
+// (packages/connectors-catalog) through a value import or re-export, or a literal `import()` or
+// `require()` call. Catalog readers have one entry per file keyed by the file alone.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -263,6 +264,8 @@
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
+//
+// IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
 // Syntax readings visit the parsed nodes directly.
@@ -380,12 +383,12 @@ export const GENERATED_PATHS = new Set(["src/lib/generated", "src/lib/authz/__ge
  *  suite renders. They are fixtures, out of the scan like every fixture, skipped by exact path. */
 export const FIXTURE_PATHS = new Set(["src/app/design-fixtures"]);
 
-/** The file names no reading takes, whatever the extension: tests, specs, fixtures, stories and
- *  the test runner's own configuration. One predicate, so a reading added later cannot lack one. */
+/** The file names no reading takes, whatever the extension: tests, specs, mocks, fixtures, stories and
+ *  configuration for Vitest, Vite and Playwright. One predicate keeps the list together. */
 export function isTestOrToolingName(name) {
-  if (/\.(test|spec)\./.test(name)) return true;
+  if (/\.(test|spec|mock)\./.test(name)) return true;
   if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return true;
-  return /^vitest\./.test(name) || /^vite\.config\./.test(name);
+  return /^(?:vitest|vite\.config|playwright\.config)\./.test(name);
 }
 
 export function isProductFile(name) {
@@ -396,7 +399,7 @@ export function isProductFile(name) {
 }
 
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own, by name: it ends
- *  `.json` and is not a test, spec, story or fixture file (the name exclusions of isProductFile and of
+ *  `.json` and is not a test, spec, mock, story or fixture file (the name exclusions of isProductFile and of
  *  FIXTURE_OR_TEST_HELPER_MODULE_RE). */
 export function isProductJsonFile(name) {
   if (!name.endsWith(".json")) return false;
@@ -444,7 +447,7 @@ let lastParsed = { file: null, text: null, sf: null };
  *  file's tree is kept, so the readings of one file share one parse. */
 function parseSource(file, text) {
   if (lastParsed.file !== file || lastParsed.text !== text) {
-    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file)) };
+    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file)) };
   }
   return lastParsed.sf;
 }
@@ -3999,24 +4002,31 @@ export const HAND_CATALOG_DIR = "packages/connectors-catalog";
 export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
 
 /** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
- *  read. Read with the TypeScript parser: an import or export declaration, an `import x =
- *  require(…)` or a dynamic `import()` with at least one VALUE read, as moduleValueReads decides
- *  (the same function the declaration reader uses): `import { type X }` alone, `import type` and
- *  `export type` are not reads; a default, namespace, side-effect or `require` import, a dynamic
- *  import and any specifier without its own `type` are. The package of the specifier
- *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
- *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
- *  that reads the catalog only through another core module's re-export is found at the
- *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
+ *  read. moduleValueReads identifies value imports and re-exports, including `import x =
+ *  require(…)` and dynamic `import()`. This rule also reads calls to the plain identifier
+ *  `require`, regardless of its binding. Even a local non-loader function named `require`
+ *  called with the exact catalog package name counts on purpose. For both calls the first
+ *  argument must be a string literal or a template without substitutions. specifierOwner
+ *  matches the package name, its subpaths and paths that resolve into HAND_CATALOG_DIR.
+ *  The rule skips the catalog's own files, declarations, tests, mocks, tooling and fixture modules.
+ *  A re-export counts only in the re-exporting file. The message names every specifier.
+ *
+ *  Next stage — The rule skips calls to `createRequire` results under other names or invoked
+ *  directly, aliases of `require` and property calls such as `module.require()` and
+ *  `require.resolve()`. Computed arguments stay unread. */
 export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (isTestOrToolingName(posix.basename(file))) return [];
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
   if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   let first = null;
   const specifiers = new Set();
   const visit = (n) => {
-    // One function decides what is a value read (moduleValueReads), as for the declaration reader.
-    const read = moduleValueReads(n);
+    let read = moduleValueReads(n);
+    if (!read && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
+      const specifier = stringValue(n.arguments[0]);
+      if (specifier !== null) read = { specifier, reads: [{ kind: "require", name: null, node: n }] };
+    }
     if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
       specifiers.add(read.specifier);
       const at = n.getStart(sf);
@@ -5025,9 +5035,9 @@ export function routeEntryFiles(repoRoot) {
  *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
  *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
  *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
- *  closed. */
-export function moduleSpecifiersOf({ file, text }) {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+ *  closed. With `compilerOptions`, each one also carries the compiler's resolution mode of its place. */
+export function moduleSpecifiersOf({ file, text, compilerOptions }) {
+  const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(
@@ -5035,10 +5045,15 @@ export function moduleSpecifiersOf({ file, text }) {
         `the ${PAGE_IMPORT_RULE} rule fails closed rather than skipping the file`,
     );
   }
+  if (compilerOptions) sf.impliedNodeFormat = ts.getImpliedNodeFormatForFile(file, undefined, ts.sys, compilerOptions);
   const out = [];
   const add = (lit) => {
     if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
-      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+      out.push({
+        specifier: lit.text,
+        line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1,
+        ...(compilerOptions && { mode: ts.getModeForUsageLocation(sf, lit, compilerOptions) }),
+      });
     }
   };
   const visit = (n) => {
@@ -5548,6 +5563,7 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
 export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
+export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5569,9 +5585,9 @@ function namesInText(text, combined) {
   return names;
 }
 
-function positionFinding({ rule, file, line, label, message }, names, baselineKeys) {
+function positionFinding({ rule, file, line, label, message, suffix = "" }, names, baselineKeys) {
   const candidates = names.map((name) => {
-    const f = finding(rule, file, line, `${label} carries ${name}`, message);
+    const f = finding(rule, file, line, `${label} carries ${name}${suffix}`, message);
     return { f, name, recorded: baselineKeys.has(keyOf(f)), length: nameWordParts(name).join("").length };
   });
   candidates.sort((a, b) => Number(b.recorded) - Number(a.recorded) || b.length - a.length ||
@@ -5688,6 +5704,44 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
       rule: VENDOR_PACKAGE_FOLDER_RULE, file: `packages/${e.name}`, line: 1, label: `package folder ${e.name}`,
       message: "core names a package folder after an outside vendor",
     }, names, baselineKeys));
+  }
+  return out;
+}
+
+/** `importsByFile` holds every file this rule reads, with its imports (moduleSpecifiersOf). An import
+ *  is judged when the compiler, with the options of the product's tsconfig.json and the mode of the
+ *  import's place, resolves it to one of these files. A tree without a tsconfig.json is a fixture tree
+ *  and has no resolution. */
+function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, packageFolders, combined, baselineKeys }) {
+  if (!options) return [];
+  const root = realpathSync(repoRoot);
+  const cache = ts.createModuleResolutionCache(root, (name) => name, options);
+  const named = new Map(definedNames.map((part) => [part.file, part]));
+  for (const { file } of packageFolders) named.set(file, { kind: "package folder", name: posix.basename(file) });
+  const out = [];
+  for (const [file, imports] of importsByFile) {
+    const own = nameWordParts(file);
+    const seen = new Set();
+    for (const { specifier, line, mode } of imports) {
+      const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache, undefined, mode).resolvedModule;
+      if (!resolved) continue;
+      const imported = relative(root, realpathSync(resolved.resolvedFileName)).split(sep).join("/");
+      if (!importsByFile.has(imported) || seen.has(imported)) continue;
+      seen.add(imported);
+      // The nearest named part of the path, unless a part farther up is recorded.
+      const candidates = [];
+      for (let d = imported; d !== "."; d = posix.dirname(d)) {
+        const part = named.get(d);
+        const names = part ? positionMatches(part.name, combined).filter((name) => !carriesShortName(own, name)) : [];
+        if (names.length) candidates.push(positionFinding({
+          rule: VENDOR_MODULE_IMPORT_RULE, file, line,
+          label: `imports ${imported} (${part.kind} ${part.name}`, suffix: ")",
+          message: "core imports a module named after an outside vendor",
+        }, names, baselineKeys));
+      }
+      const best = candidates.find((c) => baselineKeys.has(keyOf(c))) ?? candidates[0];
+      if (best) out.push(best);
+    }
   }
   return out;
 }
@@ -5903,6 +5957,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
+  "vendor-named-module-import",
   // cinatra#7328, stages 1 through 3.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
@@ -6237,6 +6292,8 @@ export function scanRepository({
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
   const knownPaths = new Set();
+  const importsByFile = new Map();
+  const compilerOptions = existsSync(join(repoRoot, "tsconfig.json")) ? productCompilerOptions(repoRoot) : undefined;
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
@@ -6263,6 +6320,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, moduleSpecifiersOf({ file, text, compilerOptions }));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
@@ -6433,7 +6491,9 @@ export function scanRepository({
     );
   }
   if (vendors && combined.size) {
-    findings.push(...positions, ...vendorPackageFolders(repoRoot, combined, baseline.keys));
+    const packageFolders = vendorPackageFolders(repoRoot, combined, baseline.keys);
+    findings.push(...positions, ...packageFolders);
+    findings.push(...vendorModuleImports({ repoRoot, options: compilerOptions, importsByFile, definedNames, packageFolders, combined, baselineKeys: baseline.keys }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

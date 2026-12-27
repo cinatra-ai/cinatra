@@ -253,7 +253,10 @@
           "action": "open-in-cms",
           "outcome": "cms-opened",
           "awaits": null,
-          "why": "No first-party module carries a control for this action, and none of the open pull requests read while grounding this wave adds one. It is not awaiting a landing; it is awaiting the work."
+          "shippedBy": [
+            "src/app/lifecycle/review-island/island-open-link.tsx"
+          ],
+          "why": "The link itself is drawn by the display's own pack, outside this tree. What this tree ships is the road that makes it work in the review card: the file named in shippedBy selects that link by the attribute for this action-and-outcome pair, in the selector of its own click handler, and tells the card which item it was clicked under. What keeps the surface undriven is the reason its other entries give: the per-kind reading is drawn inside the card's credentialed island frame, which a props-only harness mount cannot reach. This entry pins WHERE the handler lives, and goes red if it moves, spreads or disappears."
         },
         {
           "surface": "review-card-cms-page",

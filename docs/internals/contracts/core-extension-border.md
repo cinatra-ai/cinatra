@@ -148,8 +148,8 @@ expressions are not read for declared ids or namespaces (main holds none in them
 Like every reading of the gate, these readings skip the folders the walk skips (`build/`,
 `coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
 like the other literal readings they skip declaration files and the modules named
-`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
-`vite.config.*`; no product file stands in them today.
+`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `*.mock.*`, `vitest.*`,
+`vite.config.*` and `playwright.config.*`. No product file stands in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 
@@ -219,7 +219,7 @@ finding of this position when it landed, so the rule is seeded with no entry.
 Stage 4 reads core's own JSON files under its own rule id, `pack-slug-in-core-json`: every `.json`
 file in `src/` and `packages/`, with the same directory exclusions (the generated inventories under
 `src/lib/authz/__generated__` and `src/lib/object-history/__generated__` and the design fixture
-tree are not read) and no test, spec or fixture file by name. A file is read with `JSON.parse`; a
+tree are not read) and no test, spec, mock, story or fixture file by name. A file is read with `JSON.parse`; a
 `tsconfig*.json` or `jsconfig*.json` with TypeScript's config reader, which accepts comments and
 trailing commas as tsc does. Every string value and every object key, at any depth, is split and
 judged as stage 1 judges a string. A finding's detail carries the JSON Pointer of the token,
@@ -372,21 +372,29 @@ words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a
 regular expression or JSON is not read.
 
 Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
-under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
-package is a finding, one per file at its first read, with the package of the specifier resolved as
-the declaration reader rule resolves it. A read is an import or export declaration, an `import x =
-require("…")` or a dynamic `import()` of a string literal or a template without a substitution that
-holds at least one value read, decided by the same function as the declaration reader's
-(`moduleValueReads`): a specifier without its own `type`, a default import, a namespace import or
-`export *`, a side-effect import `import "…"` (the catalog module is loaded and runs), an
-`import x = require("…")` and a dynamic `import()`. Not reads: `import type`, `export type`,
+under `src/` or `packages/`, outside `packages/connectors-catalog` itself, gets one finding
+at its first catalog read. The shared filename check skips mocks (`*.mock.*`) and test runner configuration
+(`vitest.*`, `vite.config.*`, `playwright.config.*`).
+
+The shared `moduleValueReads` function counts a specifier without its own `type`, a default or
+namespace import, `export *`, a side-effect import `import "…"`, `import x = require("…")` and
+dynamic `import()`. The rule skips `import type`, `export type`,
 `import type x = require("…")`, and braces whose every specifier is `type` (`import { type X }`).
-Its key is `<file>::reads the hand catalog`, which depends on the file alone: adding, removing or
-reordering imports of the catalog in a file that still reads it does not change the entry; the
-specifiers are named, sorted, in the message. Stated limits: a file that reads the catalog only
-through another core module's re-export is found at the re-exporting file, not at the consumer; a
-call of `require()` and a computed `import()` are not read; a namespace import used only in type
-positions counts as a read.
+A namespace import used only in type positions counts as a read.
+
+This rule also counts calls to the plain identifier `require`, whatever it is bound to.
+Even a local function named `require` that loads nothing counts on purpose when called with
+`"@cinatra-ai/connectors-catalog"`. For both `import()` and `require()`, the first argument
+must be a string literal or a template without substitutions. The same ownership check as for
+imports matches the package name, its subpaths and paths that resolve into the catalog package.
+
+The key `<file>::reads the hand catalog` depends on the file alone. Adding, removing or reordering
+reads in a file that still reads the catalog leaves the key unchanged. The message lists the
+specifiers in sorted order. The rule flags a re-export only in the re-exporting file.
+
+**Next stage** — The rule skips calls to `createRequire` results under other names or invoked
+directly (`createRequire(import.meta.url)("…")`), aliases of `require` and property calls such
+as `module.require()` and `require.resolve()`. Computed arguments stay unread.
 
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML outside the files of
 `pack-slug-in-core-yaml` (above),
@@ -1198,8 +1206,8 @@ The pinned extensions are the ones the check's existing lock reading yields; thi
 
 What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
 segments are the folders under `src/app`), except the test and tooling file names of the gate's
-shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
-`vite.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
+shared predicate (`*.test.*`, `*.spec.*`, `*.mock.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+`vite.config.*`, `playwright.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
 `dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`, `__fixtures__`,
 `__snapshots__`), the generated map folders (`src/lib/generated`, `src/lib/authz/__generated__`,
 `src/lib/object-history/__generated__`) and the design fixture folder (`src/app/design-fixtures`),
@@ -1231,9 +1239,9 @@ In detail:
   dot keeps its whole name. Every folder under `src/app` counts as a route segment. Left out: the
   `SKIP_DIRS` folders (`__tests__`, `tests`, `__fixtures__`, `__mocks__`, `__stubs__`,
   `__snapshots__`, `build`, `dist`, `coverage`, `node_modules` and the like), the generated map
-  folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
-  test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
-  `vite.config.*`).
+  folders, the design fixture folder, and file names that mark a test, spec, mock, fixture, story or
+  test runner config (`*.test.*`, `*.spec.*`, `*.mock.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+  `vite.config.*`, `playwright.config.*`).
 - The matching. One splitter serves all three kinds of names and the short name itself. It splits on
   `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
   between letters and digits, so a short name written with `.` or `_` (`acme_cloud`) matches as one
@@ -1611,7 +1619,7 @@ core imports it from a brand icon package, whatever core does with it.
 What it reads:
 
 - The code files under `src/` and `packages/` that the literal rules read (`walkProductFiles` and
-  `parseLiteralRuleFile`: no test, story, fixture, generated map, declaration file or test helper).
+  `parseLiteralRuleFile`: no test, mock, story, fixture, generated map, declaration file or test helper).
 - Four import forms, with the module named by a string literal: a static `import`, `export … from`, a
   dynamic `import("…")`, and `require("…")` (also `import x = require("…")`; the two calls also take a
   template without a substitution). A type-only import or export (`import type`, `{ type X }`,
@@ -1768,10 +1776,27 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
 
-The next stage covers raw SQL table names and an import of a vendor-named file, folder or
-package from core code outside `src/app`. The import reading shares one resolver with the
-app rules above, prefers a recorded name over every other one on the imported path, and
-counts a `require()` only where the type checker resolves the name to the module loader.
+### `vendor-named-module-import` (cinatra#7326)
+
+An import is judged when the TypeScript compiler, with the options of `tsconfig.json`, resolves
+it to a file this rule reads. It reads the product code in `src/` and `packages/<name>/src/`:
+no test or tooling file, no declaration file, no generated map and nothing in a folder the walk
+skips. The rule resolves no path itself, and the compiler also says whether a place takes the
+`import` or the `require` branch of a package.
+
+It takes the import forms the app rules read: `import … from`, `import type`, an import without
+names, `import x = require("…")`, `export … from`, and `import("…")` with a string or a template
+without a substitution, also as a type.
+
+A file records an imported file once. The rule checks the imported file, its folders and the
+core package folder for the same whole word parts as above and skips names on the importer's
+own path. A recorded match anywhere on the path wins, then the part nearest the file, then the
+longest name, then plain string order. A place that another rule also records stands in both
+lists, and goes from both when it is removed.
+
+What the compiler does not resolve is not read. The next stage covers an address in brackets,
+`require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
+`new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
 
 ### `vendor-name-in-stack-file` and `vendor-name-in-docker-and-config-file` (cinatra#7328, stages 1 and 3)
 
