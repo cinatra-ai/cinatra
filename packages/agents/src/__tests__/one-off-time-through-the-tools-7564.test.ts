@@ -163,6 +163,24 @@ function schedule(scheduledAt: string, timezone = berlin) {
 const invalid = { ok: false, error: "scheduledAt is not a valid ISO datetime" };
 
 describe("one-off service", () => {
+  // red-first-pin: one-off service '2028-02-30T09:30:00Z' is not in the calendar -7564
+  // red-first-pin: one-off service '2028-02-30T09:30:00.000Z' is not in the calendar -7564
+  it.each([
+    { text: "2028-02-30T09:30:00Z" },
+    { text: "2028-02-30T09:30:00.000Z" },
+    { text: "2028-02-30T09:30" },
+    { text: "2027-02-29T09:30" },
+  ])("$text is not in the calendar -7564", async ({ text }) => {
+    expect(await schedule(text)).toEqual(invalid);
+    expect(memory.row).toBeNull();
+    expect(memory.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("February 29 of a leap year stands -7564", async () => {
+    expect(await schedule("2028-02-29T23:30:00Z")).toMatchObject({ ok: true });
+    await expectScheduled("2028-02-29T23:30:00.000Z");
+  });
+
   // red-first-pin: one-off service Berlin uses winter time -7564
   it("Berlin uses winter time -7564", async () => {
     expect(await schedule("2026-01-14T09:30")).toMatchObject({ ok: true });

@@ -355,6 +355,8 @@ export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
   const namesInstant = naive.endsWith("Z");
   const asUtcMs = new Date(namesInstant ? naive : `${padded}Z`).getTime();
   if (Number.isNaN(asUtcMs)) return NaN;
+  // `Date` turns February 30 into March 1. A day that is not in the calendar is refused.
+  if (new Date(asUtcMs).toISOString().slice(0, 10) !== naive.slice(0, 10)) return NaN;
   let parts: Intl.DateTimeFormatPart[];
   try {
     parts = new Intl.DateTimeFormat("en-US", {
