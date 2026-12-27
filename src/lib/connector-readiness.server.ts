@@ -45,7 +45,6 @@ import {
   registerConnectorReadinessProbe,
   type ConnectorReadiness,
   type ConnectorReadinessContext,
-  type ConnectorReadinessProbe,
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
@@ -70,15 +69,14 @@ function countReadiness(count: number, labelSuffix = ""): ConnectorReadiness {
  */
 async function accountReadiness(
   ctx: ConnectorReadinessContext,
-  slug: string,
-  account: "gmail" | "googleCalendar" | "linkedin" | "youtube",
+  packageId: string,
+  ownAccount: (saved: ReturnType<typeof getPrimarySavedNangoConnections>) => unknown,
 ): Promise<ConnectorReadiness> {
   if (!ctx.userId) return connectedWhen(false);
-  if (getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId })[account]) {
+  if (ownAccount(getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId }))) {
     return connectedWhen(true);
   }
-  const packageId = getConnectorDescriptorBySlug(slug)?.packageId;
-  if (!ctx.runOrganizationId || !packageId) return connectedWhen(false);
+  if (!ctx.runOrganizationId) return connectedWhen(false);
   const [{ buildActorContextFromRun }, { readRequiredConnectorConnection }] = await Promise.all([
     import("@/lib/authz/build-actor-context-from-run"),
     import("@/lib/connection-use-gate"),
@@ -93,7 +91,10 @@ async function accountReadiness(
 
 // Probes keyed by connector SLUG. Each probe states the export shape it
 // consumes from the connector's manifest-resolved server module.
-const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
+const BUILT_IN_PROBES: Record<
+  string,
+  (ctx: ConnectorReadinessContext, packageId: string) => Promise<ConnectorReadiness>
+> = {
   "openai-connector": async () => {
     const mod = await loadConnectorModule<{
       getConfiguredOpenAIConnection: () => Promise<{ apiKey?: string | null } | null>;
@@ -134,13 +135,13 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // Inbound MCP-client readiness is a host-owned signal (the Better Auth
   // oauthClient table), so the probe needs nothing from the extension.
   "mcp-client-connector": async () => countReadiness(await countExternalMcpOAuthClients()),
-  "gmail-connector": (ctx) => accountReadiness(ctx, "gmail-connector", "gmail"),
+  "gmail-connector": (ctx, packageId) => accountReadiness(ctx, packageId, (saved) => saved.gmail),
   // PURE NANGO since cinatra#2367: appointment schedules left this connector
   // (they are their own connector below), so the calendar card's connection
   // signal is exactly the saved Google Calendar Nango connection — nothing
   // else. The old "N appt" label went with the schedules.
-  "google-calendar-connector": (ctx) =>
-    accountReadiness(ctx, "google-calendar-connector", "googleCalendar"),
+  "google-calendar-connector": (ctx, packageId) =>
+    accountReadiness(ctx, packageId, (saved) => saved.googleCalendar),
   // Appointment schedules (cinatra#2367): connected ⇔ the viewer has at least
   // one SAVED schedule. Without this entry the new card would read
   // "Not connected" forever — the connector holds no Nango connection of its
@@ -156,8 +157,8 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
       mod?.getStoredGoogleAppointmentSchedules(ctx.userId).schedules.length ?? 0,
     );
   },
-  "linkedin-connector": (ctx) => accountReadiness(ctx, "linkedin-connector", "linkedin"),
-  "youtube-connector": (ctx) => accountReadiness(ctx, "youtube-connector", "youtube"),
+  "linkedin-connector": (ctx, packageId) => accountReadiness(ctx, packageId, (saved) => saved.linkedin),
+  "youtube-connector": (ctx, packageId) => accountReadiness(ctx, packageId, (saved) => saved.youtube),
   "wordpress-mcp-connector": async () =>
     countReadiness(resolveWordPressInstanceAdmin()?.getAPISettings().instances.length ?? 0),
   // The WordPress widget connector's OWN readiness is whether its widget
@@ -228,7 +229,7 @@ export function registerBuiltInConnectorReadinessProbes(): void {
   for (const [slug, probe] of Object.entries(BUILT_IN_PROBES)) {
     const descriptor = getConnectorDescriptorBySlug(slug);
     if (!descriptor) continue; // not in this image's catalog — nothing to probe
-    registerConnectorReadinessProbe(descriptor.packageId, probe);
+    registerConnectorReadinessProbe(descriptor.packageId, (ctx) => probe(ctx, descriptor.packageId));
   }
 }
 
