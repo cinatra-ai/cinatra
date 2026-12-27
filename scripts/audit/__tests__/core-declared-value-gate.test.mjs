@@ -295,7 +295,7 @@ describe("skill names", () => {
       source: code(SKILL),
     }, `skill name :: ${FILE} :: ${SKILL}`));
 
-  it("ignores skills without a kind and refuses them in a stage 1 list", async () => {
+  it("ignores skills without a kind", async () => {
     const folder = "example-page-reading";
     const capability = "example write";
     const options = {
@@ -303,7 +303,6 @@ describe("skill names", () => {
       folder, source: code("example-batch-job", capability, folder),
     };
     await passes(options);
-    await refuses({ ...options, base: { [LIST]: { entries: [entry(1, capability, "skill name")] } } }, "needs a kind");
   });
 
   it.each(["file", "chain"])("reads a linked SKILL.md (%s)", (linked) =>
@@ -478,6 +477,15 @@ describe("the recorded list", () => {
   ])("refuses a %s entry", (_, source, count, message) =>
     refuses({ source, entries: [entry(count)] }, message));
 
+  it("keeps the longer recorded id whole after both declarations leave", async () => {
+    const [short, long] = ["example-5", "org/example-5"];
+    const both = [entry(1, short), entry(1, long)];
+    const base = { [JOBS]: jobs(), [GATE]: "// fixture", [LIST]: list(both), [FILE]: code(short, long) };
+    const options = { base, previous: manifest, cinatra: unrelated };
+    await passes({ ...options, source: code(long), entries: [entry(1, long)] });
+    await refuses({ ...options, source: code(short, long), entries: [entry(1, long)] }, `${short}. The base records this value`);
+  });
+
   it("counts every place even after the declaration is removed", () =>
     refuses({ source: code(MODEL, MODEL), entries: [entry()], cinatra: unrelated }, "count 1 -> 2"));
 
@@ -578,43 +586,34 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([[undefined, false], [1, false], [1, true]])(
-    "introduces skills over stage %s with a new model entry %s", async (stage, model) => {
-      const source = model ? code(SKILL, MODEL) : sourceSkill;
-      const base = { ...floor(source), [LIST]: { stage, entries: [] } };
-      const r = await check({ base, source, entries: model ? [skill, entry()] : [skill], change: "unchanged" });
-      expect(r.ok, text(r)).toBe(!model);
-      expect(text(r)).toContain("introduces skill names");
-      expect(text(r)).not.toContain(`${SKILL} (new)`);
-      if (model) expect(text(r)).toContain(`${MODEL} (new)`);
-    },
-  );
+  it.each([undefined, 1, 2])("compares no entry with a base list of stage %s", async (stage) => {
+    const source = code(SKILL, MODEL, MODEL);
+    const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
+    const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain("the base list is at an earlier stage. Its entries are not compared.");
+  });
 
-  it.each([[4, []], [1, [skill]]])("refuses an invalid stage %s base list", (stage, entries) =>
-    refuses({ base: { [LIST]: { stage, entries } } }, stage === 1 ? "needs a kind" : "stage must be"));
+  it("judges the head list against core when the base list is of an earlier stage", () =>
+    refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
-  it("keeps main's skill entry when the branch left its stage 2 list alone", () =>
+  it.each([
+    ["of a later stage", { stage: 4, entries: [] }, "stage must be"],
+    ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
+  ])("refuses a base list %s", (_, doc, message) =>
+    refuses({ base: { [LIST]: doc } }, message));
+
+  it("keeps main's skill entry when the branch left its list alone", () =>
     passes({
       base: floor(sourceSkill), main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }));
 
-  it("checks a changed list against main after main adopts stage 2", () =>
+  it("checks a changed list against main after main adopts this stage", () =>
     refuses({
       base: { ...floor(sourceSkill), [LIST]: { entries: [] } }, main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }, `skill name :: ${FILE} :: ${SKILL}. The base records this value`));
-
-  it.each([
-    ["a longer text the old reading did not find", `const sql = "SET model = '${MODEL}'";\n`, 2, true],
-    ["a whole literal the old reading found", code(MODEL), 2, false],
-    ["a longer text against a stage 3 base", `const sql = "SET model = '${MODEL}'";\n`, 3, false],
-  ])("records at the stage 3 introduction %s", async (_, source, stage, ok) => {
-    const base = { ...floor(source), [LIST]: { stage, entries: [] } };
-    const options = { base, source, entries: [entry()], change: "unchanged" };
-    if (ok) await passes(options);
-    else await refuses(options, `${MODEL} (new)`);
-  });
 
   it("refuses a new entry in a new file", () =>
     refuses({ base: { [LIST]: list([]) }, ...head }, `${MODEL} (new)`));

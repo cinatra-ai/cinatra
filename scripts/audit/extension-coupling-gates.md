@@ -185,8 +185,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 2.
-     A stage 1 base compares only model ids and tool prefixes.
+     also be absent from the base jobs. The list requires stage 3.
+     A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route

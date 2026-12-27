@@ -163,13 +163,10 @@ valid base commit fails at this step. Next comes `origin/<branch>` from
 `GITHUB_BASE_REF`. Pull requests need a base. Other runs check the tree
 alone if no base is set.
 
-A base list without a stage counts as stage 1. Stage 1 allows and compares
-only model ids and tool prefixes. Stages 2 and 3 compare all four kinds.
-Other stages fail.
-
-Stage 3 reads more places than stage 2. Against a base before stage 3, a
-model id entry may be new or higher when the base file holds that many places
-under the new reading and the whole-literal reading does not find them all.
+The check compares only lists of the same stage. A base list of an earlier
+stage (or without one) was written under another reading of core, so its
+entries are not compared. The change that raises the stage writes the list new,
+and its review reads the entries it adds. A base list of a later stage fails.
 
 Git must confirm that both the gate and list were absent at introduction.
 If the list grew against the base, the base moved and the branch left the

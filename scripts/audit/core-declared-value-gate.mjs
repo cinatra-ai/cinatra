@@ -218,10 +218,9 @@ function scanFiles(root, entries, declared) {
   return { ...declared, items, counts };
 }
 
-export function dataProblems(doc, base = false) {
-  const kinds = ["model id", "tool prefix"];
-  if (doc?.stage === STAGE || (base && doc?.stage === 2)) kinds.push("skill name", "persona");
-  else if (!base || doc?.stage !== 1) return [`stage must be ${base ? "1, 2 or " : ""}${STAGE}`];
+export function dataProblems(doc) {
+  const kinds = ["model id", "tool prefix", "skill name", "persona"];
+  if (doc?.stage !== STAGE) return [`stage must be ${STAGE}`];
   if (!Array.isArray(doc?.entries)) return ["the list has no entries array"];
   const problems = [];
   const seen = new Set();
@@ -239,12 +238,20 @@ export function dataProblems(doc, base = false) {
   return problems;
 }
 
-function parseList(text, base = false) {
+function parseList(text) {
   const doc = JSON.parse(text);
-  if (base && Array.isArray(doc?.entries) && doc.stage === undefined) doc.stage = 1;
-  const problems = dataProblems(doc, base);
+  const problems = dataProblems(doc);
   if (problems.length) throw new Error(`${RECORDED_REL} is not well formed: ${problems.join(", ")}`);
   return doc;
+}
+
+/** A base list of an earlier stage was written under another reading of core,
+ * so its entries are not compared. */
+function parseBaseList(text) {
+  const doc = JSON.parse(text);
+  const stage = doc?.stage ?? 1;
+  if (Array.isArray(doc?.entries) && Number.isInteger(stage) && stage < STAGE) return { earlier: true, entries: [] };
+  return parseList(text);
 }
 
 function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readModels) {
@@ -280,22 +287,11 @@ function movedPins({ repoRoot, ref }, pinned) {
   return new Set(pinned.filter(({ name, sha }) => prior.get(name) !== sha).map(({ name }) => name));
 }
 
-/** Against a base before stage 3: the entry's places stand at the base, and
- * the whole-literal reading of that stage did not find them all. */
-function onlyWiderReading(base, e, readModels) {
-  if (base.stage >= 3 || e.kind !== "model id" || !stoodAtBase(base, e, readModels)) return false;
-  if (e.file.endsWith(".json")) return true;
-  const { text } = readFileAtBase(base.repoRoot, base.ref, e.file);
-  return exactStringLiterals({ file: e.file, text }).filter((t) => t.value === e.value).length < e.count;
-}
-
 export function recordedGrowth(base, head, found, lines, jobs) {
   let moved;
   const readModels = modelReader(found.models, head.entries);
   function admitted(e) {
-    if (onlyWiderReading(base, e, readModels)) return true;
     if (e.kind === "skill name") {
-      if (base.stage < 2) return true;
       if (!jobs) {
         lines.push(`${TAG} ${keyOf(e)}: the base's ${JOB_NAMES_FILE} gives no job names when it is loaded alone. The check reads it only for a new skill entry.`);
         return false;
@@ -320,11 +316,12 @@ export function recordedGrowth(base, head, found, lines, jobs) {
     const old = before.get(key);
     before.delete(key);
     if (!old && !admitted(e)) growth.push(`${key} (new)`);
-    if (old && e.count > old.count && !onlyWiderReading(base, e, readModels)) growth.push(`${key} (count ${old.count} -> ${e.count})`);
+    if (old && e.count > old.count) growth.push(`${key} (count ${old.count} -> ${e.count})`);
   }
   const dropped = [...before.values()];
   if (dropped.length) {
-    for (const item of scanFiles(base.repoRoot, dropped, found).items) {
+    // With the kept ids beside the dropped ones, the longer whole match still wins.
+    for (const item of scanFiles(base.repoRoot, [...head.entries, ...dropped], found).items) {
       const key = keyOf(item);
       if (before.has(key)) growth.push(`${key}. The base records this value and core still holds it here. Keep its entry until core drops the value.`);
     }
@@ -361,9 +358,10 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {})
     const compare = (jobs) => compareFloorWithBase({
       gate: "core-declared-value", envVar: "CORE_DECLARED_VALUE_BASE",
       floorPath: RECORDED_REL, headFloor: recorded, repoRoot, env,
-      parse: (text, context) => ({ ...parseList(text, true), ...context }),
+      parse: (text, context) => ({ ...parseBaseList(text), ...context }),
       grown: (base, head) => {
-        if (base.stage >= 2 && jobs === undefined) {
+        if (base.earlier) return [];
+        if (jobs === undefined) {
           const before = new Set(base.entries.map(keyOf));
           if (head.entries.some((e) => e.kind === "skill name" && !before.has(keyOf(e)))) {
             pending = base;
@@ -375,12 +373,10 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {})
     });
     let guard = compare();
     if (pending) guard = compare(await baseJobNames(pending));
-    if (guard.baseFloor?.stage < 2) {
-      lines.push(`${TAG} floor base guard: the base is at stage 1. This change introduces skill names. Their entries are not compared.`);
-    }
     const absent = (path) => readBaseFloor(repoRoot, guard.ref, path, "object").absent === true;
     const first = guard.status === "unreadable" && guard.ref && absent(GATE_REL) && absent(RECORDED_REL);
     if (first) lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither the gate nor its list (the change that introduces the check).`);
+    else if (guard.ok && guard.baseFloor?.earlier) lines.push(`${TAG} floor base guard: the base list is at an earlier stage. Its entries are not compared.`);
     else lines.push(...guard.lines);
 
     if (found.notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${found.notRead.join(", ")}`);
