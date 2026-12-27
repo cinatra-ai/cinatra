@@ -20,8 +20,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ArrowRight, LinkIcon } from "lucide-react";
-import { AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { StatusAlert } from "@/components/status-alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -97,12 +96,12 @@ export default async function SetupSecretsPage({ searchParams }: SetupSecretsPag
     return (
       <section>
         <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>
-        <StatusAlert className="mt-6" data-testid="setup-secrets-admin-only" data-conformance-id="alert">
+        <Alert className="mt-6" data-testid="setup-secrets-admin-only" data-conformance-id="alert">
           <AlertTitle>An administrator completes this step</AlertTitle>
           <AlertDescription>
             Ask an administrator of this instance to finish the setup.
           </AlertDescription>
-        </StatusAlert>
+        </Alert>
       </section>
     );
   }
@@ -128,12 +127,12 @@ export default async function SetupSecretsPage({ searchParams }: SetupSecretsPag
     return (
       <section>
         <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>
-        <StatusAlert className="mt-6" data-testid="setup-secrets-unavailable" data-conformance-id="alert">
+        <Alert className="mt-6" data-testid="setup-secrets-unavailable" data-conformance-id="alert">
           <AlertTitle>This step is not available</AlertTitle>
           <AlertDescription>
             No installed connector provides the connection service setup.
           </AlertDescription>
-        </StatusAlert>
+        </Alert>
       </section>
     );
   }
