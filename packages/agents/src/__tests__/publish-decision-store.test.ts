@@ -1147,15 +1147,17 @@ describe("round 19: the park copies its node's rows from the dispatched plan", (
     // An own key only: a node id that names an Object.prototype member declares nothing.
     expect(await readDispatchedPublishRows("run-1", "__proto__")).toEqual([]);
     expect(await readDispatchedPublishRows("run-1", "toString")).toEqual([]);
-    for (const rows of [null, "not json", "[]", "null"]) {
-      answers.select = async () => [{ rows }];
-      expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
-    }
+    answers.select = async () => [{ rows: null }];
+    expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
     answers.select = async () => [];
     expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
-    // A node entry this module cannot read is not recorded either.
-    answers.select = async () => [{ rows: JSON.stringify({ publish: [{ label: "" }] }) }];
-    expect(await readDispatchedPublishRows("run-1", "publish")).toBeNull();
+  });
+
+  it("rejects unreadable maps and invalid rows for the node", async () => {
+    for (const rows of ["not json", "[]", "null", JSON.stringify({ publish: [{ label: "" }] })]) {
+      answers.select = async () => [{ rows }];
+      await expect(readDispatchedPublishRows("run-1", "publish")).rejects.toThrow();
+    }
   });
 
   it("a read error propagates (the park records nothing for it)", async () => {

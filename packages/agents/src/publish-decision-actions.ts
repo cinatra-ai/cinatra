@@ -356,6 +356,10 @@ export async function holdRunAtPublishGate(args: {
     await moveRun(run.id, fromStatus, "failed", { error: "publish_review_unread: the review before the publish could not be read", completedAt: new Date(), ...endAttempt }, authority);
     return true;
   }
+  if (!filed && declaredRows === null) {
+    await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...endAttempt }, authority);
+    return true;
+  }
   if (!reviewed) {
     await moveRun(run.id, fromStatus, "stopped", { error: PUBLISH_REVIEW_MISSING_REASON, completedAt: new Date(), ...endAttempt }, authority);
     return true;

@@ -316,14 +316,14 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     decisions.insertParkedDecision.mockClear();
     storeMock.transitionRunStatus.mockClear();
     await pause(sign(GATE));
-    expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
-    expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
-    expect(decisions.insertParkedDecision).toHaveBeenCalledWith(expect.objectContaining({ declaredRows: null }));
+    const failed = { from: "running", to: "failed", error: "publish_decision_unrecorded: the publish decision could not be recorded" };
+    expect(transitions()).toEqual([failed]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
     bindTemplate({ ...makeTemplate(["publish"]), publishRows: null });
-    decisions.insertParkedDecision.mockClear();
+    storeMock.transitionRunStatus.mockClear();
     await pause(sign(GATE));
-    expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
-    expect(decisions.insertParkedDecision).toHaveBeenCalledWith(expect.objectContaining({ declaredRows: null }));
+    expect(transitions()).toEqual([failed]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 
   it("a gate task whose stop a retry's reset already ended with its attempt fails the run, never wedges it running", async () => {

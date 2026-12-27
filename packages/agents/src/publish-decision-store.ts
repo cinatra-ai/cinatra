@@ -490,7 +490,7 @@ export async function endPublishCall(decisionId: string): Promise<void> {
 /**
  * The publish rows of the plan the run's current attempt was dispatched with (agent_runs.dispatch_publish_rows), for one
  * node: the node's rows, [] when the plan declares none for it (an own key only), or null when the dispatch recorded no
- * map or the map cannot be read. A read error propagates.
+ * map. Throws if the read fails, the stored text is not a JSON map, or the node's rows are invalid.
  */
 export async function readDispatchedPublishRows(runId: string, nodeId: string): Promise<PublishDeclaredRow[] | null> {
   const [run] = await db
@@ -498,14 +498,17 @@ export async function readDispatchedPublishRows(runId: string, nodeId: string): 
     .from(agentRuns)
     .where(eq(agentRuns.id, requireText(runId, "runId")))
     .limit(1);
-  if (!run || typeof run.rows !== "string") return null;
+  if (run?.rows == null) return null;
   let map: unknown = null;
   try {
     map = JSON.parse(run.rows);
-  } catch { /* unreadable: not recorded */ }
-  if (!isPlainObject(map)) return null;
+  } catch { /* reported below */ }
+  if (!isPlainObject(map)) throw new PublishDecisionError("malformed-row", "unreadable dispatched publish rows");
   const node = requireText(nodeId, "nodeId");
-  return Object.prototype.hasOwnProperty.call(map, node) ? declaredRowsOf(map[node]) : [];
+  if (!Object.prototype.hasOwnProperty.call(map, node)) return [];
+  const rows = declaredRowsOf(map[node]);
+  if (rows === null) throw new PublishDecisionError("malformed-row", "unreadable dispatched publish rows");
+  return rows;
 }
 
 /**
