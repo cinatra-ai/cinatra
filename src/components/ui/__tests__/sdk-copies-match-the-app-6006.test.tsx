@@ -16,9 +16,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { StatusPill as AppPill, type StatusPillStatus } from "@/components/ui/status-pill";
+import { Alert as AppAlert, AlertAction as AppAlertAction, AlertDescription as AppAlertDescription, AlertTitle as AppAlertTitle } from "@/components/ui/alert";
+import { Spinner as AppSpinner } from "@/components/ui/spinner";
 import { Empty as AppEmpty, EmptyContent as AppEmptyContent, EmptyDescription as AppEmptyDescription, EmptyHeader as AppEmptyHeader, EmptyMedia as AppEmptyMedia, EmptyTitle as AppEmptyTitle } from "@/components/ui/empty";
 import { stripComments } from "../../../../scripts/design/inventory-dark-utilities.mjs";
 import { StatusPill as SdkPill } from "../../../../packages/sdk-ui/src/status-pill";
+import { Alert as SdkAlert, AlertAction as SdkAlertAction, AlertDescription as SdkAlertDescription, AlertTitle as SdkAlertTitle } from "../../../../packages/sdk-ui/src/ui/alert";
+import { Spinner as SdkSpinner } from "../../../../packages/sdk-ui/src/ui/spinner";
 import { Empty as SdkEmpty, EmptyContent as SdkEmptyContent, EmptyDescription as SdkEmptyDescription, EmptyHeader as SdkEmptyHeader, EmptyMedia as SdkEmptyMedia, EmptyTitle as SdkEmptyTitle } from "../../../../packages/sdk-ui/src/ui/empty";
 
 const ROOT = join(__dirname, "../../../..");
@@ -82,5 +86,22 @@ describe("the SDK's copy draws what the application's draws", () => {
     expect(renderToStaticMarkup(empty({ Empty: SdkEmpty, Header: SdkEmptyHeader, Media: SdkEmptyMedia, Title: SdkEmptyTitle, Description: SdkEmptyDescription, Content: SdkEmptyContent }))).toBe(
       renderToStaticMarkup(empty({ Empty: AppEmpty, Header: AppEmptyHeader, Media: AppEmptyMedia, Title: AppEmptyTitle, Description: AppEmptyDescription, Content: AppEmptyContent })),
     );
+  });
+
+  it.each(["default", "destructive"] as const)("the %s alert draws the same, with each of its parts", (variant) => {
+    const alert = (A: { Alert: typeof AppAlert; Title: typeof AppAlertTitle; Description: typeof AppAlertDescription; Action: typeof AppAlertAction }) => (
+      <A.Alert variant={variant}>
+        <A.Title>Not saved</A.Title>
+        <A.Description>Try again.</A.Description>
+        <A.Action>Retry</A.Action>
+      </A.Alert>
+    );
+    expect(renderToStaticMarkup(alert({ Alert: SdkAlert, Title: SdkAlertTitle, Description: SdkAlertDescription, Action: SdkAlertAction }))).toBe(
+      renderToStaticMarkup(alert({ Alert: AppAlert, Title: AppAlertTitle, Description: AppAlertDescription, Action: AppAlertAction })),
+    );
+  });
+
+  it("the spinner draws the same", () => {
+    expect(renderToStaticMarkup(<SdkSpinner />)).toBe(renderToStaticMarkup(<AppSpinner />));
   });
 });
