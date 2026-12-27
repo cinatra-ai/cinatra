@@ -9,7 +9,7 @@ import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplac
 import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 import {
-  CATALOG_PACKUMENT_TIMEOUT_MS, resolveExtensionDistIntegrity, sha512SriMatchesRecord,
+  CATALOG_PACKUMENT_TIMEOUT_MS, pickSha512Sri, resolveExtensionDistIntegrity, sha512SriMatchesRecord,
 } from "@cinatra-ai/registries";
 import {
   isValidVersionRange,
@@ -119,7 +119,11 @@ async function matchesInstalledContents(packageName: string, packageVersion: str
       if (status !== "active" && status !== "locked") return false;
       if (!("integrity" in source) || !sha512SriMatchesRecord(source.integrity, integrity)) return false;
       // Default versions share a journal namespace, so a finalized op alone can belong to an older install.
-      if (!("activeDigest" in source) || !source.activeDigest?.trim()) return false;
+      // The active digest is the hex sha512 of the installed archive: it must be that of the sent bytes.
+      const sri = pickSha512Sri(integrity);
+      if (!sri || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(sri)) return false;
+      const sentDigest = Buffer.from(sri.slice("sha512-".length), "base64").toString("hex");
+      if (!("activeDigest" in source) || source.activeDigest !== sentDigest) return false;
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       const { selectActiveDigest } = await import("@/lib/extension-install-anchor");
       const namespace = row.isDefault === false ? row.version : "0.0.0";

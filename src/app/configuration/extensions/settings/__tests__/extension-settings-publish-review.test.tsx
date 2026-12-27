@@ -12,6 +12,7 @@
  * private extension row on a registered vendor instance.
  * Only the data seams and the two server actions are stubbed.
  */
+import { createHash } from "node:crypto";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -149,8 +150,11 @@ import type { InstalledCardRow } from "@cinatra-ai/extensions/screens/installed-
 const PACKAGE = "@acme/research-assistant-agent";
 const DISPLAY_NAME = "Research Assistant";
 const VERSION = "1.2.3";
-const MATCH = "sha512-matching";
-const OTHER = "sha512-other";
+const ARCHIVE = "test archive";
+const MATCH = "sha512-" + createHash("sha512").update(ARCHIVE).digest("base64");
+const CURRENT = createHash("sha512").update(ARCHIVE).digest("hex");
+const OTHER_DIGEST = createHash("sha512").update("other").digest("hex");
+const OTHER = "sha512-" + createHash("sha512").update("other").digest("base64");
 const config = { packageScope: "@acme", registryUrl: "https://private.example.test" };
 const SUBMISSIONS_PATH = "/configuration/marketplace/submissions";
 
@@ -227,7 +231,7 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     query.mockReset().mockImplementation((_sql: string, values: string[]) => {
       const [name, version, org] = values;
       if (name !== PACKAGE || version !== "0.0.0" || !["org", "second"].includes(org)) return { rows: [] };
-      return { rows: [{ phase: "finalized", digest: "current" }] };
+      return { rows: [{ phase: "finalized", digest: CURRENT }] };
     });
     vi.stubGlobal("__cinatraInstallOpsPool", { query });
   });
@@ -235,7 +239,7 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     vi.unstubAllGlobals();
   });
 
-  function record(kind: string, integrity: string | undefined, activeDigest: string | null = "current") {
+  function record(kind: string, integrity: string | undefined, activeDigest: string | null = CURRENT) {
     return {
       packageName: PACKAGE, kind, status: "active", organizationId: "org",
       source: { type: "verdaccio", version: VERSION, integrity, ...(activeDigest === null ? {} : { activeDigest }) },
@@ -272,7 +276,7 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   // red-first-pin: artifact with unfinished first install
   // red-first-pin: skill with unfinished first install
   it.each(["artifact", "skill"] as const)("%s with unfinished first install", async (kind) => {
-    query.mockResolvedValue({ rows: [{ phase: "writing", digest: "current" }] });
+    query.mockResolvedValue({ rows: [{ phase: "writing", digest: CURRENT }] });
     const matching = record(kind, MATCH);
     expect(await live(kind, [matching])).toBe(false);
   });
@@ -283,7 +287,7 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     // Default installs share 0.0.0: the finalized entry belongs to an older install.
     query.mockResolvedValue({ rows: [
       { phase: "finalized", digest: "older" },
-      { phase: "writing", digest: "current" },
+      { phase: "writing", digest: CURRENT },
     ] });
     const pending = record(kind, MATCH, null);
     expect(await live(kind, [pending])).toBe(false);
@@ -313,11 +317,19 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
   // red-first-pin: artifact with crashed update
   // red-first-pin: skill with crashed update
   it.each(["artifact", "skill"] as const)("%s with crashed update", async (kind) => {
-    expect(await live(kind, [record(kind, MATCH, "new")])).toBe(false);
+    query.mockResolvedValue({ rows: [{ phase: "finalized", digest: "older" }] });
+    expect(await live(kind, [record(kind, MATCH, CURRENT)])).toBe(false);
+  });
+
+  // red-first-pin: artifact with an active digest of other bytes
+  // red-first-pin: skill with an active digest of other bytes
+  it.each(["artifact", "skill"] as const)("%s with an active digest of other bytes", async (kind) => {
+    query.mockResolvedValue({ rows: [{ phase: "finalized", digest: OTHER_DIGEST }] });
+    expect(await live(kind, [record(kind, MATCH, OTHER_DIGEST)])).toBe(false);
   });
 
   it.each(["artifact", "skill"] as const)("%s with confirmed update", async (kind) => {
-    expect(await live(kind, [record(kind, MATCH, "current")])).toBe(true);
+    expect(await live(kind, [record(kind, MATCH, CURRENT)])).toBe(true);
     expect(query).toHaveBeenCalledWith(expect.stringContaining("version = $2"), [PACKAGE, "0.0.0", "org"]);
   });
 

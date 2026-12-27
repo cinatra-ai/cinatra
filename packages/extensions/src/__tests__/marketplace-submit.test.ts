@@ -95,6 +95,8 @@ function makeDeps(
 
 const MATCH = "sha512-" + createHash("sha512").update(TARBALL).digest("base64");
 const OTHER = "sha512-" + createHash("sha512").update("other").digest("base64");
+const CURRENT = createHash("sha512").update(TARBALL).digest("hex");
+const OTHER_DIGEST = createHash("sha512").update("other").digest("hex");
 const PACKAGE = input.packageName;
 const VERSION = input.packageVersion;
 
@@ -106,7 +108,7 @@ describe("submitExtensionForMarketplaceReview", () => {
     query.mockReset().mockImplementation((_sql: string, values: string[]) => {
       const [name, version, org] = values;
       if (name !== PACKAGE || version !== "0.0.0" || !["org", "second"].includes(org)) return { rows: [] };
-      return { rows: [{ phase: "finalized", digest: "current" }] };
+      return { rows: [{ phase: "finalized", digest: CURRENT }] };
     });
     vi.stubGlobal("__cinatraInstallOpsPool", { query });
   });
@@ -114,7 +116,7 @@ describe("submitExtensionForMarketplaceReview", () => {
     vi.unstubAllGlobals();
   });
 
-  function record(kind: string, integrity: string | undefined, activeDigest: string | null = "current") {
+  function record(kind: string, integrity: string | undefined, activeDigest: string | null = CURRENT) {
     return {
       packageName: PACKAGE, kind, status: "active", organizationId: "org",
       source: { type: "verdaccio", version: VERSION, integrity, ...(activeDigest === null ? {} : { activeDigest }) },
@@ -149,7 +151,7 @@ describe("submitExtensionForMarketplaceReview", () => {
   });
 
   it.each(["artifact", "skill"] as const)("%s with unfinished first install", async (kind) => {
-    query.mockResolvedValue({ rows: [{ phase: "writing", digest: "current" }] });
+    query.mockResolvedValue({ rows: [{ phase: "writing", digest: CURRENT }] });
     const matching = record(kind, MATCH);
     expect(await submit([matching])).toEqual({ ok: false, code: "installed-contents-unknown" });
   });
@@ -158,7 +160,7 @@ describe("submitExtensionForMarketplaceReview", () => {
     // Default installs share 0.0.0: the finalized entry belongs to an older install.
     query.mockResolvedValue({ rows: [
       { phase: "finalized", digest: "older" },
-      { phase: "writing", digest: "current" },
+      { phase: "writing", digest: CURRENT },
     ] });
     const pending = record(kind, MATCH, null);
     expect(await submit([pending])).toEqual({ ok: false, code: "installed-contents-unknown" });
@@ -180,13 +182,19 @@ describe("submitExtensionForMarketplaceReview", () => {
   });
 
   it.each(["artifact", "skill"] as const)("%s with crashed update", async (kind) => {
-    expect(await submit([record(kind, MATCH, "new")])).toEqual({ ok: false, code: "installed-contents-unknown" });
+    query.mockResolvedValue({ rows: [{ phase: "finalized", digest: "older" }] });
+    expect(await submit([record(kind, MATCH, CURRENT)])).toEqual({ ok: false, code: "installed-contents-unknown" });
   });
 
   // red-first-pin: artifact with confirmed update
   // red-first-pin: skill with confirmed update
+  it.each(["artifact", "skill"] as const)("%s with an active digest of other bytes", async (kind) => {
+    query.mockResolvedValue({ rows: [{ phase: "finalized", digest: OTHER_DIGEST }] });
+    expect(await submit([record(kind, MATCH, OTHER_DIGEST)])).toEqual({ ok: false, code: "installed-contents-unknown" });
+  });
+
   it.each(["artifact", "skill"] as const)("%s with confirmed update", async (kind) => {
-    expect((await submit([record(kind, MATCH, "current")])).ok).toBe(true);
+    expect((await submit([record(kind, MATCH, CURRENT)])).ok).toBe(true);
   });
 
   it.each(["artifact", "skill"] as const)("%s with unreadable journal", async (kind) => {
@@ -211,7 +219,7 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   // red-first-pin: accepts a version without a matching install record
   it("accepts a version without a matching install record", async () => {
-    const older = { ...record("artifact", OTHER), source: { type: "bundled", version: "1.0.0", activeDigest: "current" } };
+    const older = { ...record("artifact", OTHER), source: { type: "bundled", version: "1.0.0", activeDigest: CURRENT } };
     expect((await submit([older, record("connector", undefined)])).ok).toBe(true);
   });
 
@@ -222,9 +230,9 @@ describe("submitExtensionForMarketplaceReview", () => {
 
   it("checks a non-default sibling in its own version namespace", async () => {
     query.mockImplementation((_sql: string, values: string[]) => ({
-      rows: [{ phase: "finalized", digest: values[1] === VERSION ? "old" : "new" }],
+      rows: [{ phase: "finalized", digest: values[1] === VERSION ? "old" : CURRENT }],
     }));
-    const sibling = { ...record("skill", MATCH, "new"), version: VERSION, isDefault: false };
+    const sibling = { ...record("skill", MATCH, CURRENT), version: VERSION, isDefault: false };
     expect(await submit([sibling])).toEqual({ ok: false, code: "installed-contents-unknown" });
     expect(query).toHaveBeenCalledWith(expect.stringContaining("version = $2"), [PACKAGE, VERSION, "org"]);
   });
