@@ -668,14 +668,23 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
         const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
         const owners = resolveCapabilityProviders("connection-configuration-presence")
           .filter(provider => provider.packageName === ownerPackageId);
-        if (owners.length !== 1) throw new ConnectionAvailabilityUnknownError();
+        if (owners.length === 0) {
+          // An active owner may have failed to start or omitted its reader.
+          const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
+          const statuses = await readEffectiveStatusByPackageNames([ownerPackageId]);
+          if (statuses.get(ownerPackageId) === "active") {
+            throw new ConnectionAvailabilityUnknownError();
+          }
+          return await missing();
+        }
+        if (owners.length > 1) throw new ConnectionAvailabilityUnknownError();
         const impl = owners[0].impl;
         if (!impl || typeof impl !== "object" ||
             typeof (impl as { readPresence?: unknown }).readPresence !== "function") {
           throw new ConnectionAvailabilityUnknownError();
         }
         // Resolve the live owning reader on each call. Never import its vendor
-        // implementation or treat an unwired/invalid provider as a known miss.
+        // implementation or treat an invalid reader as a known miss.
         const result: unknown = await (impl as { readPresence(): Promise<unknown> }).readPresence();
         const observed = readConfigurationPresenceState(result);
         if (observed === "unknown") {

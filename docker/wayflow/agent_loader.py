@@ -731,12 +731,19 @@ def _extract_endnode_outputs(status: Any, conversation: Any, assistant: Any) -> 
 # the conversation that yielded, reads the id of its current step, signs the
 # claim `g1\n<contextId>\n<taskId>\n<nodeId>` with the dedicated key and puts
 # `{"node": <id>, "attestation": "g1:<hex>"}` on the metadata of the last new
-# A2A message under CINATRA_GATE_NODE_METADATA_KEY. The application stores the
+# A2A message under CINATRA_GATE_NODE_METADATA_KEY; a pause without a message
+# gets one that carries only the claim (cinatra#4860). The application stores the
 # claim beside the gate's task id and verifies it with the same key.
 # ---------------------------------------------------------------------------
 
 
 CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node"
+
+#: The id prefix of the message that carries the claim of a pause without a
+#: message of its own (a step that surfaces no value shows no text). The
+#: application drops it from the stored history. MUST equal
+#: CINATRA_GATE_NODE_CARRIER_PREFIX in packages/agents/src/execution.ts.
+CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-"
 
 #: Upper bound on the sub-conversation levels the finder walks.
 _GATE_NODE_MAX_DEPTH = 32
@@ -804,13 +811,27 @@ def _sign_gate_node_claim(
 
 
 def _attach_gate_node_claim(
-    messages: List[Any], claim: Optional[Dict[str, str]]
+    messages: List[Any], claim: Optional[Dict[str, str]], task_id: str = ""
 ) -> List[Any]:
     """Set a non-None `claim` as `metadata[CINATRA_GATE_NODE_METADATA_KEY]` on
     the LAST message of `messages`, keeping that message's other metadata.
-    Adds no message; an empty list stays empty. Returns `messages`."""
-    if claim is None or not isinstance(messages, list) or not messages:
+    A pause without a message gets one carrier agent message with no parts,
+    named by `task_id` (cinatra#4860): without the claim the application ends a
+    run of a publishing agent. An empty list stays empty when no task is named.
+    Returns `messages`."""
+    if claim is None or not isinstance(messages, list):
         return messages
+    if not messages:
+        if not task_id:
+            return messages
+        messages.append(
+            {
+                "kind": "message",
+                "role": "agent",
+                "message_id": f"{CINATRA_GATE_NODE_CARRIER_PREFIX}{task_id}",
+                "parts": [],
+            }
+        )
     last = messages[-1]
     if not isinstance(last, dict):
         return messages
@@ -864,6 +885,22 @@ _PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
 #: folding). It is core's form (HOST_PASSTHROUGH_URL in
 #: scripts/ci/lib/passthrough-steps.mjs).
 HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+
+_PASSTHROUGH_STEP_REFUSALS = {
+    "passthrough_step_unverified": "The host could not verify which step of the running agent made this call.",
+    "passthrough_step_tool_not_listed": "This step of the agent's flow does not call this tool.",
+    "passthrough_step_not_publishing": "This tool writes outside, so only a top-level publishing step of the agent's flow may call it.",
+    "passthrough_step_declaration_refused": "The connector's declaration of this tool does not allow a flow step to call it.",
+    "passthrough_step_arguments_invalid": "The tool does not accept the arguments of this call.",
+    "passthrough_step_argument_unreadable": "The flow writes an argument of this call in a form the host cannot compare with what the person released.",
+    "passthrough_step_argument_not_released": "An argument of this call is not what the person released.",
+    "passthrough_step_argument_not_shown": "An argument of this call was not shown to the person who released it.",
+    "passthrough_step_not_authorized": "The person this run works for may not call this tool here.",
+    "action_executed_source_missing_or_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
+    "action_run_source_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
+    "action_person_decision_already_consumed": "This release was already used for one call. A person must release the step again.",
+    "action_release_on_earlier_reviews": "This release rests on a review of an earlier run, so a flow step cannot write with it."
+}
 
 #: cinatra#5686: the host routes this service sends run credentials to, each by
 #: the one `url` a flow writes for it, compared whole with the text of the flow
@@ -1237,9 +1274,18 @@ class StepDeclaredFailureError(RuntimeError):
     never enters ``str()`` / ``repr()``: those, and so every log line and
     traceback that prints this error (``_print_task_exception``), show only the
     step's error code, JSON-escaped (printable ASCII, no newline), and bounded.
+
+    ``host_sentence`` is the one exception: a sentence of the bridge's own that
+    holds no model text (``_step_output_mismatch_answer``) and is shown instead.
     """
 
-    def __init__(self, step_error_code: Optional[str], sentence: str) -> None:
+    def __init__(
+        self,
+        step_error_code: Optional[str],
+        sentence: str,
+        host_sentence: Optional[str] = None,
+    ) -> None:
+        self._host_sentence = host_sentence
         self.step_error_code = (
             step_error_code[:_STEP_FAILURE_CODE_MAX] if step_error_code else None
         )
@@ -1247,6 +1293,8 @@ class StepDeclaredFailureError(RuntimeError):
         super().__init__(self._log_text())
 
     def _log_text(self) -> str:
+        if self._host_sentence:
+            return self._host_sentence
         if self.step_error_code:
             # JSON escaping leaves DEL (0x7f) as is; escape it too.
             shown = _json_escape(self.step_error_code).replace("\x7f", "\\u007f")
@@ -1267,9 +1315,42 @@ class _StepDeclaredFailureAnswer(Exception):
     ``StepDeclaredFailureError`` at once. Its text is the code only too.
     """
 
-    def __init__(self, step_error_code: Optional[str], sentence: str) -> None:
-        self.failure = StepDeclaredFailureError(step_error_code, sentence)
+    def __init__(
+        self,
+        step_error_code: Optional[str],
+        sentence: str,
+        host_sentence: Optional[str] = None,
+    ) -> None:
+        self.failure = StepDeclaredFailureError(step_error_code, sentence, host_sentence)
         super().__init__(str(self.failure))
+
+
+#: The step error code of an answer that does not hold the declared outputs.
+_STEP_OUTPUT_MISMATCH_CODE = "output_mismatch"
+
+
+def _step_output_mismatch_answer(response: Any) -> Optional[str]:
+    """The sentence of a 422 STEP_OUTPUT_MISMATCH answer; None for every other.
+
+    The model's answer does not hold the outputs the step declares
+    (cinatra#7092). The step ends as one that answered a failure: it is not
+    asked again, and a step declared optional tolerates it where it tolerates a
+    reported failure. The bridge's sentence names the output and holds no model
+    text. It is kept to one bounded line of printable ASCII, whatever the answer
+    holds: it reaches the run's error and the logs.
+    """
+    if getattr(response, "status_code", None) != 422:
+        return None
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 — any decode/parse error → not that answer
+        return None
+    if not isinstance(body, dict) or body.get("code") != "STEP_OUTPUT_MISMATCH":
+        return None
+    message = body.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return "The step's answer does not hold the outputs the step declares."
+    return re.sub(r"[^ -~]", "?", message.strip()[:_STEP_FAILURE_SENTENCE_MAX])
 
 
 def _step_declared_failure_answer(
@@ -1335,6 +1416,11 @@ def _step_declared_failure_auth(own_auth: Any = None) -> Any:
             answer = _step_declared_failure_answer(response)
             if answer is not None:
                 raise _StepDeclaredFailureAnswer(*answer)
+            mismatch = _step_output_mismatch_answer(response)
+            if mismatch is not None:
+                raise _StepDeclaredFailureAnswer(
+                    _STEP_OUTPUT_MISMATCH_CODE, mismatch, mismatch
+                )
 
         class _CallableAuth(httpx.Auth):
             # httpx's own reading of a callable auth: it rewrites the request.
@@ -1917,6 +2003,32 @@ def _patch_api_call_step_bridge_token() -> None:
                 "The step could not run: the service answered with an error.",
             )
 
+        # Name the written URL only for a step refusal the run panel can read.
+        if (
+            _route == "passthrough"
+            and _is_internal
+            and self.method == "POST"
+            and getattr(resp, "status_code", None) == 403
+            and not getattr(self, "ignore_bad_http_requests", False)
+        ):
+            text = resp.content.decode(errors="replace")
+            if not re.fullmatch(r"\{[^\r\n\u2028\u2029]*\}", text):
+                return resp
+            try:
+                body = json.loads(text)
+            except (ValueError, RecursionError):
+                return resp
+            code = body.get("code")
+            if (
+                body.keys() == {"error", "code"}
+                and isinstance(code, str)
+                and code in _PASSTHROUGH_STEP_REFUSALS
+                and body["error"] == _PASSTHROUGH_STEP_REFUSALS[code]
+            ):
+                raise RuntimeError(
+                    f"error executing POST request to {HOST_PASSTHROUGH_URL}: 403, {text}"
+                )
+
         return resp
 
     _patched.__cinatra_patched__ = True  # type: ignore[attr-defined]
@@ -2461,7 +2573,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     # cinatra#3745: record which step of the flow paused the run.
                     _gate_node_id = _find_yielding_step_id(status, conversation)
                     _gate_claim = _sign_gate_node_claim(os.environ.get("CINATRA_CONTEXT_ATTEST_KEY"), task.get("context_id"), task.get("id"), _gate_node_id)
-                    _attach_gate_node_claim(new_a2a_messages, _gate_claim)
+                    _attach_gate_node_claim(new_a2a_messages, _gate_claim, str(task["id"]))
                 elif isinstance(status, FinishedStatus):
                     task_state = "completed"
                     # Prepend (NOT append) a synthetic A2A DataPart message
@@ -4704,6 +4816,14 @@ def _read_bridge_token() -> Optional[str]:
 # AGENT's own OAS (`json_schema.items` / `json_schema.properties`), which is the
 # other branch the issue itself names, and this pass then carries it without
 # further change.
+#
+# A STEP OF PLAIN OUTPUTS WITH AN OPEN LEVEL is the exception (cinatra#7092): the
+# closed empty object made such a step report success with an empty output. It
+# carries its outputs, the open levels left open, under `open_output_schema`
+# INSTEAD of `output_schema`. No provider enforces that: the bridge describes it
+# in the request and checks the answer (`src/app/api/llm-bridge/_open-outputs.ts`).
+# `_plain_schema` decides which declarations are plain; one list holds both sides
+# to it: `docker/wayflow/tests/fixtures/plain_outputs.json`.
 # ---------------------------------------------------------------------------
 
 #: The host route the derivation applies to. Mirrors `targetsLlmBridge` in
@@ -4915,6 +5035,78 @@ def _output_property_json_schema(
     return shape
 
 
+#: Every keyword of a PLAIN declaration (cinatra#7092). A closed list: whatever
+#: else is written (a branch, a condition, a pattern of names, a reference, a
+#: positional item) makes the output one that is sent as before. The bridge has
+#: the same list (`src/app/api/llm-bridge/_open-outputs.ts`).
+_PLAIN_KEYWORDS = frozenset(
+    "type title description default examples format pattern enum const properties "
+    "required additionalProperties items minItems maxItems uniqueItems minLength "
+    "maxLength minimum maximum".split()
+)
+_PLAIN_TYPES = frozenset("object array string number integer boolean null".split())
+
+
+def _plain_schema(node: Any, path: str, open_levels: List[str]) -> Optional[Dict[str, Any]]:
+    """A PLAIN declaration as the schema of an open step; None if it is not plain.
+
+    Both agentspec spellings are read as one. An object level is OPEN, and its
+    path is added to ``open_levels``, when it admits fields it does not name:
+    `additionalProperties` is `true` or a schema, or it names none and does not
+    close itself. Every other object level is closed.
+
+    A member is required only where the author wrote it into `required`.
+    ``_strict_declared_subschema`` widens that list because an enforcing provider
+    knows no optional key, and then makes the model write every one. Nobody makes
+    it write them here, and the bridge stops the step on a missing one.
+    """
+    nested = node.get("json_schema", {}) if isinstance(node, dict) else None
+    if not isinstance(nested, dict):
+        return None
+    shape = {**nested, **{key: value for key, value in node.items() if key != "json_schema"}}
+    types = shape.get("type")
+    types = types if isinstance(types, list) else [types]
+    members = shape.get("properties", {})
+    required = shape.get("required", [])
+    extra = shape.get("additionalProperties")
+    if (
+        not _PLAIN_KEYWORDS.issuperset(shape)
+        or not types
+        or not all(isinstance(entry, str) and entry in _PLAIN_TYPES for entry in types)
+        or not isinstance(members, dict)
+        or not (isinstance(required, list) and all(isinstance(name, str) for name in required))
+        or ("additionalProperties" in shape and not isinstance(extra, (bool, dict)))
+        or ("properties" in shape and "object" not in types)
+    ):
+        return None
+    plain = {
+        name: _plain_schema(member, f"{path}.{name}", open_levels)
+        for name, member in members.items()
+    }
+    parts = list(plain.values())
+    if isinstance(extra, dict) and extra:
+        shape["additionalProperties"] = _plain_schema(extra, f"{path}.*", open_levels)
+        parts.append(shape["additionalProperties"])
+    if "items" in shape:
+        shape["items"] = _plain_schema(shape["items"], f"{path}[]", open_levels)
+        parts.append(shape["items"])
+    if any(part is None for part in parts):
+        return None
+    if "object" in types:
+        if extra not in (None, False) or (extra is None and not members):
+            open_levels.append(path)
+        else:
+            shape["additionalProperties"] = False
+            # A closed level cannot hold a field it does not name.
+            required = [name for name in required if name in members]
+        if "properties" in shape:
+            shape["properties"] = plain
+        shape.pop("required", None)
+        if required:
+            shape["required"] = required
+    return shape
+
+
 def _derive_bridge_output_schemas(
     doc: Any, label: str
 ) -> List[Dict[str, Any]]:
@@ -4940,6 +5132,9 @@ def _derive_bridge_output_schemas(
     members (emitted as the closed EMPTY object, cinatra#3133); such a level is
     still named in that node's report entry (and printed), because the request
     can then promise nothing about its contents.
+
+    A node whose outputs are all plain and hold an open level gets
+    ``open_output_schema`` instead (cinatra#7092, ``_plain_schema``).
     """
     report: List[Dict[str, Any]] = []
 
@@ -4959,7 +5154,7 @@ def _derive_bridge_output_schemas(
         data = node.get("data")
         if not isinstance(data, dict):
             return
-        if data.get("output_schema") is not None:
+        if data.get("output_schema") is not None or data.get("open_output_schema") is not None:
             return  # authored override — never overwritten
         outputs = node.get("outputs")
         if not isinstance(outputs, list) or not outputs:
@@ -4977,17 +5172,31 @@ def _derive_bridge_output_schemas(
                 )
                 return
             properties[shape["title"]] = shape
-        data["output_schema"] = {
+        open_levels: List[str] = []
+        plain = {
+            prop["title"]: _plain_schema(prop, prop["title"], open_levels)
+            for prop in outputs
+        }
+        is_open = bool(open_levels) and None not in plain.values()
+        data["open_output_schema" if is_open else "output_schema"] = {
             "type": "object",
-            "properties": properties,
+            "properties": plain if is_open else properties,
             # Every declared output, and nothing else — the strict
-            # structured-output contract the real provider enforces.
+            # structured-output contract the real provider enforces. An open step
+            # keeps this at its root: the flow reads each output by its name.
             "required": list(properties),
             "additionalProperties": False,
         }
         node_id = node.get("id") or node.get("name")
         free_form = sorted(set(free_form))
-        if free_form:
+        if is_open:
+            free_form = sorted({*free_form, *open_levels})
+            print(
+                f"[agent_loader] NOTE: {label}: bridge ApiNode {_quote_node_id(node_id)} "
+                f"does not name what is inside {', '.join(free_form)}; no "
+                f"provider enforces its outputs, the bridge checks the answer."
+            )
+        elif free_form:
             # Not a defect in this pass: the agent declared no members here, so
             # the request cannot promise what is inside. Said out loud because
             # it is exactly what an answer will come back EMPTY inside — and

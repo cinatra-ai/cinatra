@@ -5,13 +5,12 @@ import type { SQL } from "drizzle-orm";
 
 // cinatra#5649 (owner decision of 2026-12-10): a review of the same items in an earlier run counts. A run with NO review
 // of its own in the attempt passes the publish fence only when EVERY artifact revision on its card's artifacts rows has
-// a review a person approved, in any run of the run's organization, and none open or settled otherwise; once someone
+// a review a person approved, in another run of the run's organization, and none open or settled otherwise; once someone
 // answers the card, that person must be able to read every one of the artifacts. A run that has a review of its own
 // keeps the rule it had. Made-up fixtures only: no extension is read.
-// red-first-expect: expected false to be true
 
 type Gate = {
-  orgId: string; status: string; pinnedTargets: Array<{ artifactId: string; representationRevisionId: string }>;
+  runId: string; orgId: string; status: string; pinnedTargets: Array<{ artifactId: string; representationRevisionId: string }>;
   disposition: string | null; fingerprint: string | null; resolvedBy: string | null;
 };
 
@@ -60,7 +59,6 @@ const decisions = vi.hoisted(() => ({
     fn(fake.db, { orgId: "org-a", resetGeneration: 0, status: "running" })),
   claimPublishCall: vi.fn(async () => true),
   endPublishCall: vi.fn(async () => undefined),
-  publishCardRowsOf: (decision: { declaredRows: unknown }) => decision.declaredRows ?? [],
 }));
 vi.mock("../publish-decision-store", () => decisions);
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
@@ -101,7 +99,7 @@ function bindSeam() {
 }
 
 const approved = (target: { artifactId: string; representationRevisionId: string }, over: Partial<Gate> = {}): Gate => ({
-  orgId: ORG, status: "resolved", pinnedTargets: [target], disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over,
+  runId: "run-earlier", orgId: ORG, status: "resolved", pinnedTargets: [target], disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over,
 });
 const card = (targets: unknown, declared: unknown[] = ROWS) => async () =>
   ({ declared: declared as never, surfacedValues: { bodies: targets } });
@@ -146,6 +144,13 @@ describe("cinatra#5649 — the fence of a run with no review of its own reads th
   it("refuses an item whose only approval is in another organization", async () => {
     fake.gates.push(approved(A1), approved(A2, { orgId: "org-b" }));
     expect(await fence({ card: card([A1, A2]), releaser: notAnswered() })).toBe(false);
+  });
+
+  it("refuses an item that only an earlier attempt of this run approved, and passes when an earlier run did too", async () => {
+    fake.gates.push(approved(A1), approved(A2, { runId: RUN }));
+    expect(await fence({ card: card([A1, A2]), releaser: notAnswered() })).toBe(false);
+    fake.gates.push(approved(A2));
+    expect(await fence({ card: card([A1, A2]), releaser: notAnswered() })).toBe(true);
   });
 
   it("refuses an item whose approval was not a person's", async () => {
@@ -233,12 +238,13 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
     storeMock.readAgentTemplateById.mockResolvedValue(template);
     decisions.readDispatchedPublishRows.mockResolvedValue(ROWS);
-    decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked" } });
+    decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked", declaredRows: ROWS } });
   });
 
   it("opens the card of a run with no review of its own when its items were approved in an earlier run", async () => {
     fake.gates.push(approved(A1), approved(A2));
     await holdRunAtPublishGate({ run: runRecord, fromStatus: "running", task: gateTask({ bodies: [A1, A2] }), claim, authority: { orgId: ORG } as never });
+    expect(decisions.readDispatchedPublishRows).toHaveBeenCalledTimes(1);
     expect(statusMoves()).toEqual([["pending_approval", null]]);
   });
 

@@ -208,8 +208,8 @@ export function collectProblems({ composeText, matrix, schema }) {
   //     by ANY matrix pin (baselinePin or coupledAppImages) must carry one of
   //     the tracked pin strings exactly. Catches drift on services that share a
   //     tracked repo without being a matrix composeService themselves (e.g. a
-  //     single plane-backend consumer bumped while its siblings stay pinned,
-  //     twenty-worker vs twenty-server, nango-server vs nango-db).
+  //     twenty-worker bumped while twenty-server stays pinned, nango-server vs
+  //     nango-db).
   const repoOf = (img) => img.split("@")[0].replace(/:[^/]*$/, "");
   const allowedByRepo = new Map(); // repo -> Set(exact image strings)
   for (const s of matrix.services) {

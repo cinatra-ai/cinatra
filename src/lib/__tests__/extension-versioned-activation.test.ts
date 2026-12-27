@@ -36,6 +36,7 @@ vi.mock("@/lib/extension-host-context", () => ({
   createExtensionHostContext: (...a: unknown[]) => createExtensionHostContext(...(a as [string])),
   createNonDefaultVersionHostContext: (...a: unknown[]) =>
     createNonDefaultVersionHostContext(...(a as [string])),
+  storeCopyRefusal: () => null,
 }));
 
 // Signature verdict is per-anchor (keyed on the anchor's version). Default =

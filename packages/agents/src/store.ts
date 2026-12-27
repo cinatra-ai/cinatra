@@ -1939,66 +1939,6 @@ export async function readAgentRunsByTemplate(
 }
 
 // ---------------------------------------------------------------------------
-// raw variant of readAgentRunsByTemplate.
-// Returns rows without per-row enforceRunAccess so the MCP handler can
-// iterate + enforce explicitly with empty-list semantics (drop denied rows
-// instead of propagating errors). The handler is responsible for calling
-// enforceRunAccess and emitting denial audit-events per row.
-// ---------------------------------------------------------------------------
-export type ReadAgentRunsByTemplateRawOptions = {
-  status?: string;
-  limit?: number;
-  offset?: number;
-  organizationId?: string;
-  skipOrgFilter?: boolean;
-  // sealed-room read filter. When the
-  // resolved value (via sealedRoomFilterValue) is non-null, the WHERE
-  // adds `AND agent_runs.project_id = $projectId`. The handler is
-  // responsible for the assertProjectReadAccess gate; this option is
-  // the SQL-data-layer half.
-  projectId?: string | null;
-};
-
-export async function readAgentRunsByTemplateRaw(
-  templateId: string,
-  opts: ReadAgentRunsByTemplateRawOptions = {},
-): Promise<{ items: AgentRunRecord[]; total: number }> {
-  const limit = Math.min(opts.limit ?? 50, 200);
-  const offset = opts.offset ?? 0;
-
-  const conditions = [eq(agentRuns.templateId, templateId)];
-  if (opts.status) conditions.push(eq(agentRuns.status, opts.status));
-  if (opts.organizationId && !opts.skipOrgFilter) {
-    conditions.push(eq(agentRuns.orgId, opts.organizationId));
-  }
-  // sealed-room project filter. sealedRoomFilterValue
-  // returns null when ambient OR when the per-table feature flag
-  // (CINATRA_SEALED_ROOM_AGENT_RUNS) is OFF.
-  const effectiveProjectId = sealedRoomFilterValue("agent_runs", opts.projectId);
-  if (effectiveProjectId !== null) {
-    conditions.push(eq(agentRuns.projectId, effectiveProjectId));
-  }
-
-  const where = and(...conditions);
-
-  const [countResult, rows] = await Promise.all([
-    db.select({ count: sql<number>`count(*)::int` }).from(agentRuns).where(where),
-    db.select().from(agentRuns).where(where)
-      .orderBy(desc(agentRuns.createdAt), sql`id DESC`)
-      .limit(limit).offset(offset),
-  ]);
-
-  const total = countResult[0]?.count ?? 0;
-  let items = rows.map(deserializeRun);
-  // Defense-in-depth org filter (mirrors readAgentRunsByTemplate behavior).
-  if (opts.organizationId && !opts.skipOrgFilter) {
-    items = items.filter((r) => r.orgId === opts.organizationId);
-  }
-
-  return { items, total };
-}
-
-// ---------------------------------------------------------------------------
 // Global run list (templateId optional)
 // ---------------------------------------------------------------------------
 
@@ -2020,12 +1960,8 @@ export type ReadAgentRunsOptions = {
   projectId?: string | null;
 };
 
-export async function readAgentRuns(
-  opts: ReadAgentRunsOptions = {},
-): Promise<ListPage<AgentRunRecord>> {
-  const limit = Math.min(opts.limit ?? 50, 200);
-  const offset = opts.offset ?? 0;
-
+/** Which runs a run list asks for, before anybody's access is looked at. */
+export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
@@ -2046,7 +1982,15 @@ export async function readAgentRuns(
     conditions.push(eq(agentRuns.projectId, effectiveProjectId));
   }
 
-  const where = conditions.length > 0 ? and(...conditions) : undefined;
+  return conditions.length > 0 ? and(...conditions) : undefined;
+}
+
+export async function readAgentRuns(
+  opts: ReadAgentRunsOptions = {},
+): Promise<ListPage<AgentRunRecord>> {
+  const limit = Math.min(opts.limit ?? 50, 200);
+  const offset = opts.offset ?? 0;
+  const where = runListWhere(opts);
 
   const [countResult, rows] = await Promise.all([
     db.select({ count: sql<number>`count(*)::int` }).from(agentRuns).where(where),
@@ -2147,28 +2091,21 @@ export async function bulkStopAgentRuns(
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
-    .where(inArray(agentRuns.id, runIds));
+    // Bind one array so large batches stay below PostgreSQL's 65,535 parameter limit.
+    .where(sql`${agentRuns.id} = any(${sql.param(runIds)}::text[])`);
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
   const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
   for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
   return { ...counts, total: rows.length };
 }
 
-/**
- * Stop all active runs for a template (same canonical-transition rewrite as
- * bulkStopAgentRuns; the SQL pre-filters to the stoppable set). cinatra#1940 P1.
- */
-export async function bulkStopAgentRunsByTemplate(
-  templateId: string,
-  authority: OrgWriteAuthority | undefined,
-): Promise<BulkStopResult> {
+/** Select active runs for the caller's per-run access check. */
+export async function readStoppableRunIdsByTemplate(templateId: string): Promise<string[]> {
   const rows = await db
-    .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
+    .select({ id: agentRuns.id })
     .from(agentRuns)
     .where(and(eq(agentRuns.templateId, templateId), inArray(agentRuns.status, BULK_STOPPABLE_STATUSES)));
-  const counts = { stopped: 0, alreadyTerminal: 0, resuming: 0 };
-  for (const row of rows) counts[await stopRunOrSwallowStale(row, authority)] += 1;
-  return { ...counts, total: rows.length };
+  return rows.map((row) => row.id);
 }
 
 /**
@@ -2330,11 +2267,7 @@ export async function updateAgentRunAuthPolicy(
     .where(eq(agentRuns.id, id));
 }
 
-// `updateAgentTemplateAuthPolicy` (admin-parity P4 dual-write, cinatra#1129) is
-// a vertical-slice extraction into ./store-agent-template-policy to keep this
-// hub under the file-size ratchet ceiling; re-exported here so
-// `@cinatra-ai/agents/store` consumers are unchanged.
-export { updateAgentTemplateAuthPolicy } from "./store-agent-template-policy";
+export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
 
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
@@ -4062,14 +3995,13 @@ export { CINATRA_EXPECTED_SOURCE_MESSAGE_KEY } from "./agent-run-serde";
 export {
   readAgentTemplateOrigin,
   updateAgentTemplateOrigin,
-  updateAgentTemplateVisibility,
 } from "./agent-template-identity";
 
 // #3745 public package subpath remains ./store; no held export-map edit.
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
-export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
 export { readDecisionOfRun } from "./publish-decision-store";

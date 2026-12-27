@@ -24,6 +24,7 @@ import { A2UI_DEFAULT_CATALOG_ID } from "../../../packages/agent-ui-protocol/src
 // for that one tool, as the connector's registration does.
 vi.mock("@/lib/extension-self-mcp", () => ({
   readDeclaredStepOf: async (tool) => (tool === "email_sender_addresses_list" ? "read" : null),
+  readOutwardToolNames: async () => new Set(),
 }));
 
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";

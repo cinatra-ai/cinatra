@@ -6,7 +6,7 @@
 // registrars never drag `server-only`/DB across the React "use client" boundary:
 //   - src/lib/generated/extensions.server.ts          — server-side static manifest (data)
 //   - src/lib/generated/connector-setup-pages.ts      — literal dynamic-import map (Turbopack-safe)
-//   - src/lib/generated/extensions.client.tsx         — true client widgets (scaffold)
+//   - src/lib/generated/extensions.client.tsx         — client widgets and connect window
 //   - src/lib/generated/widget-stream-public-paths.ts — widget-stream public path list
 //   - src/lib/generated/__tests__/guarded-optional-loaders.test.ts
 //                                                      — generated test pinning the
@@ -57,8 +57,9 @@ import {
   resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
-import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
+import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
+import { widgetStreamSitePathProblems } from "./lib/widget-stream-site-paths.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
@@ -181,6 +182,94 @@ export function emitConnectorConnectionDeclarations(records) {
     .filter((r) => r.connectorConnectionDeclaration !== undefined)
     .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.connectorConnectionDeclaration)},\n`)
     .join("");
+}
+
+// The server-only dependencies a connector asks the host to keep external in
+// its Next server build (cinatra#5318): `cinatra.serverExternalPackages`, a list
+// of package names, each one a runtime dependency of the declaring connector
+// (`dependencies` of its own package.json). A large SDK that only the server
+// imports need not be bundled; keeping it external lets Node resolve it from
+// node_modules at run time. The knowledge stays with the package that owns the
+// dependency, so core's hand-kept build configuration names no such package:
+// this generator collects the declarations into
+// src/lib/generated/server-external-packages.json, and
+// scripts/config/generate-build-config.mjs adds them to next.config.ts.
+//
+// FAIL-CLOSED: a value that is not a list, an entry that is not a package name,
+// a repeated entry, an entry the connector does not depend on, and the key on a
+// package of another kind are generation errors, never a silent drop (a dropped
+// entry would bundle the SDK and grow the server build without a word).
+export const SERVER_EXTERNAL_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+
+/**
+ * Read and judge `cinatra.serverExternalPackages` of one package.json.
+ * Pure; exported for unit testing.
+ *
+ * @param {unknown} pkg the parsed package.json
+ * @returns {{ packages: string[], problems: string[] }}
+ */
+export function serverExternalPackagesOf(pkg) {
+  const cin = isObj(pkg) && isObj(pkg.cinatra) ? pkg.cinatra : {};
+  if (!Object.prototype.hasOwnProperty.call(cin, "serverExternalPackages")) return { packages: [], problems: [] };
+  const value = cin.serverExternalPackages;
+  if (cin.kind !== "connector") {
+    return {
+      packages: [],
+      problems: [`cinatra.serverExternalPackages is read only on a connector (this package is kind ${JSON.stringify(cin.kind)})`],
+    };
+  }
+  if (!Array.isArray(value)) {
+    return { packages: [], problems: ["cinatra.serverExternalPackages must be a list of package names"] };
+  }
+  const deps = isObj(pkg.dependencies) ? pkg.dependencies : {};
+  const problems = [];
+  const seen = new Set();
+  for (const [i, name] of value.entries()) {
+    if (typeof name !== "string" || !SERVER_EXTERNAL_PACKAGE_NAME_RE.test(name)) {
+      problems.push(`cinatra.serverExternalPackages[${i}] is not a package name: ${JSON.stringify(name)}`);
+      continue;
+    }
+    if (seen.has(name)) {
+      problems.push(`cinatra.serverExternalPackages names ${name} twice`);
+      continue;
+    }
+    seen.add(name);
+    if (!Object.prototype.hasOwnProperty.call(deps, name)) {
+      problems.push(`cinatra.serverExternalPackages names ${name}, which is not in this package's dependencies`);
+    }
+  }
+  return { packages: problems.length > 0 ? [] : [...seen], problems };
+}
+
+/**
+ * The union of the declared server externals of the records, sorted by package,
+ * each with the sorted packages that declare it. Pure; exported for unit testing.
+ */
+export function serverExternalPackageEntries(records) {
+  const byPackage = new Map();
+  for (const r of records) {
+    for (const name of r.serverExternalPackages ?? []) {
+      byPackage.set(name, [...(byPackage.get(name) ?? []), r.packageName]);
+    }
+  }
+  const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  return [...byPackage.entries()]
+    .sort(([x], [y]) => cmp(x, y))
+    .map(([name, declaredBy]) => ({ package: name, declaredBy: [...declaredBy].sort(cmp) }));
+}
+
+export function emitServerExternalPackages(records) {
+  const entries = serverExternalPackageEntries(records);
+  return (
+    `{\n` +
+    `  "//": "@generated by scripts/extensions/generate-extension-manifest.mjs — DO NOT EDIT BY HAND. The server-only dependencies the installed connectors declare in cinatra.serverExternalPackages; scripts/config/generate-build-config.mjs adds them to next.config.ts serverExternalPackages.",\n` +
+    `  "nextServerExternalPackages": [` +
+    (entries.length > 0
+      ? `\n${entries.map((e) => `    { "package": ${JSON.stringify(e.package)}, "declaredBy": ${JSON.stringify(e.declaredBy)} }`).join(",\n")}\n  `
+      : ``) +
+    `]\n` +
+    `}\n`
+  );
 }
 
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
@@ -332,7 +421,6 @@ const PRIMITIVE_HANDLERS_FACTORY_RE = /export\s+function\s+(create[A-Za-z0-9]*Pr
 // extension's external MCP server resolves through the host registry
 // (`external_mcp_servers`) instead of a first-party builder.
 const EXTERNAL_MCP_TOOLBOX_FACTORY_RE = /export\s+function\s+(create[A-Za-z0-9]*ExternalMcpToolbox)\s*\(/g;
-const WIDGET_CHAT_TOOL_FACTORY_RE = /export\s+function\s+(create[A-Za-z0-9]*WidgetChatTool)\s*\(/g;
 
 // Extract the factory export name from a connector MCP source file, or null
 // when the file exports no matching factory (the connector does not take part
@@ -514,12 +602,12 @@ export function resolveExecutionEnvironmentClaim(kind, cin) {
 //   - `auth`             — `{ tokenConfigKey, instancesConfigKey,
 //                          requiredInstanceFields }` driving the generic
 //                          origin-allowlist + bearer-token validation
-// The package must also ship `src/widget-chat-tool.ts` exporting exactly one
-// `create*WidgetChatTool()` factory; the generator records the factory name next
-// to a literal dynamic-import loader (Turbopack-safe), exactly like the
-// connector MCP surfaces. FAIL-CLOSED: a malformed declaration, a missing
-// factory, or an unresolvable `<pkg>/widget-chat-tool` subpath is a generation
-// error — a silently dropped entry would 404 the live widget.
+//   - `connectCallback`  — optional site path and query for the connect answer
+//   - `remoteChatPath`   — optional path to chat on the connected site
+// The declaration is DATA ONLY: the generator reads the manifest block, imports
+// no connector module for it and emits no loader. A chat tool module that a
+// connector still ships is ignored. FAIL-CLOSED: a malformed declaration is a
+// generation error — a silently dropped entry would 404 the live widget.
 // ---------------------------------------------------------------------------
 const WIDGET_AGENT_SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const WIDGET_CONTEXT_KEY_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -529,6 +617,7 @@ export function validateWidgetStreamDeclaration(pkgName, ws) {
   const errors = [];
   const at = `${pkgName} cinatra.widgetStream`;
   if (!isObj(ws)) return [`${at}: must be an object`];
+  for (const problem of widgetStreamSitePathProblems(ws)) errors.push(`${at}.${problem}`);
   if (typeof ws.agentSlug !== "string" || !WIDGET_AGENT_SLUG_RE.test(ws.agentSlug)) {
     errors.push(`${at}.agentSlug: must be a kebab-case slug`);
   }
@@ -586,6 +675,87 @@ export function validateWidgetStreamDeclaration(pkgName, ws) {
     }
   }
   return errors;
+}
+
+/**
+ * Widget-stream agents: a connector OPTS IN by declaring `cinatra.widgetStream`
+ * (validated fail-closed). Keyed by agentSlug — the host stream route resolves
+ * the slug generically; adding a widget extension requires NO host edit. Reads
+ * the package manifest only, never a module of the connector. Exported for unit
+ * testing with fixture records.
+ */
+export function deriveWidgetStreamAgents(records) {
+  const widgetStreamAgents = records
+    .filter((r) => r.kind === "connector")
+    .map((r) => {
+      const ws = readCinatraManifest(r.sourceDir).widgetStream;
+      if (ws === undefined) return null;
+      const errors = validateWidgetStreamDeclaration(r.packageName, ws);
+      if (errors.length > 0) {
+        throw new Error(
+          `[extension-manifest] invalid widgetStream declaration:\n  - ${errors.join("\n  - ")}`,
+        );
+      }
+      return {
+        agentSlug: ws.agentSlug,
+        packageName: r.packageName,
+        resolution: r.resolution,
+        label: ws.label,
+        subjectNoun: ws.subjectNoun,
+        skillCapability: ws.skillCapability,
+        relayAgentPackage: ws.relayAgentPackage,
+        ...(Object.hasOwn(ws, "connectCallback") ? { connectCallback: ws.connectCallback } : {}),
+        ...(Object.hasOwn(ws, "remoteChatPath") ? { remoteChatPath: ws.remoteChatPath } : {}),
+        contextFields: ws.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
+        auth: {
+          tokenConfigKey: ws.auth.tokenConfigKey,
+          instancesConfigKey: ws.auth.instancesConfigKey,
+          requiredInstanceFields: [...ws.auth.requiredInstanceFields],
+          // cinatra#408 — carry the optional flag through ONLY when explicitly
+          // declared, so the generated literal stays minimal. The route enforces
+          // BY DEFAULT (absent === ENFORCE for the public_site_widget surface);
+          // an explicit `false` is the only opt-out and is preserved verbatim
+          // here so it stays visible + auditable in the generated manifest.
+          ...(typeof ws.auth.requireUserToken === "boolean"
+            ? { requireUserToken: ws.auth.requireUserToken }
+            : {}),
+        },
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.agentSlug.localeCompare(b.agentSlug));
+  const widgetSlugOwners = new Map();
+  for (const w of widgetStreamAgents) {
+    const owner = widgetSlugOwners.get(w.agentSlug);
+    if (owner) {
+      throw new Error(
+        `[extension-manifest] duplicate widgetStream agentSlug "${w.agentSlug}" (${owner} and ${w.packageName})`,
+      );
+    }
+    widgetSlugOwners.set(w.agentSlug, w.packageName);
+  }
+  return widgetStreamAgents;
+}
+
+/** The GENERATED_WIDGET_STREAM_AGENTS body: declared data, no module import. */
+export function emitWidgetStreamAgentEntries(widgetStreamAgents) {
+  return widgetStreamAgents
+    .map((w) => {
+      const meta = {
+        packageName: w.packageName,
+        label: w.label,
+        subjectNoun: w.subjectNoun,
+        skillCapability: w.skillCapability,
+        relayAgentPackage: w.relayAgentPackage,
+        connectCallback: w.connectCallback,
+        remoteChatPath: w.remoteChatPath,
+        contextFields: w.contextFields,
+        auth: w.auth,
+      };
+      const metaJson = JSON.stringify(meta).slice(1, -1); // splice resolution into the object literal
+      return `  ${JSON.stringify(w.agentSlug)}: { resolution: ${JSON.stringify(w.resolution)}, ${metaJson} },`;
+    })
+    .join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,6 +1315,64 @@ export function assertArtifactRendererPackaging({
   }
 }
 
+function assertConnectWindowExport(packageName, exportsMap) {
+  if (!isObj(exportsMap)) return;
+  const subpath = "./connect-window";
+  let key = subpath;
+  let match;
+  if (!Object.hasOwn(exportsMap, key)) {
+    const patterns = Object.keys(exportsMap)
+      .filter((pattern) => pattern.startsWith("./") && pattern.includes("*"))
+      .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
+    for (const pattern of patterns) {
+      const [prefix, suffix, extra] = pattern.split("*");
+      if (extra !== undefined || pattern.length > subpath.length) continue;
+      if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
+      key = pattern;
+      match = subpath.slice(prefix.length, subpath.length - suffix.length);
+      break;
+    }
+    if (!match) return;
+  }
+
+  function check(entry) {
+    if (isObj(entry) || Array.isArray(entry)) {
+      const targets = Object.values(entry);
+      if (targets.length) return targets.forEach(check);
+    }
+    const target = match && typeof entry === "string" ? entry.replaceAll("*", match) : entry;
+    if (target !== "./src/connect-window.ts") {
+      throw new Error(
+        `[extension-manifest] ${packageName} exports["${key}"] declares ${JSON.stringify(entry)}, expected ./src/connect-window.ts.`,
+      );
+    }
+  }
+  check(exportsMap[key]);
+}
+
+export function resolveConnectWindow(records, repoRoot = REPO_ROOT) {
+  const windows = records.filter(
+    (r) => r.kind === "connector" && existsSync(join(repoRoot, r.sourceDir, "src/connect-window.ts")),
+  );
+  if (windows.length > 1) {
+    throw new Error(`[extension-manifest] Multiple connectors ship src/connect-window.ts: ${windows.map((r) => r.packageName).join(", ")}`);
+  }
+  if (!windows.length) return null;
+  const { packageName, sourceDir } = windows[0];
+  const pkg = JSON.parse(readFileSync(join(repoRoot, sourceDir, "package.json"), "utf8"));
+  assertConnectWindowExport(packageName, pkg.exports);
+  // The generated import goes through the alias, which follows the package's exports.
+  const expected = `./${sourceDir.split(sep).join("/")}/src/connect-window.ts`;
+  const target = resolveExtensionImportTarget(repoRoot, sourceDir, "connect-window");
+  if (target !== expected) {
+    throw new Error(
+      `[extension-manifest] ${packageName}/connect-window would load ${target ?? "no file"}, not ${expected}: ` +
+        `its package.json exports["./connect-window"] names another file.`,
+    );
+  }
+  return { packageName };
+}
+
 export async function buildManifest() {
   const inv = await buildInventory();
   // Generator-owned presence classification (cinatra#7): `"required"` =
@@ -1201,6 +1429,13 @@ export async function buildManifest() {
     const connectionProblems = connectorConnectionProblems(connectorConnectionDeclaration, x.name);
     if (connectionProblems.length > 0) {
       throw new Error(`[extension-manifest] ${x.name}:\n  - ${connectionProblems.join("\n  - ")}`);
+    }
+    // FAIL-CLOSED (cinatra#5318): the declared server externals (see serverExternalPackagesOf).
+    const serverExternals = serverExternalPackagesOf(
+      JSON.parse(readFileSync(join(REPO_ROOT, x.dir, "package.json"), "utf8")),
+    );
+    if (serverExternals.problems.length > 0) {
+      throw new Error(`[extension-manifest] ${x.name}:\n  - ${serverExternals.problems.join("\n  - ")}`);
     }
     // FAIL-CLOSED (#118): host migrations are a STORE-install capability — the
     // host applies `cinatra.migrationsDir` modules only for trusted-signed
@@ -1308,6 +1543,9 @@ export async function buildManifest() {
       // above — emitted as their own core-side map
       // (GENERATED_CONNECTOR_CONNECTION_DECLARATIONS), never on the SDK record type.
       connectorConnectionDeclaration,
+      // The declared server externals (cinatra#5318), judged above — emitted as
+      // src/lib/generated/server-external-packages.json, never on the SDK record type.
+      serverExternalPackages: serverExternals.packages,
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -1416,87 +1654,8 @@ export async function buildManifest() {
     .filter(Boolean)
     .sort((a, b) => a.slug.localeCompare(b.slug));
 
-  // Widget-stream agents: a connector OPTS IN by declaring `cinatra.widgetStream`
-  // (validated fail-closed) and shipping src/widget-chat-tool.ts with exactly one
-  // create*WidgetChatTool() factory. Keyed by agentSlug — the host stream route
-  // resolves the slug generically; adding a widget extension requires NO host
-  // edit. The `<pkg>/widget-chat-tool` subpath must resolve to a file in the
-  // package (its exports entry or the file itself); the generator then emits its
-  // tsconfig path alias (cinatra#5367), else the literal dynamic import would
-  // fail at runtime — asserted here, at generation.
-  const widgetStreamAgents = records
-    .filter((r) => r.kind === "connector")
-    .map((r) => {
-      const ws = readCinatraManifest(r.sourceDir).widgetStream;
-      if (ws === undefined) return null;
-      const errors = validateWidgetStreamDeclaration(r.packageName, ws);
-      if (errors.length > 0) {
-        throw new Error(
-          `[extension-manifest] invalid widgetStream declaration:\n  - ${errors.join("\n  - ")}`,
-        );
-      }
-      const toolPath = join(r.sourceDir, "src/widget-chat-tool.ts");
-      if (!fileExists(toolPath)) {
-        throw new Error(
-          `[extension-manifest] ${r.packageName} declares cinatra.widgetStream but ships no src/widget-chat-tool.ts`,
-        );
-      }
-      const subpath = `${r.packageName}/widget-chat-tool`;
-      if (resolveExtensionImportTarget(REPO_ROOT, r.sourceDir, "widget-chat-tool") === null) {
-        throw new Error(
-          `[extension-manifest] ${r.packageName} declares cinatra.widgetStream but "${subpath}" is not ` +
-            `resolvable (no package.json exports["./widget-chat-tool"] and no file at that subpath) — ` +
-            `the generated literal import would fail at runtime`,
-        );
-      }
-      const loaded = importedModule(r.sourceDir, "widget-chat-tool", "src/widget-chat-tool.ts");
-      const factory = extractFactoryExport(
-        loaded.source,
-        WIDGET_CHAT_TOOL_FACTORY_RE,
-        `${r.packageName} ${loaded.rel}`,
-      );
-      if (!factory) {
-        throw new Error(
-          `[extension-manifest] ${r.packageName} ${loaded.rel} exports no create*WidgetChatTool() factory`,
-        );
-      }
-      return {
-        agentSlug: ws.agentSlug,
-        packageName: r.packageName,
-        factory,
-        resolution: r.resolution,
-        label: ws.label,
-        subjectNoun: ws.subjectNoun,
-        skillCapability: ws.skillCapability,
-        relayAgentPackage: ws.relayAgentPackage,
-        contextFields: ws.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
-        auth: {
-          tokenConfigKey: ws.auth.tokenConfigKey,
-          instancesConfigKey: ws.auth.instancesConfigKey,
-          requiredInstanceFields: [...ws.auth.requiredInstanceFields],
-          // cinatra#408 — carry the optional flag through ONLY when explicitly
-          // declared, so the generated literal stays minimal. The route enforces
-          // BY DEFAULT (absent === ENFORCE for the public_site_widget surface);
-          // an explicit `false` is the only opt-out and is preserved verbatim
-          // here so it stays visible + auditable in the generated manifest.
-          ...(typeof ws.auth.requireUserToken === "boolean"
-            ? { requireUserToken: ws.auth.requireUserToken }
-            : {}),
-        },
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.agentSlug.localeCompare(b.agentSlug));
-  const widgetSlugOwners = new Map();
-  for (const w of widgetStreamAgents) {
-    const owner = widgetSlugOwners.get(w.agentSlug);
-    if (owner) {
-      throw new Error(
-        `[extension-manifest] duplicate widgetStream agentSlug "${w.agentSlug}" (${owner} and ${w.packageName})`,
-      );
-    }
-    widgetSlugOwners.set(w.agentSlug, w.packageName);
-  }
+  const widgetStreamAgents = deriveWidgetStreamAgents(records);
+
 
   // devSetup hooks (`cinatra.devSetup`, cinatra#976/#1029): a connector OPTS IN
   // by declaring a package-relative subpath (e.g. "./src/dev-setup") exporting
@@ -2075,6 +2234,7 @@ export async function buildManifest() {
 
   return {
     records,
+    connectWindow: resolveConnectWindow(records),
     connectorSetupPages,
     connectorSettingsPages,
     connectorSkillsSettingsTabs,
@@ -2221,32 +2381,11 @@ export function emitServer(records, connectorEntryModules, connectorMcpModules, 
         `  ${JSON.stringify(p.slug)}: ${emitLoaderEntry(p.resolution, `${p.packageName}/mcp-toolbox`, `, factory: ${JSON.stringify(p.factory)}`)},`,
     )
     .join("\n");
-  // Widget-stream agent map: agentSlug → { literal dynamic import of
-  // <pkg>/widget-chat-tool, factory export name, declared stream metadata }.
+  // Widget-stream agent map: agentSlug → declared stream metadata (no loader).
   // Consumed by src/lib/widget-stream-agents.server.ts — the host's
   // /api/agents/[agentSlug]/stream route resolves widget agents from this map
   // instead of branching on hardcoded slugs / importing connectors by name.
-  const widgetAgents = widgetStreamAgents
-    .map((w) => {
-      const meta = {
-        packageName: w.packageName,
-        factory: w.factory,
-        label: w.label,
-        subjectNoun: w.subjectNoun,
-        skillCapability: w.skillCapability,
-        relayAgentPackage: w.relayAgentPackage,
-        contextFields: w.contextFields,
-        auth: w.auth,
-      };
-      const metaJson = JSON.stringify(meta).slice(1, -1); // splice resolution/load into the object literal
-      const spec = `${w.packageName}/widget-chat-tool`;
-      const load =
-        w.resolution === "guardedOptional"
-          ? `guardedExtensionImport(${JSON.stringify(spec)}, () => import(${JSON.stringify(spec)}))`
-          : `() => import(${JSON.stringify(spec)})`;
-      return `  ${JSON.stringify(w.agentSlug)}: { resolution: ${JSON.stringify(w.resolution)}, load: ${load}, ${metaJson} },`;
-    })
-    .join("\n");
+  const widgetAgents = emitWidgetStreamAgentEntries(widgetStreamAgents);
   // Chat-widget loader maps: packageName → literal dynamic import of the
   // component module (src/widgets/index.ts — RSC chat mount only) and of the
   // pure-data manifest module (src/widgets/manifest.ts — safe in any server
@@ -2343,7 +2482,7 @@ export function emitServer(records, connectorEntryModules, connectorMcpModules, 
     `export const GENERATED_EXTERNAL_MCP_TOOLBOXES: Record<string, GeneratedConnectorFactoryEntry> = {\n` +
     `${mcpToolboxes}\n};\n\n` +
     `// agentSlug → widget-stream agent entry (declared via cinatra.widgetStream).\n` +
-    `// Literal specifiers only (Turbopack-safe). Consumed by\n` +
+    `// Declared data only: no module of the connector is imported. Consumed by\n` +
     `// src/lib/widget-stream-agents.server.ts — the host stream route resolves\n` +
     `// widget agents from this map; it never names a connector package.\n` +
     `export type GeneratedWidgetStreamContextField = { key: string; maxLength: number };\n` +
@@ -2359,13 +2498,13 @@ export function emitServer(records, connectorEntryModules, connectorMcpModules, 
     `};\n` +
     `export type GeneratedWidgetStreamAgentEntry = {\n` +
     `  resolution: ExtensionResolution;\n` +
-    `  load: () => Promise<unknown>;\n` +
     `  packageName: string;\n` +
-    `  factory: string;\n` +
     `  label: string;\n` +
     `  subjectNoun: string;\n` +
     `  skillCapability: string;\n` +
     `  relayAgentPackage?: string;\n` +
+    `  connectCallback?: { path: string; query?: Record<string, string> };\n` +
+    `  remoteChatPath?: string;\n` +
     `  contextFields: GeneratedWidgetStreamContextField[];\n` +
     `  auth: GeneratedWidgetStreamAuth;\n` +
     `};\n\n` +
@@ -3108,7 +3247,6 @@ function emitGuardedOptionalLoadersTest({
   connectorMcpModules,
   connectorPrimitiveHandlers,
   externalMcpToolboxes,
-  widgetStreamAgents,
   devSetupModules,
   webhookHooks,
   streamDeclarations,
@@ -3130,7 +3268,6 @@ function emitGuardedOptionalLoadersTest({
   for (const p of connectorMcpModules) expected.push(["GENERATED_CONNECTOR_MCP_MODULES", p.slug, p.resolution]);
   for (const p of connectorPrimitiveHandlers) expected.push(["GENERATED_CONNECTOR_PRIMITIVE_HANDLERS", p.slug, p.resolution]);
   for (const p of externalMcpToolboxes) expected.push(["GENERATED_EXTERNAL_MCP_TOOLBOXES", p.slug, p.resolution]);
-  for (const w of widgetStreamAgents) expected.push(["GENERATED_WIDGET_STREAM_AGENTS", w.agentSlug, w.resolution]);
   for (const d of devSetupModules) expected.push(["GENERATED_DEV_SETUP_MODULES", d.packageName, d.resolution]);
   for (const h of webhookHooks) expected.push(["GENERATED_WEBHOOK_HANDLERS", h.scope, h.resolution]);
   for (const s of streamDeclarations) expected.push(["GENERATED_STREAM_DECLARATIONS", s.streamSlug, s.resolution]);
@@ -3163,7 +3300,6 @@ function emitGuardedOptionalLoadersTest({
     `  GENERATED_CONNECTOR_MCP_MODULES,\n` +
     `  GENERATED_CONNECTOR_PRIMITIVE_HANDLERS,\n` +
     `  GENERATED_EXTERNAL_MCP_TOOLBOXES,\n` +
-    `  GENERATED_WIDGET_STREAM_AGENTS,\n` +
     `  GENERATED_CHAT_WIDGET_MODULES,\n` +
     `  GENERATED_CHAT_WIDGET_MANIFEST_MODULES,\n` +
     `  GENERATED_DEV_SETUP_MODULES,\n` +
@@ -3183,7 +3319,6 @@ function emitGuardedOptionalLoadersTest({
     `  GENERATED_CONNECTOR_MCP_MODULES,\n` +
     `  GENERATED_CONNECTOR_PRIMITIVE_HANDLERS,\n` +
     `  GENERATED_EXTERNAL_MCP_TOOLBOXES,\n` +
-    `  GENERATED_WIDGET_STREAM_AGENTS,\n` +
     `  GENERATED_DEV_SETUP_MODULES,\n` +
     `  GENERATED_WEBHOOK_HANDLERS,\n` +
     `  GENERATED_STREAM_DECLARATIONS,\n` +
@@ -3224,15 +3359,33 @@ function emitGuardedOptionalLoadersTest({
   );
 }
 
-function emitClient() {
+// The strict form of an npm package name; no other value is written into client code.
+const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+const clientLiteral = (value) =>
+  JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+// The connect window loads in the browser, without the server load guard.
+export function emitClient(connectWindow) {
+  if (connectWindow && !PACKAGE_NAME.test(connectWindow.packageName)) {
+    throw new Error(`[extension-manifest] connect window: ${JSON.stringify(connectWindow.packageName)} is not a package name`);
+  }
   const script = "scripts/extensions/generate-extension-manifest.mjs";
+  const entry = connectWindow
+    ? `{ packageName: ${clientLiteral(connectWindow.packageName)}, load: () => import(${clientLiteral(`${connectWindow.packageName}/connect-window`)}) }`
+    : "null";
   return (
     `${HEADER(script)}"use client";\n\n` +
-    `import type { ComponentType } from "react";\n\n` +
+    `import type { ComponentType } from "react";\n` +
+    `import type { OpenConnectWindow } from "@cinatra-ai/sdk-ui/connect-window";\n\n` +
     `// TRUE client widgets only (no server-only). Connector setup/settings pages\n` +
     `// are server components loaded via connector-setup-pages.ts, NOT here.\n` +
     `// Populated as extensions expose genuine client widgets (currently none).\n` +
-    `export const GENERATED_CLIENT_WIDGETS: Record<string, ComponentType<unknown>> = {};\n`
+    `export const GENERATED_CLIENT_WIDGETS: Record<string, ComponentType<unknown>> = {};\n\n` +
+    `// One connector may supply the shared connect window.\n` +
+    `export const GENERATED_CONNECT_WINDOW: {\n` +
+    `  packageName: string;\n` +
+    `  load: () => Promise<{ openConnectWindow: OpenConnectWindow }>;\n` +
+    `} | null = ${entry};\n`
   );
 }
 
@@ -3481,6 +3634,7 @@ const OUT_STREAM_PATHS = generatedOutPath("stream-public-paths.ts");
 const OUT_GUARDED_TEST = generatedOutPath("guarded-optional-loaders.test.ts");
 const OUT_ARTIFACT_RENDERERS = generatedOutPath("artifact-renderers.ts");
 const OUT_ARTIFACT_RENDERER_ALIASES = generatedOutPath("artifact-renderer-aliases.json");
+const OUT_SERVER_EXTERNAL_PACKAGES = generatedOutPath("server-external-packages.json");
 const OUT_ARTIFACT_KIND_LABELS = generatedOutPath("artifact-kind-labels.ts");
 const OUT_EXTENSION_SHORT_NAMES = generatedOutPath("extension-short-names.ts");
 const OUT_FIELD_RENDERER_COMPONENTS = generatedOutPath("field-renderer-components.ts");
@@ -3502,6 +3656,7 @@ async function main() {
   const args = process.argv.slice(2);
   const {
     records,
+    connectWindow,
     connectorSetupPages,
     connectorSettingsPages,
     connectorSkillsSettingsTabs,
@@ -3524,7 +3679,7 @@ async function main() {
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
-    [OUT_CLIENT, emitClient()],
+    [OUT_CLIENT, emitClient(connectWindow)],
     [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
@@ -3534,6 +3689,7 @@ async function main() {
     [OUT_STREAM_PATHS, emitStreamPublicPaths(streamDeclarations)],
     [OUT_ARTIFACT_RENDERERS, emitArtifactRenderers(artifactRenderers)],
     [OUT_ARTIFACT_RENDERER_ALIASES, emitArtifactRendererAliases(artifactRenderers)],
+    [OUT_SERVER_EXTERNAL_PACKAGES, emitServerExternalPackages(records)],
     [OUT_ARTIFACT_KIND_LABELS, emitArtifactKindLabels(records)],
     [OUT_EXTENSION_SHORT_NAMES, emitExtensionShortNames(records)],
     [OUT_FIELD_RENDERER_COMPONENTS, emitFieldRendererComponents(fieldRendererComponents)],
@@ -3546,7 +3702,6 @@ async function main() {
         connectorMcpModules,
         connectorPrimitiveHandlers,
         externalMcpToolboxes,
-        widgetStreamAgents,
         devSetupModules,
         webhookHooks,
         streamDeclarations,

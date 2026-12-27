@@ -40,9 +40,9 @@ import {
   type AgentRunRecord,
   type AgentTemplateRecord,
 } from "./store";
-import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
+import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
-import { runInputsForGate } from "./gate-keys-not-from-run-inputs";
+import { GATE_OF_REVIEW_STEP, runInputsForGate } from "./gate-keys-not-from-run-inputs";
 
 export type HitlContext = {
   xRenderer: string;
@@ -191,6 +191,33 @@ export async function deriveRunHitlContext(
     inputSchema: await readTemplateInputSchema(run, options),
     currentValues: runInputParams,
   };
+}
+
+/**
+ * Does a run in `pending_approval` wait for a DECISION: the review of its work, or the
+ * confirmation card of an open publish decision? cinatra#6437: every owner is told of
+ * a decision, the starter alone of anything else. So only a positive sign counts, and
+ * a pause this function does not recognize is no decision.
+ *
+ * `requiresApproval` is no such sign: the compiler sets it on every gate, a typed
+ * answer or a pick from a list included. The moment on the run's row is none either:
+ * it is stated only after the transition, so here it can name an earlier wait.
+ */
+export async function runWaitsForDecision(
+  run: AgentRunRecord,
+  context: HitlContext | null,
+): Promise<boolean> {
+  // The run is held on the review of what it produced.
+  if (isParkedOnProducedReview(run)) return true;
+  // The pause was handed to the review surface.
+  if (context?.xRenderer === ARTIFACT_REVIEW_REDIRECT_RENDERER_ID) return true;
+  // A card raises no interrupt of its own: the newest one can be an answered question.
+  const { readOpenDecisionForRun } = await import("./publish-decision-store");
+  if ((await readOpenDecisionForRun(run.id)) !== null) return true;
+  // The ordinary gate of a step marked as a review, asked when no review could be opened.
+  // Read off the host's mark and never off `currentValues`: a run input fills those. A
+  // setup question's schema is the agent's own, so only a gate raised mid-run counts.
+  return context?.inputSchema[GATE_OF_REVIEW_STEP] === true && context.reviewTaskId.startsWith("wayflow-");
 }
 
 /**

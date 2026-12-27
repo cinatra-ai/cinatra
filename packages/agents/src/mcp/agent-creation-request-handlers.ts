@@ -1916,8 +1916,14 @@ async function buildProposalPackage(input: {
     await writeFile(join(dir, "cinatra", "oas.json"), `${JSON.stringify(oas, null, 2)}\n`, { mode: 0o600 });
     const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
     const license = await detectSpdxLicense(dir);
-    if (license.tier !== "permissive") {
-      return { error: "package.json#license must name one permissive license (for example MIT).", code: "proposal_license_refused" };
+    if (license.tier === "reject" || license.tier === "copyleft") {
+      let why = license.tier === "reject" ? license.message : undefined;
+      if (license.tier === "reject" && license.reason === "no-text") {
+        why =
+          'A proposal cannot carry a license file, so "UNLICENSED" and "SEE LICENSE IN <file>" cannot be used here. ' +
+          'Write the name of the license in package.json instead, for example "Acme Commercial License" or "MIT".';
+      }
+      return { error: why ?? "package.json#license must name a license that needs no copyleft acknowledgement (for example MIT).", code: "proposal_license_refused" };
     }
     const { preflightAgentPublishClaim } = await import("../agent-template-identity");
     const claim = await preflightAgentPublishClaim({ agentDir: dir, publisherOrgId: orgId, registry: config });
