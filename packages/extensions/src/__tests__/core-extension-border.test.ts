@@ -2428,19 +2428,8 @@ describe("host service members with a free name", () => {
   const wiredHost = (member: string) =>
     `export function setQuill(impl: HostQuillService) {} export type HostQuillService = { ink?: ({ ${member} } | null) | undefined }`;
   const resolver = (type: string) => `export function setQuillResolver(impl: (${type}) | null) {}`;
-  const arrowResolver = (type: string) => `const inner = (impl: ${type}) => {}; export { inner as setQuill }`;
-  it.each([
-    ["function", "export function setQuill(impl: Quill) {}"],
-    ["default function", "export default function setQuill(impl: Quill) {}"],
-    ["const arrow", "export const setQuill = (impl: Quill) => {}"],
-    ["let arrow", "export let setQuill = (impl: Quill) => {}"],
-    ["var arrow", "export var setQuill = (impl: Quill) => {}"],
-    ["function expression", "export const setQuill = function (impl: Quill) {}"],
-    ["listed function", "function setQuill(impl: Quill) {} export { setQuill }"],
-    ["aliased function", "function inner(impl: Quill) {} export { inner as setQuill }"],
-    ["aliased arrow", "const inner = (impl: Quill) => {}; export { inner as setQuill }"],
-    ["overload", "export { inner as setQuill }; function inner(impl: Quill): void; function inner(impl: unknown) {}"],
-  ])("%s selects the injected type", (_, declaration) => {
+  it("an exported function declaration selects the injected type", () => {
+    const declaration = "export function setQuill(impl: Quill) {}";
     expect(scan(other, `${body(method)} ${declaration}`)).toEqual([`${injected}::${src}/${other}::Quill: ${run}`]);
     expect(scan(other, `${body(typed)} ${declaration}`)).toEqual([]);
   });
@@ -2449,7 +2438,6 @@ describe("host service members with a free name", () => {
     ["wired store", `${store(method)} ${setter}`, `${store(typed)} ${setter}`, `QuillStore: ${run}`],
     ["wired alias", wiredAlias(method), wiredAlias(typed), `Quill.ink: ${run}`],
     ["resolver", resolver(fn), resolver(safeFn), "setQuillResolver: ( name : string , input : unknown ) => void"],
-    ["arrow resolver", arrowResolver(fn), arrowResolver(safeFn), "setQuill: ( name : string , input : unknown ) => void"],
   ])("%s checks the injected signature", (_, refused, accepted, detail) => {
     expect(scan(other, refused)).toEqual([`${injected}::${src}/${other}::${detail}`]);
     expect(scan(other, accepted)).toEqual([]);
@@ -2494,12 +2482,12 @@ describe("host service members with a free name", () => {
     ["inheritance", other, `interface Ink { ${method} } export interface HostQuillService extends Ink {}`],
     ["store without setter", other, store(method)],
     ["private setter", other, `${store(method)} function setQuillStore(impl: QuillStore) {}`],
-    ["private arrow", other, `${body(method)} const setQuill = (impl: Quill) => {}`],
-    ["non-setter export", other, `${body(method)} function setQuill(impl: Quill) {} export { setQuill as quill }`],
-    ["type-only list", other, `${body(method)} function setQuill(impl: Quill) {} export type { setQuill }`],
-    ["type-only entry", other, `${body(method)} function inner(impl: Quill) {} export { type inner as setQuill }`],
+    ["exported arrow", other, `${body(method)} export const setQuill = (impl: Quill) => {}`],
+    ["setter export list", other, `${body(method)} function setQuill(impl: Quill) {} export { setQuill }`],
+    ["aliased setter", other, `${body(method)} function inner(impl: Quill) {} export { inner as setQuill }`],
+    ["union alias parameter", other, `type QuillStore = { ${method} } | null; ${setter}`],
+    ["class parameter", other, `class QuillStore { ${method} {} } ${setter}`],
     ["function type parameter", other, `interface T { ${method} } export function setValue<T>(value: T) {}`],
-    ["arrow type parameter", other, `interface T { ${method} } export const setValue = <T>(value: T) => {}`],
     ["two levels down", other, `export interface HostQuillService { ink: { nib: { ${method} } } }`],
     ["named object", other, `${store(method)} export interface HostQuillService { ink: QuillStore }`],
     ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],

@@ -769,13 +769,8 @@ and its input. The rule reads the following syntax with the TypeScript parser.
   and object or function type alias with a named `export` on the declaration. The file
   must exist and contain a selected type. Elsewhere the declaration's own name must
   also match `/^Host.*Service$/` for `unbounded-host-service-member` to apply.
-- For each setter below, the parser reads the types written on its parameters,
-  looking through parentheses and each part of a union. A plain name without
-  type arguments selects a top-level interface or type alias in the same file,
-  even a private one. The setter's own type parameters are excluded. An inline
-  function type supplies one signature keyed by the setter's exported name. These findings use
-  `unbounded-injected-service-member`. If both rules select a type, only
-  `unbounded-host-service-member` reports it.
+- For wired services, the rule uses `unbounded-injected-service-member`.
+  If both rules select a type, only `unbounded-host-service-member` reports it.
 - In an interface or object type literal, the rule reads direct method signatures
   (including optional methods and each overload separately), properties written
   with function types, and call signatures. Member names can be identifiers or
@@ -792,23 +787,25 @@ and its input. The rule reads the following syntax with the TypeScript parser.
   A recorded entry covers that text only. Another overload, or a recorded signature that
   changes, is a new finding, and the old entry is then stale.
 
-#### Setter forms
+The rule finds a wired service only through a top-level `export function set…`
+declaration whose name matches `/^set[A-Z]/`. For each parameter and each part
+of a union written in it, the rule reads a function type written in place or a
+plain name without type arguments. The name must refer to a top-level interface,
+object type literal or function type declared in the same file, even a private one.
+A type parameter of the function itself selects nothing.
 
-The exported value name must match `/^set[A-Z]/`. The parser follows local
-export lists to top-level declarations in the same file and reads every overload.
-It skips type-only exports. For a named default function it uses the declared name.
+#### Limits
 
-| Form | Example |
-|---|---|
-| Function declaration | `export function setQuill(impl: Quill) {}` |
-| Named default function | `export default function setQuill(impl: Quill) {}` |
-| Arrow in a constant | `export const setQuill = (impl: Quill) => {}` |
-| Arrow in a mutable variable | `export let setQuill = (impl: Quill) => {}` or `export var setQuill = (impl: Quill) => {}` |
-| Function expression | `export const setQuill = function (impl: Quill) {}` |
-| Local export | `function setQuill(impl: Quill) {} export { setQuill }` |
-| Aliased function | `function inner(impl: Quill) {} export { inner as setQuill }` |
-| Aliased arrow | `const inner = (impl: Quill) => {}; export { inner as setQuill }` |
-| Inline function type | `const inner = (impl: (name: string, input: unknown) => void) => {}; export { inner as setQuill }` |
+Every other form passes without a word.
+
+- A setter written as an arrow or a function expression, named in an export list,
+  exported under another name or exported from another file.
+- A parameter type that is imported, has type arguments, names a class, or is
+  an alias of another name, a union or an intersection.
+- An inline object type, an array or another composed parameter type.
+- A free name and an untyped value in the parameters of an exported SDK function
+  itself, such as `setExtensionConnectorConfig`. The rule reads service types,
+  not the functions that wire them.
 
 #### Next stage
 
@@ -816,22 +813,16 @@ A service with the same shape written in any of these forms passes today.
 
 - A declaration in a `.d.ts` file.
 - A private type, export list such as `export { X }`, or `export default interface`
-  without a matching setter.
+  that no `set…` function takes.
 - A re-export, a class, a type inside a namespace, or an ambient module.
-- A type a `set…` function names from another file or through a type argument.
-- A setter with its parameter type written only on the variable, as in
-  `const setQuill: (impl: Quill) => void = impl => {}`.
-- A setter exported from another file with `export { setQuill } from "./quill"`.
-- A setter held in an object or wrapped by a call.
-- A setter parameter written as an inline object type.
 - A contract an extension binds for itself, such as its own configuration store.
 - An object member two levels down or typed by a name.
 - An inherited member or a service returned by a method.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
 - A rest parameter, a `this` parameter, or one object parameter holding both values.
-- A union or intersection alias, an optional function property written as a union
-  with `undefined`, a generic service whose default type argument is a function
+- A function property written as a union
+  with `undefined` or `null`, a generic service whose default type argument is a function
   type, a value typed by the service's own type parameter, or a property typed by
   a named function type.
 - A name or value whose type is written in another way, such as `string | undefined`, an alias,

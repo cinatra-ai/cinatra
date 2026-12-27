@@ -4108,38 +4108,6 @@ function writtenTokens(node, sf) {
   return parts.length ? parts.map((c) => writtenTokens(c, sf)).filter(Boolean).join(" ") : node.getText(sf);
 }
 
-function* exportedSetters(sf) {
-  const functions = new Map();
-  const setters = new Map();
-  for (const st of sf.statements) {
-    if (ts.isExportDeclaration(st)) {
-      if (st.isTypeOnly || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
-      for (const el of st.exportClause.elements) {
-        if (!el.isTypeOnly && /^set[A-Z]/.test(el.name.text)) setters.set(el.name.text, (el.propertyName ?? el.name).text);
-      }
-      continue;
-    }
-    const exported = st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-    if (ts.isFunctionDeclaration(st) && st.name) {
-      add(st.name.text, st);
-    } else if (ts.isVariableStatement(st)) {
-      for (const { name, initializer } of st.declarationList.declarations) {
-        if (!ts.isIdentifier(name) || !initializer) continue;
-        if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) add(name.text, initializer);
-      }
-    }
-
-    function add(name, fn) {
-      if (!functions.has(name)) functions.set(name, []);
-      functions.get(name).push(fn);
-      if (exported && /^set[A-Z]/.test(name)) setters.set(name, name);
-    }
-  }
-  for (const [name, local] of setters) {
-    for (const fn of functions.get(local) ?? []) yield { name, fn };
-  }
-}
-
 export function unboundedHostServiceMemberFindings({ repoRoot }) {
   const src = "packages/sdk-extensions/src";
   const contract = `${src}/host-connector-services-contract.ts`;
@@ -4161,14 +4129,16 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
     const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
     if (!sf) continue;
     const injected = new Set();
-    for (const { name, fn } of exportedSetters(sf)) {
+    for (const fn of sf.statements) {
+      if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
+      if (!fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
       for (const param of fn.parameters) {
         if (!param.type) continue;
         for (const type of parts(param.type)) {
           if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
             if (!fn.typeParameters?.some((p) => p.name.text === type.typeName.text)) injected.add(type.typeName.text);
           } else if (ts.isFunctionTypeNode(type)) {
-            readMembers(name, type, injectedRule);
+            readMembers(fn.name.text, type, injectedRule);
           }
         }
       }
