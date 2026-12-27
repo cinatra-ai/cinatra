@@ -1,0 +1,187 @@
+import { gzipSync } from "node:zlib";
+import { Header, Pax } from "tar";
+import { describe, expect, it } from "vitest";
+import { FILE_LIST_LIMITS as limits } from "../../../packages/extensions/check/src/list-limits.mjs";
+import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
+
+const block = 512;
+const end = Buffer.alloc(2 * block);
+function header(path, type = "File", size = 0, linkpath) {
+  const entry = new Header({ path, type, size, linkpath });
+  entry.encode();
+  return entry.block;
+}
+function file(path, data) {
+  const bytes = Buffer.from(data);
+  return Buffer.concat([header(path, "File", bytes.length), bytes, Buffer.alloc((block - bytes.length % block) % block)]);
+}
+const folder = (path) => header(path, "Directory");
+const archive = (...entries) => gzipSync(Buffer.concat([...entries, end]));
+const good = header("package/ok");
+
+async function refuses(input, code, path) {
+  const result = readPackageTarball(input);
+  await expect(result).rejects.toBeInstanceOf(TarballError);
+  await expect(result).rejects.toMatchObject({ code });
+  if (path) await expect(result).rejects.toThrow(JSON.stringify(path));
+}
+
+describe("reading a package tarball", () => {
+  it("strips package/, sorts by code unit and preserves binary and empty files", async () => {
+    const input = archive(file("package/a", [0, 255]), good, file("package/Z", "z"));
+    expect(await readPackageTarball(input)).toEqual([
+      { path: "Z", bytes: Uint8Array.of(122) },
+      { path: "a", bytes: Uint8Array.of(0, 255) },
+      { path: "ok", bytes: new Uint8Array() },
+    ]);
+  });
+
+  it("accepts explicit folders before or after their contents and omits them", async () => {
+    const input = archive(folder("package/"), header("package/src/a"), folder("package/src"), folder("package/empty/"));
+    expect(await readPackageTarball(input)).toEqual([{ path: "src/a", bytes: new Uint8Array() }]);
+  });
+
+  it("gives the same result twice", async () => {
+    const input = archive(file("package/data", "abc"));
+    expect(await readPackageTarball(input)).toEqual(await readPackageTarball(input));
+  });
+
+  it("counts folders toward the header limit", async () => {
+    const folders = Array.from({ length: limits.entries }, (_, i) => folder(`package/d${i}/`));
+    await refuses(archive(...folders, good), "too-many-entries", "package/ok");
+  });
+
+  it("refuses a large file from its header without a body", async () => {
+    await refuses(gzipSync(header("package/big", "File", limits.fileBytes + 1)), "file-too-large", "package/big");
+  });
+
+  // Concatenated gzip members stand in for large runs of zeros. Only a
+  // small reusable block and its compressed representation are needed.
+  const unit = 1024 * 1024;
+  const zeros = gzipSync(Buffer.alloc(unit));
+  it("refuses the combined size at the final header without its body", async () => {
+    const parts = [];
+    for (let offset = 0; offset < limits.totalBytes; offset += limits.fileBytes) {
+      parts.push(gzipSync(header(`package/f${offset}`, "File", limits.fileBytes)));
+      parts.push(...Array(limits.fileBytes / unit).fill(zeros));
+    }
+    parts.push(gzipSync(header("package/last", "File", 1)));
+    await refuses(Buffer.concat(parts), "total-too-large", "package/last");
+  });
+
+  it("checks input length before copying or decompressing", async () => {
+    const input = Object.defineProperty(archive(good), "byteLength", { value: limits.totalBytes + 1 });
+    await refuses(input, "input-too-large");
+  });
+
+  it("bounds decompression even after the tar end marker", async () => {
+    const padding = Array(Math.ceil((limits.totalBytes + (limits.entries * 4 + 2) * block) / unit) + 1).fill(zeros);
+    await refuses(Buffer.concat([archive(good), ...padding]), "expanded-too-large");
+  });
+
+  it.each(["/package/a", "package/../a", "package/a\\b", "package/a\nb", "package//a", "package/./a", "package/C:/a"])(
+    "refuses unsafe path %j", async (path) => {
+      await refuses(archive(header(path)), "unsafe-path", path);
+    },
+  );
+
+  it("requires the package prefix", async () => {
+    await refuses(archive(header("elsewhere/a")), "outside-package", "elsewhere/a");
+  });
+
+  it.each(["SymbolicLink", "Link", "CharacterDevice", "BlockDevice", "FIFO", "ContiguousFile", "SparseFile"])(
+    "refuses %s even after a valid file", async (type) => {
+      const link = type === "Link" || type === "SymbolicLink" ? "package/ok" : undefined;
+      await refuses(archive(good, header("package/x", type, 0, link)), "entry-type", "package/x");
+    },
+  );
+
+  // What `npm pack` writes for a name too long for the header.
+  const extended = (fields) => new Pax(fields).encode();
+  const long = `package/${"d".repeat(120)}/${"f".repeat(120)}`;
+
+  it("reads the long name of an extended header", async () => {
+    const input = archive(extended({ path: long }), file("package/short", "x"), good);
+    expect((await readPackageTarball(input)).map((f) => f.path)).toEqual([long.slice("package/".length), "ok"]);
+  });
+
+  it("reads the long name of a GNU name block", async () => {
+    const name = Buffer.alloc(block);
+    name.write(long);
+    const input = archive(header("././@LongLink", "NextFileHasLongPath", long.length), name, file("package/short", "x"));
+    expect((await readPackageTarball(input)).map((f) => f.path)).toEqual([long.slice("package/".length)]);
+  });
+
+  it("judges the name of an extended header, not the raw one", async () => {
+    await refuses(archive(extended({ path: "package/../a" }), header("package/b")), "unsafe-path", "package/../a");
+  });
+
+  it("judges the size of an extended header, not the raw one", async () => {
+    await refuses(gzipSync(Buffer.concat([extended({ path: "package/big", size: limits.fileBytes + 1 }), header("package/big")])), "file-too-large", "package/big");
+  });
+
+  it("refuses an extended header larger than the parser reads", async () => {
+    await refuses(archive(good, header("package/x", "ExtendedHeader", 2 * 1024 * 1024)), "entry-type", "package/x");
+  });
+
+  it.each([
+    ["repeated file", good, good],
+    ["repeated folder", folder("package/d"), folder("package/d/")],
+    ["file then folder", good, folder("package/ok/")],
+    ["folder then file", folder("package/ok"), good],
+    ["child below file", good, header("package/ok/child")],
+    ["file over parent", header("package/ok/child"), good],
+  ])("refuses a path conflict (%s)", async (_, first, second) => {
+    await refuses(archive(first, second), "path-conflict", new Header(second).path);
+  });
+
+  it("refuses parser warnings", async () => {
+    await refuses(archive(good, header("package/link", "Link")), "invalid-archive", "package/link");
+  });
+
+  it("refuses a broken checksum", async () => {
+    const bad = header("package/bad");
+    bad[100] ^= 1;
+    await refuses(archive(good, bad), "invalid-archive", "package/bad");
+  });
+
+  it("refuses a truncated file", async () => {
+    await refuses(gzipSync(header("package/short", "File", 1)), "invalid-archive", "package/short");
+  });
+
+  it("requires both end blocks", async () => {
+    await refuses(gzipSync(Buffer.concat([good, Buffer.alloc(block)])), "invalid-archive");
+  });
+
+  it("refuses hidden entries after the end", async () => {
+    await refuses(archive(good, end, header("package/hidden")), "invalid-archive");
+  });
+
+  it("refuses truncated gzip", async () => {
+    await refuses(archive(good).subarray(0, -1), "invalid-archive");
+  });
+
+  it("refuses junk hidden behind gzip padding", async () => {
+    await refuses(Buffer.concat([archive(good), Buffer.from([0, 0, 1])]), "invalid-archive");
+  });
+
+  it("refuses raw tar", async () => {
+    await refuses(Buffer.concat([good, end]), "invalid-archive");
+  });
+
+  it("refuses gzip without tar", async () => {
+    await refuses(gzipSync("text"), "invalid-archive");
+  });
+
+  it("refuses nested gzip", async () => {
+    await refuses(gzipSync(archive(good)), "invalid-archive");
+  });
+
+  it("refuses an empty archive", async () => {
+    await refuses(archive(), "no-files");
+  });
+
+  it("refuses folders alone", async () => {
+    await refuses(archive(folder("package/")), "no-files");
+  });
+});
