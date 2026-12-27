@@ -10,7 +10,12 @@ import "server-only";
  * A PAGE THAT GOES AWAY STILL ENDS THE ANSWER: its reader says so with `leave`.
  * An assistant that does not obey gets a short time. Then the answer is closed
  * without it, so it cannot hold the conversation.
+ *
+ * "STOP" ENDS IT AT ONCE. The text so far is the answer. The assistant is told,
+ * and nobody waits for it: a tool that already runs goes on to its end, and what
+ * the assistant still says is ignored.
  */
+import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { expireRunStream, xaddRunEvent } from "@cinatra-ai/a2a";
@@ -23,9 +28,11 @@ import {
   claimAnswer,
   CONVERSATION_SLOT,
   endAnswer,
+  requestAnswerStop,
 } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
+import { openTurnStop, stopTurn } from "@/lib/assistant-runtime/turn-stop";
 
 /** How often a run asks whether it has to end. */
 const ORDER_MS = 1_000;
@@ -52,6 +59,23 @@ export type RunningAnswer = {
   leave: (reason: Error) => void;
 };
 
+/** The stop of an answer in the process that runs it (`turn-stop.ts`). */
+const stopKey = (runId: string) => `chat-answer:${runId}`;
+
+/**
+ * Stop an answer, named by its run or by the message that shows it. The caller has
+ * checked that the person may write in this conversation.
+ *
+ * The row carries the request to the server that runs the answer, which looks every
+ * second. When that is this process, it ends now. False: this conversation has no
+ * such answer, or not yet. An answer that had already ended counts as stopped.
+ */
+export async function stopAnswer(input: { threadId: string; answer: string }): Promise<boolean> {
+  const found = await requestAnswerStop(input);
+  if (found?.running) stopTurn(stopKey(found.runId));
+  return found !== null;
+}
+
 /**
  * Renew the answer of a run, and say once when the run has to end: somebody asked
  * for it, or the answer was closed.
@@ -65,11 +89,17 @@ export function keepAnswer(
   onOrder: (order: Exclude<AnswerOrder, "go-on">) => void,
 ): { stop: () => void; beforeTool: () => Promise<void> } {
   let on = true;
+  const here = openTurnStop(stopKey(runId));
+  const stop = (): void => {
+    on = false;
+    here.close();
+  };
   const end = (order: Exclude<AnswerOrder, "go-on">): void => {
     if (!on) return;
-    on = false;
+    stop();
     onOrder(order);
   };
+  addAbortListener(here.signal, () => end("stop"));
   void (async () => {
     for (let beat = 1; ; beat += 1) {
       await delay(ORDER_MS, undefined, { ref: false });
@@ -83,9 +113,7 @@ export function keepAnswer(
     }
   })();
   return {
-    stop: () => {
-      on = false;
-    },
+    stop,
     beforeTool: async () => {
       const order = await checkAnswer(runId, { renew: false });
       if (order === "go-on") return;
@@ -146,6 +174,7 @@ export async function startAnswer(
 
   const abort = new AbortController();
   let left = false;
+  let stopped = false;
   let logFailure: unknown = null;
 
   const adapter = createAgUiSinkAdapter({
@@ -165,7 +194,14 @@ export async function startAnswer(
     left = true;
     abort.abort(reason);
   };
-  const keeping = keepAnswer(runId, (order) => leave(new Error(`assistant answer ${order}`)));
+  const keeping = keepAnswer(runId, (order) => {
+    if (order === "stop" && !adapter.terminal) {
+      // The end comes first: whatever the assistant says about it is ignored.
+      stopped = true;
+      adapter.ensureTerminal();
+    }
+    leave(new Error(`assistant answer ${order}`));
+  });
 
   const produced = (async () => {
     adapter.start();
@@ -175,6 +211,7 @@ export async function startAnswer(
       if (!adapter.terminal) abort.signal.throwIfAborted();
       adapter.ensureTerminal();
     } catch (err) {
+      if (stopped) return;
       // A throw of the producer (also one before the runtime's own handling, as in
       // skill delivery) is CLASSIFIED into a stable code and safe text (cinatra#2390).
       const classified = classifyAssistantRuntimeError(err);
@@ -183,7 +220,7 @@ export async function startAnswer(
     }
   })();
   const givenUp = new Promise<void>((resolve) => {
-    abort.signal.addEventListener("abort", () => void setTimeout(resolve, LEAVE_MS).unref(), { once: true });
+    abort.signal.addEventListener("abort", () => void setTimeout(resolve, stopped ? 0 : LEAVE_MS).unref(), { once: true });
   });
 
   const ended = (async () => {
@@ -203,7 +240,7 @@ export async function startAnswer(
     const failed = logFailure !== null || adapter.outcome === "error";
     await closeAnswer({
       runId,
-      reason: !failed ? "done" : left ? "left" : "error",
+      reason: stopped ? "stopped" : !failed ? "done" : left ? "left" : "error",
       content: adapter.durableContent(),
     });
     await expireRunStream(runId).catch(() => {});

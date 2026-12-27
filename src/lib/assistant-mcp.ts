@@ -701,7 +701,15 @@ async function driveTurn(args: {
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   const abort = new AbortController();
-  const keeping = keepAnswer(runId, (order) => abort.abort(new Error(`assistant answer ${order}`)));
+  // "Stop" does not wait for the assistant (cinatra#7964): the text so far counts.
+  let stopped = false;
+  let stop = (): void => {};
+  const whenStopped = new Promise<void>((resolve) => { stop = resolve; });
+  const keeping = keepAnswer(runId, (order) => {
+    stopped = order === "stop";
+    if (stopped) stop();
+    abort.abort(new Error(`assistant answer ${order}`));
+  });
   try {
     // The caller's FULL actor context (teams, project grants) — resolved
     // server-side from the verified identity, exactly like the legacy MCP
@@ -710,7 +718,7 @@ async function driveTurn(args: {
       activeOrganizationId: caller.orgId,
       platformRole: caller.platformRole,
     });
-    await runAssistantTurn(runtimeConfig, {
+    const answering = runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,
       userId: caller.userId,
@@ -724,6 +732,7 @@ async function driveTurn(args: {
       signal: abort.signal,
       beforeTool: keeping.beforeTool,
       send: (event, data) => {
+        if (stopped) return;
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
           if (typeof d.content === "string" && d.content) text += d.content;
@@ -737,6 +746,7 @@ async function driveTurn(args: {
         }
       },
     });
+    await Promise.race([answering, whenStopped]);
     if (!text && toolResults.length > 0) {
       text =
         "The assistant completed the following actions:\n" +
@@ -750,6 +760,11 @@ async function driveTurn(args: {
     keeping.stop();
   }
 
+  if (stopped && !text) {
+    const message = "the answer was stopped before it had any text";
+    await finalizeTurn(runId, { error: message }, "stopped");
+    return { ok: false, code: "ANSWER_STOPPED", message };
+  }
   if (runtimeError) {
     if (!text) {
       // Runtime 'error' events can carry upstream provider/SDK text (the LLM
@@ -768,16 +783,20 @@ async function driveTurn(args: {
     sanitize(`runtime error(${runId}) after partial text`, runtimeError, "");
   }
 
-  await finalizeTurn(runId, { text });
+  await finalizeTurn(runId, { text }, stopped ? "stopped" : "done");
   return { ok: true, text };
 }
 
 /** Terminal persistence for one turn: the end of its answer (`closeAnswer` tries
  *  twice; assistant_thread_get repairs what it could not write from the frame),
  *  the terminal event frame, and the stream TTL. */
-async function finalizeTurn(runId: string, terminal: { text: string } | { error: string }): Promise<void> {
+async function finalizeTurn(
+  runId: string,
+  terminal: { text: string } | { error: string },
+  reason: "done" | "stopped" | "error" = "error",
+): Promise<void> {
   const isError = "error" in terminal;
-  await closeAnswer({ runId, reason: isError ? "error" : "done", content: null });
+  await closeAnswer({ runId, reason, content: null });
   try {
     await xaddRunEvent(
       runId,

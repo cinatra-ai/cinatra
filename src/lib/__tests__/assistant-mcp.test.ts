@@ -589,6 +589,19 @@ describe("assistant_send", () => {
     expect(String(reason)).toContain("ended");
   });
 
+  it("ends at once when its answer is stopped, with the text so far (cinatra#7964)", async () => {
+    mocks.checkAnswer.mockResolvedValue("stop");
+    const said = [["Half an answer"], []];
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
+      for (const content of said.shift() ?? []) args.send("text", { content });
+      await new Promise(() => {}); // It does not obey.
+    });
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
+      .toMatchObject({ status: "completed", finalMessage: "Half an answer" });
+    expect((await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).code).toBe("ANSWER_STOPPED");
+    expect(mocks.endAnswer.mock.calls.map(([end]) => end.reason)).toEqual(["stopped", "stopped"]);
+  });
+
   it("reconstructs prior-turn history (best-effort) for a continuation send", async () => {
     mocks.getAssistantThread.mockReturnValue(thread());
     mocks.listAssistantTurns.mockReturnValue([

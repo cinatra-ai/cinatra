@@ -179,6 +179,86 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     ]);
   });
 
+  it("stops at once, keeps the text so far, and takes the next question, although its assistant does not obey", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    let say: Parameters<Producer>[0] = () => {};
+    const one = await ask(threadId, async (send) => {
+      say = send;
+      send("text", { content: "Half an answer" });
+      await new Promise(() => {});
+    }, "m-1");
+    const from = Date.now();
+    expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
+    say("text", { content: " and more" });
+    const seen = await one.text();
+    expect(Date.now() - from).toBeLessThan(900);
+    expect(seen).toContain("RUN_FINISHED");
+    expect(seen).not.toContain("and more");
+    const second = held("The second answer");
+    second.release();
+    expect(await (await ask(threadId, second.producer, "m-2")).text()).toContain("The second answer");
+    // A second "Stop" for the first answer does not reach the second one.
+    expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
+    expect(await turns(threadId)).toMatchObject([
+      { status: "completed", end_reason: "stopped", text: "Half an answer" },
+      { status: "completed", end_reason: "done", text: "The second answer" },
+    ]);
+  });
+
+  it("stops an answer that runs on another server than the request", async () => {
+    const threadId = await conversation();
+    const one = await ask(threadId, held("Half an answer").producer, "m-1");
+    // What the request does on a server without this answer: it writes the row only.
+    const { requestAnswerStop } = await import("@/lib/assistant-answer-store");
+    const from = Date.now();
+    await requestAnswerStop({ threadId, answer: "m-1" });
+    expect(await one.text()).toContain("RUN_FINISHED");
+    expect(Date.now() - from).toBeLessThan(2_500);
+    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "Half an answer" }]);
+  });
+
+  it("lets a running tool end after Stop, and starts no further one", async () => {
+    const { startAnswer, stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    const did: string[] = [];
+    let release = (): void => {};
+    const working = new Promise<void>((resolve) => { release = resolve; });
+    let worked = Promise.resolve();
+    const answer = await startAnswer({
+      threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1", several: false,
+      produce: (_send, _signal, _identity, beforeTool) => {
+        worked = (async () => {
+          await beforeTool();
+          await working;
+          did.push("the running tool");
+          await beforeTool().then(() => did.push("a further tool"), () => {});
+        })();
+        return worked;
+      },
+    });
+    if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
+    await delay(100);
+    await stopAnswer({ threadId, answer: answer.runId });
+    await answer.ended;
+    expect(did).toEqual([]);
+    release();
+    await worked;
+    expect(did).toEqual(["the running tool"]);
+  });
+
+  it("does not stop an answer because of a request that came before it", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(false);
+    const again = held("The whole answer");
+    const one = await ask(threadId, again.producer, "m-1");
+    await delay(1_300);
+    again.release();
+    expect(await one.text()).toContain("The whole answer");
+    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done" }]);
+  });
+
   it("shows an error, and no second answer, when the server stood still and its answer was closed", async () => {
     const threadId = await conversation();
     const obeys: Producer = async (send, signal) => {
