@@ -1,9 +1,0 @@
-{
-  "seq": "0173",
-  "file": "core/core__0173_drop-email-send-events.mjs",
-  "summary": "Drop the email send ledger (cinatra#4859) because no product code reads or writes it. Any rows a database still holds are lost by design. Open changes hold lower numbers, so gaps below 0173 are expected.",
-  "destructive": true,
-  "tables": [
-    "email_send_events"
-  ]
-}

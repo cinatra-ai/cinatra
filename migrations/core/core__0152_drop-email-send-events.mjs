@@ -1,4 +1,4 @@
-// core__0173 — drop the unused email send ledger (cinatra#4859).
+// core__0152 — drop the unused email send ledger (cinatra#4859).
 // Rolling back restores the schema only. Dropped rows are lost.
 
 /** @param {import("node-pg-migrate").MigrationBuilder} pgm */
