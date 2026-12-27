@@ -336,8 +336,9 @@ export type TurnStreamRegistry = {
    *  timer each; see `settleRunIdsForRemoval`). */
   retainedIdCount(): number;
   /** Abort every in-flight turn, leaving the registry populated — each drive's
-   *  own `finally` calls `end`. The composer's Stop button. */
-  abortAll(): void;
+   *  own `finally` calls `end`. The composer's Stop button. Returns the aborted
+   *  turns, so that the page can tell the server (`./stop-answer`). */
+  abortAll(): { messageId: string; runId: string | null }[];
   /** Abort everything and forget it — including the ledger, whose ids belong to
    *  the thread being left. Prefer `resetForThread`, which draws that boundary
    *  where it belongs. */
@@ -588,7 +589,10 @@ export function createTurnStreamRegistry(): TurnStreamRegistry {
       // stay registered. Each aborted turn is ended by its own drive, into this
       // same ledger, and stays nameable — that is the whole point of stopping
       // one.
-      for (const registered of inFlight.values()) registered.controller.abort();
+      return [...inFlight].map(([messageId, { controller, runId }]) => {
+        controller.abort();
+        return { messageId, runId };
+      });
     },
     reset() {
       resetAll();
