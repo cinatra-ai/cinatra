@@ -2300,7 +2300,6 @@ export function ReadOnlyHitlReplay(props: {
               frames={messages.map(message => readA2UiFrame(message, props.runId))}
               disabled
               replayDecision={answer}
-              floor={() => null}
               onAction={() => undefined}
             />
           </CardContent>

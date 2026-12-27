@@ -544,7 +544,8 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, replayDecision
     };
     return { held: short || fieldsHeld, press };
   };
-  const hostFloor = floor !== undefined;
+  // A replay of a saved pick draws no send at all: nothing is sent from it.
+  const hostFloor = floor !== undefined || replayDecision !== undefined;
   // The surface's send: its one button outside a failed read's alert. None (an
   // empty list, a failed read) holds the host's floor, and so do two or more:
   // the floor sends one answer and never picks one of several sends for the
