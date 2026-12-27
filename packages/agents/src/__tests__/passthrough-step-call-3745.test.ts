@@ -1,4 +1,3 @@
-// red-first-expect: expected 'undefined' to be 'function'
 /**
  * cinatra#3745 — the arguments of a publishing step's own call are built from the step's written flow and the frozen
  * values of the released decision; a sent argument that differs, or a written form the host cannot read, is refused.
@@ -10,7 +9,7 @@ vi.mock("../agent-run-serde", () => ({
   RunStepToolPolicyRefusal: class extends Error { constructor(readonly code: string) { super(code); } },
 }));
 
-type Args = { source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; itemsShown: boolean };
+type Args = { source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; contents: readonly string[] };
 let mod: { reviewedStepArguments: (i: Args) => unknown; assertPassthroughStepTool: (s: string, id: string, tool: string) => unknown };
 beforeAll(async () => {
   // Through a name, so a tree without the module fails by the assertions below and not by the import.
@@ -20,18 +19,16 @@ beforeAll(async () => {
 
 const URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 const api = (data: object, url = URL) => ({ component_type: "ApiNode", url, data });
-const edge = (from: string, input: string) =>
-  ({ source_node: { $component_ref: from }, destination_node: { $component_ref: "w" }, destination_input: input });
 
 /** What the host sends for the step's argument written as `written` when `sent` came in, or the refusal's code. */
-function args(written: unknown, sent: unknown, over: { surfaced?: object; itemsShown?: boolean; edges?: unknown[]; from?: object } = {}) {
+function args(written: unknown, sent: unknown, over: { surfaced?: object; contents?: readonly string[] } = {}) {
   expect(typeof mod.reviewedStepArguments).toBe("function");
-  const source = JSON.stringify({ component_type: "Flow", data_flow_connections: over.edges ?? [edge("r", "x"), edge("r", "y")],
-    $referenced_components: { w: { ...api({ tool: "t", input: { a: written } }), id: "w" }, r: over.from ?? api({ tool: "code" }) } });
+  const source = JSON.stringify({ component_type: "Flow",
+    $referenced_components: { w: { ...api({ tool: "t", input: { a: written } }), id: "w" } } });
   try {
     return (mod.reviewedStepArguments({ source, stepId: "w", toolName: "t", sent: { a: sent },
       surfaced: over.surfaced ?? { x: "one", y: { b: [1, "é<"] } }, declared: [{ label: "x", input: "x" }],
-      itemsShown: over.itemsShown ?? true }) as { a: unknown }).a;
+      contents: over.contents ?? [JSON.stringify({ cinatraCall: { y: { b: [1, "é<"] } } })] }) as { a: unknown }).a;
   } catch (err) { return (err as { code?: string }).code; }
 }
 const UNREADABLE = "passthrough_step_argument_unreadable";
@@ -64,19 +61,32 @@ describe("the arguments of a publishing step's own call", () => {
     expect(args("{{ x | tojson }}", "9007199254740992", { surfaced: { x: 9007199254740992 } })).toBe(UNREADABLE);
   });
 
-  it("refuses a value the card did not draw unless it stands beside a shown item and only code steps made it", () => {
-    const sent = '{"b":[1,"é<"]}';
-    const y = (over: Parameters<typeof args>[2]) => args("{{ y | tojson }}", sent, over);
-    expect(y({})).toBe(sent);
-    expect(y({ itemsShown: false })).toBe(NOT_SHOWN);
-    expect(y({ edges: [] })).toBe(NOT_SHOWN);
-    expect(y({ edges: [edge("r", "y"), edge("start", "y")] })).toBe(NOT_SHOWN);
-    expect(y({ edges: [edge("r", "y"), { odd: true }] })).toBe(NOT_SHOWN);
-    expect(y({ from: api({}, "{{CINATRA_BASE_URL}}/api/llm-bridge") })).toBe(NOT_SHOWN);
-    expect(y({ from: { component_type: "AgentNode" } })).toBe(NOT_SHOWN);
-    expect(y({ from: api({ tool: "code", result_input_passthrough: ["y"] }) })).toBe(NOT_SHOWN);
-    // A text row that is blank draws nothing.
-    expect(args("{{ x }}", "  ", { surfaced: { x: "  " }, itemsShown: false })).toBe(NOT_SHOWN);
+  it.each([
+    ["revision text", "plain text", "plain text"],
+    ["whole document", '{"a":1}', '{"a":1}'],
+    ["named member", "one", '{"cinatraCall":{"y":"one"}}'],
+    ["array", [1, null], '{"cinatraCall":{"y":[1,null]}}'],
+    ["object", { a: 1, b: false }, '{"cinatraCall":{"y":{"b":false,"a":1}}}'],
+    ["null", null, '{"cinatraCall":{"y":null}}'],
+  ] as const)("serves the approved %s", (_, value, text) => {
+    const sent = JSON.stringify(value);
+    const result = args("{{ y | tojson }}", sent, { surfaced: { y: value }, contents: [text] });
+    // red-first-expect: the approved revision supplies the undrawn input
+    expect(result, "the approved revision supplies the undrawn input").toBe(sent);
+  });
+
+  it.each([
+    ["another document member", "y", "one", ['{"y":"one"}']],
+    ["another input", "y", "one", ['{"cinatraCall":{"z":"one"}}']],
+    ["nested call", "y", "one", ['{"nested":{"cinatraCall":{"y":"one"}}}']],
+    ["inherited member", "__proto__", {}, ['{"cinatraCall":{}}']],
+    ["missing member", "y", null, ['{"cinatraCall":{}}']],
+    ["one character changed", "y", "one", ['{"cinatraCall":{"y":"onE"}}']],
+    ["non-JSON fragment", "y", "one", ["one more"]],
+    ["no contents", "y", "one", []],
+    ["blank text row", "x", "  ", []],
+  ] as const)("refuses %s", (_, name, value, contents) => {
+    expect(args(`{{ ${name} | tojson }}`, JSON.stringify(value), { surfaced: { [name]: value }, contents })).toBe(NOT_SHOWN);
   });
 
   it("the step lists a tool only by its own fixed call of the host's route", () => {

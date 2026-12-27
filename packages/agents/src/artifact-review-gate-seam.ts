@@ -71,6 +71,9 @@ export type ArtifactReviewGateSeam = {
   emitFamily(
     input: Parameters<ArtifactReviewGateSeam["emit"]>[0] & { answerOrder?: readonly ReviewAnswerEntry[] },
   ): ReturnType<ArtifactReviewGateSeam["emit"]>;
+  readRevisionText(input: {
+    orgId: string; artifactId: string; representationRevisionId: string;
+  }): Promise<{ text: string } | null>;
   readGate(
     runId: string,
     reviewTaskId: string,
@@ -159,6 +162,18 @@ export function bindArtifactReviewGateSeam(): void {
       } catch (err) {
         if (err instanceof ArtifactReviewGateError) return { ok: false, code: err.code, message: err.message };
         throw err;
+      }
+    },
+    async readRevisionText({ orgId, artifactId, representationRevisionId }) {
+      try {
+        const { readArtifactRepresentationText, isExtensionArtifactTextMime } =
+          await import("@/lib/artifacts/artifact-representation-text");
+        const result = await readArtifactRepresentationText({ orgId, artifactId, representationRevisionId });
+        if (result.artifactId !== artifactId || result.representationRevisionId !== representationRevisionId ||
+          result.truncated !== false || !isExtensionArtifactTextMime(result.mime) || typeof result.text !== "string") return null;
+        return { text: result.text };
+      } catch {
+        return null;
       }
     },
     async readGate(runId, reviewTaskId) {
