@@ -20,12 +20,11 @@ import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compil
 import {
   checkOptionalSteps,
   declaresOptionalStep,
-  findOptionalStepToolLimit,
   readOptionalStepToolReadingsFor,
   type OptionalStepToolReadings,
 } from "../validate-oas-runtime-invariants";
 import { validateOasAgentJson } from "../validate-agent-json";
-import { readTrustedOptionalStepToolLimit } from "../agent-run-serde";
+// red-first-expect: readTrustedOptionalModelStep is not a function
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 
 // The host's registration pass does not load under this package's aliases; the reading over the real pass is held by
@@ -274,23 +273,15 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
   it("a node inside it declares another risk class", async () => {
     expect(await compileError(optionalAround([apiNode("save", { riskClass: "write" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "save" inside node "site_flow"/);
   });
-  it("a model step without a tool list: at the step itself and inside an optional FlowNode", async () => {
-    const own = modelStep("read_site");
-    (own.metadata as { cinatra: Record<string, unknown> }).cinatra.optional = DECL;
-    expect(await compileError(flowWithOptional(DECL, {}, own))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" is a model step that declares no valid tool list/);
-    expect(await compileError(optionalAround([modelStep("think")]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" is a model step that declares no valid tool list/);
-  });
-  it("a model step with an invalid tool list is refused; an empty list is accepted", () => {
-    expect(check(optionalAround([modelStep("think", ["Not A Name"])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*no valid tool list/);
-    expect(check(optionalAround([modelStep("think", "objects_get")]))).toMatch(/no valid tool list/);
-    expect(check(optionalAround([modelStep("think", [])]))).toBe("ok");
-  });
-  it("a model step's tools: outward, a write by name, a non-read or unclassified action are refused; a read is accepted", async () => {
-    expect(await compileError(optionalAround([modelStep("think", [OUTWARD])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that core does not classify as a read/);
-    for (const tool of ["objects_save", "dashboards_create", "made_up_connector_post", "made_up_connector_lookup"]) {
-      expect(check(optionalAround([modelStep("think", [tool])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*does not classify as a read/);
+  it("a model step compiles alone and in an optional FlowNode whatever it lists", async () => {
+    for (const tools of [undefined, [], ["objects_save"], [OUTWARD], ["objects_get"]]) {
+      const own = modelStep("read_site", tools);
+      (own.metadata as { cinatra: Record<string, unknown> }).cinatra.optional = DECL;
+      await compiled(flowWithOptional(DECL, {}, own));
+      const nested = optionalAround([modelStep("think", tools)]);
+      expect(checkOptionalSteps(nested, undefined).ok).toBe(true);
+      await compiled(nested);
     }
-    await compiled(optionalAround([modelStep("think", ["objects_get"])]));
   });
   it("a passthrough step: outward, writes, other actions, an unreadable or missing tool are refused; a read is accepted", async () => {
     expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*not classify as a read/);
@@ -301,22 +292,20 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
     await compiled(optionalAround([passthroughStep("read", "artifact_content_read")]));
   });
   it("a tool classified as a read is refused when its registration states that it acts outward, or when no registration could be read (cinatra#6473)", () => {
-    const flows = [optionalAround([modelStep("step", ["objects_get"])]), optionalAround([passthroughStep("step", "artifact_content_read")])];
-    const judged = (outwardToolNames: ReadonlySet<string> | null) => flows.map((doc) => {
+    const doc = optionalAround([passthroughStep("step", "artifact_content_read")]);
+    const judged = (outwardToolNames: ReadonlySet<string> | null) => {
       const res = checkOptionalSteps(doc, { ...READINGS, outwardToolNames });
       return res.ok ? "ok" : res.error;
-    });
-    expect(judged(new Set())).toEqual(["ok", "ok"]);
-    for (const error of judged(new Set(["objects_get", "artifact_content_read"]))) {
-      expect(error).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" inside node "site_flow" names a tool whose registration states that it acts outward/);
-    }
-    for (const error of judged(null)) expect(error).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" .*could not be read, so it cannot be proven/);
+    };
+    expect(judged(new Set())).toBe("ok");
+    expect(judged(new Set(["artifact_content_read"]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" inside node "site_flow" names a tool whose registration states that it acts outward/);
+    expect(judged(null)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" .*could not be read, so it cannot be proven/);
     // The built-in web search of a model step needs no registration. A passthrough step calls a registered tool, never a
     // built-in kind, and a tool registered under that name is judged by what its registration states.
     const search = (step: Node, outwardToolNames: ReadonlySet<string> | null) =>
       checkOptionalSteps(optionalAround([step]), { ...READINGS, passthroughToolAction: () => "read", outwardToolNames }).ok;
     const [model, passthrough] = [modelStep("step", ["web_search"]), passthroughStep("step", "web_search")];
-    expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(model, names))).toEqual([true, true, false]);
+    expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(model, names))).toEqual([true, true, true]);
     expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(passthrough, names))).toEqual([false, true, false]);
   });
   it("any other call that is not a GET is refused", () => {
@@ -340,7 +329,7 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
     ((doc.$referenced_components as Record<string, Node>).site_flow as Node).subflow = "child_flow";
     expect(check(doc)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "save" inside node "site_flow"/);
   });
-  it("without core's tool readings, a step that holds a call is refused", () => {
+  it("without core's tool readings, a passthrough step is refused", () => {
     const doc = optionalAround([passthroughStep("read", "artifact_content_read")]);
     const without = checkOptionalSteps(doc, undefined);
     expect(without.ok ? "ok" : without.error).toMatch(/^OPTIONAL_NOT_READ_ONLY: .*tool readings were not given/);
@@ -433,47 +422,30 @@ describe("cinatra#6415 — the rule check of a proposed agent reports the same r
   });
 });
 
-// cinatra#6459: the run no longer reads a step's tool list, except for a model step this check
-// admitted as read-only on its list: a model step inside an optional step keeps exactly that list.
-describe("cinatra#6459 — the tool list a run still enforces is the list of an optional model step", () => {
-  const limit = (doc: Doc, stepId: string) => findOptionalStepToolLimit(doc, stepId);
-  const optionalModelStep = (tools: unknown) =>
-    flowWithOptional(DECL, {}, apiNode("read_site", { riskClass: "read_only", optional: DECL, tools }, { url: BRIDGE, http_method: "POST" }));
-
-  it("an optional model step that lists no tool is admitted and limited to no tool", () => {
-    const doc = optionalModelStep([]);
-    expect(check(doc)).toBe("ok");
-    expect(limit(doc, "read_site")).toEqual({ kind: "declared", tools: [] });
-    expect(readTrustedOptionalStepToolLimit(JSON.stringify(doc), "read_site")).toEqual({ kind: "declared", tools: [] });
+describe("optional model step membership", () => {
+  it("includes the optional node, nested steps and shared ids, excluding ordinary steps", async () => {
+    const { readTrustedOptionalModelStep } = await import("../agent-run-serde");
+    const own = modelStep("read_site");
+    (own.metadata as { cinatra: Record<string, unknown> }).cinatra.optional = DECL;
+    expect(readTrustedOptionalModelStep(JSON.stringify(flowWithOptional(DECL, {}, own)), "read_site")).toBe(true);
+    const doc = optionalAround([modelStep("think"), modelStep("use_cues", ["objects_save"])]);
+    const sibling = optionalAround([modelStep("think")]);
+    (sibling.$referenced_components as Record<string, Node>).use_cues = modelStep("use_cues");
+    expect(readTrustedOptionalModelStep(JSON.stringify(sibling), "use_cues")).toBe(false);
+    (doc.$referenced_components as Record<string, Node>).use_cues = modelStep("use_cues", []);
+    const source = JSON.stringify(doc);
+    expect(readTrustedOptionalModelStep(source, "think")).toBe(true);
+    expect(readTrustedOptionalModelStep(source, "use_cues")).toBe(true);
+    expect(readTrustedOptionalModelStep(source, "site_flow")).toBe(false);
+    expect(readTrustedOptionalModelStep(JSON.stringify(buildFlow({ middle: [modelStep("think")] })), "think")).toBe(false);
   });
 
-  it("a model step inside an optional FlowNode is limited to its list", () => {
-    const doc = optionalAround([modelStep("think", ["objects_get"])]);
-    expect(check(doc)).toBe("ok");
-    expect(limit(doc, "think")).toEqual({ kind: "declared", tools: ["objects_get"] });
-  });
-
-  it("a model step that is not inside an optional step is not limited, whatever it lists", () => {
-    for (const tools of [[], ["objects_get"], undefined]) {
-      const doc = buildFlow({ middle: [modelStep("think", tools), apiNode("use_cues")] });
-      expect(limit(doc, "think")).toEqual({ kind: "undeclared" });
-      expect(readTrustedOptionalStepToolLimit(JSON.stringify(doc), "think")).toEqual({ kind: "undeclared" });
-    }
-    // Next to an optional step: only the optional step's own model steps are limited.
-    const doc = optionalAround([modelStep("think", [])]);
-    (doc.$referenced_components as Record<string, Node>).other = modelStep("other", []);
-    expect(limit(doc, "other")).toEqual({ kind: "undeclared" });
-  });
-
-  it("fails closed: an optional model step without a valid list is limited to no tool", () => {
-    for (const tools of [undefined, "objects_get", ["Not A Name"]]) {
-      expect(limit(optionalAround([modelStep("think", tools)]), "think")).toEqual({ kind: "declared", tools: [] });
-    }
-  });
-
-  it("refuses a source it cannot read and a step id that is not a text", () => {
-    expect(() => readTrustedOptionalStepToolLimit("not a flow", "think")).toThrow("step_tool_source_invalid");
-    expect(() => readTrustedOptionalStepToolLimit(JSON.stringify(optionalModelStep([])), "")).toThrow("step_tool_reader_unavailable");
-    expect(() => readTrustedOptionalStepToolLimit(JSON.stringify(optionalModelStep([])), "read_site", {})).toThrow("step_tool_reader_unavailable");
+  it("refuses an unreadable source, missing id or unavailable or incompatible reader", async () => {
+    const { readTrustedOptionalModelStep } = await import("../agent-run-serde");
+    const source = JSON.stringify(optionalAround([modelStep("think")]));
+    expect(() => readTrustedOptionalModelStep("not a flow", "think")).toThrow("step_tool_source_invalid");
+    expect(() => readTrustedOptionalModelStep(source, "")).toThrow("step_tool_reader_unavailable");
+    expect(() => readTrustedOptionalModelStep(source, "think", {})).toThrow("step_tool_reader_unavailable");
+    expect(() => readTrustedOptionalModelStep(source, "think", { isModelStepInsideOptionalStep: () => ({}) })).toThrow("step_tool_reader_incompatible");
   });
 });

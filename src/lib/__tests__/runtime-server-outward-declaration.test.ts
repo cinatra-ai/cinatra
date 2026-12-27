@@ -57,7 +57,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   // cinatra#3745: the one read that proves the source current and returns the
   // step's bound policy; it answers as the currency check above does.
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await runStore.current(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
@@ -170,7 +170,6 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(built.handled).toEqual([TOOL]);
   });
 
-  // red-first-expect: to be 'served'
   it("decides a tool of the host by what its registration states, not by its name", async () => {
     const hostTool = "agent_source_publish";
     const build = async (config: ExtensionMcpToolConfig) => {

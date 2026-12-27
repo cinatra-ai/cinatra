@@ -23,6 +23,13 @@ describe("provider-independent declared-tool ceiling",()=>{
   expect(restrictMcpServerOffer({},null,{kind:"declared",tools:["a"]})).toBeNull();
   expect(restrictStepToolOffers([{type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["b"]}] as never,{kind:"declared",tools:["a"]})).toBeUndefined();
  });
+ // red-first-expect: expected undefined to deeply equal
+ it("keeps only the own server when another server lists the same read",async()=>{
+  await loadPolicy();
+  const own = { type: "mcp" as const, serverUrl: "https://example.test", serverLabel: "s", allowedTools: ["lookup", "write"] };
+  const policy = { kind: "declared" as const, tools: ["lookup", "other"], ownServer: (server: unknown) => server === own };
+  expect(restrictStepToolOffers([own, { ...own }], policy)).toEqual([{ ...own, allowedTools: ["lookup"] }]);
+ });
  it("drops ambiguous duplicate functions rather than choosing arbitrary credentials/handlers",async()=>{
   await loadPolicy();
   expect(restrictStepToolOffers([{type:"function",name:"a"},{type:"function",name:"a"}] as never,{kind:"declared",tools:["a"]})).toBeUndefined();

@@ -197,7 +197,7 @@ vi.mock("../../../../../packages/agents/src/store", () => ({
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
 }));
 vi.mock("../../../../../packages/agents/src/publish-decision-store", () => ({
   withRunRowLock: async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
@@ -418,7 +418,6 @@ describe("the model bridge refuses a publish the decision does not let through",
     });
   });
 
-  // red-first-expect: to be 403
   it("cinatra#5983: a stopped run's publishing call is refused by the real call check: nothing claimed, no provider reached", async () => {
     const actual = await vi.importActual<typeof import("../../../../../packages/agents/src/publish-decision-actions")>(
       "../../../../../packages/agents/src/publish-decision-actions",

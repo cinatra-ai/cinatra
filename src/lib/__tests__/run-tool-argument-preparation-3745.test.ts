@@ -37,7 +37,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   isRunExecutedSourceCurrent: (...a: unknown[]) => h.olderCurrent(...a),
   readRunStepToolPolicy: (...a: unknown[]) => h.olderPolicy(...a),
   assertRunStepToolAllowed: (...a: unknown[]) => h.assert(...a),
-  readTrustedOptionalStepToolLimit: (...a: unknown[]) => h.limit(...a),
+  readTrustedOptionalModelStep: (...a: unknown[]) => h.limit(...a),
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
 }));
 import {
@@ -47,7 +47,7 @@ import {
   prepareDeclaredRunToolArguments,
   runActionRefusalClassCode,
 } from "@/lib/extension-host-context";
-import { readTrustedOptionalStepToolLimit } from "../../../packages/agents/src/agent-run-serde";
+// red-first-expect: No "readTrustedOptionalStepToolLimit" export is defined
 
 const SOURCE = {
   contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",
@@ -65,7 +65,7 @@ beforeEach(() => {
   h.olderCurrent.mockReset().mockResolvedValue(true);
   h.olderPolicy.mockReset().mockResolvedValue(POLICY);
   h.assert.mockReset().mockReturnValue({ kind: "undeclared" });
-  h.limit.mockReset().mockReturnValue({ kind: "undeclared" });
+  h.limit.mockReset().mockReturnValue(false);
 });
 
 describe("the run source proof and the step policy are one read", () => {
@@ -104,12 +104,12 @@ describe("a run's tool call is prepared without reading the step's tool list", (
   });
 });
 
-/** A bound source whose model step `step-1` lists no tool, inside an optional read-only step or not. */
+/** A bound source whose model step `step-1` lists objects_save only when optional. */
 function modelStepSource(optional: boolean): string {
   const node = (component_type: string, id: string, extra: Record<string, unknown> = {}) => ({ component_type, id, name: id, ...extra });
   const step = node("ApiNode", "step-1", {
     url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, outputs: [{ title: "cues", type: "string" }],
-    metadata: { cinatra: { riskClass: "read_only", tools: [],
+    metadata: { cinatra: { riskClass: "read_only", tools: optional ? ["objects_save"] : [],
       ...(optional ? { optional: { tolerates: ["could_not_run"], defaults: { cues: "" } } } : {}) } },
   });
   const edge = (from: string, to: string) => ({ component_type: "ControlFlowEdge", name: `${from}_${to}`,
@@ -122,22 +122,21 @@ function modelStepSource(optional: boolean): string {
   });
 }
 
-// cinatra#6459: the one list still read. The optional-step check admits a model
-// step inside an optional step as read-only on its list, so the list holds at
-// the call: read by the real reader from the bound source.
-describe("an optional read-only model step is held to its tool list", () => {
-  const call = (tool: string) =>
-    mcpRequestContextStorage.run(frame(), () => prepareDeclaredRunToolArguments(tool, { id: "o-1" }));
-  beforeEach(() => {
-    h.limit.mockImplementation(readTrustedOptionalStepToolLimit);
+describe("an optional model step can only call marked reads", () => {
+  const call = (tool: string, onlyReads?: boolean) =>
+    mcpRequestContextStorage.run(frame(), () => prepareDeclaredRunToolArguments(tool, { id: "o-1" }, { onlyReads }));
+  beforeEach(async () => {
+    const { readTrustedOptionalModelStep } = await import("../../../packages/agents/src/agent-run-serde");
+    h.limit.mockImplementation(readTrustedOptionalModelStep);
   });
 
-  it("refuses a write tool (objects_save) of an optional step that lists no tool, and every other tool", async () => {
+  it("admits an unlisted read and refuses a listed write or missing marking", async () => {
     h.readCurrent.mockResolvedValue({ source: modelStepSource(true) });
-    for (const tool of ["objects_save", "objects_get"]) {
-      const refused = await call(tool).catch((e: unknown) => e);
+    expect(await call("objects_get", true)).toEqual({ id: "o-1" });
+    for (const marking of [false, undefined]) {
+      const refused = await call("objects_save", marking).catch((e: unknown) => e);
       expect(refused).toBeInstanceOf(h.RunStepToolPolicyRefusal);
-      expect((refused as Error).message).toBe("step_tool_not_declared");
+      expect(runActionRefusalClassCode(refused)).toBe("optional_step_only_reads");
     }
   });
 

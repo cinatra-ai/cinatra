@@ -43,6 +43,12 @@ import { CONDITIONS } from "./helpers/served-connector-tool-statements";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in the
 // tool-name border test; nothing else of the loader is replaced.
+// The root config maps this package to one of its small modules, without the table of the built-in names. A core read
+// stands in it here, so the case below shows that a name of the table is left out although the tool only reads.
+vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  BUILTIN_TOOL_MODEL_FACING_NAMES: { shell: ["artifacts_list"] },
+}));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -270,6 +276,40 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
     const result = gate.judge(r.tools, gate.readList(REPO_ROOT), PINS.missing);
     console.log(result.lines.join("\n"));
     expect(result.ok, result.lines.join("\n")).toBe(true);
+  }, 300_000);
+
+  // red-first-expect: listAgentRunServedReadOnlyToolNames is not a function
+  it("offers an agent run only marked reads that neither act outward nor share a built-in name", async () => {
+    const booted = await reading();
+    const { listAgentRunServedReadOnlyToolNames, registerAllCapabilities } = await import("@/lib/mcp-server");
+    const { readOutwardStatement } = await import("@cinatra-ai/mcp-server/capability-plan");
+    const { BUILTIN_TOOL_MODEL_FACING_NAMES } = await import("@cinatra-ai/llm");
+    // No run row to read here: an empty id gives every extension tool at its default version.
+    const verifiedAgentRunId = "";
+    const offered = await listAgentRunServedReadOnlyToolNames(verifiedAgentRunId);
+
+    // The same run's registrations, recorded apart from the plan that the offer is made from.
+    const { snapshotMarkings } = await loadGate();
+    const recorded = new Map<string, unknown[]>();
+    const record = (name: string, config: unknown) => recorded.set(name, [...(recorded.get(name) ?? []), config]);
+    await registerAllCapabilities(
+      recordingServer((config) => Object.assign({ statement: readOutwardStatement(config).statement }, snapshotMarkings(config)), record),
+      { verifiedAgentRunId },
+    );
+    // The runtime server brings its own tools beside the registration pass.
+    for (const { owner, name, config } of booted.tools) if (owner === CORE_OWNER && BUILTIN_TOOLS.includes(name)) record(name, config);
+    const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+    const reads = [...recorded].filter(([name, configs]) => !builtinNames.has(name) && configs.every((config) => {
+      const { annotations, statement } = config as { annotations?: { readOnlyHint?: unknown }; statement?: string };
+      return annotations?.readOnlyHint === true && statement !== "acts-outward";
+    }));
+    expect(offered).toEqual(reads.map(([name]) => name).sort());
+    // Both sides hold reads, and the recording holds the kinds that must stay out.
+    expect(offered).toContain("artifact_representation_get");
+    for (const left of ["objects_save", "objects_delete", "artifacts_tombstone", "artifacts_list"]) {
+      expect([...recorded.keys()], left).toContain(left);
+      expect(offered).not.toContain(left);
+    }
   }, 300_000);
 
   it("reads the tool of each published agent and the runtime server's built-ins, and every one declares the five markings", async () => {

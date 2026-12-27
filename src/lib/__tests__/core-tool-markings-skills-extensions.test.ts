@@ -11,7 +11,7 @@
  * action there writes never declares itself a read. The last case pins that a marking on a
  * core registration does not decide what the delegated chat may call.
  */
-// red-first-expect: to strictly equal
+// red-first-expect: expected undefined to be false
 // red-first-pin: a tool that core's classification table counts as a write does not declare itself a read
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { describe, expect, it } from "vitest";
@@ -116,9 +116,11 @@ describe("the markings of core's skill and extension tools", () => {
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const [name, config] of Object.entries(all)) {
       const { annotations: _markings, ...unmarked } = config;
-      expect(planPrimitiveRegistration({ name, config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

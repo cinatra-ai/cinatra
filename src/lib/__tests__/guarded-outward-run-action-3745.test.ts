@@ -111,7 +111,7 @@ vi.mock(import("@/lib/extension-migration-host"), async (importOriginal) => {
 });
 
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,
@@ -222,7 +222,6 @@ describe("the guarded outward run action", () => {
   });
 
   // Before the change every outward call on a run frame is refused, so the handler never runs:
-  // red-first-expect: expected true to be falsy
   it("admits exactly one call of a host built-in outward tool after consuming the person's decision", async () => {
     const server = await buildServer();
     const result = await server.call(OUTWARD, runFrame());
@@ -238,7 +237,6 @@ describe("the guarded outward run action", () => {
   });
 
   // Before the change the refusal names no consumption, so the reason has no refusal code:
-  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it("refuses a second call with the same decision, and the handler runs once", async () => {
     const server = await buildServer();
     await server.call(OUTWARD, runFrame());
@@ -248,7 +246,6 @@ describe("the guarded outward run action", () => {
     expect(server.handled).toEqual([OUTWARD]);
   });
 
-  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it("refuses a call with no decision for its step", async () => {
     store.decisions.clear();
     const server = await buildServer();
@@ -257,7 +254,6 @@ describe("the guarded outward run action", () => {
     expect(server.handled).toEqual([]);
   });
 
-  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it("refuses a call from another step, whose own decision does not exist", async () => {
     const server = await buildServer();
     const result = await server.call(OUTWARD, runFrame({ verifiedStepId: "step-2", verifiedExecutedSource: source("step-2") }));
@@ -266,7 +262,6 @@ describe("the guarded outward run action", () => {
     expect(store.decisions.get("run-1|step-1")!.consumed).toBe(false);
   });
 
-  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it("refuses another tool than the one the step's decision covers, and uses nothing up", async () => {
     const server = await buildServer();
     const result = await server.call(OTHER_OUTWARD, runFrame());
@@ -276,7 +271,6 @@ describe("the guarded outward run action", () => {
   });
 
   // The wrapper's argument preparation refuses this frame first; the boundary refuses it again on its own.
-  // red-first-expect: expected { allowed: false, …(2) } to deeply equal { allowed: false, …(2) }
   it("refuses, at the boundary itself, a frame whose step is not the proof's step, before any consumption", async () => {
     const decision = await enforceMcpBoundary({
       primitiveName: OUTWARD, ctx: runFrame({ verifiedExecutedSource: source("step-2") }), delegatedRestricted: false,
@@ -287,7 +281,6 @@ describe("the guarded outward run action", () => {
     expect(store.consume).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected { allowed: false, …(2) } to deeply equal { allowed: false, …(2) }
   it("refuses an outward run call whose planned owner identity failed", async () => {
     const decision = await enforceMcpBoundary({ primitiveName: OUTWARD, ctx: runFrame(), delegatedRestricted: false,
       declaresOutward: true, outwardOwner: null } as Parameters<typeof enforceMcpBoundary>[0]);
@@ -295,7 +288,6 @@ describe("the guarded outward run action", () => {
     expect(store.consume).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it("refuses a frame without the run's write authority, before any consumption", async () => {
     const server = await buildServer();
     const result = await server.call(OUTWARD, runFrame({ orgWriteAuthority: undefined }));
@@ -303,7 +295,6 @@ describe("the guarded outward run action", () => {
     expect(store.consume).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
   it("fails closed on a store failure with a fixed code and never the store's text", async () => {
     store.fail = new Error("connect ECONNREFUSED db-internal:5432 password=hunter2");
     const server = await buildServer();
@@ -315,7 +306,6 @@ describe("the guarded outward run action", () => {
     expect(server.handled).toEqual([]);
   });
 
-  // red-first-expect: to contain 'not_org_member'
   it("uses no decision up when another boundary rule refuses the call", async () => {
     const server = await buildServer();
     const result = await server.call(OUTWARD, runFrame({ userId: undefined }));
@@ -326,7 +316,6 @@ describe("the guarded outward run action", () => {
 
   describe("an extension-owned outward tool", () => {
     // Before the change the loaded identity is not consulted and every outward run call is refused:
-    // red-first-expect: expected true to be falsy
     it("is admitted once under the owner's current loaded identity", async () => {
       const loadedIdentity = recordLoadedExtensionIdentity({ packageName: PACKAGE, version: VERSION,
         installId: "install-9", digest: "sha256:abc" });
@@ -348,7 +337,6 @@ describe("the guarded outward run action", () => {
       expect(store.consume).not.toHaveBeenCalled();
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("is refused when its owner's loaded identity was retired", async () => {
       const loadedIdentity = recordLoadedExtensionIdentity({ packageName: PACKAGE, version: VERSION,
         installId: "install-9", digest: "sha256:abc" });
@@ -360,7 +348,6 @@ describe("the guarded outward run action", () => {
       expect(server.handled).toEqual([]);
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("is refused when its owner's loaded identity is replaced between the check and the consumption", async () => {
       const loadedIdentity = recordLoadedExtensionIdentity({ packageName: PACKAGE, version: VERSION,
         installId: "install-9", digest: "sha256:abc" });
@@ -384,7 +371,6 @@ describe("the guarded outward run action", () => {
   describe("a tool that declares a subject", () => {
     const FIELDS = { artifactId: "postId", representationRevisionId: "postRevision" };
 
-    // red-first-expect: expected true to be falsy
     it("is admitted once for the released item and revision, which the consumption receives", async () => {
       const server = await buildServer(undefined, FIELDS);
       const result = await server.call(OUTWARD, runFrame(), { postId: "post-1", postRevision: "revision-A", body: "x" });
@@ -394,7 +380,6 @@ describe("the guarded outward run action", () => {
         .toEqual({ artifactId: "post-1", representationRevisionId: "revision-A" });
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("is refused for another revision of the released item, and the decision stays unused", async () => {
       const server = await buildServer(undefined, FIELDS);
       const result = await server.call(OUTWARD, runFrame(), { postId: "post-1", postRevision: "revision-B" });
@@ -406,7 +391,6 @@ describe("the guarded outward run action", () => {
       expect(admitted.isError).toBeFalsy();
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("is refused, before any consumption, when the call omits the item or the revision", async () => {
       const server = await buildServer(undefined, FIELDS);
       for (const args of [{ postId: "post-1" }, { postRevision: "revision-A" }, {}]) {
@@ -417,7 +401,6 @@ describe("the guarded outward run action", () => {
       expect(server.handled).toEqual([]);
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("is refused, before any consumption, when the item or the revision is not a string", async () => {
       const server = await buildServer(undefined, FIELDS);
       for (const args of [{ postId: 7, postRevision: "revision-A" }, { postId: "post-1", postRevision: ["revision-A"] },
@@ -505,7 +488,6 @@ describe("the guarded outward run action", () => {
     });
 
     // Before the change the consumption gets no decision id, so with two visits the delayed call is refused as unbound:
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("a delayed first-visit call after the second release never uses the second visit's decision", async () => {
       const server = await buildServer();
       expect((await server.call(OUTWARD, visitFrame("decision-1"))).isError).toBeFalsy();
@@ -517,7 +499,6 @@ describe("the guarded outward run action", () => {
       expect((store.consume.mock.calls[0]![0] as { publishDecisionId?: unknown }).publishDecisionId).toBe("decision-1");
     });
 
-    // red-first-expect: expected true to be falsy
     it("the second visit's own call is served once", async () => {
       visits.push({ id: "decision-2", stepId: "step-1", consumed: false });
       const server = await buildServer();
@@ -528,7 +509,6 @@ describe("the guarded outward run action", () => {
       expect(server.handled).toEqual([OUTWARD]);
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("refuses a verified decision of another step, and uses nothing up", async () => {
       visits.push({ id: "decision-other-step", stepId: "step-2", consumed: false });
       const server = await buildServer();
@@ -608,7 +588,6 @@ describe("the guarded outward run action", () => {
     });
 
     // Before the change the check looks the identity up by package and version, finds install B and runs A under it:
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("refuses a call whose captured handler was replaced by a same-version hot update before admission", async () => {
       const ran: string[] = [];
       loadAttempt("install-A", "sha256:aaa", ran);
@@ -628,7 +607,6 @@ describe("the guarded outward run action", () => {
       expect((store.consume.mock.calls[0]![0] as { action: { installId: string } }).action.installId).toBe("install-B");
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("refuses a registration whose ctx carried no stamp, whatever identity the tool names itself", async () => {
       const ran: string[] = [];
       loadAttempt("install-A", "sha256:aaa", ran, false);
@@ -638,7 +616,6 @@ describe("the guarded outward run action", () => {
       expect(ran).toEqual([]);
     });
 
-    // red-first-expect: to contain 'outward_effect_requires_recorded_deci…
     it("refuses an identity of another package or version than the planned owner", async () => {
       const loadedIdentity = recordLoadedExtensionIdentity({ packageName: PACKAGE, version: "9.9.9",
         installId: "install-9", digest: "sha256:abc" });
@@ -705,7 +682,6 @@ describe("the guarded outward run action", () => {
 
       // Without the guarded action the refusal names no code; without this rule the stamp of a register-passes /
       // bootstrap-throws activation stays current, so the call runs:
-      // red-first-expect: expected 'Authorization denied for example_outw…' to contain 'outward_effect_requires_recorded_deci…
       it("refuses an outward tool of an extension whose bootstrap threw, and consumes no decision", async () => {
         const ran: string[] = [];
         const results = await activate("install-A", "throws", ran);
@@ -728,7 +704,6 @@ describe("the guarded outward run action", () => {
       // A reload's own stamp retires the previous identity of the same version at once, and its bootstrap failure
       // retires the new one: nothing serves an outward call until a later activation passes (the hot update's
       // rollback re-activates the previous revision, which then gets an identity of its own).
-      // red-first-expect: expected 'Authorization denied for example_outw…' to contain 'outward_effect_requires_recorded_deci…
       it("a reload whose bootstrap throws retires the new identity and keeps no previous one serving", async () => {
         const ran: string[] = [];
         await activate("install-A", "passes", ran);
@@ -746,7 +721,6 @@ describe("the guarded outward run action", () => {
 
       // Two default records of one package are permitted; each bootstrap outcome belongs to the record bootstrapped.
       // Before the change every outward call on a run frame is refused, so record B's call is not served:
-      // red-first-expect: expected true to be falsy
       it("a failed bootstrap of one default record never retires another default record of the package", async () => {
         const ran: string[] = [];
         await activateRecords([

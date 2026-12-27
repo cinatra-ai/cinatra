@@ -8,7 +8,7 @@
  * makes them: a changed value or a missing `annotations` object fails until the table is
  * changed with it.
  */
-// red-first-expect: to strictly equal
+// red-first-expect: expected undefined to be false
 // red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -116,9 +116,11 @@ describe("the markings of core's agent definition, source and proposal tools", (
       const config = seen.get(name);
       expect(config, name).toBeDefined();
       const { annotations: _markings, ...unmarked } = config as Config;
-      expect(planPrimitiveRegistration({ name, config: config as Config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config: config as Config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });
