@@ -3,9 +3,6 @@
   "handlerKinds": {},
   "displays": {},
   "stepRenderers": {
-    "campaign-recipients-review :: packages/agents/src/campaign-recipients-review-renderer.tsx": {
-      "owner": "@cinatra-ai/email-artifacts"
-    },
     "context-selector :: packages/agents/src/context-selector-renderer.tsx": {
       "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
@@ -17,22 +14,6 @@
     }
   },
   "ceilings": {
-    "packages/agents/src/campaign-recipients-review-renderer.tsx": {
-      "topLevel": 2,
-      "imports": [
-        "@cinatra-ai/sdk-ui",
-        "lucide-react",
-        "packages/agents/src/email-outreach-stage-actions",
-        "packages/agents/src/output-extract",
-        "packages/agents/src/use-edit-history",
-        "react",
-        "src/components/ui/button",
-        "src/components/ui/paginated-table",
-        "src/components/ui/table",
-        "src/lib/cinatra-toast"
-      ],
-      "owner": "@cinatra-ai/email-artifacts"
-    },
     "packages/agents/src/context-selector-renderer.tsx": {
       "topLevel": 6,
       "imports": [
