@@ -134,6 +134,7 @@ describe("the door and the grant", () => {
     ["an unknown answer", { runId: RUN_ID, decisionId: "d1", answer: "publish" }],
     ["an unknown field", { runId: RUN_ID, decisionId: "d1", answer: "approve", actor: "user-z" }],
     ["an oversized note", { runId: RUN_ID, decisionId: "d1", answer: "decline", note: "n".repeat(2001) }],
+    ["more shown refs than a card holds", { runId: RUN_ID, decisionId: "d1", answer: "approve", shown: ["a", "b", "c", "d", "e"] }],
   ])("%s is 400, and no run is read", async (_label, body) => {
     const POST = await loadRoute();
     expect((await POST(request(body))).status).toBe(400);
@@ -167,6 +168,12 @@ describe("the answer", () => {
     expect(decide).toHaveBeenCalledTimes(1);
     expect(decide).toHaveBeenCalledWith("d1", { from: "parked", to: "declined", actor: "user-widget", note: "Not ready yet.", ofRun: RUN_ID, newestOnly: true });
     expect((transitionRunStatus.mock.calls[0] as unknown[]).slice(0, 3)).toEqual([RUN_ID, "pending_approval", "stopped"]);
+  });
+
+  it("takes the refs the card showed beside the answer (cinatra#7468)", async () => {
+    const POST = await loadRoute();
+    const res = await POST(request({ runId: RUN_ID, decisionId: "d1", answer: "decline", shown: ["Abc_123-xyz"] }));
+    expect(res.status).toBe(200);
   });
 
   it("a second answer after the request was decided is not_open, and nothing is written", async () => {

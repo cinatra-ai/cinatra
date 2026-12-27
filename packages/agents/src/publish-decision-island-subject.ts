@@ -25,7 +25,7 @@ import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-targe
 import type { ActorRoleHints } from "./auth-policy";
 import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { publishRowKind } from "./publish-decision-card";
-import { publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
+import { publishRowItemsShown, readLatestDecisionForRun, readPublishItemVersions } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
 
 /** The proven row: the run's organization, whether the decision is settled, and the frozen targets (1 to 50). */
@@ -34,6 +34,9 @@ export type PublishDecisionIslandSubject = {
   orgId: string;
   decided: boolean;
   targets: ArtifactReviewTarget[];
+  /** cinatra#7468: present only when an item is shown at another revision than the recorded one (a person corrected it):
+   *  the recorded ones, which are what the run made or a review admitted. */
+  recorded?: ArtifactReviewTarget[];
   /** The row relies on review approval because the run did not make every item. */
   itemsFrom?: "earlier-reviews";
 };
@@ -86,11 +89,14 @@ export async function readPublishDecisionIslandSubject(input: {
     const { run, decision, declared } = card;
     // 4.-5. Ask the same question as Allow. The review core checks the reader's access here.
     // Allow and the call check the releaser's access.
-    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
+    // cinatra#7468: an item a person corrected is shown at the revision the card stands at.
+    const versions = await readPublishItemVersions(run.orgId, decision);
+    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input, versions,
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
         items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) } }) });
     if (!shown.shown) return null;
     return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets,
+      ...(shown.recorded ? { recorded: shown.recorded } : {}),
       ...(shown.from === "earlier-reviews" ? { itemsFrom: "earlier-reviews" as const } : {}) };
   } catch {
     return null;

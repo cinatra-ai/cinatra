@@ -20,16 +20,20 @@ import "server-only";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
-import { encodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
+import { decodePublishDecisionIslandRef, encodePublishDecisionIslandRef, publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 
 import type { ActorRoleHints } from "./auth-policy";
 import {
   PUBLISH_DECISION_CARD_NONE,
   publishDecisionCardRows,
+  PUBLISH_ROWS_MAX,
+  publishRowKind,
+  publishTargetsAt,
   type PublishDecisionCardAnswer,
   type DrawPublishArtifactsRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
+  type PublishItemVersions,
 } from "./publish-decision-card";
 import {
   approvePublishDecision,
@@ -37,15 +41,16 @@ import {
   declinePublishDecision,
   declinePublishDecisionAsWidgetReader,
   enforcePublishDecisionAccess,
+  PUBLISH_DECISION_ITEMS_NOT_SHOWN,
   releasedPublishAwaitsResume,
   widgetReaderMayDecidePublish,
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
-import { readLatestDecisionForRun } from "./publish-decision-store";
+import { readLatestDecisionForRun, readPublishItemVersions } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
-export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
+export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH, PUBLISH_ROWS_MAX } from "./publish-decision-card";
 export type {
   PublishDecisionCardAnswer,
   PublishDecisionCardRow,
@@ -100,10 +105,22 @@ async function cardStateForRun(
   // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
   // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
   // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
+  // cinatra#7468: the ref also names the revisions the row stands for (an item a person corrected after the review
+  // stands at the corrected one), so its frame draws exactly those and the answer names them back. A read that fails
+  // moves nothing.
+  let moved: PublishItemVersions = {};
+  if (declared.some((row) => publishRowKind(row) === "artifacts")) {
+    try {
+      moved = await readPublishItemVersions(run.orgId, decision);
+    } catch {
+      moved = {};
+    }
+  }
   const drawArtifacts: DrawPublishArtifactsRow = (row, surfaced) => {
     const targets = normalizeReviewTargets(surfaced);
     const ref = targets.ok
-      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input })
+      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input,
+        versions: publishItemVersionsKey(publishTargetsAt(targets.targets, moved)) })
       : null;
     return { kind: "artifacts", label: row.label, ref, islandSrc: null };
   };
@@ -177,26 +194,50 @@ export async function resolvePublishDecisionCardStateForActor(input: {
 // approvePublishDecision and Do not allow is declinePublishDecision, the roads that check run.execute then
 // run.approveHitl, write the one decision (who and when, and a decline's note) through the decision store's guarded
 // write, and release the run to its publishing step or stop it. The site widget's answer takes the same two roads for
-// the widget's reader. A late answer is "not_open"; every refusal and fault is "failed", with nothing else told.
+// the widget's reader. A late answer is "not_open"; an Allow whose items are not the ones the card showed is "reread"
+// (cinatra#7468); every other refusal and fault is "failed", with nothing else told.
 // ---------------------------------------------------------------------------
 
-/** A card's answer as sent: the run, the decision the card shows, the answer and the note (a decline's only). */
-export type PublishDecisionCardDecideInput = { runId: string; decisionId: string; answer: PublishDecisionCardAnswer; note?: string | null };
+/** A card's answer as sent: the run, the decision the card shows, the answer, the note (a decline's only) and, on an
+ *  Allow, the refs of the artifacts rows the card showed (cinatra#7468). */
+export type PublishDecisionCardDecideInput = {
+  runId: string;
+  decisionId: string;
+  answer: PublishDecisionCardAnswer;
+  note?: string | null;
+  shown?: string[];
+};
 
 const isAnswer = (value: unknown): value is PublishDecisionCardAnswer => value === "approve" || value === "decline";
 
+/** The revisions each shown frame stood for, by declared input. A ref of another run or decision names nothing. */
+function shownVersionsOf(shown: readonly string[], runId: string, decisionId: string): Record<string, string> {
+  const versions: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const ref of shown) {
+    const named = decodePublishDecisionIslandRef(ref);
+    if (named && named.runId === runId && named.decisionId === decisionId && named.versions !== undefined) {
+      versions[named.input] = named.versions;
+    }
+  }
+  return versions;
+}
+
 /** The input as the roads take it, or null for a shape the card never sends. */
-function decideInputOf(input: PublishDecisionCardDecideInput): { runId: string; decisionId: string; answer: PublishDecisionCardAnswer; note: string | null } | null {
-  const { runId, decisionId, answer, note } = (input ?? {}) as Partial<PublishDecisionCardDecideInput>;
+function decideInputOf(input: PublishDecisionCardDecideInput): { runId: string; decisionId: string; answer: PublishDecisionCardAnswer; note: string | null; shown: string[] } | null {
+  const { runId, decisionId, answer, note, shown } = (input ?? {}) as Partial<PublishDecisionCardDecideInput>;
   const isId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 256;
   if (!isId(runId) || !isId(decisionId) || !isAnswer(answer)) return null;
   if (note !== undefined && note !== null && typeof note !== "string") return null;
+  if (shown !== undefined && !(Array.isArray(shown) && shown.length <= PUBLISH_ROWS_MAX &&
+      shown.every((ref) => typeof ref === "string" && ref.length <= 512))) return null;
   // Only a decline records a note; an empty or blank note is none. A note over the store's cap is refused by its write.
-  return { runId, decisionId, answer, note: answer === "decline" && typeof note === "string" && note.trim().length > 0 ? note : null };
+  return { runId, decisionId, answer, note: answer === "decline" && typeof note === "string" && note.trim().length > 0 ? note : null,
+    shown: shown ?? [] };
 }
 
 function outcomeOf(answer: PublishDecisionAnswer | PublishApproveAnswer): PublishDecisionDecideOutcome {
-  if (!answer.ok) return "not_open";
+  // cinatra#7468: the items changed since the card showed them: the card reads its state again and shows them.
+  if (!answer.ok) return answer.code === PUBLISH_DECISION_ITEMS_NOT_SHOWN ? "reread" : "not_open";
   // An Allow that resumed nothing met a run that is not waiting at this decision's gate (another answer released it,
   // or the run moved on): for this reader the request is no longer open.
   return "resumed" in answer && !answer.resumed ? "not_open" : "decided";
@@ -211,8 +252,11 @@ async function decideWith(
   if (!parsed) return "failed";
   // The answer lands only on the decision the card showed (the roads' guarded write): never on a newer gate.
   const base = { runId: parsed.runId, decisionId: parsed.decisionId, actorContext: who.actor, roleHints: who.roleHints };
+  const shownVersions = shownVersionsOf(parsed.shown, parsed.runId, parsed.decisionId);
   try {
-    return outcomeOf(parsed.answer === "approve" ? await roads.approve(base) : await roads.decline({ ...base, note: parsed.note }));
+    return outcomeOf(parsed.answer === "approve"
+      ? await roads.approve(Object.keys(shownVersions).length > 0 ? { ...base, shownVersions } : base)
+      : await roads.decline({ ...base, note: parsed.note }));
   } catch {
     return "failed";
   }

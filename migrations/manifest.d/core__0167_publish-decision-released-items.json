@@ -1,0 +1,9 @@
+{
+  "seq": "0167",
+  "file": "core/core__0167_publish-decision-released-items.mjs",
+  "summary": "The item revisions a publish decision was allowed with (cinatra#7468). ONE additive nullable column: agent_run_publish_decisions.released_items text, a JSON object of recorded revision id to shown revision id for the items the card showed at another revision, written in the same UPDATE that releases the decision and never changed afterwards. null = every item allowed at its recorded revision, or not released. No backfill, no default, no constraint: every existing row reads NULL. up runs outside a transaction with lock_timeout 5 s (set first, reset last), so an ALTER queued behind a long reader fails (55P03) and replays instead of stalling the table; the add itself is catalog-only. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (publishDecisionSchemaQueries in src/lib/artifacts/publication-operation-schema.ts), shipped in the SAME change. down() drops the column and what it holds. SEQ IS PROVISIONAL: 0166 is the highest sequence claimed by an open change; a rename-only renumber at merge is normal.",
+  "destructive": false,
+  "tables": [
+    "agent_run_publish_decisions"
+  ]
+}

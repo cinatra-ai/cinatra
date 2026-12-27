@@ -18,7 +18,8 @@ import "server-only";
 //      on the decision's own node, and the decision's FROZEN value for it is a
 //      valid target list. The targets are never a caller's.
 //   2. THE READER'S ORGANIZATION is the run's.
-//   3. EVERY TARGET BELONGS TO THE RUN: its revision row exists in the run's
+//   3. EVERY TARGET BELONGS TO THE RUN (cinatra#7468: the recorded one, when a
+//      person corrected the item after): its revision row exists in the run's
 //      organization, for that artifact, and was created by THIS run
 //      (`representation.created_by_run_id`, an append-only table). One target
 //      the run did not make refuses the whole set, as a gate's substitution
@@ -51,7 +52,7 @@ import type { BeginReviewResult } from "@/lib/artifacts/artifact-review-preparat
 import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 import type { ReviewTargetStream } from "@/lib/artifacts/review-surface-model";
 import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
-import { publishDecisionIslandSubjectKey } from "@/lib/lifecycle/lifecycle-card-ref";
+import { publishDecisionIslandSubjectKey, publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 
 /** What the island draws for one artifacts row: the proven targets, streaming, or nothing at all. */
 export type PublishDecisionIslandSurface =
@@ -64,6 +65,9 @@ export type PublishDecisionIslandArgs = {
   runId: string;
   decisionId: string;
   input: string;
+  /** cinatra#7468: the revisions the frame's ref stands for. Other revisions draw nothing: the card reads its state
+   *  again and takes the new ref. */
+  versions?: string;
   actorCtx: ReviewActorContext;
   roads?: ReviewSurfaceRoads | null;
 };
@@ -109,9 +113,12 @@ export async function loadPublishDecisionIslandSurfaceWith(
     if (!subject || subject.runId !== args.runId || subject.targets.length === 0) return REFUSED;
     // 2. The reader's organization is the run's.
     if (subject.orgId !== args.actorCtx.orgId) return REFUSED;
-    // 3. The run made every target or the subject read just admitted them by review.
+    // cinatra#7468: the frame draws exactly the revisions its ref names.
+    if (args.versions !== undefined && publishItemVersionsKey(subject.targets) !== args.versions) return REFUSED;
+    // 3. The run made every recorded target or the subject read just admitted them by review. A shown revision that
+    //    is not the recorded one is a person's correction of it, proven by the subject read.
     if (subject.itemsFrom !== "earlier-reviews" &&
-        (await ports.revisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets })) !== true) {
+        (await ports.revisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.recorded ?? subject.targets })) !== true) {
       return REFUSED;
     }
     // 4. The one core, over exactly the proven set.

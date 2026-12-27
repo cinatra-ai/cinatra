@@ -243,7 +243,7 @@ export type IslandCredentialReader = {
    * to name the sealed run and subject, so the caller loads THIS and never a
    * second decode of the ref.
    */
-  publishDecision: { decisionId: string; input: string } | null;
+  publishDecision: { decisionId: string; input: string; versions?: string } | null;
   /**
    * THE LIVE PRINCIPAL THIS RESOLVER JUST PROVED (wave 3 of
    * `PLAN: Agents Lifecycle (D) — Review`, cinatra#3091).
@@ -301,7 +301,8 @@ export async function resolveIslandCredentialReader(input: {
       publishDecisionIslandSubjectKey(publish) === verified.reviewTaskId
     ) {
       bound = true;
-      publishDecision = { decisionId: publish.decisionId, input: publish.input };
+      publishDecision = { decisionId: publish.decisionId, input: publish.input,
+        ...(publish.versions !== undefined ? { versions: publish.versions } : {}) };
     }
   } else {
     const payload = ref ? decodeLifecycleGateRef(ref) : null;

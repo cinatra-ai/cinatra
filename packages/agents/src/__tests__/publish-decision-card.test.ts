@@ -16,9 +16,18 @@ import {
   publishRowKind,
   type PublishRowDeclaration,
   type PublishDecisionCardState,
+  parsePublishDecisionDecideOutcome,
 } from "../publish-decision-card";
 
 const COMMON = { runId: "run-1", agentName: "Launch writer", rows: [{ label: "Title", value: "Autumn launch" }] };
+
+describe("parsePublishDecisionDecideOutcome", () => {
+  it("reads the answers a door gives, the reread of changed items among them (cinatra#7468); anything else is failed", () => {
+    expect(["decided", "not_open", "reread"].map((outcome) => parsePublishDecisionDecideOutcome({ outcome })))
+      .toEqual(["decided", "not_open", "reread"]);
+    expect(parsePublishDecisionDecideOutcome({ outcome: "other" })).toBe("failed");
+  });
+});
 
 describe("parsePublishDecisionCardState", () => {
   it.each<PublishDecisionCardState>([

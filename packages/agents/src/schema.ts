@@ -1091,6 +1091,10 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // completed (the call may have failed, timed out or been cut off). null = no publishing call was ever started under
   // it, or every call under it was started by code older than the column. Nothing reads it yet.
   firstCallAt:    timestamp("first_call_at", { withTimezone: true }),
+  // cinatra#7468 (core__0167): the recorded items the card showed at another revision when it was allowed, a JSON object
+  // of recorded revision id to shown revision id, written in the releasing UPDATE and never changed. The send reads the
+  // shown revision's text. null = every item was allowed at its recorded revision, or not released.
+  releasedItems:  text("released_items"),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),

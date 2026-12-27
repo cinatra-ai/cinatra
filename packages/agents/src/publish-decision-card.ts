@@ -143,13 +143,14 @@ export const PUBLISH_DECISION_MAX_NOTE_LENGTH = 2000;
 export type PublishDecisionCardAnswer = "approve" | "decline";
 
 /** What a decide door answers: the answer was recorded, the request was no longer open (already answered, expired,
- *  or the run moved on), or the answer did not land (a refusal or a fault; nothing to report beyond that). */
-export type PublishDecisionDecideOutcome = "decided" | "not_open" | "failed";
+ *  or the run moved on), the items could not be shown as the card showed them and it reads its state again (`reread`,
+ *  cinatra#7468), or the answer did not land (a refusal or a fault; nothing to report beyond that). */
+export type PublishDecisionDecideOutcome = "decided" | "not_open" | "reread" | "failed";
 
 /** Parse a transport's decide answer, or "failed" for anything else. */
 export function parsePublishDecisionDecideOutcome(data: unknown): PublishDecisionDecideOutcome {
   const outcome = (data as { outcome?: unknown } | null)?.outcome;
-  return outcome === "decided" || outcome === "not_open" ? outcome : "failed";
+  return outcome === "decided" || outcome === "not_open" || outcome === "reread" ? outcome : "failed";
 }
 
 /** Every refusal and every run with nothing to decide: the card draws no DOM at all. */
@@ -290,4 +291,17 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
     default:
       return null;
   }
+}
+
+/** cinatra#7468: the revision each moved item stands at, by the recorded revision id. An item not named stands at its
+ *  recorded revision. */
+export type PublishItemVersions = Readonly<Record<string, string>>;
+
+/** The targets as they stand: each item at its moved revision, or at its recorded one. */
+export function publishTargetsAt<T extends { artifactId: string; representationRevisionId: string }>(
+  targets: readonly T[],
+  versions: PublishItemVersions,
+): T[] {
+  return targets.map((t) => own(versions, t.representationRevisionId)
+    ? { ...t, representationRevisionId: versions[t.representationRevisionId]! } : t);
 }

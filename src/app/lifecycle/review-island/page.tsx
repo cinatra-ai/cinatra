@@ -243,7 +243,7 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
   // THE PUBLISH ROW THIS FRAME PAINTS, or null for a review gate (cinatra#4150
   // W4 C1b). Set from the credential on that branch (proven equal to the ref
   // there) and from the ref's own family on the cookie branch.
-  let publishRow: { decisionId: string; input: string } | null = null;
+  let publishRow: { decisionId: string; input: string; versions?: string } | null = null;
   // THE ROAD THIS PAINT IS ON (wave 3). The sealed roads are set only on the
   // credential branch, because only that branch has a principal to seal
   // capabilities to: a same-site first-party frame reaching the cookie branch
@@ -362,7 +362,8 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       if (!publish) return empty;
       runId = publish.runId;
       reviewTaskId = "";
-      publishRow = { decisionId: publish.decisionId, input: publish.input };
+      publishRow = { decisionId: publish.decisionId, input: publish.input,
+        ...(publish.versions !== undefined ? { versions: publish.versions } : {}) };
     }
     // THE SESSION DATA ROAD AND THE DASHBOARD LIVE ADDRESS READER
     // (cinatra#4311). This reader was authenticated by its session cookie, so
@@ -390,6 +391,7 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       runId,
       decisionId: publishRow.decisionId,
       input: publishRow.input,
+      ...(publishRow.versions !== undefined ? { versions: publishRow.versions } : {}),
       actorCtx,
       ...(roads ? { roads } : {}),
     });

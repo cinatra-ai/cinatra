@@ -25,12 +25,16 @@ import {
   readDispatchedPublishRows,
   readLatestDecisionForRun,
   readOpenDecisionForRun,
+  readPublishItemVersions,
   readRunBoundGraph,
   withRunRowLock,
   type PublishDecisionRow,
   type PublishDecisionStatus,
   type PublishReleaseBasis,
 } from "./publish-decision-store";
+import { publishRowKind, publishTargetsAt, type PublishItemVersions } from "./publish-decision-card";
+import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
+import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 import {
   readAgentRunById,
   readAgentTemplateById,
@@ -434,7 +438,36 @@ export type PublishDecisionAnswer =
 /** `decisionId` (the publish card, cinatra#4758): the decision row the answer was given on. Given, the decision write
  *  lands only on that row, and only while it is the run's newest decision, of its current attempt, still parked: one
  *  guarded write (the store's `decide`), so an answer to an earlier gate never lands on a newer one. */
-type DecideInput = { runId: string; actorContext: PrimitiveActorContext; roleHints?: ActorRoleHints; decisionId?: string };
+type DecideInput = {
+  runId: string;
+  actorContext: PrimitiveActorContext;
+  roleHints?: ActorRoleHints;
+  decisionId?: string;
+  /** cinatra#7468: on an Allow, the revisions each shown items row stood for (publishItemVersionsKey), by declared input. */
+  shownVersions?: Readonly<Record<string, string>>;
+};
+/**
+ * cinatra#7468: does each artifacts row of the card stand at the revisions the person was shown? A row the answer names
+ * must stand at exactly those; a row it does not name must stand at its recorded revisions. A value that is no target
+ * list is refused by the items check itself.
+ */
+function answeredAsShown(
+  declared: NonNullable<PublishDecisionRow["declaredRows"]>,
+  surfacedValues: PublishDecisionRow["surfacedValues"],
+  standing: PublishItemVersions,
+  shown: Readonly<Record<string, string>>,
+): boolean {
+  const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+  return declared.every((row) => {
+    if (publishRowKind(row) !== "artifacts" || !own(surfacedValues, row.input)) return true;
+    const targets = normalizeReviewTargets(surfacedValues[row.input]);
+    if (!targets.ok) return true;
+    const at = publishTargetsAt(targets.targets, standing);
+    return own(shown, row.input)
+      ? shown[row.input] === publishItemVersionsKey(at)
+      : at.every((t, i) => t.representationRevisionId === targets.targets[i]!.representationRevisionId);
+  });
+}
 /** The decision an answer writes, and the store's guard for an answer that names its row. */
 const answerTarget = (runId: string, open: PublishDecisionRow, decisionId: string | undefined) =>
   decisionId === undefined ? { id: open.id, guard: {} } : { id: decisionId, guard: { ofRun: runId, newestOnly: true } };
@@ -733,8 +766,15 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           },
         });
         if (basis === null) return null;
+        // cinatra#7468: an item a person corrected stands at the corrected revision. The Allow lands on the revisions the
+        // card showed and on no other. They are read, under the revision writers' locks, only when the card named others
+        // than the recorded ones; a recorded one that was replaced since is refused by the items check below.
+        const shown = input.shownVersions ?? {};
+        const standing = answeredAsShown(declared, target.surfacedValues, {}, shown)
+          ? {} : await readPublishItemVersions(run.orgId, target, tx);
+        if (!answeredAsShown(declared, target.surfacedValues, standing, shown)) return ITEMS_NOT_SHOWN;
         if (!answerOn) {
-          const current = await decisionRevisionsCurrent(run.orgId, target, tx);
+          const current = await decisionRevisionsCurrent(run.orgId, target, tx, standing);
           if (!current) return ITEMS_NOT_SHOWN;
           return { outcome: "won" as const };
         }
@@ -744,6 +784,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           decision: target,
           declared,
           executor: tx,
+          versions: standing,
           // Recheck the items as the decider under the same review basis as the fence.
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
@@ -758,7 +799,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         // items approved in an earlier run records that basis in the same write too (a release that names none is one
         // on the run's own review, the fence's other rule).
         return decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation,
-          ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}), ...answerOn.guard }, tx);
+          ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}),
+          ...(Object.keys(standing).length > 0 ? { releasedItems: standing } : {}), ...answerOn.guard }, tx);
       });
       if (answer === null) {
         await giveBack();

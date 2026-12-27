@@ -8,7 +8,7 @@
  * preparation and the real `enforceMcpBoundary`; the run store and the revision text read are doubles, and the audit
  * writer, the classification reader and the extension-registry reader are spies. A made-up tool.
  */
-// red-first-expect: expected undefined to deeply equal
+// red-first-expect: to deeply equal
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,8 +34,9 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readBoundRunActionValues: (...args: unknown[]) => store.readBound(...args),
 }));
 vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
-  readArtifactRepresentationText: async () => ({ artifactId: "item-2", representationRevisionId: "rev-2",
-    mime: "text/markdown", text: "The pinned text.", truncated: false, bytesRead: 16, totalBytes: 16 }),
+  readArtifactRepresentationText: async (input: { representationRevisionId: string }) => ({ artifactId: "item-2",
+    representationRevisionId: input.representationRevisionId, mime: "text/markdown",
+    text: `Text of ${input.representationRevisionId}.`, truncated: false, bytesRead: 16, totalBytes: 16 }),
 }));
 
 const BOUND = "example_bound_send";
@@ -87,8 +88,19 @@ describe("cinatra#5649 — a bound call is marked only when its text is read fro
   it("marks the read and the consumption of a call whose text is read from the pinned revision", async () => {
     const call = await buildServer({ fromRow: FROM_ROW, revisionText: "content" });
     expect((await call(runFrame(), { ...ITEM })).isError).toBeFalsy();
-    expect(store.readBound.mock.calls[0]![1]).toEqual({ contentFromRevision: true });
+    expect(store.readBound.mock.calls[0]![1]).toEqual({ contentFromRevision: true, onContentRevision: expect.any(Function) });
     expect(store.consume.mock.calls[0]![0]).toMatchObject({ perItem: true, contentFromRevision: true });
+  });
+
+  it("reads the text of the revision the release names and keeps naming the recorded one (cinatra#7468)", async () => {
+    store.readBound.mockReset().mockImplementation(async (_read: unknown, options?: { onContentRevision?: (id: string) => void }) => {
+      options?.onContentRevision?.("rev-corrected");
+      return Object.freeze({ heading: "A plain heading" });
+    });
+    const outward = readDeclaredOutward({ outward: { subject: SUBJECT, bind: { fromRow: FROM_ROW, revisionText: "content" } } });
+    const filled = await mcpRequestContextStorage.run(runFrame(), () => prepareDeclaredRunToolArguments(BOUND, { ...ITEM },
+      { outward } as Parameters<typeof prepareDeclaredRunToolArguments>[2]));
+    expect(filled).toMatchObject({ itemId: "item-2", revisionId: "rev-2", content: "Text of rev-corrected." });
   });
 
   it("marks neither for a bound tool that takes no revision text", async () => {

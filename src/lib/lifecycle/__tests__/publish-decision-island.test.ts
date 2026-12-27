@@ -35,7 +35,7 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: (actor: unknown, orgId: string) => ({ kernel: true, actor, orgId }),
 }));
 
-import { publishDecisionIslandSubjectKey } from "../lifecycle-card-ref";
+import { publishDecisionIslandSubjectKey, publishItemVersionsKey } from "../lifecycle-card-ref";
 // The module under test is loaded inside the tests (beforeEach), so before the fix this file loads and every test
 // fails on the missing module.
 import type * as IslandModule from "../publish-decision-island";
@@ -130,6 +130,24 @@ describe("the loader's rungs", () => {
     const p = ports({ revisionsMadeByRun: vi.fn(async () => false) });
     expect(await loadPublishDecisionIslandSurfaceWith(ARGS, p)).toEqual({ kind: "refused" });
     expect(p.begin).not.toHaveBeenCalled();
+  });
+
+  it("draws exactly the revisions the frame's ref names, else nothing (cinatra#7468)", async () => {
+    const named = ports();
+    expect(await loadPublishDecisionIslandSurfaceWith({ ...ARGS, versions: publishItemVersionsKey(TARGETS) }, named))
+      .toMatchObject({ kind: "ready" });
+    const moved = ports();
+    const other = publishItemVersionsKey([TARGETS[0]!, { artifactId: "art-2", representationRevisionId: "rev-9" }]);
+    expect(await loadPublishDecisionIslandSurfaceWith({ ...ARGS, versions: other }, moved)).toEqual({ kind: "refused" });
+    expect(moved.begin).not.toHaveBeenCalled();
+  });
+
+  it("asks who made the recorded revisions of an item shown at a person's correction (cinatra#7468)", async () => {
+    const corrected = [TARGETS[0]!, { artifactId: "art-2", representationRevisionId: "rev-9" }];
+    const p = ports({ readSubject: vi.fn(async () => ({ ...SUBJECT, targets: corrected, recorded: TARGETS })) });
+    expect(await loadPublishDecisionIslandSurfaceWith(ARGS, p)).toMatchObject({ kind: "ready" });
+    expect(p.revisionsMadeByRun).toHaveBeenCalledWith({ orgId: "org-1", runId: "run-1", targets: TARGETS });
+    expect(p.begin).toHaveBeenCalledWith(expect.objectContaining({ targets: corrected }));
   });
 
   it("3. only a literal true admits: a truthy non-boolean answer refuses", async () => {

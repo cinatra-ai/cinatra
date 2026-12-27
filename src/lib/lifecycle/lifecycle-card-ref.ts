@@ -350,7 +350,14 @@ function publishDecisionIslandRefKey(): Buffer | null {
 }
 
 /** What a publish-decision island ref addresses: one artifacts row of one decision. */
-export type PublishDecisionIslandRefPayload = { runId: string; decisionId: string; input: string };
+export type PublishDecisionIslandRefPayload = {
+  runId: string;
+  decisionId: string;
+  input: string;
+  /** cinatra#7468: which revisions the row stood for when the card was read (publishItemVersionsKey). The island
+   *  draws those or nothing, so the frame a card holds shows exactly the revisions its Allow names. */
+  versions?: string;
+};
 
 const boundedRefField = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= REF_FIELD_MAX;
@@ -389,13 +396,14 @@ const PUBLISH_DECISION_ISLAND_REF_IV_KEY_INFO = "cinatra:lifecycle-publish-decis
  * decision, so a later decision on the same row is a new ref.
  */
 export function encodePublishDecisionIslandRef(payload: PublishDecisionIslandRefPayload): string | null {
-  const { runId, decisionId, input } = payload;
+  const { runId, decisionId, input, versions } = payload;
   if (!boundedRefField(runId) || !boundedRefField(decisionId) || !boundedRefField(input)) return null;
+  if (versions !== undefined && !boundedRefField(versions)) return null;
   const key = publishDecisionIslandRefKey();
   const secret = process.env.BETTER_AUTH_SECRET;
   if (!key || !secret) return null;
   try {
-    const plaintext = Buffer.from(JSON.stringify({ r: runId, d: decisionId, i: input }), "utf8");
+    const plaintext = Buffer.from(JSON.stringify({ r: runId, d: decisionId, i: input, ...(versions === undefined ? {} : { v: versions }) }), "utf8");
     const ivKey = createHmac("sha256", secret).update(PUBLISH_DECISION_ISLAND_REF_IV_KEY_INFO).digest();
     const iv = createHmac("sha256", ivKey).update(plaintext).digest().subarray(0, IV_BYTES);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -424,9 +432,10 @@ export function decodePublishDecisionIslandRef(ref: string): PublishDecisionIsla
     const json = Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8");
     const parsed: unknown = JSON.parse(json);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    const { r, d, i } = parsed as { r?: unknown; d?: unknown; i?: unknown };
+    const { r, d, i, v } = parsed as { r?: unknown; d?: unknown; i?: unknown; v?: unknown };
     if (!boundedRefField(r) || !boundedRefField(d) || !boundedRefField(i)) return null;
-    return { runId: r, decisionId: d, input: i };
+    if (v !== undefined && !boundedRefField(v)) return null;
+    return { runId: r, decisionId: d, input: i, ...(v === undefined ? {} : { versions: v }) };
   } catch {
     return null;
   }
@@ -453,4 +462,10 @@ export function publishDecisionIslandSubjectKey(input: { decisionId: string; inp
     hash.update(Buffer.from(field, "utf16le"));
   }
   return `publish-decision:${hash.digest("hex")}`;
+}
+
+/** cinatra#7468: the key of the revisions one artifacts row stands for, in the row's order. Two reads that name the
+ *  same revisions of the same artifacts give the same key; any other revision gives another one. */
+export function publishItemVersionsKey(targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>): string {
+  return createHash("sha256").update(JSON.stringify(targets.map((t) => [t.artifactId, t.representationRevisionId])), "utf8").digest("base64url");
 }

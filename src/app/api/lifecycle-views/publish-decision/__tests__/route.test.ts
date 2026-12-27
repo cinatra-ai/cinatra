@@ -268,7 +268,7 @@ describe("the artifacts row's widget address", () => {
 
   it("an owned run's artifacts row carries a credentialed address for exactly that row, under this reader", async () => {
     await loadRoute();
-    const { decodePublishDecisionIslandRef, publishDecisionIslandSubjectKey } = await import(
+    const { decodePublishDecisionIslandRef, publishDecisionIslandSubjectKey, publishItemVersionsKey } = await import(
       "@/lib/lifecycle/lifecycle-card-ref"
     );
     const { REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM, verifyReviewIslandCredential } = await import(
@@ -289,7 +289,11 @@ describe("the artifacts row's widget address", () => {
       orgId: "org-widget",
       jti: "jti-1",
     });
-    expect(decodePublishDecisionIslandRef(row!.ref!)).toEqual({ runId: RUN_ID, decisionId: "d1", input: "reviewTargets" });
+    // cinatra#7468: the ref names the revisions the row stands for.
+    const named = decodePublishDecisionIslandRef(row!.ref!);
+    expect(named?.versions).toEqual(expect.any(String));
+    expect(named).toEqual({ runId: RUN_ID, decisionId: "d1", input: "reviewTargets",
+      versions: publishItemVersionsKey(ARTIFACTS_PARKED.surfacedValues.reviewTargets) });
     // One single-use grant per minted address.
     expect(recordIslandCredentialGrant).toHaveBeenCalledTimes(1);
   });
