@@ -1713,6 +1713,43 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
 }
 
+/** Names that carry the answer itself: a field named like one is not sent as a text by asking. */
+const ANSWER_CARRIER_KEYS: ReadonlySet<string> = new Set(["userResponse", "userResponseFieldName", "approvalNote"]);
+
+/**
+ * The name of the question's text field when that is all the question declares,
+ * else null. Decided from the question alone. Every declared property counts,
+ * hidden fields, read-only facts and the approval's own names included.
+ */
+function soleTextField(schema: unknown, xRenderer: unknown): string | null {
+  if (namesItsComponent(schema, xRenderer) || readSchemaFieldGate(schema).kind !== "fields") return null;
+  if (!isPlainSchemaObject(schema) || !isPlainSchemaObject(schema.properties)) return null;
+  const { properties } = schema;
+  const names = Object.keys(properties);
+  if (names.length !== 1) return null;
+  const name = names[0]!;
+  const field = ownValue(properties, name);
+  if (ANSWER_CARRIER_KEYS.has(name) || !isPlainSchemaObject(field) || field.type !== "string" || hasAnyKey(field, ["enum", "oneOf"])) return null;
+  return isFactProperty(properties, name) || isDecisionProperty(properties, name) ? null : name;
+}
+
+/**
+ * The payload of an answer sent by asking, as the page's Continue builds it, or
+ * null when asking keeps its own form: the question is not one plain text field
+ * alone (`soleTextField`), or the text is blank, the approval marker or JSON.
+ */
+export function askedTextPayload(
+  reviewTaskId: string, xRenderer: unknown, schema: unknown, value: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (isSetupGateTaskId(reviewTaskId)) return null;
+  const name = soleTextField(schema, xRenderer);
+  if (name === null || Object.keys(value).length !== 1) return null;
+  const text = ownValue(value, name);
+  if (!isAnswerText(text)) return null;
+  try { JSON.parse(text); return null; } catch { /* Plain text. */ }
+  return buildSchemaFieldGatePayload({ schema, next: value });
+}
+
 // ---------------------------------------------------------------------------
 // The values the WayFlow continue road records (cinatra#4244)
 // ---------------------------------------------------------------------------
