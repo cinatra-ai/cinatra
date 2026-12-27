@@ -91,9 +91,46 @@ export function resolveTimezoneField(input: {
 }
 
 /**
- * The platform's zone list, or `null` when it could not be read. `null` — not a
- * one-entry list — so the caller can tell "the browser offers only UTC" from
- * "the browser told us nothing", and say so.
+ * Names a platform takes but may leave out of its own list (cinatra#6981): UTC,
+ * and today's name of a zone the platform lists under its old one, so a person
+ * finds Asia/Kolkata as well as Asia/Calcutta.
+ */
+const NAMES_A_PLATFORM_LEAVES_OUT = [
+  TIMEZONE_FALLBACK,
+  "Africa/Asmara",
+  "America/Argentina/Buenos_Aires",
+  "America/Argentina/Catamarca",
+  "America/Argentina/Cordoba",
+  "America/Argentina/Jujuy",
+  "America/Argentina/Mendoza",
+  "America/Atikokan",
+  "America/Indiana/Indianapolis",
+  "America/Kentucky/Louisville",
+  "America/Nuuk",
+  "Asia/Ho_Chi_Minh",
+  "Asia/Kathmandu",
+  "Asia/Kolkata",
+  "Asia/Yangon",
+  "Atlantic/Faroe",
+  "Europe/Kyiv",
+  "Pacific/Chuuk",
+  "Pacific/Kanton",
+  "Pacific/Pohnpei",
+];
+
+function isTakenByPlatform(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The platform's zone list with the names above, or `null` when it could not be
+ * read. `null` — not a one-entry list — so the caller can tell "the browser
+ * offers only UTC" from "the browser told us nothing", and say so.
  */
 export function readSupportedTimezones(): string[] | null {
   try {
@@ -103,7 +140,7 @@ export function readSupportedTimezones(): string[] | null {
     if (typeof supportedValuesOf !== "function") return null;
     const zones = supportedValuesOf.call(Intl, "timeZone");
     if (!Array.isArray(zones) || zones.length === 0) return null;
-    return zones;
+    return [...new Set([...zones, ...NAMES_A_PLATFORM_LEAVES_OUT.filter(isTakenByPlatform)])];
   } catch {
     return null;
   }

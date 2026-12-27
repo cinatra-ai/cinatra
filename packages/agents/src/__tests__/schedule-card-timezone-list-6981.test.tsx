@@ -10,11 +10,7 @@ import type { ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-
 
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { ScheduleProposalCardBody } from "../schedule-proposal-card";
-
-const ZONES = [
-  "Africa/Cairo", "America/Chicago", "America/New_York", "Asia/Kolkata", "Asia/Tokyo",
-  "Australia/Sydney", "Europe/Berlin", "Europe/Lisbon", "Europe/London", "UTC",
-];
+import { readSupportedTimezones } from "../trigger-timezone";
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class {
@@ -23,7 +19,6 @@ beforeEach(() => {
     disconnect() {}
   });
   Element.prototype.scrollIntoView ??= () => {};
-  vi.spyOn(Intl, "supportedValuesOf").mockImplementation(() => [...ZONES]);
 });
 
 afterEach(() => {
@@ -44,6 +39,7 @@ const WEEKLY: ProposedSchedule = {
 
 function draw(schedule: ProposedSchedule, canConfirm = true) {
   const confirmed: unknown[] = [];
+  const decided: unknown[] = [];
   const { container } = render(
     <LifecycleCardSurfaceProvider host="chat_thread">
       <ScheduleProposalCardBody
@@ -54,7 +50,10 @@ function draw(schedule: ProposedSchedule, canConfirm = true) {
         }}
         firedOnce={false}
         durationCopy={null}
-        onDecide={async () => ({ kind: "error", message: "unused" })}
+        onDecide={async (...args: unknown[]) => {
+          decided.push(args);
+          return { kind: "error", message: "unused" };
+        }}
         onAdjustAndConfirm={async (next: unknown) => {
           confirmed.push(next);
           return { kind: "error", message: "unused" };
@@ -63,7 +62,7 @@ function draw(schedule: ProposedSchedule, canConfirm = true) {
       />
     </LifecycleCardSurfaceProvider>,
   );
-  return { container, confirmed };
+  return { container, confirmed, decided };
 }
 
 const field = (container: HTMLElement, row: string) =>
@@ -92,13 +91,36 @@ describe("the Timezone field of the schedule card", () => {
     },
   );
 
-  it("does not take a word that is no zone (#6981)", async () => {
-    const { container, confirmed } = draw(ONCE);
+  it.each(["UTC", "Asia/Kolkata", "Asia/Calcutta", "Europe/Kyiv"])(
+    "offers %s from the platform's real list, and it is what is confirmed (#6981)",
+    async (zone) => {
+      const { container, confirmed } = draw(ONCE);
+      fireEvent.input(field(container, "schedule"), { inputType: "insertText", target: { value: zone } });
+      fireEvent.click(await screen.findByRole("option", { name: zone }));
+      await waitFor(() => expect(field(container, "schedule").value).toBe(zone));
+      fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
+      await waitFor(() => expect(confirmed).toEqual([{ ...ONCE, timezone: zone }]));
+    },
+  );
+
+  // red-first-pin: the Timezone field of the schedule card offers only names the platform takes, each once (#6981)
+  it("offers only names the platform takes, each once (#6981)", () => {
+    const zones = readSupportedTimezones()!;
+    expect(new Set(zones).size).toBe(zones.length);
+    for (const zone of zones) {
+      expect(() => new Intl.DateTimeFormat("en-US", { timeZone: zone }), zone).not.toThrow();
+    }
+  });
+
+  it("does not take a word that is no zone, and the zone of the schedule stays (#6981)", async () => {
+    const { container, confirmed, decided } = draw(ONCE);
     fireEvent.input(field(container, "schedule"), { inputType: "insertText", target: { value: "Nowhere" } });
     await screen.findByText("No time zone matches that search.");
     fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
-    await new Promise((done) => setTimeout(done, 20));
-    expect(JSON.stringify(confirmed)).not.toContain("Nowhere");
+    await waitFor(() => expect(confirmed.length + decided.length).toBe(1));
+    // Confirmed as proposed: nothing was changed, so no new schedule is sent.
+    expect(confirmed).toEqual([]);
+    expect(JSON.stringify(decided)).toContain("confirm");
   });
 
   it("is closed for a reader who may not act (#6981)", () => {

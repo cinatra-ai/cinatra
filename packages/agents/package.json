@@ -118,6 +118,7 @@
     "./trigger-service": "./src/trigger-service.ts",
     "./trigger-schedule-propose": "./src/trigger-schedule-propose.ts",
     "./trigger-recurrence": "./src/trigger-recurrence.ts",
+    "./trigger-timezone": "./src/trigger-timezone.ts",
     "./trigger-duration-estimate": "./src/trigger-duration-estimate.ts",
     "./duration-copy": "./src/duration-copy.ts",
     "./integration/register-object-types": "./src/integration/register-object-types.ts",
