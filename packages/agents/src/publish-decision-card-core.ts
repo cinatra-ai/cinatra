@@ -31,6 +31,7 @@ import {
   REVIEWED_ITEMS_INPUT,
   type PublishDecisionCardAnswer,
   type PublishDecisionCardArtifactsRow,
+  type PublishDecisionCardRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
@@ -92,17 +93,18 @@ export async function publishDecisionCardStateForWidgetRun(
 }
 
 /**
- * The rows of the approved items, drawn as the review card draws a gate's targets: a box for each item only while the
+ * The rows of one input's items, drawn as the review card draws a gate's targets: a box for each item only while the
  * card is open, holds several items and every one has its header. Every other reading is one box for all of them,
- * under the headers this reader may read.
+ * under the headers this reader may read. Every box of a declared row carries its label.
  */
 async function reviewedItemRows(
   row: PublishDecisionCardArtifactsRow,
+  input: string,
   runId: string,
   decisionId: string,
   who: PublishDecisionCardActor,
 ): Promise<PublishDecisionCardArtifactsRow[]> {
-  const reading = row.ref === null ? null : await reviewedItemHeaders(runId, decisionId, who);
+  const reading = row.ref === null ? null : await reviewedItemHeaders(input, runId, decisionId, who);
   if (!reading) return [row];
   const { headers, complete, decided } = reading;
   const pairs = decided ? null : reviewGateTargetPairKeys(headers, complete);
@@ -110,14 +112,14 @@ async function reviewedItemRows(
   return headers.map((header, i) => ({ ...row, headers: [header], target: pairs[i] }));
 }
 
-async function reviewedItemHeaders(runId: string, decisionId: string, who: PublishDecisionCardActor) {
+async function reviewedItemHeaders(input: string, runId: string, decisionId: string, who: PublishDecisionCardActor) {
   const orgId = who.orgId ?? who.roleHints.actorOrganizationId;
   if (!orgId) return null;
   try {
     // Keep artifact reads off the static graph of the decision routes.
     const { readProvenPublishDecisionSubject } = await import("./publish-decision-island-subject");
     const actorCtx = { ...who, orgId };
-    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input: REVIEWED_ITEMS_INPUT, actorCtx });
+    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input, actorCtx });
     if (!subject) return null;
     const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
     const reading = await readPinnedTargetHeaders(subject.targets, actorCtx, subject.decided);
@@ -140,19 +142,27 @@ async function cardStateForRun(
   // older than that record (declaredRows null) falls back to the template's current rows. An own key only: a node id
   // that names an Object.prototype member reads as no declaration.
   const declared = decision.declaredRows ?? declaredPublishRowsFor(template.publishRows, decision.nodeId);
+  const inputOf = new Map<PublishDecisionCardRow, string>();
   // Keep unreadable items visible so the panel can explain why Allow is disabled.
   const drawItems = (input: string, label: string | null, surfaced: unknown): PublishDecisionCardArtifactsRow => {
     const targets = normalizeReviewTargets(surfaced);
     const ref = targets.ok
       ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
       : null;
-    return { kind: "artifacts", label, ref, islandSrc: null, headers: null, target: null };
+    const row: PublishDecisionCardArtifactsRow = { kind: "artifacts", label, ref, islandSrc: null, headers: null, target: null };
+    inputOf.set(row, input);
+    return row;
   };
   const values = decision.surfacedValues;
-  const rows = publishDecisionCardRows(declared, values, (row, value) => drawItems(row.input, row.label, value));
+  const drawn = publishDecisionCardRows(declared, values, (row, value) => drawItems(row.input, row.label, value));
   if (Object.prototype.hasOwnProperty.call(values, REVIEWED_ITEMS_INPUT)) {
-    const row = drawItems(REVIEWED_ITEMS_INPUT, null, values[REVIEWED_ITEMS_INPUT]);
-    rows.unshift(...(await reviewedItemRows(row, run.id, decision.id, who)));
+    drawn.unshift(drawItems(REVIEWED_ITEMS_INPUT, null, values[REVIEWED_ITEMS_INPUT]));
+  }
+  const rows: PublishDecisionCardRow[] = [];
+  for (const row of drawn) {
+    const input = inputOf.get(row);
+    if (input === undefined) rows.push(row);
+    else rows.push(...(await reviewedItemRows(row as PublishDecisionCardArtifactsRow, input, run.id, decision.id, who)));
   }
   const common = {
     runId: run.id,

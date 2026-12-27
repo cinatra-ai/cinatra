@@ -620,6 +620,28 @@ describe("the approved items", () => {
     expect(decisions.readRevisionsMadeByRun).not.toHaveBeenCalled();
   });
 
+  it("draws the items of an agent's own row the same way, under its label", async () => {
+    const ids = ["r3", "r1"];
+    park(ids, {
+      surfacedValues: { senderEmail: "a@example.org", emailBodies: targets(ids), callToAction: "Call us" },
+      declaredRows: [
+        { label: "From", input: "senderEmail" }, { kind: "artifacts", label: "Emails", input: "emailBodies" },
+        { label: "Call to action", input: "callToAction" },
+      ],
+    });
+    const card = await read();
+    expect(card, "one box per email, each with its header").toMatchObject({ rows: [
+      { label: "From", value: "a@example.org" },
+      ...ids.map((revisionId, i) => ({
+        kind: "artifacts", label: "Emails", ref: expect.any(String), headers: [{ revisionId, title: `Draft a${i}` }], target: revisionId,
+      })),
+      { label: "Call to action", value: "Call us" },
+    ] });
+    expect(parsePublishDecisionCardState(card)).toEqual(card);
+    if (card.state === "none") throw new Error("expected a card");
+    expect(decodePublishDecisionIslandRef((card.rows[1] as { ref: string }).ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "emailBodies" });
+  });
+
   it("uses the historical read for a decided subject", async () => {
     park(["r1"], { status: "expired" });
     artifacts.readArtifactForSettledReview.mockReturnValue({ kind: "ok", artifact: {

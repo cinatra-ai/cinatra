@@ -1056,6 +1056,18 @@ describe("the XV.1 row anchors", () => {
     expect(panel.querySelector("iframe")).not.toBeNull();
   });
 
+  it("draws the label of a declared row once above the boxes of its items", async () => {
+    const boxes = ["r1", "r2"].map((id) => ({ ...approved(id), label: "Emails" }));
+    stateMock.mockResolvedValue({ ...PENDING, rows: [TEXT, ...boxes, LIST] });
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    expect(Array.from(root.querySelectorAll('[data-conformance-id="review-target-header"]'), (el) => /Draft r\d/.exec(el.textContent!)?.[0]))
+      .toEqual(["Draft r1", "Draft r2"]);
+    const labels = Array.from(root.querySelectorAll("dt")).filter((el) => el.textContent === "Emails");
+    expect(labels.map((el) => el.className === "sr-only")).toEqual([false, true]);
+    expect(Array.from(root.querySelectorAll("iframe"), (el) => new URL(el.src).searchParams.get("target"))).toEqual(["r1", "r2"]);
+  });
+
   it("draws several headers over one box for all items", async () => {
     const headers = [...approved("r1").headers, ...approved("r2").headers];
     stateMock.mockResolvedValue({ ...PENDING, rows: [{ ...ITEMS, label: null, headers }] });

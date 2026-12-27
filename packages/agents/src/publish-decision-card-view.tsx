@@ -53,7 +53,7 @@ import {
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
-import { parsePublishDecisionCardState, publishIslandAddress } from "./publish-decision-card-transport";
+import { parsePublishDecisionCardState, publishIslandAddress, sameItemsRow } from "./publish-decision-card-transport";
 import { decidePublishDecisionCardAction, getPublishDecisionCardStateAction } from "./publish-decision-card-actions";
 import { ReviewTargetFrame, reviewTargetIslandSrc } from "./review-gate-card";
 import { runStatusIsTerminal } from "./run-surface-status";
@@ -310,11 +310,13 @@ const ALLOW_WAITS = "Allow waits until the items are shown.";
  * artifacts row's review-target island (C1b). */
 function PublishRow({
   row,
+  labelDrawn,
   onRetry,
   readingKey,
   onReading,
 }: {
   row: PublishDecisionCardRow;
+  labelDrawn: boolean;
   onRetry: () => void;
   readingKey: string;
   onReading: ItemsReadingSink;
@@ -338,7 +340,7 @@ function PublishRow({
         </div>
       );
     case "artifacts":
-      return <ArtifactsRow row={row as PublishDecisionCardArtifactsRow} onRetry={onRetry} readingKey={readingKey} onReading={onReading} />;
+      return <ArtifactsRow row={row as PublishDecisionCardArtifactsRow} labelDrawn={labelDrawn} onRetry={onRetry} readingKey={readingKey} onReading={onReading} />;
     case null:
       return null;
     default: {
@@ -482,11 +484,14 @@ function useHeldArtifactsAddress(
  */
 function ArtifactsRow({
   row,
+  labelDrawn,
   onRetry,
   readingKey,
   onReading,
 }: {
   row: PublishDecisionCardArtifactsRow;
+  /** An earlier box of the same row draws the label: this one keeps it for a screen reader only. */
+  labelDrawn: boolean;
   onRetry: () => void;
   readingKey: string;
   onReading: ItemsReadingSink;
@@ -533,7 +538,7 @@ function ArtifactsRow({
   if (row.ref === null || src === null) {
     return (
       <div className="min-w-0" data-conformance-id="publish-row-items-refused">
-        {row.label !== null && <dt className={KICK}>{row.label}</dt>}
+        {row.label !== null && <dt className={labelDrawn ? "sr-only" : KICK}>{row.label}</dt>}
         <Value className="text-xs text-muted-foreground" data-publish-row-kind="artifacts" data-publish-row-unavailable="">
           These items could not be shown.
         </Value>
@@ -542,7 +547,7 @@ function ArtifactsRow({
   }
   return (
     <div className="min-w-0" data-conformance-id={empty ? "publish-row-items-empty" : "publish-row-items"}>
-      {row.label !== null && <dt className={KICK}>{row.label}</dt>}
+      {row.label !== null && <dt className={labelDrawn ? "sr-only" : KICK}>{row.label}</dt>}
       <Value className={row.label === null ? "min-w-0 max-w-full" : "mt-1 min-w-0 max-w-full"} data-publish-row-kind="artifacts">
         <ReviewTargetFrame
           headers={row.headers}
@@ -664,7 +669,10 @@ export function PublishDecisionCard({
     row.kind === "artifacts" && row.target !== null ? reviewTargetPairKey(row.target, index) : String(index);
   const drawRow = (row: PublishDecisionCardRow, index: number) => {
     const key = rowKey(row, index);
-    return <PublishRow key={key} readingKey={key} onReading={reportReading} row={row} onRetry={reload} />;
+    return (
+      <PublishRow key={key} readingKey={key} onReading={reportReading} row={row}
+        labelDrawn={sameItemsRow(state.rows[index - 1], row)} onRetry={reload} />
+    );
   };
   const itemsKeys =
     state.state === "pending" && state.mayDecide

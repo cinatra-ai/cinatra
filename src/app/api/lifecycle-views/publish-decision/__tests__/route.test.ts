@@ -296,6 +296,9 @@ describe("the artifacts row's widget address", () => {
     const { REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM, verifyReviewIslandCredential } = await import(
       "@/lib/lifecycle/review-island-credential"
     );
+    const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts: [] };
+    readProvenPublishDecisionSubject.mockResolvedValue({ targets: ARTIFACTS_PARKED.surfacedValues.reviewTargets, decided: false });
+    readPinnedTargetHeaders.mockResolvedValue({ complete: true, headers: [header] });
     const row = await artifactsRowOf(await GET(request(RUN_ID)));
     expect(row?.ref).not.toBeNull();
     expect(row?.islandSrc ?? null).not.toBeNull();
@@ -303,7 +306,7 @@ describe("the artifacts row's widget address", () => {
     expect(address.pathname).toBe("/lifecycle/review-island");
     expect(address.searchParams.get("ref")).toBe(row!.ref);
     expect(address.searchParams.has("target")).toBe(false);
-    expect(row).toMatchObject({ headers: null, target: null });
+    expect(row).toMatchObject({ headers: [header], target: null });
     const sealed = verifyReviewIslandCredential(address.searchParams.get(REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM)!);
     expect(sealed).toMatchObject({
       subject: "publish-decision",

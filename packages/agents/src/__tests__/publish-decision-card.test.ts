@@ -215,6 +215,7 @@ describe("the artifacts row (C1b)", () => {
   const item = (revisionId: string) => ({
     ...aggregate, headers: [heading(revisionId)], target: revisionId,
   });
+  const declared = (revisionId: string) => ({ ...item(revisionId), label: "Page" });
   const parse = (rows: unknown[]) => parsePublishDecisionCardState({ ...COMMON, state: "expired", rows });
   const dozen = Array.from({ length: 12 }, (_, i) => item(String(i)));
 
@@ -222,6 +223,14 @@ describe("the artifacts row (C1b)", () => {
     const rows = [...dozen, ...Array(4).fill(ARTIFACTS_ROW)];
     expect(parse(rows)).toMatchObject({ rows });
     expect(parse([item("a"), ...Array(5).fill(ARTIFACTS_ROW)])).toBeNull();
+  });
+
+  it("a declared row drawn as one box per item counts as one row", () => {
+    const boxes = dozen.map((row) => ({ ...row, label: "Page" }));
+    const rows = [item("a"), ...boxes, ...Array(3).fill(ARTIFACTS_ROW)];
+    expect(parse(rows), "every box keeps its own header").toMatchObject({ rows });
+    expect(parse([...rows, ARTIFACTS_ROW])).toBeNull();
+    expect(parse([{ ...aggregate, label: "Page", headers: [heading("a"), heading("b")] }])).not.toBeNull();
   });
 
   it("one box for all items carries every header it was given, or none", () => {
@@ -246,7 +255,8 @@ describe("the artifacts row (C1b)", () => {
     ["missing ref", [{ ...item("a"), ref: null }]],
     ["text header", [{ ...COMMON.rows[0], headers: [heading("a")] }]],
     ["list header", [{ ...LIST_ROW, headers: [heading("a")] }]],
-    ["declared header", [{ ...item("a"), label: "Page" }]],
+    ["duplicate revision in one declared row", [declared("a"), declared("a")]],
+    ["too many items in one declared row", [...dozen.map((row) => ({ ...row, label: "Page" })), declared("extra")]],
     ["duplicate revision", [item("a"), item("a")]],
     ["two aggregate rows", [aggregate, aggregate]],
     ["aggregate first", [aggregate, item("a")]],

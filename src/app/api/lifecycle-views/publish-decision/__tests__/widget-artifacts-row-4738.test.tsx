@@ -13,7 +13,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-publish-decision-widget-wiring";
 
@@ -113,6 +113,11 @@ let container: HTMLDivElement;
 let root: Root;
 let originalFetch: typeof globalThis.fetch;
 let reads = 0;
+
+// The card's read loads this module on first use; loaded here, it does not race the flush below.
+beforeAll(async () => {
+  await import("../../../../../../packages/agents/src/publish-decision-island-subject");
+});
 
 beforeEach(() => {
   vi.clearAllMocks();

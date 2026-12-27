@@ -62,7 +62,7 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
     if (row.headers === null) {
       return row.target === null ? { kind: "artifacts", label, ref, islandSrc, headers: null, target: null } : null;
     }
-    if (label !== null || ref === null) return null;
+    if (ref === null) return null;
     const reading = readTargetHeaders(row.headers);
     if (!reading || reading.headers.length === 0) return null;
     const { headers } = reading;
@@ -87,6 +87,12 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
   return isText(label) && isText(value) ? { label, value } : null;
 }
 
+/** Two boxes of one declared artifacts row: the same label and address, each box with an item of its own. */
+export function sameItemsRow(before: PublishDecisionCardRow | undefined, row: PublishDecisionCardRow): boolean {
+  return before?.kind === "artifacts" && row.kind === "artifacts" && row.label !== null &&
+    before.target !== null && row.target !== null && before.label === row.label && before.ref === row.ref;
+}
+
 /**
  * Parse a transport answer back into the state, or `null` for anything this build cannot read. `null` is a FAILURE,
  * never a state. Fields a state does not carry are dropped.
@@ -97,9 +103,12 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
   if (d.state === "none") return PUBLISH_DECISION_CARD_NONE;
   if (!isText(d.runId) || d.runId.length === 0 || !isText(d.agentName) || !Array.isArray(d.rows)) return null;
   const rows: PublishDecisionCardRow[] = [];
-  if (d.rows.length > PUBLISH_ROWS_MAX + LIFECYCLE_TARGET_HEADERS_MAX) return null;
+  if (d.rows.length > (PUBLISH_ROWS_MAX + 1) * LIFECYCLE_TARGET_HEADERS_MAX) return null;
   const targets = new Set<ReviewTargetKey>();
   let leading = 0;
+  // A declared artifacts row is one row, also when it is drawn as one box for each of its items.
+  let declared = 0;
+  let boxes = new Set<ReviewTargetKey>();
   for (const row of d.rows as unknown[]) {
     const parsed = parseRow(row);
     if (parsed === null) return null;
@@ -108,10 +117,16 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
       if (parsed.kind === "artifacts" && parsed.target !== null) targets.add(parsed.target);
       leading++;
       if (leading > 1 && targets.size !== leading) return null;
+    } else if (parsed.kind === "artifacts" && parsed.target !== null && sameItemsRow(rows.at(-1), parsed)) {
+      if (boxes.has(parsed.target) || boxes.size >= LIFECYCLE_TARGET_HEADERS_MAX) return null;
+      boxes.add(parsed.target);
+    } else {
+      declared++;
+      boxes = new Set(parsed.kind === "artifacts" && parsed.target !== null ? [parsed.target] : []);
     }
     rows.push(parsed);
   }
-  if (rows.length - leading > PUBLISH_ROWS_MAX) return null;
+  if (declared > PUBLISH_ROWS_MAX) return null;
   const common = { runId: d.runId, agentName: d.agentName, rows };
   switch (d.state) {
     case "pending":
