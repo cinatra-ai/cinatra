@@ -52,7 +52,7 @@ export async function agentApprovalAccessTargetRefusal(input: {
 /**
  * Write the chosen access onto the published agent through the install path
  * the marketplace uses: setExtensionInstallAccess(kind "agent_template") writes
- * the canonical extension_access_policy and mirrors it to
+ * extension_access_policy in the same transaction as
  * agent_templates.agent_auth_policy, which run enforcement reads. Until it
  * lands the agent stays at its restrictive default (fail-closed).
  *

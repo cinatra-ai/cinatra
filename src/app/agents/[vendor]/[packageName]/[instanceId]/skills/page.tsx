@@ -2,13 +2,10 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { readAgentRunById } from "@cinatra-ai/agents/store";
 import { readRunCrumbIdentity } from "@cinatra-ai/agents/run-crumb-identity";
-import type { ActorRoleHints } from "@cinatra-ai/agents/auth-policy";
-import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { runReaderFromSession } from "@cinatra-ai/agents/run-reader";
 import { AuthzError } from "@/lib/authz";
 import {
   getAuthSession,
-  isPlatformAdmin,
-  resolveOrgRoleForSession,
   signInRedirectTarget,
 } from "@/lib/auth-session";
 import { redirect } from "next/navigation";
@@ -118,19 +115,7 @@ export default async function AgentPackageInstanceSkillsPage({
   // told it exists.
   const session = await getAuthSession();
   if (!session) redirect(await signInRedirectTarget());
-  const actor: PrimitiveActorContext = {
-    actorType: "human",
-    source: "ui",
-    userId: session.user?.id ?? undefined,
-  };
-  const roles: ActorRoleHints = {
-    platformRole: isPlatformAdmin(session) ? "platform_admin" : "member",
-    orgRole: await resolveOrgRoleForSession({
-      user: { id: session.user.id },
-      session: session.session,
-    }),
-    actorOrganizationId: session.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor, roles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>>;
   try {
     run = await readAgentRunById(instanceId, actor, roles);

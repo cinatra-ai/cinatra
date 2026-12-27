@@ -1,9 +1,11 @@
 // ---------------------------------------------------------------------------
 // §I INPUT HIERARCHY — `PromptField`'s PRIMARY variant is OPT-IN (#2865).
 // ---------------------------------------------------------------------------
-// Design: `specs/app-lifecycle-cards.html` §I at
-// 60b27dfbb8a2a1594e6e88333cc5c048c244e640 — `.composer.primary { border-color:
-// var(--line-strong); }`.
+// Design: `specs/shadcn-neutral/app-lifecycle-cards.html` §I: `.composer` is a
+// filled field with a transparent edge, the 2xl radius and no shadow. That is
+// the field primitive (`src/components/ui/input.tsx`), and so is its focus
+// (cinatra#7076). The retro pack keeps the raised ground and the strong edge of
+// its own drawing (`specs/app-lifecycle-cards.html`): `retro.css` holds them.
 //
 // `PromptField` backs TWO surfaces: the conversation's chat box, which §I makes
 // the one primary input, and the run panel's field-assist input, which §I does
@@ -24,6 +26,9 @@ const SOURCE = readFileSync(
   path.join(__dirname, "..", "prompt-field.tsx"),
   "utf8",
 );
+const ROOT = path.join(__dirname, "..", "..", "..", "..");
+const INPUT = readFileSync(path.join(ROOT, "src/components/ui/input.tsx"), "utf8");
+const RETRO = readFileSync(path.join(ROOT, "packages/design/src/retro.css"), "utf8");
 
 describe("PromptField §I primary variant (#2865)", () => {
   it("declares the variant as an optional boolean, defaulted OFF", () => {
@@ -31,33 +36,47 @@ describe("PromptField §I primary variant (#2865)", () => {
     expect(SOURCE).toMatch(/\n\s*primary = false,/);
   });
 
-  it("applies `border-line-strong` only when promoted, and `border-line` otherwise", () => {
-    expect(SOURCE).toContain(
-      '${primary ? "border-line-strong" : "border-line"}',
-    );
-    // The one place the field container's edge is decided — no second,
-    // unconditional `border-line-strong` that would promote every consumer.
-    expect(SOURCE.match(/border-line-strong/g)).toHaveLength(1);
+  /** The one class list of the field container, for each form. */
+  const container = /className=\{`relative flex items-end gap-1 \$\{primary \? "([^"]*)" : "([^"]*)"\} /.exec(SOURCE);
+  const promoted = (container?.[1] ?? "").split(" ");
+
+  it("draws the promoted field as the field primitive: filled, no visible edge, the 2xl radius, no shadow", () => {
+    expect(container, "the container decides its look in one place").not.toBeNull();
+    for (const stock of ["rounded-2xl", "border", "border-transparent", "bg-input/50"]) {
+      expect(promoted, stock).toContain(stock);
+      expect(INPUT.split(/[\s"]+/), `the field primitive holds ${stock}`).toContain(stock);
+    }
+    expect(promoted.filter((name) => /(^|:)shadow-/.test(name))).toEqual([]);
+    expect(SOURCE).not.toContain("border-line-strong");
   });
 
-  it("keeps the box, the raised ground and the send affordance the promoted input needs", () => {
-    // §I: the chat box keeps all three and takes the line-strong edge.
-    expect(SOURCE).toMatch(
-      /relative flex items-end gap-1 \$\{primary \? "rounded-chip" : "rounded-control"\} border \$\{primary [^}]*\} bg-surface-strong shadow-sm/,
+  it("draws the focus of the text box as the field primitive does: the ring colour and a 3px ring at 30%", () => {
+    for (const value of ["border-ring", "ring-3", "ring-ring/30"]) {
+      expect(promoted, value).toContain(`has-[[role=textbox]:focus-visible]:${value}`);
+      expect(INPUT.split(/[\s"]+/), `the field primitive holds ${value}`).toContain(`focus-visible:${value}`);
+    }
+    // The focus of the plus or the send button is not the focus of the field.
+    expect(promoted.filter((name) => name.startsWith("focus-within:"))).toEqual([]);
+  });
+
+  it("keeps every other field as it was: the box, the raised ground, the ordinary edge and the shadow", () => {
+    expect(container?.[2]).toBe(
+      "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md",
     );
     expect(SOURCE).toContain("aria-label={pending ? stopAriaLabel : submitAriaLabel}");
   });
 
-  it("gives only the promoted field the composer's 8px radius, and every other field keeps its own", () => {
-    // §I: "the composer takes the 8px radius the prompt window already gives a
-    // conversational input, and every colour is a shared token" — the shared
-    // `--r-chip` token (8px) goes to the promoted field alone. A field that says
-    // nothing (the run's prompt window, drawn at 10px) keeps `rounded-control`.
-    expect(SOURCE).toContain('${primary ? "rounded-chip" : "rounded-control"}');
-    // One place decides it — no second, unconditional `rounded-chip` that would
-    // move every consumer — and no arbitrary radius value.
-    expect(SOURCE.match(/rounded-chip/g)).toHaveLength(1);
-    expect(SOURCE).not.toMatch(/rounded-\[8px\]/);
+  it("keeps the retro look of the promoted field: the 8px corner, the strong edge, the raised ground, the shadow", () => {
+    // The slot is on the promoted field alone, so the rules reach no other field.
+    expect(SOURCE).toContain('{...(primary ? { "data-slot": "prompt-field-primary" } : {})}');
+    const rule = (state: string) =>
+      new RegExp(
+        String.raw`\n:where\(\[data-theme="retro"\]\) \[data-slot="prompt-field-primary"\]${state} \{([^}]*)\}`,
+      ).exec(RETRO)?.[1].replace(/\s+/g, " ").trim();
+    expect(rule("")).toBe(
+      "border-color: var(--line-strong); border-radius: var(--r-chip); background-color: var(--surface-strong); box-shadow: var(--shadow-sm);",
+    );
+    expect(rule(":focus-within")).toBe("border-color: var(--border); box-shadow: var(--shadow-md);");
   });
 
   it("emits a conformance id only when the host asks for one", () => {

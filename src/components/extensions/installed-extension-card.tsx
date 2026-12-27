@@ -123,6 +123,13 @@ export type InstalledExtensionCardProps = {
    */
   actions?: ReactNode;
   /**
+   * The agent and assistant cards draw a 208px action column in the design (the
+   * installed card 176px): their two text links side by side do not fit 176px
+   * (cinatra#7120). With it the three panels stand side by side only from lg:
+   * beside the sidebar, 340px + 208px does not fit the card below that width.
+   */
+  wideActions?: boolean;
+  /**
    * Description clamp — 2 lines everywhere since cinatra#1005: §VI
    * (Installed extensions) caps the card description at two lines, matching
    * the derived §VII "Agent card (All Agents)" (cinatra#1007 / design#25).
@@ -259,6 +266,7 @@ export function InstalledExtensionCard({
   updateChip,
   specLineMuted = false,
   actions,
+  wideActions = false,
   archived = false,
   configurationNeeds,
   className,
@@ -280,6 +288,8 @@ export function InstalledExtensionCard({
   // for every state. Only their muted flag is driven by `greyed` (archived OR
   // needs-review); for an active/archived card `greyed === archived`, so these
   // render exactly as merged in the §III layout (#1273).
+  const rowLayout = wideActions ? "lg:flex-row lg:items-stretch" : "md:flex-row md:items-stretch";
+
   const panels = (
     <>
       {/* LEFT — the ListingCard mark at listing-card width, carrying the
@@ -343,7 +353,7 @@ export function InstalledExtensionCard({
             </span>
           </div>
         }
-        className="p-4 md:w-[340px] md:shrink-0"
+        className={cn("p-4", wideActions ? "lg:w-[340px] lg:shrink-0" : "md:w-[340px] md:shrink-0")}
         detailHref={accentDetailHref}
         onActivate={onAccentActivate}
         activateLabel={accentLabel}
@@ -399,7 +409,10 @@ export function InstalledExtensionCard({
           className={cn(
             // gap-[9px]: the drawing's exact 9px actions-panel gap (a layout
             // arbitrary, not a color/type one — cinatra#803 convention).
-            "flex flex-col items-center justify-center gap-[9px] border-t border-line p-4 md:w-[176px] md:shrink-0 md:border-l md:border-t-0",
+            "flex flex-col items-center justify-center gap-[9px] border-t border-line p-4",
+            wideActions
+              ? "lg:w-[208px] lg:shrink-0 lg:border-l lg:border-t-0"
+              : "md:w-[176px] md:shrink-0 md:border-l md:border-t-0",
             greyed && "opacity-70",
           )}
         >
@@ -421,7 +434,8 @@ export function InstalledExtensionCard({
         data-accent={accentColor}
         data-archived={archived ? "" : undefined}
         className={cn(
-          "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm md:flex-row md:items-stretch",
+          "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm",
+          rowLayout,
           className,
         )}
       >
@@ -447,7 +461,7 @@ export function InstalledExtensionCard({
         className,
       )}
     >
-      <div className="flex flex-col md:flex-row md:items-stretch">{panels}</div>
+      <div className={cn("flex flex-col", rowLayout)}>{panels}</div>
       {/* BOTTOM — post-install needs-review strip (cinatra#1057). */}
       <NeedsReviewStrip connectors={configurationNeeds!} />
     </div>

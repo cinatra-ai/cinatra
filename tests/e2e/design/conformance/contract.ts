@@ -784,6 +784,16 @@ export function reviewTargetHeaderDriver(
         );
         await expect(tag).toHaveText(artifactKindLabelFor(seed.objectType));
         await expect(header).toContainText(seed.objectType);
+        // "… the identity line, which also names the one renderer …"
+        // (lifecycle-cards §XIII.7): drawn only where the display declares
+        // it, and nowhere else.
+        const drawnBy = header.locator("[data-review-target-drawn-by]");
+        if (seed.display) {
+          await expect(drawnBy).toHaveCount(1);
+          await expect(drawnBy).toHaveText(`drawn by ${seed.display.drawnBy} ·`);
+        } else {
+          await expect(drawnBy).toHaveCount(0);
+        }
         // "… the pinned representation revision (shown as a mono revision id
         // with a pinned marker) …". Both readings are derived through the
         // projection section the product draws with: the revision the header
@@ -806,7 +816,7 @@ export function reviewTargetHeaderDriver(
         // `reviewTargetRowFacts` against the harness's fixed instant, so this
         // asserts the shipped chain composer → component and not a fact the
         // fixture handed the component to print back.
-        for (const fact of reviewTargetRowFacts(seed.row, now)) {
+        for (const fact of reviewTargetRowFacts(seed.row, now, seed.display?.facts ?? null)) {
           await expect(header).toContainText(fact);
         }
         // "The header is inert: it exposes no edit control and no revision
@@ -6025,10 +6035,10 @@ const CHAT_COMPOSER_PRIMARY_DRIVER: SurfaceDriver = {
     const field = root.locator('[data-conformance-id="chat-composer-primary"]');
     await expect(field).toBeVisible();
     // §I: the chat box is the one primary input, and a card's subordinate note
-    // field can never read as its peer. The heavier edge is what draws that
-    // difference, and the shipped field takes it from its own `primary`
-    // declaration.
-    await expect(field).toHaveClass(/border-line-strong/);
+    // field can never read as its peer. The fill of the field primitive is what
+    // draws that difference, and the shipped field takes it from its own
+    // `primary` declaration.
+    await expect(field).toHaveClass(/(^| )bg-input\/50( |$)/);
     // It is an input, not a picture of one.
     await expect(field.locator("[contenteditable]")).toBeVisible();
   },
