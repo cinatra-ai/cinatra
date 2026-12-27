@@ -68,7 +68,7 @@ describe("the publish card's mounts (cinatra#4150)", () => {
 
   it("the run panel keeps a SETTLED decision's card beside its working and review surface, as the stepper does", () => {
     // A settled decision is a record, not a held card: the arm that returns the working or review surface draws the
-    // one card element above its box only for a SETTLED read (`publishDecisionIsSettled`: never `pending`, never `none`),
+    // one card element beside its box only for a SETTLED read (`publishDecisionIsSettled`: never `pending`, never `none`),
     // and the plate draws it otherwise.
     const source = read(PANEL);
     const arm = source.indexOf("if (!parkedAtPublishGate && (reviewScreenNode !== null || runIsWorking)) {");
@@ -78,7 +78,7 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     const box = source.indexOf("data-run-review-slot={reviewCardDrawn ? \"review\" : \"working\"}", arm);
     const armHead = source.slice(arm, box);
     expect(armHead).toMatch(
-      /const settledPublishCard = publishDecisionIsSettled\(publishRead\) \? publishCard : null;\s*return \(\s*<>\s*\{settledPublishCard\}\s*<section/,
+      /const settledPublishCard = publishDecisionIsSettled\(publishRead\) \? publishCard : null;\s*return \(\s*<>\s*\{publishFollowsReview \? null : settledPublishCard\}\s*<section/,
     );
     // A `pending` read is never classed as settled beside the working surface.
     expect(source).not.toMatch(/publishRead\.state\.state !== "none"/);
@@ -104,8 +104,9 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     expect(source).toContain("onRunChangeSignal={onRunChangeSignal}");
     expect(source).toContain("publishRead={publishRead}");
     // The turn's own placement and both moved placements draw it, exactly where they draw the hitl screen.
-    expect(source).toContain("{turnCarriesSettledSchedule ? null : publishCard}");
-    expect(source.match(/<div data-agent-run-screen-slot=\{runId\}>\{hitlScreen\}\{publishCard\}<\/div>/g)).toHaveLength(2);
+    expect(source).toContain("{publishAtScreen || publishBelowPanel ? null : publishCard}");
+    expect(source).toContain("{publishBelowPanel ? publishCard : null}");
+    expect(source.match(/<div data-agent-run-screen-slot=\{runId\}>\{hitlScreen\}\{publishAtScreen \? publishCard : null\}<\/div>/g)).toHaveLength(2);
   });
 
   it("the run panel asks the publish arm before its review screen, its working box and its review report", () => {
@@ -154,9 +155,9 @@ describe("the publish card's mounts (cinatra#4150)", () => {
     // produced-review park and ref the shared reader retains): all stale, so the card's arm is the ladder's FIRST arm.
     expect(source).toMatch(/const parkedAtPublishGate = publishGateIsOpen\(publishRead, status\);/);
     expect(source).not.toMatch(/status === "pending_approval" && publishGateIsOpen/);
-    // A SETTLED decision (never `pending`, never `none`) keeps its reading above the stage card.
+    // A SETTLED decision (never `pending`, never `none`) keeps its reading beside the stage card.
     expect(source).toContain(
-      "if (!parkedAtPublishGate && publishCard !== null && publishDecisionIsSettled(publishRead)) {",
+      "const settledPublishCard = publishDecisionIsSettled(publishRead) ? publishCard : null;",
     );
     expect(source).not.toMatch(/publishRead\.state\.state !== "none"/);
     const ladder = source.indexOf("  let stageCard: ReactNode = null;");

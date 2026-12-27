@@ -2326,6 +2326,7 @@ export type RunReviewSlot = {
   ref: string | null;
   awaiting: boolean;
   producedReviewPark?: boolean;
+  beforePublishDecision?: boolean;
   /** Stable refresh identity (#3942), never a decision/action reference. */
   reviewTaskId?: string | null;
   /** SSR-only identities actually composed into the run rail (#3942). */
@@ -2348,6 +2349,7 @@ export const EMPTY_RUN_REVIEW_SLOT: RunReviewSlot = {
   ref: null,
   awaiting: false,
   producedReviewPark: false,
+  beforePublishDecision: false,
 };
 
 /**
@@ -2604,13 +2606,14 @@ export function markedReviewGateCard(input: {
  *  surface cannot invent a shape the route does not send. */
 export function parseRunReviewSlot(data: unknown): RunReviewSlot | null {
   const slot = (data as {
-    reviewGate?: { ref?: unknown; awaiting?: unknown; reviewTaskId?: unknown; producedReviewPark?: unknown };
+    reviewGate?: { ref?: unknown; awaiting?: unknown; reviewTaskId?: unknown; producedReviewPark?: unknown; beforePublishDecision?: unknown };
   })
     ?.reviewGate;
   if (!slot || typeof slot !== "object" || Array.isArray(slot)) return null;
   return {
     ref: typeof slot.ref === "string" && slot.ref.length > 0 ? slot.ref : null,
     awaiting: Boolean(slot.awaiting),
+    beforePublishDecision: slot.beforePublishDecision === true,
     producedReviewPark: Boolean(slot.producedReviewPark),
     // Seeds without display identity keep the current parsed slot shape.
     ...("reviewTaskId" in slot ? {
@@ -3006,16 +3009,23 @@ export function useRunReviewSlot({
       ? initial.reviewTaskId
       : null;
   const [seenInitialGateId, setSeenInitialGateId] = useState(initialGateId);
-  if (seenInitialGateId !== initialGateId) {
+  const initialBeforePublish = initial?.beforePublishDecision === true;
+  const [seenBeforePublish, setSeenBeforePublish] = useState(initialBeforePublish);
+  if (seenInitialGateId !== initialGateId || seenBeforePublish !== initialBeforePublish) {
+    setSeenBeforePublish(initialBeforePublish);
     setSeenInitialGateId(initialGateId);
     if (
       initial != null &&
       initialGateId !== null &&
       !rekeyed &&
-      slot.reviewTaskId !== initialGateId
+      (slot.reviewTaskId !== initialGateId || Boolean(slot.beforePublishDecision) !== initialBeforePublish)
     ) {
-      lastAnswerRef.current = initial;
-      setSlot(initial);
+      // A new decision can change the order without changing the review ticket.
+      const adopted = slot.reviewTaskId === initialGateId
+        ? { ...slot, beforePublishDecision: initialBeforePublish }
+        : initial;
+      lastAnswerRef.current = adopted;
+      setSlot(adopted);
       setProbe((prev) =>
         prev.answered && prev.parkLooks === 0 ? prev : { ...prev, answered: true, parkLooks: 0 },
       );
@@ -3523,6 +3533,7 @@ export function useRunReviewSlot({
                   merged.ref !== null &&
                   merged.ref !== last.ref &&
                   merged.awaiting === last.awaiting &&
+                  Boolean(merged.beforePublishDecision) === Boolean(last.beforePublishDecision) &&
                   merged.producedReviewPark === last.producedReviewPark &&
                   // Display identity grants no authority, but a different gate
                   // must resolve its own ticket even if the old gate is pending.
@@ -3546,6 +3557,7 @@ export function useRunReviewSlot({
                   changed =
                     merged.ref !== last.ref ||
                     merged.awaiting !== last.awaiting ||
+                    Boolean(merged.beforePublishDecision) !== Boolean(last.beforePublishDecision) ||
                     merged.producedReviewPark !== last.producedReviewPark;
                   lastAnswerRef.current = merged;
                   setSlot(merged);

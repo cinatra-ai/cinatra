@@ -237,7 +237,7 @@ describe("the review-slot reader asks with the host's own credential", () => {
           json: async () => ({
             ...SEED_BODY,
             status: "pending_approval",
-            reviewGate: { ref: "lcr-park", awaiting: false, producedReviewPark: true },
+            reviewGate: { ref: "lcr-park", awaiting: false, producedReviewPark: true, beforePublishDecision: true },
           }),
         } as unknown as Response;
       }),
@@ -248,6 +248,7 @@ describe("the review-slot reader asks with the host's own credential", () => {
       ref: "lcr-park",
       awaiting: false,
       producedReviewPark: true,
+      beforePublishDecision: true,
     });
   });
 

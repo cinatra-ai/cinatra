@@ -1249,6 +1249,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: taskId,
         awaiting: false,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(parked)).toBe("review");
       // …while the run itself has not reached any terminal status.
@@ -1268,6 +1269,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: taskId,
         awaiting: false,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(decidedButHeld)).toBe("review");
 
@@ -1284,6 +1286,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: taskId,
         awaiting: false,
         parkedOnProducedReview: false,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(released)).toBe("review");
       expect((await readRun(runId))?.status).toBe("completed");
@@ -1302,6 +1305,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: null,
         awaiting: true,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(slot)).toBe("working");
     });
@@ -1320,6 +1324,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: null,
         awaiting: false,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(slot)).toBe("working");
       expect((await hold.resolveProducedReviewHold(ORG, runId)).held).toBe(true);
@@ -1347,6 +1352,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: linkedTask.review_task_id,
         awaiting: false,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
     });
 
@@ -1369,6 +1375,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: null,
         awaiting: true,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(slot)).toBe("working");
     });
@@ -1411,6 +1418,7 @@ describe.skipIf(!HAS_DB)("cinatra#3007 — the review moment precedes the termin
         reviewTaskId: null,
         awaiting: true,
         parkedOnProducedReview: true,
+        beforePublishDecision: false,
       });
       expect(runReviewStepReading(parked)).toBe("working");
 

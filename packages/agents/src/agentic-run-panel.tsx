@@ -348,7 +348,7 @@ export type AgenticRunPanelProps = {
    * reading is chosen from the run's own gate and slot rows, which a transcript
    * deliberately does not read. Absent on a host that does not ask.
    */
-  onReviewReadingChange?: (runId: string, drawsReview: boolean) => void;
+  onReviewReadingChange?: (runId: string, drawsReview: boolean, publishFollowsReview?: boolean) => void;
   /**
    * The publish card read's CHANGE SIGNAL as this panel computes it (cinatra#4150), reported on every change: the
    * run's status, the gate it waits at, and, while it waits with no gate context, each reading of the run (see
@@ -2855,18 +2855,6 @@ export function AgenticRunPanel({
     railCurrentReviewTaskId: initialReviewGate?.railCurrentReviewTaskId,
     refresh: widgetHostedPanel ? undefined : refreshReviewRail,
   });
-  const onReviewReadingChangeRef = useRef(onReviewReadingChange);
-  onReviewReadingChangeRef.current = onReviewReadingChange;
-  useEffect(() => {
-    onReviewReadingChangeRef.current?.(runId, panelDrawsReview);
-    // A PANEL THAT LEAVES TAKES ITS ANSWER WITH IT, exactly as the gate publish
-    // above clears on unmount: a host left holding "this panel is drawing a
-    // review" for a panel that is gone would hold a stand-down open for ever.
-    return () => {
-      onReviewReadingChangeRef.current?.(runId, false);
-    };
-  }, [runId, panelDrawsReview]);
-
   // NO RECOMMENDATION CARD IS MOUNTED HERE, ON ANY HOST (cinatra#3047).
   //
   // This panel used to mount one wherever no conversation host was in scope —
@@ -2993,6 +2981,22 @@ export function AgenticRunPanel({
   }, [reviewRefInTheBox, parkedAtPublishGate]);
   const reviewCardDrawn =
     reviewScreenNode !== null && reviewCardDrawnFor === reviewRefInTheBox;
+  const publishFollowsReview =
+    reviewCardDrawn && reviewRefInTheBox === reviewSlot.ref && publishDecisionIsSettled(publishRead)
+      ? reviewSlot.beforePublishDecision === true
+      : undefined;
+  const onReviewReadingChangeRef = useRef(onReviewReadingChange);
+  onReviewReadingChangeRef.current = onReviewReadingChange;
+  useEffect(() => {
+    onReviewReadingChangeRef.current?.(runId, panelDrawsReview, publishFollowsReview);
+    // A PANEL THAT LEAVES TAKES ITS ANSWER WITH IT, exactly as the gate publish
+    // above clears on unmount: a host left holding "this panel is drawing a
+    // review" for a panel that is gone would hold a stand-down open for ever.
+    return () => {
+      onReviewReadingChangeRef.current?.(runId, false);
+    };
+  }, [runId, panelDrawsReview, publishFollowsReview]);
+
   // The hand-over's one latch (fix leg 20, above): the reference the card has
   // drawn for, over a run parked on the review of what it produced.
   if (
@@ -3017,13 +3021,13 @@ export function AgenticRunPanel({
   // nothing else, so neither the review screen nor the working placeholder (a produced-review park or a review hold
   // the reader still retains) may return ahead of it. Any other publish reading leaves this arm exactly as it was.
   if (!parkedAtPublishGate && (reviewScreenNode !== null || runIsWorking)) {
-    // A SETTLED publish decision (approved, declined, expired) is a record, not a held card: it keeps its reading above
-    // the working or review surface while the run resumes, as on the stepper; with no decision nothing is drawn here.
+    // Keep the review in the same position while the publish read lands.
     const settledPublishCard = publishDecisionIsSettled(publishRead) ? publishCard : null;
     return (
       <>
-        {settledPublishCard}
+        {publishFollowsReview ? null : settledPublishCard}
         <section
+          key="review"
           // The rail owns the two-column layout; this slot owns the one
           // .runcard frame and strong ground in both working and review readings
           // (cinatra#3242, App262, approved drawing §I). The gate and placeholder
@@ -3100,6 +3104,7 @@ export function AgenticRunPanel({
             />
           )}
         </section>
+        {publishFollowsReview ? settledPublishCard : null}
       </>
     );
   }

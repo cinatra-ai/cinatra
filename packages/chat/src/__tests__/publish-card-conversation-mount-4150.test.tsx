@@ -96,15 +96,16 @@ vi.mock("../inline-agent-run-card", async () => {
     }: {
       runId: string;
       onRunChangeSignal?: (runId: string, signal: string, status?: string) => void;
-      onReviewReadingChange?: (runId: string, drawsReview: boolean) => void;
+      onReviewReadingChange?: (runId: string, drawsReview: boolean, publishFollowsReview?: boolean) => void;
       publishRead?: { state: { state: string } | null };
     }) => {
       if (onRunChangeSignal) statusReporters.set(runId, onRunChangeSignal);
       panelReads.set(runId, publishRead);
       const draws = panelReview.draws;
+      const publishFollowsReview = publishRead?.state?.state === "approved" ? true : undefined;
       useEffect(() => {
-        onReviewReadingChange?.(runId, draws);
-      }, [onReviewReadingChange, runId, draws]);
+        onReviewReadingChange?.(runId, draws, publishFollowsReview);
+      }, [onReviewReadingChange, runId, draws, publishFollowsReview]);
       return <div data-lifecycle-card-host="run_card" data-inline-run-card={runId} />;
     },
   };
@@ -411,10 +412,10 @@ describe("the publish card on the conversation hosts (cinatra#4150)", () => {
   // A review the panel still reports from a retained produced-review reading is stale while the publish read
   // positively answers `pending`: the publish card is the turn's one held-run surface, and the panel stays stood down.
   const CONFIRMED = { state: "confirmed", runId: HELD_RUN_ID, skillNames: ["blog-content"] } as Record<string, unknown>;
-  async function mountDecidedWithReview(surface: SurfaceName, open: boolean) {
+  async function mountDecidedWithReview(surface: SurfaceName, open: boolean | "approved") {
     holdStateMock.mockImplementation(async () => CONFIRMED);
     panelReview.draws = true;
-    const answer = open ? PENDING : { state: "none" };
+    const answer = open === "approved" ? { ...PENDING, state: "approved", deciderName: "Ana" } : open ? PENDING : { state: "none" };
     publishStateMock.mockImplementation(async () => answer);
     stub = installWidgetServiceStub({ publishDecision: () => answer, recommendationHold: () => CONFIRMED });
     const mounted = await mountSurface(surface, { messages: lifecycleHeldTranscript() });
@@ -429,6 +430,13 @@ describe("the publish card on the conversation hosts (cinatra#4150)", () => {
     if (!panel) throw new Error(`the ${surface} turn did not mount its run panel`);
     return { root, panel };
   }
+
+  it.each(["chat", "widget"] as const)("%s keeps the earlier review above publish", async (surface) => {
+    const { root, panel } = await mountDecidedWithReview(surface, "approved");
+    const publish = root.querySelector(CARD)!;
+    // red-first-expect: The conversation places settled publish after the earlier review
+    expect(panel.compareDocumentPosition(publish), "The conversation places settled publish after the earlier review").toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
 
   it.each(["chat", "widget"] as const)(
     "%s: a STALE review report beside an OPEN publish decision does not reveal the stood-down panel",

@@ -150,6 +150,7 @@ type SeedData = {
      *  the card draws that review where the run is drawn rather than redrawing
      *  the question the run already moved past. */
     producedReviewPark?: boolean;
+    beforePublishDecision?: boolean;
     reviewTaskId?: string | null;
   } | null;
 };
@@ -189,6 +190,7 @@ function reviewSlotReader(
       ref: string | null;
       awaiting: boolean;
       producedReviewPark: boolean;
+      beforePublishDecision: boolean;
       reviewTaskId?: string | null;
     } | null>)
   | undefined {
@@ -205,6 +207,7 @@ function reviewSlotReader(
         ref?: string | null;
         awaiting?: boolean;
         producedReviewPark?: boolean;
+        beforePublishDecision?: boolean;
         reviewTaskId?: unknown;
       } | null;
     };
@@ -214,6 +217,7 @@ function reviewSlotReader(
         ? data.reviewGate.ref
         : null,
       awaiting: Boolean(data.reviewGate.awaiting),
+      beforePublishDecision: data.reviewGate.beforePublishDecision === true,
       // cinatra#3046 — the third fact of the same slot, carried on the SAME
       // credential as the other two. Without it the conversation's card cannot
       // tell a run parked on its own review from a run parked on a question, and
@@ -270,7 +274,7 @@ export function InlineAgentRunCard({
    * which reading the panel is drawing. Fires with `true` only while that
    * reading is the review screen, and `false` for every other one.
    */
-  onReviewReadingChange?: (runId: string, drawsReview: boolean) => void;
+  onReviewReadingChange?: (runId: string, drawsReview: boolean, publishFollowsReview?: boolean) => void;
   /** Forwarded to AgenticRunPanel: the publish card read's change signal (status, gate, readings), cinatra#4150. */
   onRunChangeSignal?: (runId: string, signal: string, status: string) => void;
   /** Forwarded to AgenticRunPanel: the turn's ONE publish card read, shared with the turn's card (cinatra#4150). */

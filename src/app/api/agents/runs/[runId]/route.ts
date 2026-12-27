@@ -160,6 +160,7 @@ async function seedResponse(
     reviewTaskId: null,
     awaiting: false,
     parkedOnProducedReview: false,
+    beforePublishDecision: false,
   }));
   // AND THE PARK IS READ OFF THE RUN ROW THIS RESPONSE IS ABOUT (cinatra#3046).
   //
@@ -234,6 +235,7 @@ async function seedResponse(
     reviewGate: {
       ref: reviewGateRef,
       awaiting: reviewSlot.awaiting,
+      beforePublishDecision: reviewSlot.beforePublishDecision === true,
       // THE RUN IS PARKED ON THIS REVIEW (cinatra#3046). A third fact about the
       // same slot, and the one that says the pause belongs to the review rather
       // than to a question: a run whose output opened a review does not reach a

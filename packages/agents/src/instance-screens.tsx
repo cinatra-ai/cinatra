@@ -2276,6 +2276,7 @@ export async function SetupScreen({
             })
           : null,
         awaiting: Boolean(runReviewSlot?.awaiting),
+        beforePublishDecision: runReviewSlot?.beforePublishDecision === true,
         // AND WHETHER THE RUN IS PARKED ON THIS REVIEW (cinatra#3046). The page
         // already knows — it read the run and it read the slot — so the panel is
         // handed the answer rather than made to discover it, exactly as the two

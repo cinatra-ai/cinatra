@@ -3340,6 +3340,9 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     </LifecycleCardSurfaceProvider>
   ) : null;
 
+  const slotReview = reviewSlot.ref ? (
+    <ReviewGateStepCard key="review" cardRef={reviewSlot.ref} reviewSurfaceUrl={null} runId={runId} />
+  ) : null;
   let stageCard: ReactNode = null;
 
   // THE PUBLISH ARM IS ASKED FIRST (cinatra#4150). The publish card IS this pause's one surface: never the waiting
@@ -3369,9 +3372,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     // this leg - rather than to a wait with nobody behind it. The card half is
     // unconditional: a gate row this reader has already seen does not stop
     // existing because the reader stopped looking.
-    stageCard = reviewSlot.ref ? (
-      <ReviewGateStepCard cardRef={reviewSlot.ref} reviewSurfaceUrl={null} runId={runId} />
-    ) : (
+    stageCard = slotReview ?? (
       <Card className="rounded-[12px] border border-line bg-surface-strong ring-0" data-run-review-slot="working">
         <CardContent className="p-6">
           {/* NAMED, and it stops when the wait does (fix leg 7). The sixth
@@ -3563,9 +3564,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     // the review's place would stack two readings in one detail.
     stageCard =
       status === "completed" ? (
-        reviewSlot.ref ? (
-          <ReviewGateStepCard cardRef={reviewSlot.ref} reviewSurfaceUrl={null} runId={runId} />
-        ) : reviewMayStillOpen ? (
+        slotReview ?? (reviewMayStillOpen ? (
           <Card className="rounded-[12px] border border-line bg-surface-strong ring-0" data-run-review-slot="working">
             <CardContent className="p-6">
               <ReviewGatePlaceholder />
@@ -3578,7 +3577,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
             launchBase={launchBase}
             outputHint={stepperSteps.length === 0 ? "no-steps" : "steps"}
           />
-        )
+        ))
       ) : null;
   }
 
@@ -3608,13 +3607,16 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   }
 
-  // A SETTLED publish decision (approved, declined, expired) keeps its reading above whatever the run draws next, as on
-  // the agentic panel; with no decision the card draws nothing, so every other state is unchanged.
-  if (!parkedAtPublishGate && publishCard !== null && publishDecisionIsSettled(publishRead)) {
+  // Keep the review mounted even when the publish read lands second.
+  const drawsSlotReview = slotReview !== null && stageCard === slotReview;
+  const settledPublishCard = publishDecisionIsSettled(publishRead) ? publishCard : null;
+  if (!parkedAtPublishGate && (drawsSlotReview || settledPublishCard !== null)) {
+    const publishFollowsReview = drawsSlotReview && reviewSlot.beforePublishDecision === true;
     stageCard = (
       <>
-        {publishCard}
+        {publishFollowsReview ? null : settledPublishCard}
         {stageCard}
+        {publishFollowsReview ? settledPublishCard : null}
       </>
     );
   }

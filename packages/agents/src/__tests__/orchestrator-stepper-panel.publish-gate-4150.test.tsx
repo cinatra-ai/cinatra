@@ -381,6 +381,18 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(container.querySelector(CARD)).toBeNull();
   });
 
+  it("keeps a completed run's earlier review above its settled publish decision", async () => {
+    streamState.status = row.status = "completed";
+    publishStateMock.mockResolvedValue({ ...PENDING, state: "approved", deciderName: "Ana" });
+    const { container } = await mountPanel({
+      initialStatus: "completed",
+      initialReviewGate: { ref: "review", awaiting: false, beforePublishDecision: true },
+    });
+    const cards = container.querySelectorAll(`${REVIEW_SLOT}, ${CARD}`);
+    // red-first-expect: The stepper keeps the earlier review above publish
+    expect(Array.from(cards, card => card.matches(REVIEW_SLOT)), "The stepper keeps the earlier review above publish").toEqual([true, false]);
+  });
+
   it("a SETTLED decision keeps its reading above what the run draws next, as on the agentic panel", async () => {
     streamState.status = "running";
     row.status = "running";

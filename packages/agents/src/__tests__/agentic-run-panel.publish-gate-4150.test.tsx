@@ -36,6 +36,10 @@ vi.mock("lucide-react", () => {
   );
 });
 
+vi.mock("../review-gate-card", () => ({
+  LIFECYCLE_VIEW_SCHEMA_VERSION: 1,
+  ReviewGateCard: () => <div data-lifecycle-card="artifact_review_gate" />,
+}));
 vi.mock("../hitl-actions", () => ({
   approveReviewTask: vi.fn(async () => undefined),
   rejectReviewTask: vi.fn(async () => undefined),
@@ -98,7 +102,7 @@ async function flush() {
   });
 }
 
-type ReviewSlotReading = { ref: string | null; awaiting: boolean; producedReviewPark?: boolean; reviewTaskId?: string | null };
+type ReviewSlotReading = { beforePublishDecision?: boolean; ref: string | null; awaiting: boolean; producedReviewPark?: boolean; reviewTaskId?: string | null };
 
 async function mountPanel(
   onRunChangeSignal?: (runId: string, signal: string) => void,
@@ -107,7 +111,7 @@ async function mountPanel(
 ) {
   streamState.status = status;
   const { AgenticRunPanel } = await import("../agentic-run-panel");
-  const element = () => (
+  const element = (slot = reviewSlot) => (
     <AgenticRunPanel
       runId={RUN_ID}
       initialStatus={status as "pending_approval"}
@@ -115,12 +119,12 @@ async function mountPanel(
       initialMessages={[]}
       agUiEnabled={true}
       onRunChangeSignal={onRunChangeSignal}
-      {...(reviewSlot ? { initialReviewGate: reviewSlot, readReviewSlot: async () => reviewSlot } : {})}
+      {...(slot ? { initialReviewGate: slot, readReviewSlot: async () => slot } : {})}
     />
   );
   const mounted = render(element());
   await flush();
-  return { ...mounted, rerenderPanel: async () => { mounted.rerender(element()); await flush(); } };
+  return { ...mounted, rerenderPanel: async (slot?: ReviewSlotReading) => { mounted.rerender(element(slot)); await flush(); } };
 }
 
 beforeEach(() => {
@@ -371,6 +375,23 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     const mounted = await mountPanel(undefined, undefined, "running");
     expect(SETTLED_CARD(mounted.container, "publish-card-approved")).toEqual({ card: 1, marker: 1 });
     expect(reviewArm(mounted.container).slot).toBe(1);
+  });
+
+  it("keeps earlier and later reviews on their own side of a settled publish card", async () => {
+    publishStateMock.mockResolvedValue({ ...PENDING, state: "approved", deciderName: "Ana" });
+    const slot = { ref: "review", reviewTaskId: "task", awaiting: false, beforePublishDecision: false };
+    const { container, rerenderPanel } = await mountPanel(undefined, slot, "completed");
+    const review = container.querySelector('[data-lifecycle-card="artifact_review_gate"]');
+    const order = () => Array.from(container.querySelectorAll("[data-lifecycle-card]"),
+      (card) => card.getAttribute("data-lifecycle-card"));
+    const later = order();
+    await rerenderPanel({ ...slot, beforePublishDecision: true });
+    // red-first-expect: The earlier review precedes publish and the later review follows it
+    expect([order(), later], "The earlier review precedes publish and the later review follows it").toEqual([
+      ["artifact_review_gate", "publish_decision"],
+      ["publish_decision", "artifact_review_gate"],
+    ]);
+    expect(container.querySelector('[data-lifecycle-card="artifact_review_gate"]')).toBe(review);
   });
 
   it("a SETTLED allowed decision stays drawn, once, beside a review surface", async () => {

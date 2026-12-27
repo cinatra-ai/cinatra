@@ -34,6 +34,7 @@ export type RunReviewSlot = {
    *  for a caller that has not read it, which reads as "not parked" — the same
    *  answer this module gave before the fact existed. */
   parkedOnProducedReview?: boolean;
+  beforePublishDecision?: boolean;
 };
 
 /**

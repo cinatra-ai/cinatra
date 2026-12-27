@@ -1026,6 +1026,7 @@ afterAll(async () => {
       reviewTaskId: null,
       awaiting: false,
       parkedOnProducedReview: false,
+      beforePublishDecision: false,
     });
   });
 
@@ -1046,6 +1047,7 @@ afterAll(async () => {
       reviewTaskId: null,
       awaiting: true,
       parkedOnProducedReview: false,
+      beforePublishDecision: false,
     });
   });
 
@@ -1062,6 +1064,7 @@ afterAll(async () => {
       reviewTaskId,
       awaiting: false,
       parkedOnProducedReview: false,
+      beforePublishDecision: false,
     });
 
     // A RESOLVED gate is still the answer. The reader who decided in place must
@@ -1082,7 +1085,21 @@ afterAll(async () => {
       reviewTaskId,
       awaiting: false,
       parkedOnProducedReview: false,
+      beforePublishDecision: false,
     });
+
+    // Only the newest decision determines the order.
+    const decision = (id: string, offset: number) => client.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_run_publish_decisions"
+         (id, run_id, node_id, gate_task_id, status, surfaced_values, created_at, expires_at)
+       SELECT $1, run_id, 'publish', $1, 'released', '{}', created_at + $3 * interval '1 second', now()
+       FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE run_id = $2`,
+      [id, runId, offset],
+    );
+    await decision(randomUUID(), -1);
+    expect((await gateStore.readRunReviewSlot(runId)).beforePublishDecision).toBe(false);
+    await decision(randomUUID(), 1);
+    expect((await gateStore.readRunReviewSlot(runId)).beforePublishDecision).toBe(true);
   });
 
   // A RUN CAN OWE A SECOND REVIEW. The first gate is decided, the run produces
@@ -1124,6 +1141,7 @@ afterAll(async () => {
       reviewTaskId,
       awaiting: true,
       parkedOnProducedReview: false,
+      beforePublishDecision: false,
     });
   });
 
@@ -1162,7 +1180,7 @@ afterAll(async () => {
         status: g.status, disposition: g.disposition, createdAt: g.createdAt })) });
       expect(rail.entries.find(entry => entry.ordinal === rail.activeOrdinal)?.gate?.reviewTaskId).toBe(tasks[i]);
       await expect(gateStore.readRunReviewSlot(runId)).resolves.toEqual({
-        reviewTaskId: tasks[i], awaiting: false, parkedOnProducedReview: false,
+        reviewTaskId: tasks[i], awaiting: false, beforePublishDecision: false, parkedOnProducedReview: false,
       });
       const decision = await submitReviewDecisionCore(
         mkDecision({ runId, reviewTaskId: tasks[i], disposition: "approve", targets: targets[i] }), makeDecidePorts(),
@@ -1201,6 +1219,7 @@ afterAll(async () => {
       reviewTaskId: null,
       awaiting: false,
       parkedOnProducedReview: false,
+      beforePublishDecision: false,
     });
   });
 });

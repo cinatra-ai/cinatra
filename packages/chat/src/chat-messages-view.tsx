@@ -768,10 +768,12 @@ function AgentRunTurnSlot({
   // carrying AND what the panel is drawing, and only the panel can answer the
   // second half.
   const [panelDrawsReview, setPanelDrawsReview] = useState(false);
+  const [publishFollowsReview, setPublishFollowsReview] = useState<boolean>();
   const onPanelReviewReadingChange = useCallback(
-    (reportingRunId: string, drawsReview: boolean) => {
+    (reportingRunId: string, drawsReview: boolean, publishAfter?: boolean) => {
       if (reportingRunId !== runId) return;
       setPanelDrawsReview(drawsReview);
+      setPublishFollowsReview(drawsReview ? publishAfter : undefined);
     },
     [runId],
   );
@@ -864,6 +866,9 @@ function AgentRunTurnSlot({
   // publish card is the turn's one held-run card, so a review reading (the panel's report or the run row's) does not
   // reveal the stood-down panel beside it. Any other publish reading leaves this exactly as it was.
   const publishDecisionIsOpen = publishGateIsOpen(publishRead);
+  // Keep a settled pair together even when the schedule moves the live screen outside the turn.
+  const publishAtScreen = turnCarriesSettledSchedule && (publishDecisionIsOpen || publishFollowsReview === undefined);
+  const publishBelowPanel = !publishDecisionIsOpen && publishFollowsReview === true;
   const turnOwesTheReaderAReview =
     !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
 
@@ -992,7 +997,7 @@ function AgentRunTurnSlot({
           construction above for why the person's half-typed answer travels
           with it rather than living inside the instance that moves. */}
       {turnCarriesSettledSchedule ? null : hitlScreen}
-      {turnCarriesSettledSchedule ? null : publishCard}
+      {publishAtScreen || publishBelowPanel ? null : publishCard}
       {/* THE RUN-PROGRESS PANEL IS NOT DRAWN FOR A SETTLED SCHEDULE CARD - AND
           IS NOT UNMOUNTED EITHER (cinatra#3174, criterion 1, as converged).
 
@@ -1083,6 +1088,7 @@ function AgentRunTurnSlot({
       ) : (
         runPanel
       )}
+      {publishBelowPanel ? publishCard : null}
       {/* Inline undo for a recent restorable change-set produced by this run. */}
       <UndoActionChip runId={runId} />
       {/* THE MOMENT'S ONE CARD (cinatra#3044).
@@ -1119,7 +1125,7 @@ function AgentRunTurnSlot({
   if (!turnCarriesSettledSchedule) return turn;
   if (turnLevelSettledSchedule && scheduleTurn?.screenContainer) {
     return <>{turn}{createPortal(
-      <div data-agent-run-screen-slot={runId}>{hitlScreen}{publishCard}</div>,
+      <div data-agent-run-screen-slot={runId}>{hitlScreen}{publishAtScreen ? publishCard : null}</div>,
       scheduleTurn.screenContainer,
       runId,
     )}</>;
@@ -1127,7 +1133,7 @@ function AgentRunTurnSlot({
   return (
     <>
       {turn}
-      <div data-agent-run-screen-slot={runId}>{hitlScreen}{publishCard}</div>
+      <div data-agent-run-screen-slot={runId}>{hitlScreen}{publishAtScreen ? publishCard : null}</div>
     </>
   );
 }

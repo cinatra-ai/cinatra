@@ -712,6 +712,7 @@ export async function readRunReviewSlot(
   reviewTaskId: string | null;
   awaiting: boolean;
   parkedOnProducedReview: boolean;
+  beforePublishDecision: boolean;
 }> {
   const [pendingProduced] = await db
     .select({ eventId: artifactProducedOutbox.eventId })
@@ -728,8 +729,18 @@ export async function readRunReviewSlot(
   // tie on the rail's behalf. Keep SQL's old DESC order for settled history.
   // This reads each run-scoped gate's small metadata projection instead of one
   // row; the common path still makes three queries, without loading targets.
+  // Compare in Postgres so even gates and decisions in the same millisecond sort correctly.
+  const gateFields = {
+    reviewTaskId: artifactReviewGates.reviewTaskId,
+    status: artifactReviewGates.status,
+    createdAt: artifactReviewGates.createdAt,
+    beforePublishDecision: sql<boolean>`exists (
+      select 1 from ${agentRunPublishDecisions} decision
+      where decision.run_id = ${runId} and decision.created_at > ${artifactReviewGates}.created_at
+    )`,
+  };
   const gates = await db
-    .select({ reviewTaskId: artifactReviewGates.reviewTaskId, status: artifactReviewGates.status, createdAt: artifactReviewGates.createdAt })
+    .select(gateFields)
     .from(artifactReviewGates)
     .where(eq(artifactReviewGates.runId, runId))
     .orderBy(desc(artifactReviewGates.createdAt), desc(artifactReviewGates.id));
@@ -759,6 +770,7 @@ export async function readRunReviewSlot(
       reviewTaskId: gate?.reviewTaskId ?? null,
       awaiting: Boolean(pendingProduced),
       parkedOnProducedReview: false,
+      beforePublishDecision: gate?.beforePublishDecision ?? false,
     };
   }
 
@@ -822,11 +834,7 @@ export async function readRunReviewSlot(
     linkedGateIds.length === 0
       ? []
       : await db
-          .select({
-            reviewTaskId: artifactReviewGates.reviewTaskId,
-            status: artifactReviewGates.status,
-            createdAt: artifactReviewGates.createdAt,
-          })
+          .select(gateFields)
           .from(artifactReviewGates)
           .where(
             and(
@@ -841,6 +849,7 @@ export async function readRunReviewSlot(
     reviewTaskId: heldGate?.reviewTaskId ?? null,
     awaiting: Boolean(pendingProduced),
     parkedOnProducedReview: true,
+    beforePublishDecision: heldGate?.beforePublishDecision ?? false,
   };
 }
 
