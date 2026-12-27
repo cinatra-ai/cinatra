@@ -160,7 +160,10 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { CalendarClock, Check, Repeat, Zap } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { toast } from "@/lib/cinatra-toast";
+import { MISSED_START_EVENT, type MissedStartDetail } from "./missed-start-event";
+import { CalendarClock, Check, CircleAlert, Clock, Repeat, TriangleAlert, Zap } from "lucide-react";
 
 import type {
   LifecycleCardHost,
@@ -667,6 +670,15 @@ export function ScheduleProposalCard({
 
   const refresh = useCallback(() => setReloadToken((n) => n + 1), []);
 
+  useEffect(() => {
+    if (body?.phase !== "settled") return;
+    const onMissed = (event: Event) => {
+      if ((event as CustomEvent<MissedStartDetail>).detail?.runId === body.runId) refresh();
+    };
+    window.addEventListener(MISSED_START_EVENT, onMissed);
+    return () => window.removeEventListener(MISSED_START_EVENT, onMissed);
+  }, [body, refresh]);
+
   // ONE BINDING ROAD FOR EVERY LIFECYCLE CARD KIND (cinatra#2853, the picture
   // leg; plan (A) §2.2 — "the prompt window acts on the ACTIVE card").
   //
@@ -890,6 +902,21 @@ export function ScheduleProposalCardBody({
 // THE STATED SCHEDULE — the standard scheduling step, then the Confirm floor
 // ---------------------------------------------------------------------------
 
+function useScheduleRefusal() {
+  const [refusal, setRefusal] = useState<ReactElement | null>(null);
+  function refuse(title: string, message: string) {
+    toast.error(title, { description: message });
+    setRefusal(
+      <Alert variant="destructive" data-conformance-id="schedule-proposal-refusal">
+        <CircleAlert />
+        <AlertTitle>{title}</AlertTitle>
+        <AlertDescription>{message}</AlertDescription>
+      </Alert>,
+    );
+  }
+  return { refusal, setRefusal, refuse };
+}
+
 function ProposalPhase({
   body,
   state,
@@ -908,7 +935,7 @@ function ProposalPhase({
   // in `draft` until they press the one thing on the floor.
   const [draft, setDraft] = useState<ProposedSchedule>(body.schedule);
   const [pending, setPending] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const { refusal, setRefusal, refuse } = useScheduleRefusal();
 
   // §IV: a reader who may see the proposal but not confirm it gets a DRAWN card
   // with a disabled floor and the reason on screen — never a dropped one. The
@@ -954,12 +981,13 @@ function ProposalPhase({
         : await onDecide("confirm");
     setPending(false);
     if (outcome.kind === "not-permitted" || outcome.kind === "error") {
-      setRefusal(outcome.message);
+      refuse("The schedule was not confirmed.", outcome.message);
     }
   };
 
   return (
     <div className="flex w-full flex-col gap-4 rounded-card border border-line bg-surface-strong p-4">
+      {refusal}
       <ScheduleOptionRows
         schedule={draft}
         editable={canConfirm}
@@ -978,15 +1006,6 @@ function ProposalPhase({
             className="mr-auto text-sm text-muted-foreground"
           >
             {reason}
-          </p>
-        ) : null}
-        {refusal ? (
-          <p
-            data-conformance-id="schedule-proposal-refusal"
-            role="status"
-            className="mr-auto text-sm text-destructive"
-          >
-            {refusal}
           </p>
         ) : null}
         <Button
@@ -1020,7 +1039,7 @@ function ExpiredPhase({
 }): ReactElement {
   const [draft, setDraft] = useState<ProposedSchedule>(body.schedule);
   const [pending, setPending] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const { refusal, setRefusal, refuse } = useScheduleRefusal();
 
   // THE SAME FLOOR AS THE LIVE CARD. "An expired card **stays visible**, still
   // editable, with **Confirm** to set the schedule again" (§7.2 step 2). The window
@@ -1034,19 +1053,19 @@ function ExpiredPhase({
     const outcome = await onRepropose(draft);
     setPending(false);
     if (outcome.kind === "not-permitted" || outcome.kind === "error") {
-      setRefusal(outcome.message);
+      refuse("The schedule was not confirmed.", outcome.message);
     }
   };
 
   return (
     <div className="flex w-full flex-col gap-4 rounded-card border border-line bg-surface-strong p-4">
-      <p
-        data-conformance-id="schedule-proposal-expired"
-        className="text-sm text-muted-foreground"
-      >
-        This schedule expired before it was confirmed. Nothing was scheduled —
-        change it if you like, then confirm it again.
-      </p>
+      {refusal ?? (
+        <Alert data-conformance-id="schedule-proposal-expired">
+          <Clock />
+          <AlertTitle>This schedule expired before it was confirmed.</AlertTitle>
+          <AlertDescription>Nothing was scheduled. Change it if you like, then confirm it again.</AlertDescription>
+        </Alert>
+      )}
       <ScheduleOptionRows
         schedule={draft}
         editable
@@ -1057,15 +1076,6 @@ function ExpiredPhase({
         data-conformance-id="schedule-proposal-floor"
         className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3"
       >
-        {refusal ? (
-          <p
-            data-conformance-id="schedule-proposal-refusal"
-            role="status"
-            className="mr-auto text-sm text-destructive"
-          >
-            {refusal}
-          </p>
-        ) : null}
         <Button
           type="button"
           size="sm"
@@ -1110,8 +1120,7 @@ function SettledPhase({
   const [baseline, setBaseline] = useState<ProposedSchedule>(body.schedule);
   const [pending, setPending] = useState<null | "save" | "cancel">(null);
   const [confirming, setConfirming] = useState<null | "cancel">(null);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const { refusal, setRefusal, refuse } = useScheduleRefusal();
   // NO HOST-DEPENDENT REGION IS LEFT ON THIS CARD (cinatra#3174 fix leg 3).
   // The read-only summary box and the held-steps tree went with PR #2939, Run
   // now with cinatra#2972, and Cancel schedule is now drawn wherever the
@@ -1163,7 +1172,6 @@ function SettledPhase({
     if (!armedFill || !body.canSave) return;
     if (appliedFill.current === armedFill) return;
     appliedFill.current = armedFill;
-    setSaved(false);
     setDraft((prev) => applyArmedScheduleFill(prev, armedFill.values));
   }, [armedFill, body.canSave]);
 
@@ -1227,19 +1235,16 @@ function SettledPhase({
   const frozen = scheduleReadingOf(body, firedOnce) === "fired-one-off" || body.stopped === true;
 
   // A save clears the old warning until the next successful read.
-  const readerRefusal = body.saveRefusal ?? null;
-  const [lastRead, setLastRead] = useState({ body, saved: false });
+  const [lastRead, setLastRead] = useState({ body, hideProblem: false });
   if (lastRead.body !== body) {
-    setLastRead({ body, saved: false });
+    setLastRead({ body, hideProblem: false });
     const changed = JSON.stringify(body.schedule) !== JSON.stringify(baseline);
     if (changed) {
       setBaseline(body.schedule);
       if (!edited) setDraft(body.schedule);
     }
-    // The first answer after this card's own save only confirms it.
-    if (readerRefusal || (changed && !lastRead.saved)) setSaved(false);
   }
-  const warning = lastRead.saved ? null : readerRefusal;
+  const problem = lastRead.hideProblem ? undefined : body.problem;
 
   const act = async (op: "cancel") => {
     setRefusal(null);
@@ -1248,7 +1253,7 @@ function SettledPhase({
     const outcome = await onDecide(op);
     setPending(null);
     if (outcome.kind === "not-permitted" || outcome.kind === "error") {
-      setRefusal(outcome.message);
+      refuse("The schedule was not stopped.", outcome.message);
     }
   };
 
@@ -1257,24 +1262,30 @@ function SettledPhase({
   // so what the rows show after a save is what the scheduler actually holds.
   const save = async () => {
     setRefusal(null);
-    setSaved(false);
     setPending("save");
     const outcome = await onDecide("save", draft);
     setPending(null);
     if (outcome.kind === "saved") {
-      setSaved(true);
-      setLastRead((read) => ({ ...read, saved: true }));
+      toast.success("The schedule is saved.");
+      setLastRead((read) => ({ ...read, hideProblem: true }));
       // WHAT WAS SAVED IS WHAT IS ARMED. The re-resolve confirms it, but the
       // baseline moves here so the control goes quiet the moment the save lands
       // rather than waiting on a read that may answer with a re-derived field.
       setBaseline(draft);
     } else if (outcome.kind === "not-permitted" || outcome.kind === "error") {
-      setRefusal(outcome.message);
+      refuse("The schedule was not saved.", outcome.message);
     }
   };
 
   return (
     <div className="flex w-full flex-col gap-4 rounded-card border border-line bg-surface-strong p-4">
+      {refusal ?? (problem && (
+        <Alert data-conformance-id="schedule-problem">
+          <TriangleAlert />
+          <AlertTitle>{problem.title}</AlertTitle>
+          <AlertDescription>{problem.text}</AlertDescription>
+        </Alert>
+      ))}
       <AlertDialog
         open={!frozen && confirming === "cancel"}
         onOpenChange={(open) => setConfirming(open ? "cancel" : null)}
@@ -1341,50 +1352,23 @@ function SettledPhase({
         // already the predicate that separates them, so it is what decides
         // whether the rows carry controls.
         readOnly={frozen}
-        onChange={(next) => {
-          setSaved(false);
-          setDraft(next);
-        }}
+        onChange={setDraft}
         durationCopy={durationCopy}
       />
 
-      {/* NO FLOOR ON A SCHEDULE THAT IS OVER — see the note above `frozen`. The
-          form, locked, and nothing else; the window below the scheduler is
-          where this state says what it says. */}
+      {/* Frozen schedules have no controls. */}
       {frozen ? null : (
         <div
           data-conformance-id="schedule-proposal-floor"
           className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3"
         >
-          {/* THE READER-SHAPED REASON, beside the control it explains (plan (A)
-              §1.2). It stands where a live refusal would, and only one of the
-              two is ever on the floor at a time — a card that just refused a
-              press is showing that refusal. */}
-          {!refusal && warning ? (
+          {body.saveRefusal ? (
             <p
-              data-conformance-id="schedule-proposal-refusal"
+              data-conformance-id="schedule-proposal-restricted-reason"
               role="status"
               className="mr-auto text-sm text-muted-foreground"
             >
-              {warning}
-            </p>
-          ) : null}
-          {refusal ? (
-            <p
-              data-conformance-id="schedule-proposal-refusal"
-              role="status"
-              className="mr-auto text-sm text-destructive"
-            >
-              {refusal}
-            </p>
-          ) : null}
-          {saved && !refusal ? (
-            <p
-              data-conformance-id="schedule-saved"
-              role="status"
-              className="mr-auto text-sm text-muted-foreground"
-            >
-              Saved — the trigger is re-armed on these rows.
+              {body.saveRefusal}
             </p>
           ) : null}
           <Button

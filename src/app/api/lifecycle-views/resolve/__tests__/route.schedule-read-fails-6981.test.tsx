@@ -93,7 +93,7 @@ async function mountOverTheEndpoint() {
     </LifecycleCardSurfaceProvider>,
   );
   const row = () => container.querySelector<HTMLInputElement>('[data-field="schedule-run-at"]');
-  const lines = () => [...container.querySelectorAll('[data-conformance-id="schedule-proposal-floor"] p')].map(p => p.textContent);
+  const lines = () => [...container.querySelectorAll('[data-conformance-id="schedule-problem"] [data-slot="alert-description"]')].map(p => p.textContent);
   await waitFor(() => expect(row()).not.toBeNull());
   const draft = "2099-03-04T10:00";
   fireEvent.change(row()!, { target: { value: draft } });
@@ -117,7 +117,7 @@ for (const name of ["consumed", "run", "template", "trigger", "intent"]) {
     }
     store.fails = {};
     await focus(200);
-    await waitFor(() => expect(lines()).toEqual(["This run did not start at its set time. Set a new time."]));
+    await waitFor(() => expect(lines()).toEqual(["Set a new time."]));
     expect(row()?.value).toBe(draft);
   });
 }
@@ -144,8 +144,8 @@ it("a connection whose own check fails is not called missing -6981", async () =>
     await focus(200);
     await waitFor(() => expect(lines()).toEqual(line));
   };
-  const missing = (name: string) => [`This run did not start at its set time. Missing connection: ${name}. Connect it, then set a new time.`];
-  const unnamed = ["This run did not start at its set time. Set a new time."];
+  const missing = (name: string) => [`Missing connection: ${name}. Connect it, then set a new time.`];
+  const unnamed = ["Set a new time."];
   await says(["crm"], 120, unnamed);
   await says(["crm"], 20, []);
   await says(["crm", "mail"], 20, missing("MAIL"));

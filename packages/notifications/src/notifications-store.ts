@@ -69,6 +69,7 @@ export type NotificationsSnapshot = {
 };
 
 export type NotificationsStore = {
+  onPushed: (listener: (row: AppNotification) => void) => () => void;
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => NotificationsSnapshot;
   /**
@@ -136,6 +137,8 @@ export function createNotificationsStore(): NotificationsStore {
   // restore the pre-mutation snapshot.
   let mutationVersion = 0;
 
+  const pushedIds = new Set<string>();
+  const pushed = new Set<(row: AppNotification) => void>();
   const listeners = new Set<() => void>();
 
   // useSyncExternalStore requires getSnapshot to return a STABLE reference when
@@ -347,6 +350,10 @@ export function createNotificationsStore(): NotificationsStore {
           // independence invariant pinned by the regression test at
           // src/lib/notifications/__tests__/flyout-state.test.ts.
           setNotifications((current) => applySseNotification(current, parsed));
+          if (!pushedIds.has(parsed.id)) {
+            pushedIds.add(parsed.id);
+            for (const listener of pushed) listener(parsed);
+          }
         });
         eventSource.addEventListener("error", () => {
           // Native reconnect — polling continues as the fallback.
@@ -392,6 +399,10 @@ export function createNotificationsStore(): NotificationsStore {
   }
 
   return {
+    onPushed(listener) {
+      pushed.add(listener);
+      return () => pushed.delete(listener);
+    },
     subscribe,
     getSnapshot,
     start,

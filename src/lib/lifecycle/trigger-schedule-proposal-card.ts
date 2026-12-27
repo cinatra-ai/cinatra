@@ -441,6 +441,7 @@ export async function resolveTriggerScheduleProposalCard(params: {
       // card never offers a control the server is already going to refuse.
       canSave: resolved.canSave,
       // A missed start can carry a reason even when saving is allowed.
+      ...(resolved.problem ? { problem: resolved.problem } : {}),
       ...(resolved.saveRefusal ? { saveRefusal: resolved.saveRefusal } : {}),
       // CANCEL SCHEDULE IS THE RECURRING SCHEDULE'S CONTROL, AFTER ITS FIRST
       // FIRE, AND NOTHING ELSE'S (cinatra#2972). Plan (A) §7.2 as amended

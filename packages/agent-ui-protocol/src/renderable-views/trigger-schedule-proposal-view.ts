@@ -346,15 +346,10 @@ export const triggerScheduleProposalSettledViewSchema = z
      * A one-off whose time passed without release can still take a new time.
      */
     canSave: z.boolean(),
-    /**
-     * The reason saving is blocked, or a missed start notice naming any
-     * missing connection. A missed start still allows a new time.
-     *
-     * OPTIONAL AND OMITTED unless present, exactly like `stopped` and
-     * `superseded` above and for the same reason: this schema is `.strict()`,
-     * so a client on an older bundle would reject EVERY settled payload if the
-     * key were always sent.
-     */
+    problem: z.object({
+      title: z.string().min(1).max(120),
+      text: z.string().min(1).max(400),
+    }).strict().optional(),
     saveRefusal: z.string().min(1).max(400).optional(),
     /**
      * May this reader press **Cancel schedule** — the ONE control the page's

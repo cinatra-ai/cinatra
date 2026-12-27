@@ -35,6 +35,7 @@
 // fixtures). Driven by tests/e2e/design/conformance/contract.ts.
 // ---------------------------------------------------------------------------
 
+import { toast } from "@/lib/cinatra-toast";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -374,7 +375,7 @@ function SchedulingStepFixture() {
 // and the review page as the rail's schedule step:
 //
 //   Save changes   `save-schedule-changes`   settles to
-//                  "Saved — the trigger is re-armed on these rows."   -> rearmed
+//                  "The schedule is saved."   -> rearmed
 //   Cancel schedule `cancel-trigger-schedule` asks first, pends as
 //                  "Stopping…", and no further runs start from it     -> stopped
 //
@@ -413,11 +414,9 @@ function SchedulingStepConfiguredFixture() {
           {settled ? (
             <div className="flex items-center gap-2">
               <OutcomePill outcome={outcome} />
-              <span className="text-sm text-foreground">
-                {outcome === "rearmed"
-                  ? "Saved — the trigger is re-armed on these rows."
-                  : "No further runs will start from this schedule."}
-              </span>
+              {outcome === "stopped" && (
+                <span className="text-sm text-foreground">No further runs will start from this schedule.</span>
+              )}
             </div>
           ) : confirming ? (
             <div className="flex items-center justify-end gap-2">
@@ -437,7 +436,10 @@ function SchedulingStepConfiguredFixture() {
             </div>
           ) : (
             <div className="flex justify-end gap-2">
-              <Button onClick={() => setOutcome("rearmed")}>Save changes</Button>
+              <Button onClick={() => {
+                setOutcome("rearmed");
+                toast.success("The schedule is saved.");
+              }}>Save changes</Button>
               <Button variant="secondary" onClick={() => setConfirming(true)}>
                 Cancel schedule
               </Button>

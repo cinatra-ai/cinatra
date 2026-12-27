@@ -109,7 +109,7 @@ const fire = (due = at) => runAgentRunTriggerReleaseJob({ runId },
   row.triggerType === "scheduled" ? String(row.jobSchedulerId) : `repeat:${key}:${Date.parse(due)}`);
 const card = () => resolveProposalForRun(runId, reader);
 const notice = () => notices.get("run-start-missed:r");
-const prefix = "The run on 12.01.2027, 11:00 did not start. ";
+const title = "The run on 12.01.2027, 11:00 did not start.";
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(at) + 120000 });
   setRunWaitNotifier(runWaitNotifier);
@@ -134,22 +134,23 @@ it("keeps the first notice until a copy starts and moves the note each time -698
   expect(row).toMatchObject({ missedStart: { at, reason: "connection" }, enabled: true, jobSchedulerId: key, updatedAt: new Date(0) });
   expect(notice()).toMatchObject({
     userId: "owner", title: '"Brief" did not start', kind: "warning", body: "Missing connection: CRM.",
+    metadata: { missedStart: { runId } },
     href: "/agents/example/brief/r/trigger",
     fence: { values: [runId, "owner", at], precondition: expect.stringMatching(/agent_run_triggers.*run_id\s*=\s*run.id.*missed_start\s*->>\s*'at'\s*=\s*\$3.*FOR SHARE OF run, \w+/i) },
   });
-  expect(await card()).toMatchObject({ canSave: true, saveRefusal: prefix + "Missing connection: CRM. Connect it, and it starts again at the next time." });
+  expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: { title, text: "Missing connection: CRM. Connect it, and it starts again at the next time." } });
   unreadable = true;
-  expect(await card()).toMatchObject({ canSave: true, saveRefusal: prefix + "It tries again at the next time." });
+  expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: { title, text: "It tries again at the next time." } });
   unreadable = false;
   missing = "x".repeat(500);
-  expect(await card()).toMatchObject({ saveRefusal: expect.stringMatching(/^.{1,400}$/) });
+  expect(await card()).toMatchObject({ problem: { title, text: expect.stringMatching(/^.{1,400}$/) } });
   missing = "Mail";
-  expect(await card()).toMatchObject({ saveRefusal: prefix + "Missing connection: Mail. Connect it, and it starts again at the next time." });
+  expect(await card()).toMatchObject({ saveRefusal: null, problem: { title, text: "Missing connection: Mail. Connect it, and it starts again at the next time." } });
   await fire(next);
   expect(row.missedStart).toEqual({ at: next, reason: "connection" });
   expect([...notices.values()]).toMatchObject([{ body: "Missing connection: CRM." }]);
   missing = null;
-  expect(await card()).toMatchObject({ canSave: true, saveRefusal: "The run on 13.01.2027, 11:00 did not start. It tries again at the next time." });
+  expect(await card()).toMatchObject({ canSave: true, problem: { title: "The run on 13.01.2027, 11:00 did not start.", text: "It tries again at the next time." } });
   await fire("2027-01-14T10:00:00Z");
   expect(queue.has("copy")).toBe(true);
   expect(row.missedStart).toBeNull();
@@ -172,9 +173,9 @@ it("reports unfinished setup only while open -6981", async () => {
   await fire();
   expect(row.missedStart).toEqual({ at, reason: "setup" });
   expect(notice()?.body).toBe("The setup is not finished.");
-  expect(await card()).toMatchObject({ canSave: true, saveRefusal: prefix + "The setup is not finished. Finish it, and it starts again at the next time." });
+  expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: { title, text: "The setup is not finished. Finish it, and it starts again at the next time." } });
   run.status = "armed";
-  expect(await card()).toMatchObject({ saveRefusal: prefix + "It tries again at the next time." });
+  expect(await card()).toMatchObject({ saveRefusal: null, problem: { title, text: "It tries again at the next time." } });
 });
 
 it("reports a refused launch and preserves the refusal -6981", async () => {
@@ -183,7 +184,7 @@ it("reports a refused launch and preserves the refusal -6981", async () => {
   await expect(fire()).rejects.toBe(refused);
   expect(row.missedStart).toEqual({ at, reason: "access" });
   expect(notice()?.body).toBe("You can't start this agent.");
-  expect(await card()).toMatchObject({ canSave: true, saveRefusal: prefix + "The person who set the schedule was not allowed to start this agent. It tries again at the next time." });
+  expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: { title, text: "The person who set the schedule was not allowed to start this agent. It tries again at the next time." } });
 });
 
 it("releasing a one-off clears its warning -6981", async () => {
@@ -202,9 +203,9 @@ it("a new time and stopping the armed run each clear a missed one-off -6981", as
   await fire();
   expect(notice()?.body).toBe("Missing connection: CRM.");
   expect(row.missedStart).toEqual({ at, reason: "connection" });
-  expect(await card()).toMatchObject({ saveRefusal: "This run did not start at its set time. Missing connection: CRM. Connect it, then set a new time." });
+  expect(await card()).toMatchObject({ saveRefusal: null, problem: { title, text: "Missing connection: CRM. Connect it, then set a new time." } });
   missing = null;
-  expect(await card()).toMatchObject({ saveRefusal: "This run did not start at its set time. Set a new time." });
+  expect(await card()).toMatchObject({ saveRefusal: null, problem: { title, text: "Set a new time." } });
   expect(await setRunTriggerForActor({ userId: "owner", source: "ui" },
     { runId, triggerType: "scheduled", scheduledAt: next.slice(0, 16), timezone: "UTC" })).toMatchObject({ ok: true });
   expect(row.missedStart).toBeNull();

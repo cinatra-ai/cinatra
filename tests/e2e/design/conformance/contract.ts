@@ -858,7 +858,7 @@ export function reviewTargetHeaderDriver(
 // fields and no kinds; the two variants it annotates are the two things the card
 // draws AROUND a decision, and both are the component's own: `loading` is the
 // in-flight floor between a press and an answer ("Confirming…" / "Saving…", the
-// control dead), and `error` is the refusal line the card draws when the answer
+// control dead), and `error` is the alert the card draws when the answer
 // refuses. One annotated variant has no counterpart in the product and is NOT
 // approximated through another one — see the wave's readiness list.
 
@@ -940,11 +940,11 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
       await expect(card).toHaveAttribute("data-lifecycle-card-host", "chat_thread");
       await expect(card).toHaveAttribute("data-lifecycle-card-phase", fixture.body.phase);
       // "the rows are the reading": every reading draws the standard scheduling
-      // step and its estimated-duration line, and nothing stands above them.
+      // step and its estimated-duration line, with any alert above them.
       await expect(card.locator('[data-conformance-id="schedule-option-rows"]')).toBeVisible();
       await expect(card.getByText("When should this run?")).toBeVisible();
 
-      // "The line is the only thing the expired reading adds."
+      // Expiry appears until a press fails.
       const expiredLine = card.locator('[data-conformance-id="schedule-proposal-expired"]');
       await expect(expiredLine).toHaveCount(reading === "expired" ? 1 : 0);
 
@@ -1042,13 +1042,13 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
       // whether a token was expired, foreign or forged.
       driver.states.error = async (_page, root) => {
         const confirm = scheduleFloor(root).locator(CONFIRM_CONTROL);
-        const refusal = scheduleFloor(root).locator(
+        const refusal = scheduleCard(root).locator(
           '[data-conformance-id="schedule-proposal-refusal"]',
         );
         await pressScheduleUntil(confirm, async () => {
           await expect(refusal).toBeVisible({ timeout: 5_000 });
         });
-        await expect(refusal).toHaveAttribute("role", "status");
+        await expect(refusal).toHaveAttribute("role", "alert");
         // The card stays exactly where it is: a refused decision is not an
         // absent card, and the rows still take a change.
         await expect(scheduleCard(root)).toBeVisible();
@@ -1072,7 +1072,7 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
           // The floor was in flight and the answer landed on the card, not on a
           // refusal: the schedule is armed and the card says nothing else.
           await expect(
-            scheduleFloor(root).locator('[data-conformance-id="schedule-proposal-refusal"]'),
+            scheduleCard(root).locator('[data-conformance-id="schedule-proposal-refusal"]'),
           ).toHaveCount(0);
           await expect(confirm).toContainText("Confirm");
         },
@@ -1116,12 +1116,8 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
           // is not the claim: a card that posted the schedule it opened on,
           // rather than the changed one, would still carry a non-null payload.
           await expect(decisionRoads(root)).toHaveAttribute("data-harness-rows", EDITED_ROWS);
-          // "Changing a row and pressing it re-arms the schedule" — and the card
-          // says so in its own words, then goes quiet again because what was
-          // saved is what is armed.
-          await expect(
-            scheduleFloor(root).locator('[data-conformance-id="schedule-saved"]'),
-          ).toContainText("Saved — the trigger is re-armed on these rows.");
+          await expect(save).toContainText("Save changes");
+          await expect(scheduleFloor(root).locator("p")).toHaveCount(0);
           await expect(save).toBeDisabled();
         },
       };
@@ -1251,18 +1247,16 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
     case "schedule-card-expired":
       driver.states.error = async (_page, root) => {
         const confirm = scheduleFloor(root).locator(CONFIRM_CONTROL);
-        const refusal = scheduleFloor(root).locator(
+        const refusal = scheduleCard(root).locator(
           '[data-conformance-id="schedule-proposal-refusal"]',
         );
         await pressScheduleUntil(confirm, async () => {
           await expect(refusal).toBeVisible({ timeout: 5_000 });
         });
-        await expect(refusal).toHaveAttribute("role", "status");
-        // "An expired card stays visible, and stays editable": a refusal does
-        // not grey it out and does not take the line away.
+        await expect(refusal).toHaveAttribute("role", "alert");
         await expect(
           scheduleCard(root).locator('[data-conformance-id="schedule-proposal-expired"]'),
-        ).toBeVisible();
+        ).toHaveCount(0);
         await expect(confirm).toBeEnabled();
       };
       break;
@@ -1291,7 +1285,7 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
           );
           await expect(decisionRoads(root)).toHaveAttribute("data-harness-rows", EDITED_ROWS);
           await expect(
-            scheduleFloor(root).locator('[data-conformance-id="schedule-proposal-refusal"]'),
+            scheduleCard(root).locator('[data-conformance-id="schedule-proposal-refusal"]'),
           ).toHaveCount(0);
           await expect(confirm).toContainText("Confirm");
         },
@@ -2484,7 +2478,7 @@ const SCHEDULING_STEP_DRIVER: SurfaceDriver = {
  * when the design system redrew the schedule step after cinatra#2972 (adopted
  * by the cinatra#3057 pin reconciliation). The two operations are the ones the
  * shipped card draws: Save changes (`save-schedule-changes`, settling to
- * "Saved — the trigger is re-armed on these rows") and Cancel schedule
+ * "The schedule is saved.") and Cancel schedule
  * (`cancel-trigger-schedule`), which asks once before it stops the schedule.
  * Run now is gone with its whole action path, which is why the retired
  * surface's `release -> released` has no counterpart here.

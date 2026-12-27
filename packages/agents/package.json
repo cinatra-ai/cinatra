@@ -76,6 +76,7 @@
     "./publish-decision-card-core": "./src/publish-decision-card-core.ts",
     "./publish-decision-card-actions": "./src/publish-decision-card-actions.ts",
     "./verification-summary-card": "./src/verification-summary-card.tsx",
+    "./missed-start-event": "./src/missed-start-event.ts",
     "./schedule-proposal-card": "./src/schedule-proposal-card.tsx",
     "./run-not-authorized-panel": "./src/run-not-authorized-panel.tsx",
     "./schedule-rail-step": "./src/schedule-rail-step.tsx",

@@ -3,16 +3,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { TriggerScheduleProposalViewBody } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
+import { toast } from "@/lib/cinatra-toast";
 import { ScheduleProposalCard } from "../schedule-proposal-card";
+
+vi.mock("@/lib/cinatra-toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const first = "2027-01-12T09:00";
 const next = "2027-01-12T12:00";
-const sentence = "This run did not start at its set time. Missing connection: CRM. Connect it, then set a new time.";
-const saved = [expect.stringMatching(/^Saved\b/)];
+const sentence = "Missing connection: CRM. Connect it, then set a new time.";
 const unavailable = () => new Response(null, { status: 503 });
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -23,12 +26,14 @@ function reading(runAt: string, missingConnection = true) {
     schedule: { kind: "scheduled", runAt, timezone: "UTC" },
     scheduleCopy: "Once, at " + runAt, timezone: "UTC", gatedSteps: [],
     released: false, arming: false, canSave: true, canCancel: false,
-    saveRefusal: missingConnection && Date.parse(runAt + "Z") <= Date.now() ? sentence : undefined,
+    problem: missingConnection && Date.parse(runAt + "Z") <= Date.now()
+      ? { title: "The run on 12.01.2027, " + runAt.slice(11) + " did not start.", text: sentence }
+      : undefined,
   };
   return Response.json({ kind: "trigger_schedule_proposal", state: { state: "settled" }, body });
 }
 
-async function mount(now = "2027-01-12T10:00Z") {
+async function mount(now = "2027-01-12T10:00Z", failure?: string) {
   vi.setSystemTime(new Date(now));
   const read = vi.fn(async () => reading(first));
   const sent: unknown[] = [];
@@ -36,6 +41,7 @@ async function mount(now = "2027-01-12T10:00Z") {
     const request = JSON.parse(String(init.body));
     if (!request.op) return read();
     sent.push(request);
+    if (failure) return Response.json({ outcome: { kind: "error", message: failure } });
     return Response.json({ outcome: { kind: "saved", runId: "run-6981" } });
   });
   const { container, findByText } = render(
@@ -45,7 +51,7 @@ async function mount(now = "2027-01-12T10:00Z") {
   );
   const button = await findByText("Save changes");
   const field = (name = "run-at") => container.querySelector<HTMLInputElement>(`[data-field="schedule-${name}"]`)!;
-  const lines = () => [...container.querySelectorAll('[data-conformance-id="schedule-proposal-floor"] p')].map(p => p.textContent);
+  const lines = () => [...container.querySelectorAll('[role="alert"] [data-slot="alert-description"]')].map(p => p.textContent);
   const edit = (value = next) => fireEvent.change(field(), { target: { value } });
   const focus = async () => {
     const before = read.mock.calls.length;
@@ -62,14 +68,68 @@ async function mount(now = "2027-01-12T10:00Z") {
     expect(sent.slice(sentBefore)).toMatchObject([{ op: "save", schedule: { kind: "scheduled", runAt, timezone: "UTC" } }]);
     expect(read).toHaveBeenCalledTimes(before + 1);
   };
-  return { read, field, lines, edit, focus, save };
+  return { container, button, read, field, lines, edit, focus, save };
 }
 
-// red-first-pin: draws the sentence once and sends the new time -6981
-it("draws the sentence once and sends the new time -6981", async () => {
+it("shows the problem before the rows and reports a save only by toast (#6981)", async () => {
   const card = await mount();
+  const floor = card.container.querySelector('[data-conformance-id="schedule-proposal-floor"]')!;
+  const rows = card.container.querySelector('[data-conformance-id="schedule-option-rows"]')!;
+  const alert = card.container.querySelector('[data-conformance-id="schedule-problem"]')!;
+  expect(rows.parentElement?.firstElementChild).toBe(alert);
+  expect(alert.textContent).toContain("The run on 12.01.2027, 09:00 did not start.");
   expect(card.lines()).toEqual([sentence]);
+  expect([...floor.children]).toEqual([card.button]);
   await card.save();
+  expect(toast.success).toHaveBeenCalledWith("The schedule is saved.");
+  expect(card.lines()).toEqual([]);
+  expect([...floor.children]).toEqual([card.button]);
+});
+
+it.each([false, true])("a finished run keeps its alert when frozen is %s (#6981)", async (firedOnce) => {
+  const card = await mount();
+  const answer = await reading(first).json();
+  answer.body.problem = { title: "This run has already finished.", text: "It can't be run again. Start a new run instead." };
+  answer.body.canSave = false;
+  answer.body.saveRefusal = "You can't change this schedule.";
+  card.read.mockResolvedValueOnce(Response.json({ ...answer, firedOnce }));
+  await card.focus();
+  expect(card.lines()).toEqual([answer.body.problem.text]);
+  const floor = card.container.querySelector('[data-conformance-id="schedule-proposal-floor"]');
+  if (firedOnce) {
+    expect(floor).toBeNull();
+  } else {
+    const hint = floor?.querySelector('[data-conformance-id="schedule-proposal-restricted-reason"]');
+    expect(hint?.textContent).toBe(answer.body.saveRefusal);
+    expect([...floor!.children]).toEqual([hint, card.button]);
+  }
+});
+
+it("a failed save replaces the warning with an alert and an error toast (#6981)", async () => {
+  const card = await mount(undefined, "Pick a later time.");
+  card.edit();
+  await act(async () => { fireEvent.click(card.button); });
+  expect(card.lines()).toEqual(["Pick a later time."]);
+  const alert = card.container.querySelector('[role="alert"]')!;
+  expect(alert.parentElement?.firstElementChild).toBe(alert);
+  expect(alert.textContent).toContain("The schedule was not saved.");
+  expect(toast.error).toHaveBeenCalledWith("The schedule was not saved.", { description: "Pick a later time." });
+});
+
+it("only its own missed start refreshes the card and keeps the edit (#6981)", async () => {
+  const card = await mount("2027-01-12T08:00Z");
+  card.edit();
+  vi.setSystemTime(new Date("2027-01-12T09:05Z"));
+  const before = card.read.mock.calls.length;
+  const push = (runId: string) => act(async () => {
+    window.dispatchEvent(new CustomEvent("cinatra:missed-start", { detail: { runId } }));
+  });
+  await push("other");
+  expect(card.read).toHaveBeenCalledTimes(before);
+  await push("run-6981");
+  expect(card.read).toHaveBeenCalledTimes(before + 1);
+  expect(card.field().value).toBe(next);
+  expect(card.lines()).toEqual([sentence]);
 });
 
 it("a failed refresh and an edit after saving keep the old warning hidden -6981", async () => {
@@ -79,9 +139,9 @@ it("a failed refresh and an edit after saving keep the old warning hidden -6981"
   card.read.mockReturnValueOnce(late.promise);
   await card.focus();
   await card.save(next, unavailable());
-  expect(card.lines()).toEqual(saved);
+  expect(card.lines()).toEqual([]);
   await act(async () => { late.resolve(reading(first)); });
-  expect(card.lines()).toEqual(saved);
+  expect(card.lines()).toEqual([]);
   fireEvent.change(card.field("timezone"), { target: { value: "Europe/Berlin" } });
   expect(card.lines()).toEqual([]);
   card.read.mockResolvedValueOnce(reading(next));
@@ -89,11 +149,11 @@ it("a failed refresh and an edit after saving keep the old warning hidden -6981"
   expect(card.lines()).toEqual([]);
 });
 
-it("focus replaces Saved with just the warning when the new time is missed too -6981", async () => {
+it("focus shows the warning when the new time is missed too (#6981)", async () => {
   const card = await mount();
   expect(card.lines()).toEqual([sentence]);
   await card.save();
-  expect(card.lines()).toEqual(saved);
+  expect(card.lines()).toEqual([]);
   vi.setSystemTime(new Date("2027-01-12T12:05Z"));
   card.read.mockResolvedValueOnce(reading(next));
   await card.focus();
@@ -102,10 +162,9 @@ it("focus replaces Saved with just the warning when the new time is missed too -
   await card.focus();
   expect(card.lines()).toEqual([]);
   await card.save("2027-01-12T13:00");
-  expect(card.lines()).toEqual(saved);
+  expect(card.lines()).toEqual([]);
 });
 
-// red-first-pin: a failed focus read keeps the form, edit and warning -6981
 it("a failed focus read keeps the form, edit and warning -6981", async () => {
   const card = await mount();
   card.edit();
@@ -116,7 +175,6 @@ it("a failed focus read keeps the form, edit and warning -6981", async () => {
   expect(card.lines()).toEqual([sentence]);
 });
 
-// red-first-pin: focus brings the warning and keeps the edit -6981
 it("focus brings the warning and keeps the edit -6981", async () => {
   const card = await mount("2027-01-12T08:00Z");
   card.edit();
@@ -152,7 +210,7 @@ it("two tabs: an untouched card follows a schedule set in the other tab, an edit
       save: () => act(async () => { fireEvent.click(button()); }),
       shows: () => ({
         time: field().value,
-        lines: [...container.querySelectorAll('[data-conformance-id="schedule-proposal-floor"] p')].map((p) => p.textContent),
+        lines: [...container.querySelectorAll('[role="alert"] [data-slot="alert-description"]')].map((p) => p.textContent),
         canSave: !button().disabled,
       }),
     };
@@ -177,7 +235,7 @@ it("two tabs: an untouched card follows a schedule set in the other tab, an edit
   await two.save();
   await focus();
   expect(one.shows()).toEqual({ time: "2027-01-12T15:00", lines: [], canSave: true });
-  expect(two.shows()).toEqual({ time: "2027-01-12T14:00", lines: saved, canSave: false });
+  expect(two.shows()).toEqual({ time: "2027-01-12T14:00", lines: [], canSave: false });
 
   // The edit is measured against the schedule that stands now.
   one.edit("2027-01-12T14:00");

@@ -99,6 +99,7 @@ import {
   readRunTriggerByRunId,
 } from "./trigger-store";
 import { scheduleTrigger } from "./trigger-schedule";
+import { TERMINAL_RUN_STATUSES } from "./run-status";
 import { scheduleRefusalByRun, setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
@@ -823,7 +824,7 @@ export type ProposalResolution =
        * runs".
        */
       canSave: boolean;
-      /** Why saving is blocked, or why a one-off missed its start. */
+      problem?: { title: string; text: string };
       saveRefusal: string | null;
       /**
        * MAY THIS READER ACT ON THE CARD AT ALL (plan (A) §7.1: the run's owner
@@ -1503,7 +1504,7 @@ async function settledSaveState(input: {
   mayAct: boolean;
   packageName: string | null;
   runOwnerId: string | null;
-}): Promise<{ canSave: boolean; saveRefusal: string | null }> {
+}): Promise<Pick<Extract<ProposalResolution, { phase: "settled" }>, "canSave" | "saveRefusal" | "problem">> {
   const { trigger, run } = input;
   const unavailable = { canSave: false, saveRefusal: null };
   // Without a row or a run there is nothing to change; the write refuses it too.
@@ -1516,14 +1517,30 @@ async function settledSaveState(input: {
     stopped: trigger.stoppedAt != null,
   });
   if (!changeable) return unavailable;
-  const overWithTheRun = await scheduleRefusalByRun(trigger, run);
-  if (overWithTheRun) return { ...unavailable, saveRefusal: overWithTheRun };
+  const saveRefusal = input.mayAct ? null : SAVE_SCHEDULE_REFUSALS.notYours;
+  if (await scheduleRefusalByRun(trigger, run)) {
+    const terminal: ReadonlySet<string> = TERMINAL_RUN_STATUSES;
+    const problem = terminal.has(run.status)
+      ? {
+          title: run.status === "failed" ? "This run failed."
+            : run.status === "stopped" ? "This run was stopped." : "This run has already finished.",
+          text: "It can't be run again. Start a new run instead.",
+        }
+      : {
+          title: "This run has already started.",
+          text: "A new time can't start it. Start a new run to schedule it.",
+        };
+    return { canSave: false, saveRefusal, problem };
+  }
+  if (!input.mayAct) return { canSave: false, saveRefusal };
 
-  if (!input.mayAct) return { canSave: false, saveRefusal: SAVE_SCHEDULE_REFUSALS.notYours };
+  const ready = { canSave: true, saveRefusal: null };
+  const missed = (at: Date, text: string) => {
+    const when = readableRunAt(naiveWallClockIn(at, trigger.timezone));
+    return { ...ready, problem: { title: `The run on ${when} did not start.`, text } };
+  };
   if (trigger.triggerType === "recurring" && trigger.enabled && trigger.missedStart) {
     const { at, reason } = trigger.missedStart;
-    const when = readableRunAt(naiveWallClockIn(new Date(at), trigger.timezone));
-    const prefix = `The run on ${when} did not start. `;
     let message = "It tries again at the next time.";
     if (reason === "connection") {
       const names = await missingConnections(input);
@@ -1533,14 +1550,14 @@ async function settledSaveState(input: {
     } else if (reason === "access") {
       message = "The person who set the schedule was not allowed to start this agent. It tries again at the next time.";
     }
-    return { canSave: true, saveRefusal: prefix + message };
+    return missed(new Date(at), message);
   }
-  const elapsed =
-    run.status === "armed" && trigger.triggerType === "scheduled" && trigger.enabled && trigger.scheduledAt
-      ? Date.now() - trigger.scheduledAt.getTime()
-      : null;
-  const saveRefusal = elapsed !== null && elapsed >= 0 ? await missedStartReason(input, elapsed) : null;
-  return { canSave: true, saveRefusal };
+  if (run.status === "armed" && trigger.triggerType === "scheduled" && trigger.enabled && trigger.scheduledAt) {
+    const elapsed = Date.now() - trigger.scheduledAt.getTime();
+    const text = elapsed >= 0 ? await missedStartReason(input, elapsed) : null;
+    if (text) return missed(trigger.scheduledAt, text);
+  }
+  return ready;
 }
 
 // Give the release job a minute to start the run.
@@ -1552,9 +1569,9 @@ async function missedStartReason(input: {
   runOwnerId: string | null;
 }, elapsed: number): Promise<string | null> {
   const shown = await missingConnections(input);
-  if (shown !== null) return `This run did not start at its set time. Missing connection: ${shown}. Connect it, then set a new time.`;
+  if (shown !== null) return `Missing connection: ${shown}. Connect it, then set a new time.`;
   return elapsed > MISSED_START_GRACE_MS
-    ? "This run did not start at its set time. Set a new time."
+    ? "Set a new time."
     : null;
 }
 

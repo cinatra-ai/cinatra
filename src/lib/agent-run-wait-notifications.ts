@@ -419,6 +419,7 @@ export const runWaitNotifier: RunWaitNotifier = {
         : reason === "setup" ? "The setup is not finished." : "You can't start this agent.",
       kind: "warning",
       href,
+      metadata: { missedStart: { runId } },
       dedupeKey: missedStartKey(runId),
     });
   },

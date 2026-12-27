@@ -155,8 +155,9 @@ const FIRST = "2027-01-12T10:00:00.000Z";
 const SECOND = "2027-01-12T12:00:00.000Z";
 const at = (iso: string) => ({ kind: "scheduled" as const, runAt: iso.slice(0, 16), timezone: "UTC" });
 const save = (iso: string) => updateRunTriggerScheduleForActor(OWNER, { runId: RUN, schedule: at(iso) });
-const NOT_STARTED = "This run did not start at its set time. Missing connection: Made-up CRM. Connect it, then set a new time.";
-const MISSED_START = "This run did not start at its set time. Set a new time.";
+const title = "The run on 12.01.2027, 10:00 did not start.";
+const NOT_STARTED = { title, text: "Missing connection: Made-up CRM. Connect it, then set a new time." };
+const MISSED_START = { title, text: "Set a new time." };
 const FINISHED = "This run has already finished \u2014 it can't be run again. Start a new run instead.";
 const STARTED = "This run has already started, so a time can't start it. Start a new run to schedule it.";
 const ENDED = ["completed", "failed", "stopped"];
@@ -209,33 +210,48 @@ it("an administrator sees the missing connection of the run owner -6981", async 
     actor: { actorType: "human", source: "ui", userId: admin.userId },
     roles: { platformRole: "platform_admin" },
   });
-  expect(settled(answer)).toMatchObject({ canSave: true, saveRefusal: NOT_STARTED });
+  expect(settled(answer)).toMatchObject({ canSave: true, saveRefusal: null, problem: NOT_STARTED });
   expect(state.askedFor).toEqual([[expect.any(String), expect.any(String), { userId: OWNER.userId }]]);
+});
+
+it("a reader without edit rights sees the run status but no connection names (#6981)", async () => {
+  vi.setSystemTime(Date.parse(FIRST) + 90_000);
+  state.missing = ["Made-up CRM"];
+  const reader = { ...READER, userId: "user-2" };
+  const read = () => resolveProposalForRun(RUN, reader, {
+    actor: { actorType: "human", source: "ui", userId: reader.userId },
+  });
+  const hint = { canSave: false, saveRefusal: SAVE_SCHEDULE_REFUSALS.notYours };
+  const missed = await read();
+  expect(missed).toMatchObject(hint);
+  expect(missed).not.toHaveProperty("problem");
+  state.run.status = "completed";
+  expect(await read()).toMatchObject({ ...hint, problem: { title: "This run has already finished." } });
 });
 
 describe("a one-off that is still armed past its time", () => {
   it("both cards report a missed start when nothing is missing -6981", async () => {
     vi.setSystemTime(Date.parse(FIRST) + 90_000);
-    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
-    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: MISSED_START });
+    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: null, problem: MISSED_START });
   });
 
   it("both cards report a missed start when the connection check fails -6981", async () => {
     vi.setSystemTime(Date.parse(FIRST) + 90_000);
     state.checkFails = true;
-    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
-    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: MISSED_START });
+    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: null, problem: MISSED_START });
   });
 
   it("both cards wait a minute when the cause is unknown -6981", async () => {
     for (const elapsed of [30_000, 60_000]) {
       vi.setSystemTime(Date.parse(FIRST) + elapsed);
-      expect((await card()).saveRefusal).toBeNull();
-      expect((await cardInTheConversation()).saveRefusal).toBeNull();
+      expect((await card()).problem).toBeUndefined();
+      expect((await cardInTheConversation()).problem).toBeUndefined();
     }
     vi.setSystemTime(Date.parse(FIRST) + 60_001);
-    expect((await card()).saveRefusal).toBe(MISSED_START);
-    expect((await cardInTheConversation()).saveRefusal).toBe(MISSED_START);
+    expect((await card()).problem).toEqual(MISSED_START);
+    expect((await cardInTheConversation()).problem).toEqual(MISSED_START);
   });
 });
 
@@ -259,22 +275,23 @@ describe("a one-off whose start was refused for a missing connection", () => {
   });
 
   it("the card says that the run did not start and names the missing connection -6981", async () => {
-    expect((await card()).saveRefusal).toBe(NOT_STARTED);
+    expect((await card()).problem).toEqual(NOT_STARTED);
     // Asked for the run's owner, as the refused start was.
     expect(new Set(state.askedFor.map((asked) => JSON.stringify(asked))).size).toBe(1);
   });
 
   it("the card in the conversation says the same -6981", async () => {
-    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: NOT_STARTED });
+    expect(await cardInTheConversation()).toMatchObject({ canSave: true, saveRefusal: null, problem: NOT_STARTED });
   });
 
   it("a new time clears the notice and reconnecting clears only the reason -6981", async () => {
     await save(SECOND);
-    expect((await card()).saveRefusal).toBeNull();
+    const title = "The run on 12.01.2027, 12:00 did not start.";
+    expect((await card()).problem).toBeUndefined();
     await clockTo("2027-01-12T12:05:00.000Z");
-    expect((await card()).saveRefusal).toBe(NOT_STARTED);
+    expect((await card()).problem).toEqual({ ...NOT_STARTED, title });
     state.missing = [];
-    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: { ...MISSED_START, title } });
   });
 
   it("started now by hand, it is refused while the connection is missing and starts with it -6981", async () => {
@@ -288,14 +305,14 @@ describe("a one-off whose start was refused for a missing connection", () => {
 
   it("many missing connections still fit the card -6981", async () => {
     state.missing = Array.from({ length: 40 }, (_, i) => `Made-up connection ${i}`);
-    const { saveRefusal } = await card();
-    expect(saveRefusal).toContain("Made-up connection 0, ");
-    expect(saveRefusal!.length).toBeLessThanOrEqual(400);
+    const { problem } = await card();
+    expect(problem?.text).toContain("Made-up connection 0, ");
+    expect(problem!.text.length).toBeLessThanOrEqual(400);
   });
 
   it("the card still draws and takes a new time when the connections cannot be read -6981", async () => {
     state.checkFails = true;
-    expect(await card()).toMatchObject({ canSave: true, saveRefusal: MISSED_START });
+    expect(await card()).toMatchObject({ canSave: true, saveRefusal: null, problem: MISSED_START });
     expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
     expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
   });
@@ -303,11 +320,11 @@ describe("a one-off whose start was refused for a missing connection", () => {
   it.each([
     // Its setup form is still open: the end of setup is what it waits for.
     ["pending_approval", { canSave: true, saveRefusal: null }],
-    ["waiting_trigger", { canSave: false, saveRefusal: STARTED }],
-    ["running", { canSave: false, saveRefusal: STARTED }],
-    ["completed", { canSave: false, saveRefusal: FINISHED }],
-    ["failed", { canSave: false, saveRefusal: FINISHED }],
-    ["stopped", { canSave: false, saveRefusal: FINISHED }],
+    ["waiting_trigger", { canSave: false, saveRefusal: null, problem: { title: "This run has already started.", text: "A new time can't start it. Start a new run to schedule it." } }],
+    ["running", { canSave: false, saveRefusal: null, problem: { title: "This run has already started.", text: "A new time can't start it. Start a new run to schedule it." } }],
+    ["completed", { canSave: false, saveRefusal: null, problem: { title: "This run has already finished.", text: "It can't be run again. Start a new run instead." } }],
+    ["failed", { canSave: false, saveRefusal: null, problem: { title: "This run failed.", text: "It can't be run again. Start a new run instead." } }],
+    ["stopped", { canSave: false, saveRefusal: null, problem: { title: "This run was stopped.", text: "It can't be run again. Start a new run instead." } }],
   ])("neither card says that a run that is %s missed its start -6981", async (status, says) => {
     state.run.status = status;
     expect(await card()).toMatchObject(says);

@@ -729,6 +729,8 @@ export const LIFECYCLE_CARD_CONTRACTS = Object.freeze({
         "timezone",
         "arming",
         "canSave",
+        "saveRefusal",
+        "problem",
         "canCancel",
         "stopped",
       ],

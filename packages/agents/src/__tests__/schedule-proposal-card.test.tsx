@@ -540,8 +540,10 @@ describe("§VI the schedule proposal card", () => {
       return node as Element;
     });
     const copy = (expired.textContent ?? "").replace(/\s+/g, " ").trim();
-    expect(copy).toBe(
-      "This schedule expired before it was confirmed. Nothing was scheduled — change it if you like, then confirm it again.",
+    expect(expired.getAttribute("role")).toBe("alert");
+    expect(expired.querySelector('[data-slot="alert-title"]')?.textContent).toBe("This schedule expired before it was confirmed.");
+    expect(expired.querySelector('[data-slot="alert-description"]')?.textContent).toBe(
+      "Nothing was scheduled. Change it if you like, then confirm it again.",
     );
     expect(copy.toLowerCase()).not.toContain("proposal");
     expect(copy.toLowerCase()).not.toContain("propose");
@@ -1611,11 +1613,7 @@ describe("a settled card's Save changes answers only to its own edits", () => {
 // ---------------------------------------------------------------------------
 // A SETTLED ONE-OFF'S SAVE CHANGES (cinatra#3903)
 //
-// "a refusal is drawn as the card's refusal line and leaves the armed time in
-// place, visibly". A refused save draws the refusal line and no saved line,
-// keeps the reader's draft and the live control, and does not re-resolve. The
-// converse arm: a landed save draws the saved line, quiets the control and
-// re-resolves.
+// A refused save keeps the draft. A landed save reads the schedule again.
 // ---------------------------------------------------------------------------
 
 describe("a settled one-off's Save changes: a refusal keeps the armed rows, a landed save says so", () => {
@@ -1657,7 +1655,7 @@ describe("a settled one-off's Save changes: a refusal keeps the armed rows, a la
     return { resolveCount: () => resolves, decisions };
   }
 
-  it("a refused save of a changed one-off time draws the refusal line and keeps the armed rows", async () => {
+  it("a refused save of a changed one-off time draws the alert and keeps the rows (#6981)", async () => {
     const { resolveCount, decisions } = settledOneOffTransport(
       () =>
         new Response(
@@ -1682,9 +1680,9 @@ describe("a settled one-off's Save changes: a refusal keeps the armed rows, a la
     await waitFor(() => {
       const lines = container.querySelectorAll('[data-conformance-id="schedule-proposal-refusal"]');
       expect(lines).toHaveLength(1);
-      expect(lines[0].textContent).toBe(SAVE_SCHEDULE_REFUSALS.firedOneOff);
+      expect(lines[0].querySelector('[data-slot="alert-description"]')?.textContent).toBe(SAVE_SCHEDULE_REFUSALS.firedOneOff);
     });
-    expect(container.querySelector('[data-conformance-id="schedule-saved"]')).toBeNull();
+    expect(container.querySelector('[data-conformance-id="schedule-proposal-floor"] p')).toBeNull();
     const control = container.querySelector('[data-action="save-schedule-changes"]');
     expect(isDisabled(control)).toBe(false);
     expect(control?.textContent).toContain("Save changes");
@@ -1719,9 +1717,9 @@ describe("a settled one-off's Save changes: a refusal keeps the armed rows, a la
     await waitFor(() => {
       const lines = container.querySelectorAll('[data-conformance-id="schedule-proposal-refusal"]');
       expect(lines).toHaveLength(1);
-      expect(lines[0].textContent).toBe("This action could not be taken on this surface.");
+      expect(lines[0].querySelector('[data-slot="alert-description"]')?.textContent).toBe("This action could not be taken on this surface.");
     });
-    expect(container.querySelector('[data-conformance-id="schedule-saved"]')).toBeNull();
+    expect(container.querySelector('[data-conformance-id="schedule-proposal-floor"] p')).toBeNull();
     const control = container.querySelector('[data-action="save-schedule-changes"]');
     expect(isDisabled(control)).toBe(false);
     expect(control?.textContent).toContain("Save changes");
@@ -1736,7 +1734,7 @@ describe("a settled one-off's Save changes: a refusal keeps the armed rows, a la
     expect(resolveCount()).toBe(before);
   });
 
-  it("a landed save draws the saved line and quiets the control", async () => {
+  it("a landed save leaves the floor clear and quiets the control (#6981)", async () => {
     const { resolveCount } = settledOneOffTransport(
       () =>
         new Response(JSON.stringify({ outcome: { kind: "saved", runId: "run-777" } }), {
@@ -1756,17 +1754,12 @@ describe("a settled one-off's Save changes: a refusal keeps the armed rows, a la
     const before = resolveCount();
     fireEvent.click(container.querySelector('[data-action="save-schedule-changes"]')!);
 
-    await waitFor(() =>
-      expect(
-        container.querySelector('[data-conformance-id="schedule-saved"]')?.textContent,
-      ).toBe("Saved — the trigger is re-armed on these rows."),
-    );
+    await waitFor(() => expect(resolveCount()).toBeGreaterThan(before));
+    expect(container.querySelector('[data-conformance-id="schedule-proposal-floor"] p')).toBeNull();
     expect(container.querySelector('[data-conformance-id="schedule-proposal-refusal"]')).toBeNull();
     expect(isDisabled(container.querySelector('[data-action="save-schedule-changes"]'))).toBe(true);
     expect(
       (container.querySelector('[data-field="schedule-run-at"]') as HTMLInputElement).value,
     ).toBe("2099-03-04T10:00");
-    // A landed save RE-RESOLVES.
-    await waitFor(() => expect(resolveCount()).toBeGreaterThan(before));
   });
 });

@@ -153,13 +153,9 @@ describe("the conformance harness mounts for the schedule card", () => {
         .querySelector('[data-harness-id="schedule-decision-log"] [data-harness-road]')
         ?.getAttribute("data-harness-rows"),
     ).toBe(JSON.stringify({ kind: "immediate" }));
-    await waitFor(() =>
-      expect(
-        drawn.querySelector('[data-conformance-id="schedule-saved"]')?.textContent,
-      ).toContain("Saved — the trigger is re-armed on these rows."),
-    );
-    // What was saved is what is armed, so the control goes quiet again.
-    await waitFor(() => expect(save.disabled).toBe(true));
+    await waitFor(() => expect(save.textContent).toContain("Save changes"), { timeout: 3_000 });
+    expect(save.disabled).toBe(true);
+    expect(drawn.querySelector('[data-conformance-id="schedule-proposal-floor"] p')).toBeNull();
   });
 
   it("drives the native modal and the declared cancelled/stopped transport reading", async () => {

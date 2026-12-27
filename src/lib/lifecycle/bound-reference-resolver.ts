@@ -567,14 +567,16 @@ export async function resolveBoundReference(input: {
     // window says no other thing than the card (cinatra#6981).
     const refusal = canSave
       ? null
-      : (settled.saveRefusal ?? (!mayAct
-        ? SAVE_SCHEDULE_REFUSALS.notYours
-        : await ports
-            .armedScheduleRefusal({
-              trigger: await ports.readRunTrigger(armed.runId).catch(() => null),
-              arming: settled.arming,
-            })
-            .catch(() => "This schedule can no longer be changed.")));
+      : settled.problem
+        ? `${settled.problem.title} ${settled.problem.text}`
+        : (settled.saveRefusal ?? (!mayAct
+            ? SAVE_SCHEDULE_REFUSALS.notYours
+            : await ports
+                .armedScheduleRefusal({
+                  trigger: await ports.readRunTrigger(armed.runId).catch(() => null),
+                  arming: settled.arming,
+                })
+                .catch(() => "This schedule can no longer be changed.")));
     return {
       kind: "armed_schedule_form",
       runId: armed.runId,

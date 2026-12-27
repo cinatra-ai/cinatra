@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { MISSED_START_EVENT, type MissedStartDetail } from "@cinatra-ai/agents/missed-start-event";
 import { Bell } from "lucide-react";
 
 import type { AppNotification } from "./types";
@@ -127,6 +128,44 @@ export function NotificationsProvider({
     () => ({ addNotification }),
     [addNotification],
   );
+
+  useEffect(() => {
+    const waiting = new Set<() => void>();
+    const unsubscribe = store.onPushed((row) => {
+      const marker = row.metadata?.missedStart;
+      if (!marker || typeof marker !== "object" || !("runId" in marker)) return;
+      const { runId } = marker;
+      if (typeof runId !== "string" || !runId.trim() || runId.length > 128) return;
+      window.dispatchEvent(new CustomEvent<MissedStartDetail>(MISSED_START_EVENT, { detail: { runId } }));
+      if (row.readAt) return;
+
+      const show = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", show);
+        waiting.delete(show);
+        try {
+          const key = "cinatra:missed-start-toasts";
+          const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+          const ids = Array.isArray(stored) ? stored : [];
+          if (ids.includes(row.id)) return;
+          localStorage.setItem(key, JSON.stringify([row.id, ...ids.slice(0, 49)]));
+        } catch {
+          // Storage may be disabled.
+        }
+        addNotification({ kind: "warning", title: row.title, body: row.body });
+      };
+      if (document.hidden) {
+        waiting.add(show);
+        document.addEventListener("visibilitychange", show);
+      } else {
+        show();
+      }
+    });
+    return () => {
+      unsubscribe();
+      for (const show of waiting) document.removeEventListener("visibilitychange", show);
+    };
+  }, [store, addNotification]);
 
   // Attach the store's live sources on mount (poll + focus refetch + SSE); the
   // returned teardown detaches them on unmount.
