@@ -2018,6 +2018,40 @@ Each reported package has one key,
 **Stated limit.** Helper packages identified by neither source
 produce no finding.
 
+### `connector-short-name-in-core-address` (cinatra#7772)
+
+Core reads a connector's address from the registry or the connector's declaration.
+The gate reads every string and template in the vendor rules' product files that starts with one
+slash:
+
+| What stands in core | Example | Result |
+| --- | --- | --- |
+| A string in any place of the code | `open("/connectors/quill")` | finding |
+| A string as a JSX attribute | `<a href="/connectors/quill" />` | finding |
+| A string as a type | `type Link = "/connectors/quill"` | finding |
+| A string as a module name or as the argument of a loader | `require.resolve("/connectors/quill")` | finding |
+| The name as a whole path segment | `"/connectors/quill/setup"` | finding |
+| The name as a whole query value | `"/tools?tool=quill"` | finding |
+| A longer segment or value | `"/connectors/quill-pen"` | none |
+| The name as a query name | `"/tools?quill=on"` | none |
+| The name after `#` | `"/tools#/quill"` | none |
+| A text that starts with two slashes or with none | `"//host/quill"` | none |
+| A template with the name as a whole segment or value of its fixed parts | `` `/connectors/quill/${tab}` `` | finding |
+| A template with a substitution that touches the name | `` `/connectors/quill${tab}` `` | none |
+| A template that starts with a substitution | `` `${base}/connectors/quill` `` | not read |
+| JSX text | `<code>/connectors/quill</code>` | not read |
+
+A connector is a pinned package whose manifest says `cinatra.kind: "connector"`. Its names are what
+the same manifest declares: `cinatra.slug`, `cinatra.llmProvider.provider` and each of
+`cinatra.connectionKeys`. The spelling must be the same. A package name says neither that a package
+is a connector nor what it is called. An address that core serves itself is a finding too.
+A recorded place holds the complete address, with `${…}` for a substitution. Another address of the
+same connector is a new finding, and the recorded one is stale.
+
+The next stage covers templates that start with a substitution, JSX text, addresses put together from
+separate texts, addresses in JSON and Markdown, and a short name that no manifest declares, such as
+`a2a-server`.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
