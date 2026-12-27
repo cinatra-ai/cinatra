@@ -1,0 +1,215 @@
+// One save handler per connection key (cinatra#7378). Every connect-flow key is
+// saved, shared and personal, through the connection service's own save, with
+// core and the pinned extensions loaded and everything outside them stood in.
+// Not held here: the site and the other fields of the row, caches, keys saved
+// without this request, webhooks and the hooks that run after a save.
+import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { NangoConnectionMaterializer, NangoRouteResult } from "@cinatra-ai/sdk-extensions";
+import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { loadDevExtensionPins } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
+import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
+
+vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
+vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((name) => [name, "active"])),
+}));
+
+/** Connect-flow keys the save request does not accept: nothing is saved. */
+const NOT_ACCEPTED: Record<string, string> = {
+  tailscaleOauth: "the save request's key list does not hold it",
+};
+
+const SERVICE_ONLY = "the connection service's own record is all that is kept";
+/** Accepted saves ("<key> <scope>") that no handler takes. Every other accepted save has exactly one. */
+const NO_HANDLER: Record<string, string> = {
+  "apollo app": SERVICE_ONLY,
+  "apollo user": SERVICE_ONLY,
+  "claude app": SERVICE_ONLY,
+  "claude user": SERVICE_ONLY,
+  "github app": SERVICE_ONLY,
+  "github user": SERVICE_ONLY,
+  "gmail app": SERVICE_ONLY,
+  "gmail user": SERVICE_ONLY,
+  "googleCalendar app": SERVICE_ONLY,
+  "googleCalendar user": SERVICE_ONLY,
+  "googleOAuth app": SERVICE_ONLY,
+  "googleOAuth user": SERVICE_ONLY,
+  "linkedin user": "a personal connection stays in the per-user records and is not handed on",
+  "openai app": SERVICE_ONLY,
+  "openai user": SERVICE_ONLY,
+  "youtube app": SERVICE_ONLY,
+  "youtube user": SERVICE_ONLY,
+};
+
+type Call = { packageName: string; scope: unknown; handled?: boolean };
+type Save = { key: string; scope: "app" | "user"; result: NangoRouteResult; calls: Call[]; row: unknown };
+
+const root = join(__dirname, "../../..");
+const pins: string[] = [...loadDevExtensionPins(root).keys()];
+const missing = pinnedExtensionsNotOnDisk(root, pins);
+const incomplete = !existsSync(join(root, "extensions")) || missing.length > 0;
+const connectionId = "saved-connection";
+
+/** What a store gives back: the value as it was written, never the writer's own object. */
+const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
+
+async function register() {
+  const load = createRequire(import.meta.url);
+  const paths = pins.map((name) => join(root, "extensions", name.slice(1)));
+  await import("@/lib/register-host-connector-services");
+  await import("@/lib/register-extension-action-guard");
+  await import("@/lib/register-extension-connector-config-store");
+  await import("@/lib/register-extension-mcp-oauth-client-store");
+  await import("@/lib/register-a2a-connection-provider");
+  await import("@/lib/register-email-providers");
+  await import("@/lib/register-google-oauth-provider");
+  await import("@/lib/register-crm-request-actor");
+  await import("@/lib/register-objects-provider");
+  await import("@/lib/register-crm-providers");
+  await import("@/lib/register-pm-providers");
+  await import("@/lib/register-pm-work-store-providers");
+  await import("@/lib/register-blog-providers");
+  await import("@/lib/register-run-wait-notifier");
+
+  const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+  const results = await loadStaticBundleExtensions();
+  expect(results.filter((r) => r.status === "failed")).toEqual([]);
+  const active = new Set(results.filter((r) => r.status === "registered" || r.status === "bootstrapped")
+    .map((r) => r.packageName));
+  for (const [index, name] of pins.entries()) {
+    const { cinatra } = load(join(paths[index], "package.json"));
+    if (cinatra?.kind === "connector" && cinatra.serverEntry) expect(active.has(name), name).toBe(true);
+  }
+}
+
+describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("pinned connection saves", () => {
+  const saves: Save[] = [];
+  let kind = "";
+  // Stands in for the connection service: a real client asks it over HTTP.
+  const service = createServer((_request, response) => {
+    const credentials = { type: kind, access_token: "probe", username: "probe", password: "probe" };
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ credentials, email: "probe@example.org" }));
+  });
+
+  beforeAll(async () => {
+    expect(missing, "Missing pinned extensions").toEqual([]);
+    vi.stubGlobal("fetch", async () => Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
+    vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
+    await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
+    const serverUrl = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+    await register();
+    const { resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
+    // A save asks which installed connector owns the key. The pinned manifests stand in for the install records.
+    const load = createRequire(import.meta.url);
+    const records = pins.flatMap((name) => {
+      const { cinatra } = load(join(root, "extensions", name.slice(1), "package.json"));
+      return cinatra?.kind === "connector"
+        ? [{ kind: "connector", status: "active", packageName: name, connectorConnectionDeclaration: cinatra }]
+        : [];
+    });
+    setConnectionOwnershipReaders({
+      listConnectorRecords: async () => records as never,
+      readConnectionIdentity: async () => null,
+    });
+
+    const rows = new Map<string, unknown>();
+    const [provider] = resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig).filter((p) => p.packageName === "@cinatra-ai/host");
+    const host = provider!.impl as Record<string, (...args: unknown[]) => unknown>;
+    vi.spyOn(host, "resolveEnvOverrides").mockReturnValue({ secretKey: "probe", serverUrl });
+    vi.spyOn(host, "read").mockImplementation((id, fallback) =>
+      stored(rows.get(String(id))) ?? (fallback && typeof fallback === "object"
+        ? { ...stored(fallback), loggingEnabled: false } : fallback));
+    vi.spyOn(host, "write").mockImplementation((id, row) => rows.set(String(id), stored(row)));
+    vi.spyOn(host, "delete").mockImplementation((id) => rows.delete(String(id)));
+
+    let calls: Call[] = [];
+    for (const { packageName, impl } of resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY)) {
+      const handler = impl as NangoConnectionMaterializer;
+      const materialize = handler.materialize.bind(handler);
+      vi.spyOn(handler, "materialize").mockImplementation(async (input) => {
+        const call: Call = { packageName, scope: input.scope };
+        calls.push(call);
+        const answer = await materialize(input);
+        call.handled = answer?.handled;
+        return answer;
+      });
+    }
+
+    const { requireNangoSystem } = await import("@/lib/nango-system");
+    const system = requireNangoSystem();
+    for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
+      if (!usesConnectUI) continue;
+      for (const scope of ["app", "user"] as const) {
+        let result: NangoRouteResult;
+        // A key's handler reads one kind of credential; which one is not this test's to know.
+        for (const offered of ["BASIC", "OAUTH2"]) {
+          kind = offered;
+          rows.clear();
+          calls = [];
+          const request = new Request("https://app.example/api/nango/connections/save", {
+            method: "POST",
+            body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl: "https://site.example" }),
+          });
+          result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
+          if ((result.body as { success?: unknown }).success === true) break;
+        }
+        saves.push({ key, scope, result: result!, calls, row: stored(rows.get(key)) });
+      }
+    }
+  }, 300_000);
+
+  afterAll(() => {
+    service.close();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const label = (save: Save) => `${save.key} ${save.scope}`;
+  const accepted = () => saves.filter((save) => !(save.key in NOT_ACCEPTED));
+  const handled = () => accepted().filter((save) => !(label(save) in NO_HANDLER));
+
+  it("lists only saves of the connect flow", () => {
+    expect(saves.map((save) => save.key)).toEqual(expect.arrayContaining(Object.keys(NOT_ACCEPTED)));
+    expect(saves.map(label)).toEqual(expect.arrayContaining(Object.keys(NO_HANDLER)));
+  });
+
+  it("saves nothing and calls no handler for a key the request does not accept", () => {
+    for (const save of saves.filter((s) => s.key in NOT_ACCEPTED)) {
+      expect.soft(save.result.body, label(save)).not.toMatchObject({ success: true });
+      expect.soft(save.calls, label(save)).toEqual([]);
+    }
+  });
+
+  it("accepts every other save", () => {
+    expect(accepted().length).toBeGreaterThan(0);
+    for (const save of accepted()) expect.soft(save.result.body, label(save)).toMatchObject({ success: true });
+  });
+
+  it("calls no handler for a listed save", () => {
+    for (const save of accepted().filter((s) => label(s) in NO_HANDLER)) expect.soft(save.calls, label(save)).toEqual([]);
+  });
+
+  it("has exactly one handler for every other save, in the requested scope", () => {
+    expect(handled().length).toBeGreaterThan(0);
+    for (const save of handled()) {
+      expect.soft(save.calls.filter((call) => call.handled === true).map((call) => call.packageName), label(save)).toHaveLength(1);
+      for (const call of save.calls) expect.soft(call.scope, label(save)).toBe(save.scope);
+    }
+  });
+
+  it("writes the connection into the key's row on a shared save", () => {
+    const shared = handled().filter((save) => save.scope === "app");
+    expect(shared.length).toBeGreaterThan(0);
+    for (const save of shared) {
+      const entries = Object.values((save.row ?? {}) as Record<string, unknown>).filter(Array.isArray).flat() as Record<string, unknown>[];
+      expect.soft(entries.map((entry) => entry.connectionId ?? entry.id), label(save)).toContain(connectionId);
+    }
+  });
+});
