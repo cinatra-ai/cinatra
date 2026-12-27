@@ -96,7 +96,7 @@ vi.mock("../../../../../../packages/agents/src/store", () => ({
 vi.mock("../../../../../../packages/agents/src/publish-decision-store", () => ({
   withRunRowLock: async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
     fn("the run-row lock's transaction", { orgId: "org-1", resetGeneration: 0, status: stopped.status }),
-  readDecisionForRunNode: async () => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "flow-step-node-1", status: "released", declaredRows: [], runGeneration: 0 }),
+  readDecisionForRunNode: async () => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "flow-step-node-1", status: "released", runGeneration: 0 }),
   readRunBoundGraph: async () => null,
   claimPublishCall: async () => { stopped.claims += 1; return true; },
   endPublishCall: async () => undefined,
