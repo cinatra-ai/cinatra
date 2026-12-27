@@ -422,9 +422,9 @@ it.each([
   }
 });
 
-// red-first-pin: refuses an empty answer without onGone -7456
-// red-first-pin: refuses an empty autonomous answer -7456
-// red-first-pin: refuses an unoffered pick below the minimum -7456
+// red-first-pin: refuses 'an empty answer without onGone' -7456
+// red-first-pin: refuses 'an empty autonomous answer' -7456
+// red-first-pin: refuses 'an unoffered pick below the minimum' -7456
 it.each([
   { name: "an empty answer without onGone", min: 1, picks: [], extra: { onGone: undefined }, autonomous: false },
   { name: "an empty autonomous answer", min: 1, picks: [], extra: {}, autonomous: true },
