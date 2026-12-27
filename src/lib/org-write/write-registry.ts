@@ -1575,6 +1575,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [],
   },
 
+  {
+    // cinatra#7964 — the version of a conversation. A STATEMENT BUILDER: it must
+    // fail in the SAME transaction as the save that it refuses.
+    module: "src/lib/thread-write-version.ts",
+    exportName: "buildThreadWriteVersionQuery",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped UPDATE, composed into the transaction of the save that authorized the thread)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
   // — chat thread persistence facade (same sweep, same chat family):
   //   src/lib/database.ts composes its OWN raw-SQL transactions for the chat
   //   thread lifecycle (builders live in project-inheritance.ts /
