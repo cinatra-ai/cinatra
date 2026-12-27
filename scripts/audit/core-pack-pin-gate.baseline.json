@@ -1295,37 +1295,8 @@
       "@cinatra-ai/markdown-artifact": 2,
       "@cinatra-ai/text-artifact": 1
     },
-    "src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts": {
-      "@cinatra-ai/a2a-server-connector": 2
-    },
-    "src/app/campaigns/__tests__/anthropic-actions-extension-gate.test.ts": {
-      "@cinatra-ai/anthropic-connector": 2
-    },
-    "src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts": {
-      "@cinatra-ai/apollo-connector": 2
-    },
     "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts": {
       "@cinatra-ai/github-connector": 2
-    },
-    "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts": {
-      "@cinatra-ai/gmail-connector": 1,
-      "@cinatra-ai/google-appointment-schedules-connector": 1,
-      "@cinatra-ai/google-calendar-connector": 1
-    },
-    "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts": {
-      "@cinatra-ai/google-oauth-connector": 2
-    },
-    "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts": {
-      "@cinatra-ai/linkedin-oauth-connector": 1
-    },
-    "src/app/campaigns/__tests__/nango-actions-extension-gate.test.ts": {
-      "@cinatra-ai/nango-connector": 5
-    },
-    "src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts": {
-      "@cinatra-ai/openai-connector": 5
-    },
-    "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts": {
-      "@cinatra-ai/wordpress-mcp-connector": 1
     },
     "src/app/configuration/development/__tests__/tunnel-tab.test.tsx": {
       "@cinatra-ai/tailscale-connector": 2
