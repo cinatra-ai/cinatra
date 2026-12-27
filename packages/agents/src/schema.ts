@@ -1348,8 +1348,8 @@ export const agentRunStepSnapshots = cinatraSchema.table("agent_run_step_snapsho
 }));
 
 /** cinatra#5989 (core__0144): the paused conversation of a run that waits at a
- * question, as the flow runtime serialized it, encrypted. Kept only while the
- * run waits (waiting-conversation-store.ts); removed with the run. */
+ * question, as the flow runtime serialized it, encrypted. An unanswered pause
+ * can survive Stop. Deleting the run removes the row. */
 export const agentRunWaitingConversations = cinatraSchema.table("agent_run_waiting_conversations", {
   runId:      text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
   orgId:      text("org_id").notNull(),

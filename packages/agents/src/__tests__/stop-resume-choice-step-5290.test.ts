@@ -51,6 +51,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("../run-transition", () => ({ resumeStoppedRun: storeMock.resumeStoppedRun }));
+vi.mock("../waiting-conversation-store", () => ({ hasWaitingConversation: vi.fn(async () => true) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -93,14 +94,14 @@ function useSteps(steps: unknown[]) {
   });
 }
 
-function choiceStep(stepNumber: number) {
+function choiceStep(stepNumber: number, minSelected = 1) {
   return {
     stepNumber,
     choiceGateNode: "pick-quills",
     choice: {
       rowsFrom: "quills",
       selection: "one",
-      minSelected: 1,
+      minSelected,
       question: "Which quills?",
       submitLabel: "Continue",
       emptyText: "Nothing to pick yet.",
@@ -121,8 +122,8 @@ beforeEach(() => {
 });
 
 describe("cinatra#5290 — the resume after a stop and a paused choice step", () => {
-  it("refuses a run stopped at a step that asks for at least one pick, leaves it stopped and sends nothing", async () => {
-    useSteps([choiceStep(2)]);
+  it.each([0, 1])("refuses a declared choice with minSelected %i and sends nothing", async minSelected => {
+    useSteps([choiceStep(2, minSelected)]);
     pause.gate = { values: { stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
@@ -218,5 +219,8 @@ describe("7462 stopped flow eligibility", () => {
           values: { lifecycleCardRef: expect.any(String), reviewTaskId: "wayflow-task-1#2" } }
       : { reviewTaskId: question.reviewTaskId, schema: question.inputSchema, values: question.values, xRenderer: question.xRenderer });
     expect(reviews).toEqual(original);
+    const { hasWaitingConversation } = await import("../waiting-conversation-store");
+    vi.mocked(hasWaitingConversation).mockResolvedValueOnce(false);
+    expect(await readQuestion(tx as never)).toBeNull();
   });
 });

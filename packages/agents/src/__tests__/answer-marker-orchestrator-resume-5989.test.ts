@@ -55,6 +55,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("../run-transition", () => ({ resumeStoppedRun: storeMock.resumeStoppedRun }));
+vi.mock("../waiting-conversation-store", () => ({ hasWaitingConversation: vi.fn(async () => true) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: vi.fn(async () => ({ sendTask })) }));
 vi.mock("../publish-decision-store", () => ({
@@ -105,6 +106,14 @@ describe("cinatra#5989 — the answer following Resume", () => {
       error: "stopped by operator", executionAttemptId: row.executionAttemptId,
     }));
     storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@example-org/made-up-agent" });
+  });
+
+  it("sends nothing when the waiting conversation is gone", async () => {
+    const { hasWaitingConversation } = await import("../waiting-conversation-store");
+    vi.mocked(hasWaitingConversation).mockResolvedValueOnce(false);
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("marks its message, beside the run token the real carrier minted", async () => {

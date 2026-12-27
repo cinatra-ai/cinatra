@@ -1,6 +1,6 @@
 /**
  * cinatra#5989 — REAL-store proofs of the kept conversation of a waiting run, against the canonical bootstrap DDL and
- * the migration twin: encrypted, used once, only by its own run, and gone when the run ends, is stopped or is deleted.
+ * the migration twin. Only the matching unanswered pause can survive Stop.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \

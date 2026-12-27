@@ -67,6 +67,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("@cinatra-ai/a2a", () => ({
   createInProcessA2AClient: vi.fn(),
+  resolveWayflowGateNodeClaim: async () => null,
   readRecentRunEventsReverse: async () => h.events.slice().reverse().map(event => ({ event })),
   createExternalA2AClient: vi.fn(async () => ({
     sendTask: vi.fn(async () => {
@@ -219,17 +220,19 @@ async function callback(signedAttempt?: string | null): Promise<Callback> {
   }
 }
 
-async function storeQuestion() {
+async function storeQuestion(decision = false, values: Record<string, unknown> = {}) {
   const { writeDurableHitlGateArtifact } = await import("../store");
   await writeDurableHitlGateArtifact({
     runId: h.runId, reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question",
-    inputSchema: { type: "object", properties: { note: { type: "string" } } }, values: {},
+    inputSchema: { type: "object", properties: decision
+      ? { verdict: { type: "string", "x-required": true, oneOf: [{ const: "keep", title: "Keep" }, { const: "skip", title: "Skip" }] } }
+      : { note: { type: "string" } } }, values,
   });
 }
 
 /** A run that dispatched for real: running under attempt A, its graph bound to A
  *  by the real first-dispatch bind, then moved to `toStatus` by the real CAS. */
-async function seedDispatchedRun(toStatus: "pending_approval" | "stopped" | "failed") {
+async function seedDispatchedRun(toStatus: "running" | "pending_approval" | "stopped" | "failed", minSelected?: number) {
   h.runId = `run-${randomUUID()}`;
   h.contextId = `ctx-${randomUUID()}`;
   h.taskId = `task-${randomUUID()}`;
@@ -241,12 +244,20 @@ async function seedDispatchedRun(toStatus: "pending_approval" | "stopped" | "fai
     [h.runId, ORG, USER, attemptA, h.contextId, h.taskId],
   );
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: h.runId, executionAttemptId: attemptA,
-    policy: attestation().policy, authority: AUTHORITY as never });
+    policy: attestation().policy, authority: AUTHORITY as never,
+    pauseSteps: minSelected === undefined ? undefined : { approvalPolicy: { steps: [{
+      stepNumber: 2, choiceGateNode: "pick-quills", choice: {
+        rowsFrom: "quills", selection: "one", minSelected, question: "Which quills?",
+        submitLabel: "Continue", emptyText: "No quills.", errorText: "Cannot read quills.",
+      },
+    }] } },
+  });
   if (toStatus === "stopped") {
     await storeQuestion();
+    await saveConversation();
     await transitions.transitionRunStatus(h.runId, "running", "pending_approval", { pauseTaskId: h.taskId }, AUTHORITY as never);
     await transitions.transitionRunStatus(h.runId, "pending_approval", "stopped", undefined, AUTHORITY as never);
-  } else {
+  } else if (toStatus !== "running") {
     await transitions.transitionRunStatus(h.runId, "running", toStatus, undefined, AUTHORITY as never);
   }
   return attemptA;
@@ -357,14 +368,19 @@ async function reopen() {
   return resumeStoppedOrchestratorAction(h.runId);
 }
 
-async function saveConversation() {
+async function saveConversation(taskId = h.taskId, contextId = h.contextId) {
   const result = await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}".agent_run_waiting_conversations
        (run_id, org_id, context_id, task_id, flow_sha256, ciphertext, iv)
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-    [h.runId, ORG, h.contextId, h.taskId, "a".repeat(64), randomUUID(), randomUUID()],
+    [h.runId, ORG, contextId, taskId, "a".repeat(64), randomUUID(), randomUUID()],
   );
   expect(result.rows).toHaveLength(1);
+  return result.rows[0];
+}
+
+async function savedConversation() {
+  const result = await pool(`SELECT * FROM "${q(TEST_SCHEMA)}".agent_run_waiting_conversations WHERE run_id = $1`, [h.runId]);
   return result.rows[0];
 }
 
@@ -386,6 +402,68 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     const { cancelOrchestratorAction } = await import("../orchestrator-actions");
     return cancelOrchestratorAction(h.runId);
   }
+
+  async function storeReview() {
+    const reviewTaskId = `wayflow-${h.taskId}#2`;
+    await pool(`INSERT INTO ${schema}.artifact_review_gates (id, run_id, org_id, review_task_id, pinned_targets)
+      VALUES ($1, $2, $3, $4, '[{"artifactId":"post","representationRevisionId":"r1"}]'::jsonb)`,
+      [randomUUID(), h.runId, ORG, reviewTaskId]);
+    return reviewTaskId;
+  }
+
+  it.each([
+    // Stop case, conversation kept, can reopen
+    ["question", true, true],
+    ["flow review", true, true],
+    ["gate before parking", false, false],
+    ["finished output review", false, false],
+    ["answered question", false, false],
+    ["working", false, false],
+    ["earlier task", false, false],
+    ["other context", false, false],
+    ["expired", true, false],
+    ["optional choice", true, false],
+    ["required choice", true, false],
+    ["decision", true, false],
+  ] as const)("Stop at %s", async (kind, kept, allowed) => {
+    const { expireRunStream } = await import("@cinatra-ai/a2a");
+    const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    const { WAITING_CONVERSATION_MAX_AGE_DAYS } = await import("../run-status");
+    const min = kind === "optional choice" ? 0 : kind === "required choice" ? 1 : undefined;
+    const running = kind === "gate before parking" || kind === "working";
+    await seedDispatchedRun(running ? "running" : "pending_approval", min);
+    if (kind === "flow review" || kind === "finished output review") {
+      await storeReview();
+    } else if (kind !== "working") {
+      await storeQuestion(kind === "decision", { stepNumber: 2 });
+    }
+    if (kind !== "finished output review" && kind !== "working") {
+      await saveConversation(kind === "earlier task" ? randomUUID() : h.taskId,
+        kind === "other context" ? randomUUID() : h.contextId);
+    }
+    if (kind === "answered question") {
+      await pool(`INSERT INTO ${schema}.agent_run_hitl_prompts (id, run_id, agent_id, step_key, message)
+        VALUES ($1, $2, 'tpl-3745', $3, 'Keep')`, [randomUUID(), h.runId, h.taskId]);
+    }
+
+    vi.mocked(expireRunStream).mockClear();
+    expect(await stop()).toEqual({ ok: true });
+    expect((await rows()).status).toBe("stopped");
+    expect(Boolean(await savedConversation())).toBe(kept);
+    expect(vi.mocked(expireRunStream).mock.calls).toEqual([kept ? [h.runId, 30 * 24 * 3600] : [h.runId]]);
+    if (kind === "expired") {
+      await pool(`UPDATE ${schema}.agent_run_waiting_conversations SET created_at = now() - make_interval(days => $2)
+        WHERE run_id = $1`, [h.runId, WAITING_CONVERSATION_MAX_AGE_DAYS + 1]);
+    }
+    vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
+    try {
+      expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(allowed);
+      const error = min === undefined ? "no-context" : (await import("../run-resume-under-claim")).CHOICE_STOP_RESUME_REFUSAL;
+      expect(await reopen()).toEqual(allowed ? { ok: true } : { ok: false, error });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   async function seedChild() {
     const id = randomUUID();
@@ -454,6 +532,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     const { claimPause } = await import("../run-pause-claim");
     await seedDispatchedRun("pending_approval");
     await storeQuestion();
+    await saveConversation();
     await pool(`UPDATE ${schema}.agent_runs SET execution_leg = 4, execution_leg_ended_at = now()
       WHERE id = $1`, [h.runId]);
     async function readLeg() {
@@ -484,7 +563,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it("publishes the Continue record exactly once after commit", async () => {
     const prior = await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     const { readDurableHitlGateForContinue } = await import("../agent-run-hitl-prompts");
     const gate = await readDurableHitlGateForContinue(h.runId, question().reviewTaskId);
     let atPublish: Awaited<ReturnType<typeof rows>> | undefined;
@@ -504,11 +583,8 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it("publishes the pending review sibling that Continue reads", async () => {
     await seedDispatchedRun("stopped");
-    const reviewTaskId = `wayflow-${h.taskId}#2`;
     await pool(`DELETE FROM ${schema}.agent_run_hitl_gates WHERE run_id = $1`, [h.runId]);
-    await pool(`INSERT INTO ${schema}.artifact_review_gates (id, run_id, org_id, review_task_id, pinned_targets)
-      VALUES ($1, $2, $3, $4, '[{"artifactId":"post","representationRevisionId":"r1"}]'::jsonb)`,
-      [randomUUID(), h.runId, ORG, reviewTaskId]);
+    const reviewTaskId = await storeReview();
     const { readReviewGate } = await import("../artifact-review-gate-store");
     const review = await readReviewGate(h.runId, reviewTaskId);
     expect(review?.status).toBe("pending");
@@ -522,9 +598,9 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     }
   });
 
-  it.each([false, true])("no row means no-context even with an event-only question (%s)", async logged => {
+  it.each([false, true])("no gate row means no-context even with an event-only question (%s)", async logged => {
     const prior = await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     await pool(`DELETE FROM ${schema}.agent_run_hitl_gates WHERE run_id = $1`, [h.runId]);
     if (logged) {
       h.events.push({ channel: "ag-ui", ...question(), schema: {}, values: {} });
@@ -540,7 +616,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it.each(["queued", "running", "pending_approval", "commit"])("rolls back a failure at %s", async stage => {
     const prior = await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     const deferred = stage === "commit";
     await pool(`CREATE FUNCTION ${schema}.reject_edge() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'edge failed'; END; $$;
@@ -558,20 +634,20 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it("loses a stale task claim without touching the current task", async () => {
     const prior = await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     const current = h.taskId;
     h.taskId = randomUUID();
     await storeQuestion();
     h.runPatch = { a2aTaskId: h.taskId };
     h.taskId = current;
-    expect(await reopen()).toEqual(race);
+    expect(await reopen()).toEqual({ ok: false, error: "no-context" });
     await expectSaved("stopped", prior, saved);
     expect(h.publish).not.toHaveBeenCalled();
   });
 
   it("two Resumes reading stopped produce one winner and one question", async () => {
     await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
       CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
@@ -612,7 +688,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it.each(["fails", "hangs"])("publication %s but the wait commits and the lock is free", async mode => {
     await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     h.publish.mockImplementationOnce(async () => {
       if (mode === "fails") throw new Error("offline");
       await new Promise<void>(() => {});
@@ -625,7 +701,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it("Stop during the park sees stopped and changes nothing", async () => {
     const prior = await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     await pool(`CREATE FUNCTION ${schema}.pause_park() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN PERFORM pg_advisory_xact_lock(3745, 7462); RETURN NEW; END; $$;
       CREATE TRIGGER pause_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
@@ -657,7 +733,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
 
   it("Stop waits on the publishing backend and emits its stopped frame last", async () => {
     await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     let stopping: ReturnType<typeof stop> | undefined;
     let blockedPid: number | undefined;
     h.publish.mockImplementationOnce(async (id, event) => {
@@ -815,6 +891,7 @@ describe.skipIf(!HAS_DB)("the claim's other exits", () => {
       [h.runId, ORG, USER, randomUUID(), h.contextId, h.taskId],
     );
     await storeQuestion();
+    await saveConversation();
     const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
     expect(h.sends).toBe(0);
@@ -970,7 +1047,7 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
 
   it("T11 (c) a stale attempt cannot claim the locked row", async () => {
     const attemptB = await seedDispatchedRun("stopped");
-    const saved = await saveConversation();
+    const saved = await savedConversation();
     h.runPatch = { executionAttemptId: randomUUID() };
     expect(await reopen()).toEqual(race);
     await expectSaved("stopped", attemptB, saved);

@@ -252,8 +252,10 @@ async function checkStoppedResume(runId: string): Promise<
 
   try {
     const { hasHitlPromptForStep, readDurableHitlGateForContinue } = await import("./agent-run-hitl-prompts");
+    const { hasWaitingConversation } = await import("./waiting-conversation-store");
     const key = `wayflow-${taskId}`;
     const readQuestion = async (tx?: typeof db): Promise<ReopenedGate | null> => {
+      if (!await hasWaitingConversation(run, tx)) return null;
       const children = (tx ?? db).select({ status: agentRuns.status }).from(agentRuns)
         .where(eq(agentRuns.parentRunId, runId));
       // Keep a child Stop from passing the check before Resume commits.
@@ -283,15 +285,11 @@ async function checkStoppedResume(runId: string): Promise<
     const question = await readQuestion();
     if (!question) return { ok: false, error: "no-context" };
     if (question.xRenderer !== ARTIFACT_REVIEW_REDIRECT_RENDERER_ID) {
-      const checks = await import("./run-resume-under-claim");
-      const paused = {
-        run, taskId, templateSteps: template.approvalPolicy?.steps,
-        resumeText: "[Resumed by operator after stop]", afterStop: true,
-      };
-      const choice = await checks.choiceAnswerRefusalForPause(paused);
+      const { choiceAnswerRefusalForPause } = await import("./run-resume-under-claim");
+      const choice = await choiceAnswerRefusalForPause({
+        run, taskId, templateSteps: template.approvalPolicy?.steps, afterStop: true,
+      });
       if (choice !== null) return { ok: false, error: choice };
-      const decision = await checks.decisionAnswerRefusalForPause(paused);
-      if (decision !== null) return { ok: false, error: checks.decisionRefusalMessage(decision) };
       const { schemaDeclaresDecision } = await import("./hitl-gate-submit");
       if (schemaDeclaresDecision(question.schema)) return { ok: false, error: "no-context" };
     }

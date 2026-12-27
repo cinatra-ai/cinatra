@@ -40,6 +40,7 @@ const shared = vi.hoisted(() => ({
   updateCalls: 0,
   // 1-indexed update-call ordinal whose write should REJECT (meta-write-failure sim).
   failOnUpdateCall: null as number | null,
+  keptConversation: false,
   expireRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
 }));
@@ -114,7 +115,7 @@ vi.mock("../db", async () => {
     }),
   });
   const tx = wrapTxWithOrgWriteKernel(
-    { select, update, insert, execute: async () => ({ rows: [] }) },
+    { select, update, insert, execute: async () => ({ rows: shared.keptConversation ? [{}] : [] }) },
     shared.kernelAnswers,
   );
   return {
@@ -194,6 +195,7 @@ function derivationCapture() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  shared.keptConversation = false;
   shared.setPayloads.length = 0;
   shared.updateTables.length = 0;
   shared.wheres.length = 0;
@@ -281,10 +283,12 @@ describe("transitionRunStatus — POST-COMMIT side-effects (§1b, codex #2/#13, 
     expect(cas.executionDeadlineAt).toBeDefined();
   });
 
-  it("keeps a stopped question's log as long as its conversation and uses normal expiry for a running stop", async () => {
+  it("extends the log only when Stop kept the conversation", async () => {
+    await transitionRunStatus(RUN, "pending_approval", "stopped", undefined, SESSION);
+    shared.keptConversation = true;
     await transitionRunStatus(RUN, "pending_approval", "stopped", undefined, SESSION);
     await transitionRunStatus(RUN, "running", "stopped", undefined, SESSION);
-    expect(expireRunStream.mock.calls).toEqual([[RUN, 30 * 24 * 3600], [RUN]]);
+    expect(expireRunStream.mock.calls).toEqual([[RUN], [RUN, 30 * 24 * 3600], [RUN]]);
   });
 
   it("success terminal (non-derivation) fires expireRunStream AND dispatchRunWaitTransition once each", async () => {

@@ -243,6 +243,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("../run-transition", () => ({ resumeStoppedRun: storeMock.resumeStoppedRun }));
+vi.mock("../waiting-conversation-store", () => ({ hasWaitingConversation: vi.fn(async () => true) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: vi.fn(async () => ({ sendTask })) }));
 
@@ -289,6 +290,15 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
     expect("cause" in err).toBe(false);
     expect(sendTask).not.toHaveBeenCalled();
     expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
+  });
+
+  it("a released decision cannot reopen a missing conversation", async () => {
+    const { hasWaitingConversation } = await import("../waiting-conversation-store");
+    vi.mocked(hasWaitingConversation).mockResolvedValueOnce(false);
+    decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: "run-1", status: "released" });
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: "no-context" });
+    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
+    expect(sendTask).not.toHaveBeenCalled();
   });
 
   it("a run with no decision, or a released one, is resumed as before", async () => {

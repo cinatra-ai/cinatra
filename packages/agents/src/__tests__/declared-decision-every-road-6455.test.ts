@@ -1,14 +1,5 @@
 /**
- * cinatra#6455 — every road that answers a paused step runs the one decision
- * check, the resume of a stopped run included.
- *
- * Resume checks a declared decision before reopening the question. Like a
- * declared choice, an unanswered decision leaves the run stopped and sends nothing. The same
- * check refuses an answer that changes a fact shown read-only, names a
- * property the step does not declare, or answers a declaration that cannot be
- * read, with its reason. Setup follows stop-resume-choice-step-5290.test.ts;
- * the agent, its flow and its step are made up.
- *
+ * Resume refuses a declared decision. Only an answer is checked against it.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -53,6 +44,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("../run-transition", () => ({ resumeStoppedRun: storeMock.resumeStoppedRun }));
+vi.mock("../waiting-conversation-store", () => ({ hasWaitingConversation: vi.fn(async () => true) }));
 const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
@@ -135,25 +127,23 @@ beforeEach(() => {
   pause.answered = false;
 });
 
-describe("cinatra#6455 — the resume after a stop runs the decision check", () => {
+describe("cinatra#6455 — a stopped decision cannot reopen", () => {
   it("refuses a run stopped at a step that still waits for its decision, leaves it stopped and sends nothing", async () => {
     useSteps(reviewSchema());
     pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect((outcome as { error?: string }).error).toBe('Decision answer rejected: "verdict" has no answer');
+    expect(outcome).toEqual({ ok: false, error: "no-context" });
     expect(sendTask).not.toHaveBeenCalled();
     expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
   });
 
-  it("refuses a run stopped at a step whose decision cannot be read, with the reason", async () => {
+  it("refuses an unreadable decision without judging an answer", async () => {
     useSteps(unreadableSchema());
     pause.gate = { inputSchema: unreadableSchema(), values: { ...GIVEN } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect((outcome as { error?: string }).error).toBe(
-      'Decision answer rejected: the step\'s decision cannot be read: "verdict" declares an answer whose value is not a text',
-    );
+    expect(outcome).toEqual({ ok: false, error: "no-context" });
     expect(sendTask).not.toHaveBeenCalled();
     expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
   });

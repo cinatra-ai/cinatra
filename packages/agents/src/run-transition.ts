@@ -628,7 +628,7 @@ async function settleLeaseInTx(
   orgId: string,
   runId: string,
   keepPausedTask = false,
-): Promise<void> {
+): Promise<boolean> {
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
@@ -638,8 +638,16 @@ async function settleLeaseInTx(
   const stale = keepPausedTask ? sql`AND NOT EXISTS (
     SELECT 1 FROM ${schema}.agent_runs r WHERE r.id = w.run_id
       AND r.a2a_task_id = w.task_id AND r.a2a_context_id = w.context_id
+      AND NOT EXISTS (
+        SELECT 1 FROM ${schema}.agent_run_hitl_prompts p
+        WHERE p.run_id = w.run_id AND p.step_key = w.task_id
+      )
   )` : sql``;
   await tx.execute(sql`DELETE FROM ${schema}.agent_run_waiting_conversations w WHERE run_id = ${runId} ${stale}`);
+  if (!keepPausedTask) return false;
+  return rowsOf(await tx.execute(sql`
+    SELECT 1 FROM ${schema}.agent_run_waiting_conversations WHERE run_id = ${runId}
+  `)).length > 0;
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
@@ -1192,7 +1200,7 @@ export async function transitionRunStatus(
         // cinatra#1940 P1 fold: settle the lease INSIDE the delegate's terminal
         // tx (→completed is terminal), threaded to avoid an import cycle. The
         // CAS + outbox INSERT + lease DELETE commit atomically.
-        settleLeaseInTx,
+        async (tx, orgId, runId) => { await settleLeaseInTx(tx, orgId, runId); },
       );
       // cinatra#3046 fix leg 12 (convergence): the derivation-outbox delegate
       // commits its OWN terminal UPDATE and never names the park's column, so a
@@ -1209,7 +1217,7 @@ export async function transitionRunStatus(
     return;
   }
 
-  await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+  const keptConversation = await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
     // cinatra#3745: the binding moves with the dispatch CAS or not at all;
     // the prior attempt is the run row locked inside, never a caller value.
     if (meta?.dispatch?.carryBoundStepToolPolicy && from === "queued" && to === "running") {
@@ -1293,9 +1301,7 @@ export async function transitionRunStatus(
     // cinatra#1940 P1 fold (Decision 4): a terminal landing settles the run's
     // lease in the SAME guarded tx as the CAS + meta — status and lease
     // settlement commit atomically (order: CAS → meta → lease DELETE).
-    if (isTerminal) {
-      await settleLeaseInTx(guardedTx, orgId, runId, to === "stopped" && from === "pending_approval");
-    }
+    return isTerminal && settleLeaseInTx(guardedTx, orgId, runId, to === "stopped" && from === "pending_approval");
   });
 
   // POST-COMMIT side-effects only (codex #2/#13): the guarded tx committed ⇒ the
@@ -1304,7 +1310,7 @@ export async function transitionRunStatus(
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
   if (isTerminal) {
-    const expiry = from === "pending_approval" && to === "stopped"
+    const expiry = keptConversation
       ? expireRunStream(runId, WAITING_CONVERSATION_MAX_AGE_DAYS * 24 * 3600)
       : expireRunStream(runId);
     void expiry.catch(() => { /* best-effort */ });
