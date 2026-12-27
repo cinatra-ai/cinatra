@@ -52,6 +52,7 @@
     "vendor-short-name-key-in-core",
     "vendor-short-name-type-in-core",
     "brand-icon-import-in-core",
+    "connector-short-name-in-core-address",
     "vendor-provider-name-in-core",
     "vendor-connection-key-name-in-core",
     "vendor-name-in-sdk-member",
@@ -125,6 +126,41 @@
       "rule": "brand-icon-import-in-core",
       "key": "src/components/connector-brand-icons.tsx::SiYoutube (@icons-pack/react-simple-icons)",
       "reason": "The connector brand icon map imports the vendor's mark. It stood in core when this rule landed. cinatra#4517 removes it."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "packages/agents/src/agent-error-display.ts::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#5114 removes the hardcoded connector address from the agent error display."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "packages/chat/src/chat-error-display.tsx::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#5114 removes the hardcoded connector address from the chat error display."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/app/configuration/llm/apis-page.tsx::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the API settings redirect."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/app/configuration/page.tsx::address /configuration/llm?modal=openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the API key settings link."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/lib/auth-route-guard.ts::address /api/openai/connection-status names openai",
+      "reason": "cinatra#5114 removes the route of one provider that the route guard names."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/lib/auth-route-guard.ts::address /configuration/apps/openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the app settings route guard."
+    },
+    {
+      "rule": "connector-short-name-in-core-address",
+      "key": "src/lib/auth-route-guard.ts::address /configuration/llm/openai names openai",
+      "reason": "cinatra#4519 removes the hardcoded connector address from the LLM settings route guard."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",

@@ -270,6 +270,10 @@
 // EXTENSION PICTURE TABLES (cinatra#7997, rule `extension-picture-table-in-core`): a row of a table in
 // core that gives a pinned extension, under any of its own names, a picture. See the border document.
 //
+// CONNECTOR ADDRESSES (cinatra#7772, rule `connector-short-name-in-core-address`): a name that the
+// manifest of a connector declares, as a whole path segment or query value of a string or template
+// in core that starts with one slash. See the border document for the forms it reads.
+//
 // DECLARED PROVIDER NAMES (cinatra#4517, rule `vendor-provider-name-in-core`): every vendor
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
 // and export names) also reads the provider names a pinned manifest declares as
@@ -340,9 +344,11 @@ import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs"
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
 import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
+import { moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
+import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -6087,10 +6093,16 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   return out;
 }
 
-/** `importsByFile` holds every file this rule reads, with its imports (moduleSpecifiersOf). An import
- *  is judged when the compiler, with the options of the product's tsconfig.json and the mode of the
- *  import's place, resolves it to one of these files. A tree without a tsconfig.json is a fixture tree
- *  and has no resolution. */
+function vendorImportsOf(file, text, compilerOptions) {
+  const imports = moduleSpecifiersOf({ file, text, compilerOptions });
+  if (compilerOptions) imports.push(...moduleLoaderCalls({ sf: parseSource(file, text), ts, unwrap }));
+  return imports;
+}
+
+/** `importsByFile` holds every file this rule reads, with its imports and loader calls (vendorImportsOf).
+ *  One is judged when the compiler, with the options of the product's tsconfig.json and the mode of its
+ *  place, resolves it to one of these files. A tree without a tsconfig.json is a fixture tree and has no
+ *  resolution. */
 function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, packageFolders, combined, baselineKeys }) {
   if (!options) return [];
   const root = realpathSync(repoRoot);
@@ -6101,7 +6113,12 @@ function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, p
   for (const [file, imports] of importsByFile) {
     const own = nameWordParts(file);
     const seen = new Set();
-    for (const { specifier, line, mode } of imports) {
+    for (const { specifier, line, mode, madeLoader } of imports) {
+      if (madeLoader) {
+        out.push(finding(VENDOR_MODULE_IMPORT_RULE, file, line, "writes the name createRequire",
+          "write `import` or `require(\"…\")` instead of a made loader, so the check can read what the file loads"));
+        continue;
+      }
       const resolved = ts.resolveModuleName(specifier, join(root, file), options, ts.sys, cache, undefined, mode).resolvedModule;
       if (!resolved) continue;
       const imported = relative(root, realpathSync(resolved.resolvedFileName)).split(sep).join("/");
@@ -6337,6 +6354,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-type-in-core",
   // cinatra#4517: a vendor mark imported from a brand icon package.
   "brand-icon-import-in-core",
+  // cinatra#7772: a connector short name in a core address.
+  "connector-short-name-in-core-address",
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
   "vendor-connection-key-name-in-core",
@@ -6635,6 +6654,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  connectorManifests = null,
   flowShapeRule = null,
   fieldNameRule = null,
 } = {}) {
@@ -6695,6 +6715,10 @@ export function scanRepository({
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
+  // cinatra#7772: read where the vendor rule runs. A fixture tree that passes `vendorShortNames` passes
+  // these too; the real run reads the manifest of every pinned package, and a missing one fails closed.
+  const manifests = connectorManifests ?? (!vendors || vendorShortNames ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
+  const addresses = { names: connectorDeclaredNames(manifests), occurrenceDetail };
   // cinatra#5481, stage 5: the host port names the SDK declares, read where the vendor rule runs. A
   // fixture tree that passes `vendorShortNames` and holds no SDK file reads none; the real run never
   // sets `vendorShortNames`, so there a missing declaration fails closed.
@@ -6716,8 +6740,9 @@ export function scanRepository({
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
+        findings.push(...scanAddressShortNames(parseSource(file, text), addresses));
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
-          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, moduleSpecifiersOf({ file, text, compilerOptions }));
+          if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
