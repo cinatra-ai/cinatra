@@ -1561,6 +1561,12 @@ function stringPlace(node) {
   }
 }
 
+/** Whether a type still depends on a type parameter (`T`, `keyof T`, `T["part"]`, a conditional type).
+ *  The field rule does not judge a string by such a type. */
+function isOpenType(type) {
+  return (type.flags & ts.TypeFlags.Instantiable) !== 0 || (type.isUnionOrIntersection() && type.types.some(isOpenType));
+}
+
 /** Whether a string token stands in a position the field rule reads and no literal type there
  *  names it. The positions: an initializer or default, a call argument, a list element, a side of an
  *  equality comparison and a `case`. */
@@ -1577,10 +1583,8 @@ function isUntypedFieldString(checker, node) {
   )) return false;
   // The type is asked for without what the string itself would make a type parameter.
   const types = [checker.getContextualType(node, ts.ContextFlags.IgnoreNodeInferences), other && checker.getTypeAtLocation(other)];
-  return !types.some((type) => {
-    const held = type && (checker.getBaseConstraintOfType(type) ?? type);
-    return held && (held.isUnion() ? held.types : [held]).some((t) => t.isStringLiteral() && t.value === node.text);
-  });
+  return !types.some((type) => type && (isOpenType(type)
+    || (type.isUnion() ? type.types : [type]).some((t) => t.isStringLiteral() && t.value === node.text)));
 }
 
 function fieldNameFindings(repoRoot) {
@@ -1614,6 +1618,7 @@ function fieldNameFindings(repoRoot) {
         // The compiler says which access only writes; it has no write for `delete`.
         if (ts.isWriteOnlyAccess(p) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
         source = p.expression;
+        if (isString && isOpenType(checker.getTypeAtLocation(source))) return;
         symbol = isString
           ? checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(source)), node.text)
           : checker.getSymbolAtLocation(node);
@@ -1621,12 +1626,14 @@ function fieldNameFindings(repoRoot) {
         // `in` asks which member of a union it is, so one member that declares the name is enough.
         source = p.right;
         const type = checker.getTypeAtLocation(source);
+        if (isOpenType(type)) return;
         const declarations = (type.isUnion() ? type.types : [type])
           .flatMap((t) => checker.getPropertyOfType(t, node.text)?.declarations ?? []);
         symbol = { declarations };
       } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
         const decl = p.parent.parent;
         if (!ts.isParameter(decl) && !ts.isVariableDeclaration(decl)) return;
+        if (isString && isOpenType(checker.getTypeAtLocation(p.parent))) return;
         symbol = checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(p.parent)), node.text);
         // A `for of` binding has no initializer; what it reads is the list.
         const loop = decl.parent?.parent;

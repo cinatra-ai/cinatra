@@ -1237,13 +1237,15 @@ a nullable `Part`, `Part` is `"ink" | "lid"`, `own` takes a `string` and `pick` 
 | Default of a binding | `const { field = "ink" } = x` | `const { field = "ink" } = x as { field?: Part }` |
 | Comparison (`===`, `!==`, `==`, `!=`), either side | `name === "ink"` | `part === "ink"` |
 | Comparison with the tag of a union | `x.part === "ink"` | `kind.part === "ink"` |
-| Comparison with a type parameter | `key === "ink"` with `K extends string` | `key === "ink"` with `K extends Part` |
 | `case` | `switch (name) { case "ink": }` | `switch (part) { case "ink": }` |
 | Fallback | `own(name \|\| "ink")` | `pick(part ?? "ink")` |
-| Logical and | `own(flag && "ink")` | `pick(flag && "ink")` |
+| Logical and | `own((flag && "ink") \|\| name)` | `pick((flag && "ink") \|\| "lid")` |
 | Conditional | `const field = flag ? "ink" : name` | `const field: Part = flag ? "ink" : "lid"` |
 | Parentheses and a type wrapper | `own(("ink" as string))` | `own(("ink" as Part))` |
 | Template without a placeholder | `` own(`ink`) `` | `` pick(`ink`) `` |
+| Key of a generic call, as a key of its value | None | `take(note, "ink")` with `K extends keyof T` |
+| A value, parameter or other side typed `any`, `unknown`, `string` or by an index signature | `x["ink"]`, `"ink" in x`, `raw === "ink"`, `own("ink")`, `bag["ink"]`, `name === "ink"` | None |
+| Any position whose type depends on a type parameter in scope | None | `"ink" in v`, `v["ink"]`, `const { "ink": n } = v` with `v: T`; `v["ink"]` with `v: T[keyof T]`; `key === "ink"` with `key: K` or `key: keyof T`; `get("ink")` with `get: (key: keyof T) => unknown` |
 | Property value | None | `({ code: "ink" })` |
 | Return value | None | `return "ink"` |
 | Constructor argument | None | `new Error("ink")` |
@@ -1261,6 +1263,9 @@ Stated limits.
   codes and message kinds, so the gate does not read them.
 - A literal type passes wherever it is written. After a comparison has narrowed a value to the
   string, a second comparison in that branch passes; the first one is refused.
+- The gate does not judge a string by a type that still depends on a type parameter (`T`,
+  `keyof T`, `T["part"]`, a conditional type). Such a string passes. `any`, `unknown`, `string`
+  and an index signature are types the compiler states; they name no field, as in the first half.
 - It refuses a platform name that is compared with, or passed to, a plain `string`.
 - A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
 - It refuses even valid properties without declarations, such as those created by mapped types.
