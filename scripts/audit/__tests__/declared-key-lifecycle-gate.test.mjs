@@ -97,6 +97,7 @@ describe("a declared key core reads is on the list", () => {
     expect((await run({ [NEW]: text, [LIST]: listed })).text).toContain("OK");
   });
 
+  // red-first-pin: a callback parameter hides the outer const
   it("a callback parameter hides the outer const", async () => {
     const text = `function f() { const c = node.metadata.cinatra; return rows.map(c => c.newKey); }`;
     expect((await run({ [NEW]: text })).text).toContain("OK");
