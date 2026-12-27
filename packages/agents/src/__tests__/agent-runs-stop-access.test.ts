@@ -10,7 +10,7 @@ const store = vi.hoisted(() => ({
   readAgentTemplateById: vi.fn(),
   readStoppableRunIdsByTemplate: vi.fn(),
   readAgentRunById: vi.fn(),
-  readRunCoOwners: vi.fn(async (): Promise<{ userId: string }[]> => []),
+  readRunCoOwners: vi.fn(async (_runId: string): Promise<{ userId: string }[]> => []),
   bulkStopAgentRuns: vi.fn(async (ids: string[], _authority: unknown): Promise<BulkStopResult> => ({
     stopped: ids.length, alreadyTerminal: 0, resuming: 0, total: ids.length,
   })),
