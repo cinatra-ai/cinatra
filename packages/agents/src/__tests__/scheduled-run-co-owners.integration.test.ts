@@ -90,7 +90,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
   }
 
   it("preserves each grantor in both lists and adds nothing on a second call", async () => {
-    const { carryCoOwnersToScheduledRun } = await import("../scheduled-run-co-owners");
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
     await grant(scheduleRunId, grantor, owner);
@@ -109,7 +109,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
   });
 
   it("omits a grant removed from either list and a user outside the organization", async () => {
-    const { carryCoOwnersToScheduledRun } = await import("../scheduled-run-co-owners");
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
     for (const user of [grantor, member, outsider, retained]) await grant(scheduleRunId, user, owner);
@@ -121,7 +121,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
   });
 
   it("leaves both lists empty when the schedule has no co-owners", async () => {
-    const { carryCoOwnersToScheduledRun } = await import("../scheduled-run-co-owners");
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
     await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });

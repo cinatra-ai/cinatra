@@ -291,7 +291,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
   });
 
   it("only co-owners with a recognized role get the wait notice and carry over to the scheduled copy", async () => {
-    const { carryCoOwnersToScheduledRun } = await import("../scheduled-run-co-owners");
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun(STARTER, [CO_1, CO_2]);
     const runId = await seedRun(STARTER, []);
     const setRole = (userId: string, role: string) =>

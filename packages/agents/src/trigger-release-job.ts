@@ -21,7 +21,7 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
-import { carryCoOwnersToScheduledRun } from "./scheduled-run-co-owners";
+import { carryCoOwnersToScheduledRun } from "./run-co-owners-store";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic

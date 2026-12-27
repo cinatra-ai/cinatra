@@ -36,7 +36,7 @@ vi.mock("../lifecycle-coordinator", () => ({
   launchAgentRun: tick.launch,
   advanceAgentRun: tick.advance,
 }));
-vi.mock("../scheduled-run-co-owners", () => ({ carryCoOwnersToScheduledRun: tick.carry }));
+vi.mock("../run-co-owners-store", () => ({ carryCoOwnersToScheduledRun: tick.carry }));
 
 it("carries the schedule's co-owners once after launch and finishes before release", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
@@ -63,7 +63,7 @@ vi.mock("../db", () => ({
 
 it("returns after a failed read and warns once with only the run ids", async () => {
   const { carryCoOwnersToScheduledRun } =
-    await vi.importActual<typeof import("../scheduled-run-co-owners")>("../scheduled-run-co-owners");
+    await vi.importActual<typeof import("../run-co-owners-store")>("../run-co-owners-store");
   read.mockRejectedValueOnce(new Error("failed for private-user-id"));
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
