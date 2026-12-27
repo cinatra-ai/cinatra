@@ -17,9 +17,16 @@
  */
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
-import { applyExternalMentionsToMessages } from "./chat-routing";
+import {
+  attachRoutingMentionsToMessage,
+  collectNewlyTaggedIds,
+  resolveDispatchPlan,
+  turnSelector,
+  type MessageRoutingResult,
+} from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
-import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
+import type { ChatTurnContainer } from "./chat-client-url";
+import type { UiMessage as Message, UiThreadSummary as ThreadSummary } from "./types";
 
 /** Everything the flow reads from the page, handed in explicitly so the slice
  *  stays testable without mounting the page. */
@@ -68,6 +75,13 @@ export type EditAndResendDeps = {
   taggedAssistantUserIds: string[];
   pausedParticipants: string[];
   assistantHandleMap: Map<string, string>;
+  /** The assistant whose chat the thread is (`resolveChatTurnContainer`). */
+  chatTurnContainer: (threadId: string | null) => ChatTurnContainer;
+  /** Record assistants that take part from now on, as a sent message does. */
+  tagAssistants: (assistantUserIds: string[]) => void;
+  /** Wait for an assistant that answers through an outside service, with the
+   *  same takeover as after a sent message. */
+  waitForExternalReply: (handle: string, contextMessages: Message[], anchorMessageId: string) => void;
   userId?: string;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
@@ -315,24 +329,11 @@ export async function editAndResend(
   // nobody removed (`./turn-stream-registry`, `removableRunIds`).
   const dispatchContext = [...kept, editedMessage];
 
-  // ChatGPT (normal) mode — preserve the single-stream block.
-  if (!isSlackMode) {
-    await streamResponse(dispatchContext, undefined, undefined, undefined, undefined, editedMessage.id);
-    return;
-  }
-
-  // Slack mode — regenerate through the SAME declaration-driven send-path routing.
-  let editEndpoint = "/api/assistants/chat";
-  let editHandle: string | undefined = activeAssistantHandle;
-  let editAuthorId: string | undefined;
-  let editSelector: string | undefined;
-  // A routing decline (honest no-responder / out-of-band push) must NOT force a
-  // Cinatra regeneration; stays false if routing threw (legacy always-stream).
-  let editDeclined = false;
-  let editPending: Mention[] | undefined;
-
+  // The edited message is answered by the rule for a sent one, in both layouts:
+  // an assistant it names, else the assistant of the chat (cinatra#7877).
+  let routing: MessageRoutingResult | null = null;
   try {
-    const routing = await resolveMessageRouting(
+    routing = await resolveMessageRouting(
       editedMessage.content,
       threadId,
       activeAssistantHandle,
@@ -341,39 +342,50 @@ export async function editAndResend(
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
+      deps.chatTurnContainer(threadId),
     );
-    // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
-    // too, so the switch can land here instead — and everything below it is
-    // the edit's: the assistant handle it resolved, the mentions it owes the
-    // connector poll, the turn it dispatches. None of that belongs to a
-    // thread the user moved to meanwhile, and `streamResponse` would read
-    // that thread off the LIVE ref.
-    if (!stillOnOriginThread()) return;
-    if (routing.chatEndpoint) editEndpoint = routing.chatEndpoint;
-    const nextHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
-    if (routing.activeHandle !== undefined) deps.setActiveAssistantHandle(nextHandle);
-    editHandle = nextHandle ?? activeAssistantHandle;
-    editAuthorId = routing.hostRuntimeMention?.assistantUserId;
-    editSelector = routing.hostRuntimeMention?.handle;
-    // No host reply and no in-band host-runtime target ⇒ nothing streams here.
-    editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
-    editPending = routing.externalMentions;
   } catch {
-    // Routing failed — proceed with current assistant context (legacy stream).
-    // The switch can have landed during a routing await that REJECTED too, and
-    // the legacy stream this falls through to is still the edit's turn.
-    if (!stillOnOriginThread()) return;
+    // Routing failed: the turn below goes out without a name, and the server
+    // takes the assistant of the chat.
   }
+  // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await too, so
+  // the switch can land here instead, whether it answered or REJECTED — and
+  // everything below it is the edit's: the assistant handle it resolved, the
+  // mentions it owes the connector poll, the turn it dispatches. None of that
+  // belongs to a thread the user moved to meanwhile, and `streamResponse` would
+  // read that thread off the LIVE ref.
+  if (!stillOnOriginThread()) return;
 
-  if (editDeclined) {
-    // Attach any pending push mentions for the connector poll (send-path parity).
-    if (editPending && editPending.length > 0) {
-      const pending = editPending;
-      setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));
+  let handle = activeAssistantHandle;
+  let endpoint: string | undefined;
+  let authorUserId: string | undefined;
+  if (routing) {
+    const routed = routing;
+    if (routed.activeHandle !== undefined) {
+      handle = routed.activeHandle || undefined;
+      deps.setActiveAssistantHandle(handle);
     }
-    return;
+    deps.tagAssistants(collectNewlyTaggedIds(routed.externalMentions));
+    setMessages((prev) => attachRoutingMentionsToMessage(prev, editedMessage.id, routed));
+    const plan = resolveDispatchPlan(routed, handle);
+    if (plan.kind === "none") return;
+    if (plan.kind === "wait-external") {
+      deps.waitForExternalReply(plan.handle, dispatchContext, editedMessage.id);
+      return;
+    }
+    endpoint = plan.endpoint;
+    authorUserId = plan.authorUserId;
   }
 
-  // Fire the stream so the user gets a regenerated response on edit.
-  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id);
+  const turn = streamResponse(
+    dispatchContext,
+    handle,
+    endpoint,
+    authorUserId,
+    routing ? turnSelector(routing) : undefined,
+    editedMessage.id,
+  );
+  // Normal layout: one stream at a time, so the flow ends with it. Slack layout:
+  // several may run, and `streamResponse` never throws.
+  if (!isSlackMode) await turn;
 }

@@ -72,8 +72,10 @@ import {
   countMentions,
   shouldEnterSlackModeOnSend,
   attachRoutingMentionsToMessage,
+  buildAssistantHandleMap,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
+  turnSelector,
 } from "./chat-routing";
 import { useChatUrlSync, useHeldChatTranscript } from "./chat-client-url"; // cinatra#1878 W3 /chat URL sync (push/restore/adopt/seed)
 // The unified AG-UI wire (cinatra#1218, epic #1216 S2): the headless client
@@ -182,19 +184,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const [pausedParticipants, setPausedParticipants] = useState<string[]>([]);
   const [requestEditMessageId, setRequestEditMessageId] = useState<string | null>(null);
 
-  // Maps assistantUserId → @handle by scanning mentions in user messages.
-  // Used in Slack mode to show the correct sender name/icon per assistant message.
-  const assistantHandleMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const msg of messages) {
-      if (msg.role === "user" && msg.mentions) {
-        for (const m of msg.mentions) {
-          if (m.assistantUserId && m.handle) map.set(m.assistantUserId, m.handle);
-        }
-      }
-    }
-    return map;
-  }, [messages]);
+  // assistantUserId → @handle, so each answer shows the name and icon of its author.
+  const assistantHandleMap = useMemo(() => buildAssistantHandleMap(messages, mentionables), [messages, mentionables]);
 
   // Keep isSlackModeRef in sync so streamResponse always reads the current value
   // even when called from a stale closure (e.g. the 20-second takeover timer).
@@ -729,8 +720,19 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: label };
       const updatedMessages = [...messages, confirmMsg];
       setMessages(updatedMessages);
-      await streamResponse(updatedMessages);
+      await continueTurn(updatedMessages);
     }
+  }
+
+  // A turn the page starts itself after a form was saved: it names nobody, so the
+  // assistant of the chat answers. Routing says whether it is paused, and who the
+  // author is.
+  async function continueTurn(contextMessages: Message[]) {
+    const threadId = activeThreadIdRef.current;
+    const routing = await resolveMessageRouting("", threadId, undefined, { taggedAssistantUserIds: [], pausedParticipants, handleMap: {} }, chatTurnContainer(threadId)).catch(() => null);
+    if (activeThreadIdRef.current !== threadId) return;
+    if (routing?.isBroadcast && !routing.shouldCallLlm) return; // paused
+    await streamResponse(contextMessages, undefined, undefined, routing?.hostRuntimeMention?.assistantUserId ?? routing?.hostAssistantUserId);
   }
 
   async function activateResource(resourceType: string, resourceId: string) {
@@ -751,7 +753,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
     const updatedMessages = [...messages, confirmMsg];
     setMessages(updatedMessages);
-    await streamResponse(updatedMessages);
+    await continueTurn(updatedMessages);
   }
 
   // EDIT AND RESEND — the flow lives in ./message-edit-flow (the truncation
@@ -776,10 +778,32 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
+        chatTurnContainer, tagAssistants, waitForExternalReply,
       },
       messageId,
       newContent,
     );
+  }
+
+  function tagAssistants(ids: string[]) {
+    if (ids.length > 0) setTaggedAssistantUserIds((prev) => Array.from(new Set([...prev, ...ids])));
+  }
+
+  // An assistant that answers through an outside service: show that it is waited
+  // for, and let Cinatra take over when it stays silent.
+  function waitForExternalReply(handle: string, contextMessages: Message[], anchorMessageId?: string, boundCard?: Parameters<typeof streamResponse>[6], settled?: () => void) {
+    setPendingExternalHandle(handle);
+    if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
+    externalReplyTimerRef.current = window.setTimeout(() => {
+      externalReplyTimerRef.current = null;
+      // Launch the stream FIRST so beginStream() registers the abort controller in
+      // the same render batch that clears pendingExternalHandle (removes the visible
+      // gap before the cinatra thinking indicator). The turn names Cinatra: without
+      // a name it would go to the assistant of the chat.
+      const cinatraId = [...assistantHandleMap].find(([, h]) => h === "cinatra")?.[0];
+      void streamResponse(contextMessages, "cinatra", undefined, cinatraId, "cinatra", anchorMessageId, boundCard).finally(settled);
+      setPendingExternalHandle(null);
+    }, EXTERNAL_TAKEOVER_MS);
   }
 
   async function sendMessage(text: string) {
@@ -872,7 +896,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // createdAt is immutable: prefer the summary, then the loaded thread's
       // createdAt, then now for a genuinely new thread (#283).
       const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
-      saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
+      // The first save names the assistant this chat was opened with.
+      const container = activeThreadId ? {} : { chatContainer: chatTurnContainer(threadId) };
+      saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId, ...container } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
     }
 
     // -----------------------------------------------------------------------
@@ -957,6 +983,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
+      chatTurnContainer(threadId),
     );
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
@@ -965,10 +992,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // First @mention opens directly in Slack mode (mirror the cold-load
       // suppression pattern — no "switching" animation).
       if (baseMessages.length === 0) prevIsSlackModeRef.current = true;
-      setTaggedAssistantUserIds((prev) => {
-        const merged = new Set([...prev, ...newlyTaggedIds]);
-        return Array.from(merged);
-      });
+      tagAssistants(newlyTaggedIds);
     }
     const nextActiveHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) setActiveAssistantHandle(nextActiveHandle);
@@ -985,23 +1009,15 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
-      setPendingExternalHandle(plan.handle);
-      if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
-      externalReplyTimerRef.current = window.setTimeout(() => {
-        externalReplyTimerRef.current = null;
-        // Cinatra takeover — launch the stream FIRST so beginStream() registers the
-        // abort controller in the same render batch that clears pendingExternalHandle
-        // (removes the visible gap before the cinatra thinking indicator).
-        void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
-        setPendingExternalHandle(null);
-      }, EXTERNAL_TAKEOVER_MS);
+      waitForExternalReply(plan.handle, currentMessages, undefined, boundCardClaim ?? undefined, settleTheClaimedCards);
       return;
     }
 
     // plan.kind === "stream". The producer selector: a declared host-runtime
     // assistant runs AS its own principal (canonical handle drives the endpoint);
-    // @cinatra/default carry NO selector (undefined ⇒ byte-identical runChatTurn).
-    const streamSelector = routing.hostRuntimeMention?.handle;
+    // no selector ⇒ the server takes the assistant of the chat, which is Cinatra in
+    // a chat without one of its own (byte-identical runChatTurn).
+    const streamSelector = turnSelector(routing);
     if (isSlackMode) {
       // Slack mode: fire-and-forget so sendMessage returns immediately. streamResponse
       // is non-throwing (internal try/catch writes errors into the assistant message),

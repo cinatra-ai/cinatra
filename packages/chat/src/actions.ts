@@ -14,6 +14,7 @@ import {
 } from "@/lib/auth-session";
 import { canDo } from "@/lib/authz/enforce";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
+import { ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import {
   getAssistantThread,
   getAssistantThreadByTeamId,
@@ -23,9 +24,9 @@ import {
 } from "@/lib/assistant-thread-store";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
-import { classifyMentions } from "./classify-mentions";
+import { classifyMentions, type AudienceScopedAssistantResolver } from "./classify-mentions";
 import { buildAudienceRoutingContext } from "./server-audience-resolver";
-import { decideMessageRouting } from "./route-decision";
+import { decideMessageRouting, type ChatOwnAssistant } from "./route-decision";
 import type { MessageRoutingResult } from "./chat-routing";
 import type { ChatThread } from "./types";
 
@@ -53,6 +54,9 @@ type ThreadSummary = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** The assistant the conversation belongs to: its address names it. */
+  assistantPackage: string | null;
+  instanceId: string | null;
 };
 
 type Thread = {
@@ -86,6 +90,8 @@ export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]
     title: t.title ?? "",
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
+    assistantPackage: t.assistantPackage,
+    instanceId: t.instanceId,
   }));
 }
 
@@ -293,7 +299,9 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
  *     own principal (`hostRuntimeMention`);
  *   - a DECLARED webhook/mcp-poll assistant → persisted pending (`externalMentions`),
  *     the connector delivers out of band;
- *   - @cinatra / no mention → the host Cinatra reply;
+ *   - @cinatra → the host Cinatra reply;
+ *   - no assistant named → the assistant of the chat, read from the stored
+ *     conversation (cinatra#7877): Cinatra, or the one the chat was opened with;
  *   - tagged participants (no explicit assistant mention) → broadcast;
  *   - a scoped ref that missed the registry (the canonical explicit
  *     agent-dispatch form) → the host reply streams, so the request reaches the
@@ -312,6 +320,9 @@ export async function resolveMessageRouting(
     pausedParticipants: string[];
     handleMap: Record<string, string>;
   },
+  /** The assistant whose chat the page is in. Read only while the conversation
+   *  is not stored with one yet. */
+  chatContainer?: { assistantPackage: string; instanceId: string | null },
 ): Promise<MessageRoutingResult> {
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
@@ -322,9 +333,45 @@ export async function resolveMessageRouting(
   // registry (an out-of-audience or unknown token never classifies as assistant).
   const classified = await classifyMentions(message, resolver);
 
+  const ownAssistant = await readOwnAssistant(
+    threadId,
+    chatContainer?.assistantPackage ?? null,
+    resolver,
+  );
+
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext });
+  return decideMessageRouting({
+    classified,
+    deliveryFor,
+    cinatraHostId,
+    broadcastContext,
+    ownAssistant,
+  });
+}
+
+/** The assistant the conversation belongs to, looked up among the ones this
+ *  person may use; null when it is Cinatra. */
+async function readOwnAssistant(
+  threadId: string | null,
+  assertedPackage: string | null,
+  resolver: AudienceScopedAssistantResolver,
+): Promise<ChatOwnAssistant | null> {
+  const session = await requireAuthSession();
+  const packageName = ownAssistantPackageOfChat({
+    thread: threadId ? getAssistantThread(threadId) : null,
+    assertedPackage,
+    actor: {
+      userId: session.user.id,
+      orgId:
+        (session.session as { activeOrganizationId?: string | null } | undefined)
+          ?.activeOrganizationId ?? null,
+      isAdmin: isPlatformAdmin(session),
+    },
+  });
+  if (!packageName) return null;
+  const found = await resolver.byPackageRef(packageName);
+  return found ? { kind: "assistant", ...found } : { kind: "unavailable" };
 }
 
 /**

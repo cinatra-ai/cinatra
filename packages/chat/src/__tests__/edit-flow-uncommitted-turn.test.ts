@@ -35,10 +35,7 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
-vi.mock("../chat-routing", () => ({
-  applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
-}));
-
+import { resolveMessageRouting } from "../actions";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -78,6 +75,9 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     taggedAssistantUserIds: [],
     pausedParticipants: [],
     assistantHandleMap: new Map(),
+    chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
+    tagAssistants: () => {},
+    waitForExternalReply: () => {},
     streamResponse: async () => {},
     ...over,
   };
@@ -313,5 +313,18 @@ describe("editAndResend carries the SERVER's name for a turn with no mirror row"
 
     expect(saved[0].removedMessageIds as string[]).toContain("a-anchorless");
     expect(saved[0].removedRunIds).toBeUndefined();
+  });
+});
+
+describe("editAndResend asks who answers in the default layout too", () => {
+  it("asks once, after the truncation intent has landed", async () => {
+    vi.mocked(resolveMessageRouting).mockClear();
+    vi.mocked(resolveMessageRouting).mockImplementationOnce(async () => {
+      expect(saved).toHaveLength(1);
+      return { shouldCallLlm: true };
+    });
+    await editAndResend(deps({ isSlackMode: false }), "u2", "edited");
+    // red-first-expect: to be called 1 times
+    expect(resolveMessageRouting).toHaveBeenCalledTimes(1);
   });
 });

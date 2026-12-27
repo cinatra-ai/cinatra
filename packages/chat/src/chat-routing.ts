@@ -72,8 +72,9 @@ export function applyHostRuntimeMentionToMessages(
 /**
  * Attach a routing result's mention chips to the user message: the pending
  * external (webhook/mcp-poll) mentions the connector polls, then the in-band
- * host-runtime assistant's mention. These are mutually exclusive in practice (the
- * routing decision returns at most one), so order is immaterial. Pure transform —
+ * host-runtime assistant's mention. Both are present only in the chat of a
+ * host-runtime assistant with other participants (cinatra#7877): the message
+ * then carries them all, and only the external ones are pending. Pure transform —
  * shared by the send and edit paths.
  */
 export function attachRoutingMentionsToMessage(
@@ -85,10 +86,43 @@ export function attachRoutingMentionsToMessage(
   if (routing.externalMentions && routing.externalMentions.length > 0) {
     next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions);
   }
-  if (routing.hostRuntimeMention) {
-    next = applyHostRuntimeMentionToMessages(next, userMessageId, routing.hostRuntimeMention);
+  const host = routing.hostRuntimeMention;
+  if (!host) return next;
+  if (!routing.externalMentions?.length) {
+    return applyHostRuntimeMentionToMessages(next, userMessageId, host);
   }
-  return next;
+  return next.map((m) =>
+    m.id === userMessageId ? { ...m, mentions: [...(m.mentions ?? []), host] } : m,
+  );
+}
+
+/**
+ * Assistant id → the handle its answers are named by: the assistants of the
+ * directory, then the mentions the messages carry. Without the directory, an
+ * answer of Cinatra took the name of the assistant that was active last.
+ */
+export function buildAssistantHandleMap(
+  messages: readonly UiMessage[],
+  mentionables: readonly { id: string; handle: string; type?: string; name?: string | null }[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const m of mentionables) {
+    // The registry may hold Cinatra under a numbered handle; its name is fixed.
+    if (m.type === "assistant") map.set(m.id, m.name === "cinatra" ? "cinatra" : m.handle);
+  }
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    for (const m of msg.mentions ?? []) {
+      if (m.assistantUserId && m.handle) map.set(m.assistantUserId, m.handle);
+    }
+  }
+  return map;
+}
+
+/** What the turn request sends as `assistant`: the assistant that answers when
+ *  the server must not take the one of the chat, else nothing. */
+export function turnSelector(routing: MessageRoutingResult): string | undefined {
+  return routing.hostRuntimeMention?.handle ?? routing.hostSelector;
 }
 
 /** Newly-tagged external assistant ids from a routing result's mentions. */
@@ -115,6 +149,10 @@ export type MessageRoutingResult = {
    *  message as `authorUserId` so the host turn is attributed to @cinatra —
    *  the legacy gap where only @-mentioned externals carried attribution. */
   hostAssistantUserId?: string;
+  /** Set when Cinatra was named in the chat of another assistant (cinatra#7877):
+   *  the turn request has to name it, because a request without a name goes to
+   *  the assistant of the chat. */
+  hostSelector?: string;
 };
 
 export type DispatchPlan =
