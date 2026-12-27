@@ -8840,7 +8840,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
       "core-app-file-imports-vendor-named-module",
       "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
-      "vendor-name-in-package-folder",
+      "vendor-name-in-package-folder", "vendor-named-module-import",
       "vendor-name-in-stack-file",
     ]);
     const places = new Set<string>();
@@ -8851,7 +8851,8 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       if (!reading || !readings.has(reading)) continue;
       const detail = key.replace(/ \[[^\]]+\]$/, "");
       const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
-      const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
+      const isImport = reading.includes("-imports-") || reading === "vendor-named-module-import";
+      const subject = isImport ? detail.split(/ \((?:file|folder|route|package folder) /)[0] : detail.split(" carries ")[0];
       // Separate strings in one stack entry can name different systems.
       const place = reading === "vendor-name-in-stack-file" ? `${reading}::${detail}` : `${reading}::${subject}${occurrence}`;
       expect(places.has(place), place).toBe(false);
@@ -8901,11 +8902,12 @@ function inspectVendorPositions(files: Record<string, string>, entries: { rule: 
   });
 }
 
-describe("core/extension border — three more vendor name positions", () => {
+describe("core/extension border — four more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
-  const rules = [MEMBER, HOST, FOLDER];
+  const IMPORT = "vendor-named-module-import";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9064,7 +9066,116 @@ describe("core/extension border — three more vendor name positions", () => {
     expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
   });
 
-  it("matches all three ledgers to one scan and records a removing issue for each row", () => {
+  const modules = { "src/lib/quill-sync.ts": "export {};", "src/lib/local.ts": "export {};" };
+  it.each([
+    'import x from "./quill-sync"',
+    'import type { X } from "./quill-sync"',
+    'import "./quill-sync"',
+    'export { x } from "./quill-sync"',
+    'export type { X } from "./quill-sync"',
+    'import x = require("./quill-sync")',
+    'import("./quill-sync")',
+    'import(`./quill-sync`)',
+    'type X = import("./quill-sync").X',
+    'export * as x from "./quill-sync"',
+  ])("checks the module named by %s", (source) => {
+    expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source }))
+      .toEqual(["src/lib/run.ts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
+    expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source.replace("./quill-sync", "./local") })).toEqual([]);
+  });
+
+  it("skips declaration files but reads type imports in .mts", () => {
+    const source = 'import type { X } from "./quill-sync"';
+    expect(scan(IMPORT, {
+      ...modules,
+      "src/lib/types.d.ts": source,
+      "src/lib/types.d.mts": source,
+      "src/lib/types.d.cts": source,
+      "src/lib/types.mts": source,
+    })).toEqual(["src/lib/types.mts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
+  });
+
+  it.each([
+    'declare module "./quill-sync" {}',
+    'const name = "./quill-sync"; import(name)',
+    'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); require("./quill-sync")',
+    'require.resolve("./quill-sync")',
+    'require("./quill-sync")',
+    'createRequire(import.meta.url)("./quill-sync")',
+  ])("leaves out %s", (source) => {
+    expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source })).toEqual([]);
+  });
+
+  it("leaves app imports with their rules and reports each once", () => {
+    const { findings } = inspect({
+      ...modules,
+      "src/app/page.tsx": 'import "../lib/quill-sync"',
+      "src/app/run.ts": 'import "../lib/quill-sync"',
+    });
+    expect(findings.filter((f) => f.detail.startsWith("imports ")).map((f) => [f.file, f.rule]).sort()).toEqual([
+      ["src/app/page.tsx", "core-page-imports-vendor-named-module"],
+      ["src/app/run.ts", "core-app-file-imports-vendor-named-module"],
+    ]);
+  });
+
+  it("reads a served page in a folder the walk skips, and nothing else there", () => {
+    const files = {
+      "packages/sable-tools/package.json": JSON.stringify({ name: "@example-org/tools" }),
+      "packages/sable-tools/src/index.ts": "export {}",
+      "packages/local/package.json": JSON.stringify({ name: "@example-org/local" }),
+      "packages/local/src/index.ts": "export {}",
+    };
+    const read = (file: string, name = "tools") => scan(IMPORT, { ...files, [file]: `import "@example-org/${name}"` });
+    for (const page of ["src/app/build/page.tsx", "src/app/other/page.tsx"]) {
+      expect(read(page)).toEqual([`${page}::imports packages/sable-tools (package folder sable-tools carries sable)`]);
+      expect(read(page, "local")).toEqual([]);
+    }
+    expect(read("src/app/build/run.ts")).toEqual([]);
+  });
+
+  it("keeps a recorded folder even when the file now carries a provider name", () => {
+    const files = { "src/lib/run.ts": 'import "./quill/sable"', "src/lib/quill/sable.ts": "export {}" };
+    const pair = "src/lib/run.ts::imports src/lib/quill/sable.ts";
+    const key = `${pair} (folder quill carries quill)`;
+    const result = inspect(files, [{ rule: IMPORT, key }]);
+    expect(result.stale).toEqual([]);
+    expect(result.violations.filter((f) => f.rule === IMPORT)).toEqual([]);
+    expect(scan(IMPORT, files)).toEqual([`${pair} (file sable carries sable)`]);
+  });
+
+  it("reads a package folder through exports, aliases and unhandled or missing exports", () => {
+    const dir = "packages/sable-tools";
+    const target = `${dir}/src/index.ts`;
+    const files = {
+      [target]: "export {}",
+      "src/app/page.tsx": 'import "@example-org/tools"',
+      "packages/sample/src/run.ts": 'import "tools-alias"',
+      "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "tools-alias": [`./${target}`] } } }),
+    };
+    for (const exports of [{ ".": "./src/index.ts" }, ["./src/index.ts"], undefined]) {
+      const manifest = JSON.stringify({ name: "@example-org/tools", exports });
+      const bare = exports && !Array.isArray(exports) ? target : dir;
+      expect(scan(IMPORT, { ...files, [`${dir}/package.json`]: manifest })).toEqual([
+        `packages/sample/src/run.ts::imports ${target} (package folder sable-tools carries sable)`,
+        `src/app/page.tsx::imports ${bare} (package folder sable-tools carries sable)`,
+      ]);
+    }
+  });
+
+  it("counts a path once and leaves out names carried by the importer", () => {
+    expect(scan(IMPORT, {
+      ...modules,
+      "src/lib/run.ts": 'import "./quill-sync"; import("./quill-sync")',
+      "src/lib/quill-run.ts": 'import "./quill-sync"',
+      "src/lib/sable-run.ts": 'import "./sable-brisk"',
+      "src/lib/sable-brisk.ts": "export {}",
+    })).toEqual([
+      "src/lib/run.ts::imports src/lib/quill-sync.ts (file quill-sync carries quill)",
+      "src/lib/sable-run.ts::imports src/lib/sable-brisk.ts (file sable-brisk carries brisk)",
+    ]);
+  });
+
+  it("matches all four ledgers to one scan and records a removing issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {

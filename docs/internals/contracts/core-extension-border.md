@@ -1419,9 +1419,10 @@ issue that removes the imported module.
 
 Not judged (next stage):
 
-- files outside `src/app`;
 - transitive imports: what an imported module imports in turn;
 - a plain `require()` call.
+
+`vendor-named-module-import` below reads the files outside `src/app`.
 
 Stated limits (two of the page rules' limits, which hold here the same way):
 
@@ -1739,10 +1740,28 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
 
-The next stage covers raw SQL table names and an import of a vendor-named file, folder or
-package from core code outside `src/app`. The import reading shares one resolver with the
-app rules above, prefers a recorded name over every other one on the imported path, and
-counts a `require()` only where the type checker resolves the name to the module loader.
+### `vendor-named-module-import` (cinatra#7326)
+
+This rule reads product code in `src/` and `packages/<name>/src/`, including `src/app`.
+The route entry files are read also in a folder the walk skips, such as `build`; other files
+there are not. Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are skipped.
+
+It uses the import reading of the app rules, with a written-out address only: `import … from`,
+`import type`, an import without names, `import x = require("…")`, `export … from`, `export type …
+from`, `export * from`, and `import("…")` with a string or a template without a substitution,
+also as a type. It uses their resolver for relative paths, tsconfig aliases and workspace
+exports. If the package has no exports map or the resolver cannot read the entry, this rule
+checks the package folder. A file and imported path already reported by an app rule stay with
+that rule.
+
+Each file records an imported path once. The rule checks the file, its folders and the
+core package folder for the same whole word parts as above. It skips names on the
+importer’s own path. A recorded match anywhere on the path wins, then the part nearest
+the file, then the longest name, then plain string order.
+
+The next stage covers `require()` calls, `createRequire` and every other form of the module
+loader, `declare module`, `import.meta.resolve`, `new URL`, computed paths, triple-slash
+references, JSDoc imports, imports past the first step, and raw SQL table names.
 
 ### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
 
