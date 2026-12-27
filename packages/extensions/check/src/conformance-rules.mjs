@@ -130,8 +130,6 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
-  /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
 ];
 
 // ---------------------------------------------------------------------------

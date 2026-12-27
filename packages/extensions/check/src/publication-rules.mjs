@@ -70,22 +70,42 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
 // 5. Hygiene for public repos — no private-repo / internal-hostname refs.
 // ---------------------------------------------------------------------------
 
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Read each adjacent pair of path parts as an owner and repository name.
+function privateRepoReferences(text) {
+  function trimTrailingMarks(part) {
+    let end = part.length;
+    while (part[end - 1] === "_" || part[end - 1] === ".") end--;
+    return part.slice(0, end);
+  }
+
+  const found = new Set();
+  for (const [run] of text.matchAll(/[A-Za-z0-9._/-]+/g)) {
+    const parts = run.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const owner = trimTrailingMarks(parts[i - 1].replace(/^[_.-]+/, ""));
+      let name = trimTrailingMarks(parts[i].replace(/^_+/, ""));
+      if (name.endsWith(".git")) name = trimTrailingMarks(name.slice(0, -4));
+      const slug = `${owner}/${name}`;
+      if (PRIVATE_ORG_REPO_SLUGS.includes(slug)) found.add(slug);
+    }
+  }
+  return PRIVATE_ORG_REPO_SLUGS.filter((slug) => found.has(slug));
 }
 
-// A private repository's name is matched as a WHOLE name (cinatra#3867): the
-// match fails when the name goes on — a name character follows, or a dot and a
-// name character (a longer package or repository name: the name followed by
-// "-primitives" or by ".pages"). The one dotted suffix that still ends
-// the name is ".git". Everything else after it ends the name: the end of the
-// text, a slash, a quote, white space, a fragment or query mark, a closing
-// bracket, and also any other punctuation (fail closed).
-const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
-const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
-  slug,
-  re: new RegExp(`(?<!${REPO_NAME_CHAR})${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
-}));
+// Read the entire dotted number before checking its parts and range.
+function hasInternalAddress(text) {
+  for (const match of text.matchAll(/\d+(?:\.\d+)*/g)) {
+    const [candidate] = match;
+    const before = text.charAt(match.index - 1);
+    const after = text.charAt(match.index + candidate.length);
+    if (/[A-Za-z0-9]/.test(before + after)) continue;
+    const parts = candidate.split(".");
+    if (parts.length !== 4 || parts.some((part) => part.length > 3 || Number(part) > 255)) continue;
+    const [first, second] = parts.map(Number);
+    if (first === 10 || (first === 192 && second === 168)) return true;
+  }
+  return false;
+}
 
 export function checkHygiene(readText, allRelFiles) {
   const findings = [];
@@ -96,14 +116,12 @@ export function checkHygiene(readText, allRelFiles) {
     } catch {
       continue;
     }
-    for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
-      if (re.test(text)) {
-        findings.push({
-          rule: "hygiene.private-repo-reference",
-          file: rel,
-          detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
-        });
-      }
+    for (const slug of privateRepoReferences(text)) {
+      findings.push({
+        rule: "hygiene.private-repo-reference",
+        file: rel,
+        detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
+      });
     }
     for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
       if (pattern.test(text)) {
@@ -113,6 +131,13 @@ export function checkHygiene(readText, allRelFiles) {
           detail: `matches internal-infra hostname pattern ${pattern} — must not appear in a public repo.`,
         });
       }
+    }
+    if (hasInternalAddress(text)) {
+      findings.push({
+        rule: "hygiene.internal-hostname-reference",
+        file: rel,
+        detail: "references an internal IPv4 address starting with 10 or with 192 followed by 168.",
+      });
     }
   }
   return findings;

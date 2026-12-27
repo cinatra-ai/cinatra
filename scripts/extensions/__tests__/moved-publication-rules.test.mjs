@@ -54,13 +54,78 @@ it("reports test and spec files but accepts ordinary modules", async () => {
   ]);
 });
 
-it("reports a private slug only where an organization name starts", async () => {
+const [slug, other] = PRIVATE_ORG_REPO_SLUGS;
+const [owner, repo] = slug.split("/");
+
+it.each([
+  ...PRIVATE_ORG_REPO_SLUGS.map((entry) => [entry, [entry]]),
+  [`/${slug}`, [slug]],
+  [`@${slug}`, [slug]],
+  [`"${slug}`, [slug]],
+  [` ${slug}`, [slug]],
+  [`[repo](https://example.org/${slug}/issues)`, [slug]],
+  [`*${slug}*`, [slug]],
+  [`**${slug}**`, [slug]],
+  [`_${slug}_`, [slug]],
+  [`__${slug}__`, [slug]],
+  [`\`${slug}\``, [slug]],
+  [`[${slug}]`, [slug]],
+  [`(${slug})`, [slug]],
+  [`${slug}.git`, [slug]],
+  [`${slug}.git.`, [slug]],
+  [`${slug}.git/x`, [slug]],
+  [`${slug}.git.x`, []],
+  [`${slug}.gitops`, []],
+  [`${slug}.git.git`, []],
+  [`${slug}-primitives`, []],
+  [`${slug}.pages`, []],
+  [`${slug}_archive`, []],
+  [`my-${slug}`, []],
+  [`x${slug}`, []],
+  [`-${slug}`, [slug]],
+  [`${slug}#12`, [slug]],
+  [`.${owner}_./_${repo}_.git_`, [slug]],
+  [slug.toUpperCase(), []],
+  [`${other} ${slug} ${other}`, [slug, other]],
+])("reports private repositories in %s", async (text, expected) => {
   const { checkHygiene } = await publication();
-  const [slug] = PRIVATE_ORG_REPO_SLUGS;
-  for (const prefix of ["", "/", "@", '"', " "]) {
-    expect(checkHygiene(() => prefix + slug, ["a"])).toMatchObject([{ rule: "hygiene.private-repo-reference" }]);
-  }
-  expect(checkHygiene(() => `other-${slug}`, ["a"])).toEqual([]);
+  expect(checkHygiene(() => text, ["a"])).toEqual(expected.map((entry) => ({
+    rule: "hygiene.private-repo-reference",
+    file: "a",
+    detail: expect.stringContaining(`"${entry}"`),
+  })));
+});
+
+const ten = [10, 0, 1, 10].join(".");
+const local = [192, 168, 1, 10].join(".");
+const padded = (numbers) => numbers.map((n) => String(n).padStart(3, "0")).join(".");
+
+it.each([
+  [ten, true],
+  [local, true],
+  [`https://${ten}:8080/`, true],
+  [`https://${local}:8080/`, true],
+  [`_${ten}_`, true],
+  [`_${local}_`, true],
+  [`See ${ten}.`, true],
+  [`See ${local}.`, true],
+  [padded([10, 0, 1, 10]), true],
+  [padded([192, 168, 1, 10]), true],
+  [[10, 255, 255, 255].join("."), true],
+  [`${local} and ${ten}`, true],
+  [[10, 1, 2, 999].join("."), false],
+  [[10, 256, 1, 2].join("."), false],
+  [[192, 168, 1, 300].join("."), false],
+  [[10, 1, 2, 3, 4].join("."), false],
+  [[1, 192, 168, 1, 2].join("."), false],
+  [[10, 1, 2].join("."), false],
+  [`v${ten}`, false],
+  [`${local}x`, false],
+  [[172, 16, 1, 2].join("."), false],
+])("reports internal addresses in %s", async (text, expected) => {
+  const { checkHygiene } = await publication();
+  const findings = checkHygiene(() => text, ["a"]);
+  expect(findings).toMatchObject(expected ? [{ rule: "hygiene.internal-hostname-reference", file: "a" }] : []);
 });
 
 it("reports whole names in order and accepts longer names", async () => {
