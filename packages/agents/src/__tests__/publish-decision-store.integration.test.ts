@@ -42,6 +42,7 @@ function park(overrides: Record<string, unknown> = {}) {
     nodeId: "publish",
     gateTaskId: "task-1",
     a2aContextId: "ctx-1",
+    declaredRows: [{ label: "What", input: "what" }],
     surfacedValues: { what: "the post" },
     ...overrides,
   } as Parameters<typeof store.insertParkedDecision>[0];
