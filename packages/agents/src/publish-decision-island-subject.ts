@@ -85,6 +85,7 @@ export async function readPublishDecisionIslandSubject(input: {
     // Allow and the call check the releaser's access.
     const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
       elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({ targets, runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
+        requiredReview: decision.releaseBasis ?? undefined,
         items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) } }) });
     if (!shown.shown) return null;
     return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets,

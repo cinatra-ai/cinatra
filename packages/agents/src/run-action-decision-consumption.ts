@@ -744,13 +744,17 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
   }
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
-      const { decision, source } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
+      const { decision, source, runGeneration } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
       // At least one row of stored items, and every one of them drawn (the card's and the release's one answer).
       const itemsShown = declared.some((row) => publishRowKind(row) === "artifacts" && ownValue(surfaced, row.input) !== undefined) &&
-        (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown;
+        (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx,
+          elsewhere: async (targets) => targets.length ? null : cardItemsAdmittedByEarlierReviews({
+            targets, runId, orgId, generation: runGeneration, executor: tx, requiredReview: "own_review",
+            items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) },
+          }) })).shown;
       return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, itemsShown });
     });
   } catch (err) {
@@ -838,9 +842,9 @@ async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; run
     // Without pinned text, both the release and the current approval must be the run's own.
     // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
     elsewhere: async (targets) => {
-      if (!fromRevision && decision.releaseBasis !== "own_review") return null;
+      if (targets.length && !fromRevision && decision.releaseBasis !== "own_review") return null;
       return cardItemsAdmittedByEarlierReviews({ targets, runId, orgId, executor: tx,
-        requiredReview: decision.releaseBasis ?? "earlier_reviews",
+        requiredReview: decision.releaseBasis ?? (targets.length ? "earlier_reviews" : undefined),
         generation: decision.runGeneration === null || decision.runGeneration === runGeneration ? runGeneration : null,
         items: { releaser: decision.decidedBy, card: async () => ({ declared: rows, surfacedValues: decision.surfacedValues }) } });
     } });
@@ -919,7 +923,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
       executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
       // Report the items a pinned-text call could use under the stored release basis.
       elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({ targets, runId, orgId, generation: decision.runGeneration, executor,
-        requiredReview: decision.releaseBasis ?? "earlier_reviews",
+        requiredReview: decision.releaseBasis ?? (targets.length ? "earlier_reviews" : undefined),
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
     if (!shown.shown) continue;
     for (const target of shown.targets.slice(0, PUBLISH_LIST_ROW_ITEMS_MAX)) {

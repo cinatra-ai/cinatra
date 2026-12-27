@@ -10,7 +10,7 @@
 //     an empty list or 51 entries refuse;
 //   - the revision read is keyed by organization AND creating run, and compares artifact and revision pair by pair.
 // Red first: at C1's head the module under test does not exist (import fails).
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 
@@ -58,7 +58,7 @@ function decision(over: Record<string, unknown> = {}) {
     runId: "run-1",
     orgId: "org-1",
     nodeId: "publish",
-    status: "parked",
+    status: "parked", runGeneration: 0,
     surfacedValues: { reviewTargets: TARGETS, pageTitle: "About us" },
     ...over,
   };
@@ -74,11 +74,18 @@ const TEMPLATE = {
 };
 const ASK = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets", who: WHO };
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 beforeEach(async () => {
   ({ readPublishDecisionIslandSubject, readRevisionsMadeByRun, readPublishDecisionIslandRows } = await import(
     "../publish-decision-island-subject"
   ));
   vi.resetAllMocks();
+  vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
+    hasPendingProducedReview: async () => false,
+    listReviews: async () => [{ id: "g1", orgId: RUN.orgId, runGeneration: 0, targets: TARGETS,
+      status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: "user-a" }],
+  });
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   decisions.readLatestDecisionForRun.mockResolvedValue(decision());
@@ -89,6 +96,12 @@ beforeEach(async () => {
 });
 
 describe("readPublishDecisionIslandSubject", () => {
+  it("hides run-made items when the review read fails", async () => {
+    vi.stubGlobal("__cinatraArtifactReviewGateSeam", undefined);
+    // red-first-expect: no review reader
+    expect(await readPublishDecisionIslandSubject(ASK), "no review reader").toBeNull();
+  });
+
   it("proves the row through the card's access door and answers the frozen targets", async () => {
     expect(await readPublishDecisionIslandSubject(ASK)).toEqual({
       runId: "run-1",

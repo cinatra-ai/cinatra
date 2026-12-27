@@ -903,8 +903,7 @@ export type PublishRowNotShownReason =
   /** The value is not a list of 1 to 50 `{artifactId, representationRevisionId}` entries (one malformed entry refuses
    *  all of them; duplicates are folded, not refused). */
   | "targets_invalid"
-  /** One revision is missing, of another organization, of another run, named with another artifact, or its id is too
-   *  long, or the revision read failed. */
+  /** A revision or its approval could not be verified. */
   | "revisions_not_made_by_run";
 
 export type PublishRowItemsShown =
@@ -918,7 +917,7 @@ export type PublishRowItemsInput = {
   decision: { orgId: string | null; surfacedValues: Record<string, unknown> };
   declared: readonly PublishRowDeclaration[];
   executor?: RevisionReader;
-  /** Check only the revisions the run did not make. */
+  /** Given the outside revisions, return all revisions admitted by review. */
   elsewhere?: (targets: ArtifactReviewTarget[]) => Promise<readonly ArtifactReviewTarget[] | null>;
 };
 
@@ -934,21 +933,17 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & { input:
   const targets = normalizeReviewTargets(surfaced[input]);
   if (!targets.ok) return { shown: false, reason: "targets_invalid" };
   const missing = await revisionsNotMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
-  if (missing?.length === 0) return { shown: true, targets: targets.targets };
-  // cinatra#5649: items the run did not make, only when the caller's reading admits every one of them, exactly.
-  if (missing && elsewhere) {
-    let admitted: readonly ArtifactReviewTarget[] | null;
-    try {
-      admitted = await elsewhere(missing);
-    } catch {
-      admitted = null;
-    }
-    if (Array.isArray(admitted) && missing.every((t) => admitted.some((a) =>
-      a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) {
-      return { shown: true, targets: targets.targets, from: "earlier-reviews" };
-    }
+  const refused = { shown: false, reason: "revisions_not_made_by_run" } as const;
+  if (!missing || !elsewhere) return refused;
+  try {
+    const admitted = await elsewhere(missing);
+    if (!Array.isArray(admitted) || !targets.targets.every((t) => admitted.some((a) =>
+      a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) return refused;
+    return missing.length ? { shown: true, targets: targets.targets, from: "earlier-reviews" }
+      : { shown: true, targets: targets.targets };
+  } catch {
+    return refused;
   }
-  return { shown: false, reason: "revisions_not_made_by_run" };
 }
 
 /** Check the reviewed items first, then each declared artifacts row the card draws. */

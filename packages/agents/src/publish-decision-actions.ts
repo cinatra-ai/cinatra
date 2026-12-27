@@ -29,6 +29,7 @@ import {
   type PublishDecisionRow,
   type PublishDecisionStatus,
   type PublishReleaseBasis,
+  type PublishRowItemsInput,
 } from "./publish-decision-store";
 import {
   readAgentRunById,
@@ -272,6 +273,18 @@ export async function reviewFenceBasis(input: {
   return (await itemsReviewedElsewhere({ runId, orgId, executor, items })) !== null ? "earlier_reviews" : null;
 }
 
+function reviewedCardShown(input: PublishRowItemsInput, generation: number, basis: PublishReleaseBasis,
+  releaser: CardItems["releaser"]) {
+  const { run, declared, decision, executor } = input;
+  return publishDecisionItemsShown({
+    ...input,
+    elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({
+      targets, runId: run.id, orgId: run.orgId, generation, executor, requiredReview: basis,
+      items: { releaser, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) },
+    }),
+  });
+}
+
 /**
  * The publish classification of the input-required branch, run before anything else there.
  * False: not a publish gate, the caller goes on as before. True: handled, the caller returns.
@@ -345,22 +358,17 @@ export async function holdRunAtPublishGate(args: {
       items: { releaser: CARD_NOT_ANSWERED, card: async () => readCard(await readDispatchedPublishRows(run.id, nodeId)) },
     });
     reviewed = basis !== null;
-    if (reviewed) declaredRows = await readDispatchedPublishRows(run.id, nodeId).catch(() => null);
-    if (basis === "own_review") {
+    if (basis) {
+      declaredRows = await readDispatchedPublishRows(run.id, nodeId).catch(() => null);
       const { declared } = await readCard(declaredRows);
-      if (!declared.some((row) => publishRowKind(row) === "artifacts")) {
+      if (basis === "own_review" && !declared.some((row) => publishRowKind(row) === "artifacts")) {
         const items = reviewedPublishItems(await reviewSeam().listReviews(run.id), generation);
         if (!items) throw new Error("Unreadable review items");
         surfacedValues[REVIEWED_ITEMS_INPUT] = items;
-        const shown = await publishDecisionItemsShown({
-          run, decision: { orgId: run.orgId, surfacedValues }, declared,
-          elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({
-            targets, runId: run.id, orgId: run.orgId, generation, requiredReview: basis,
-            items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues }) },
-          }),
-        });
-        if (!shown.shown) throw new Error(shown.reason);
       }
+      const shown = await reviewedCardShown({ run, decision: { orgId: run.orgId, surfacedValues }, declared },
+        generation, basis, CARD_NOT_ANSWERED);
+      if (!shown.shown) throw new Error(shown.reason);
     }
   } catch (err) {
     console.warn(`[publish-decision] the review before a publish could not be read: ${nameOf(err)}`);
@@ -747,21 +755,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
         // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
         // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
-        const items = await publishDecisionItemsShown({
-          run: { id: run.id, orgId: run.orgId },
-          decision: target,
-          declared: publishCardRowsOf(target, template.publishRows),
-          executor: tx,
-          // Recheck the items as the decider under the same review basis as the fence.
-          elsewhere: (targets) => cardItemsAdmittedByEarlierReviews({
-            targets,
-            runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
-            items: {
-              releaser: deciderId,
-              card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
-            },
-          }),
-        });
+        const items = await reviewedCardShown({
+          run, decision: target, declared: publishCardRowsOf(target, template.publishRows), executor: tx,
+        }, generation, basis, deciderId);
         if (!items.shown) return ITEMS_NOT_SHOWN;
         // The release records the pause generation its claim holds, in the same write; and (cinatra#5649) a release on
         // items approved in an earlier run records that basis in the same write too (a release that names none is one
@@ -1173,8 +1169,9 @@ export async function publishCallAllowed(
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
-        if (!(await reviewFenceHolds({
-          runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,
+        const generation = current.runGeneration ?? locked.resetGeneration;
+        const basis = await reviewFenceBasis({
+          runId: run.id, orgId: locked.orgId, generation, executor: tx,
           // cinatra#5649: the released card this call is made under, the person who released it, and the basis its
           // release recorded (a card released on earlier reviews stays on that rule).
           releaseBasis: current.releaseBasis ?? null,
@@ -1182,7 +1179,15 @@ export async function publishCallAllowed(
             releaser: current.decidedBy,
             card: async () => ({ declared: publishCardRowsOf(current, template?.publishRows), surfacedValues: current.surfacedValues }),
           },
-        }))) return false;
+        });
+        if (!basis) return false;
+        if (current.surfacedValues) {
+          const shown = await reviewedCardShown({
+            run: { id: run.id, orgId: locked.orgId }, decision: current,
+            declared: publishCardRowsOf(current, template?.publishRows), executor: tx,
+          }, generation, basis, current.decidedBy);
+          if (!shown.shown) return false;
+        }
         return claimPublishCall(current.id, tx);
       });
       if (claimed) {

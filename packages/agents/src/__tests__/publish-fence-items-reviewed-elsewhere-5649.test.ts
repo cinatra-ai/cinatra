@@ -75,6 +75,7 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
 }));
 
 import { readPublishDecisionIslandRows, readPublishDecisionIslandSubject } from "../publish-decision-island-subject";
+import { reviewedPublishItems } from "../declared-review-pause";
 import * as actions from "../publish-decision-actions";
 import { holdRunAtPublishGate, publishCallAllowed, reviewFenceHolds } from "../publish-decision-actions";
 import { bindArtifactReviewGateSeam, releaserMayReadArtifacts } from "../artifact-review-gate-seam";
@@ -289,6 +290,36 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     expect(statusMoves()).toEqual([["failed", "publish_review_unread: the review before the publish could not be read"]]);
   });
 
+  it("hides stored reviewed items when their approval no longer covers them", async () => {
+    fake.made.push({ id: A1.representationRevisionId, artifactId: A1.artifactId });
+    own.reviews = [gate("a", "step", [A2])];
+    storeMock.readAgentRunById.mockResolvedValue(runRecord);
+    const input = "cinatra_reviewed_items";
+    decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: RUN, orgId: ORG, status: "parked",
+      runGeneration: 0, declaredRows: [], surfacedValues: { [input]: [A1] } });
+    const who = { actor: { actorType: "human" as const, source: "ui" as const, userId: "user-a" } };
+    const subject = await readPublishDecisionIslandSubject({ runId: RUN, decisionId: "d1", input, who });
+    // red-first-expect: stale stored approval
+    expect(subject, "stale stored approval").toBeNull();
+  });
+
+  it("requires a unique latest step and readable times", () => {
+    const read = (middle: number) => reviewedPublishItems([
+      gate("a", "first", [A1], 1), gate("b", "second", [A1], middle), gate("c", "last", [A2], 2),
+    ], 0);
+    // red-first-expect: earlier tie
+    expect(read(1), "earlier tie").toEqual([A2]);
+    expect(read(2)).toBeNull();
+    expect(read(NaN)).toBeNull();
+  });
+
+  it("refuses to park a declared row with an unreviewed run-made revision", async () => {
+    fake.made.push(...[A1, A2].map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId })));
+    own.reviews = [gate("a", "step", [A1])];
+    // red-first-expect: parked unreviewed revision
+    expect(await park({ bodies: [A1, A2] }), "parked unreviewed revision").toBeUndefined();
+  });
+
   it("keeps the last step in leg order with the repair in its original place", async () => {
     decisions.readDispatchedPublishRows.mockResolvedValue([]);
     const revised = { ...A1, representationRevisionId: "new" };
@@ -303,6 +334,7 @@ describe("cinatra#5649 — the park and the call read the card", () => {
   });
 
   it("keeps the declared subset and drops the supplied reserved value", async () => {
+    fake.made.push({ id: A1.representationRevisionId, artifactId: A1.artifactId });
     own.reviews = [gate("a", "step", [A1, A2])];
     const parked = await park({ bodies: [A1], cinatra_reviewed_items: [A2] });
     expect(parked.declaredRows).toEqual(ROWS);
@@ -324,7 +356,7 @@ describe("cinatra#5649 — the park and the call read the card", () => {
 
   it("lets the call through under a released card whose releaser may read every item, and not otherwise", async () => {
     fake.gates.push(approved(A1), approved(A2));
-    const released = { id: "dec-1", runId: RUN, status: "released", runGeneration: 0, decidedBy: "user-releaser", declaredRows: ROWS, surfacedValues: { bodies: [A1, A2] } };
+    const released = { id: "dec-1", runId: RUN, orgId: ORG, status: "released", runGeneration: 0, decidedBy: "user-releaser", declaredRows: ROWS, surfacedValues: { bodies: [A1, A2] } };
     decisions.readDecisionForRunNode.mockResolvedValue(released);
     fake.readable.add("user-releaser/art-1").add("user-releaser/art-2");
     expect(await publishCallAllowed({ id: RUN, templateId: "tmpl-1" }, NODE, () => undefined)).toBe(true);

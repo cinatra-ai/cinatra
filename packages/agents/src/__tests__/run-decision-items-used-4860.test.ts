@@ -9,7 +9,7 @@
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/run-decision-items-used-4860.test.ts
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, desc, eq, getTableName, inArray, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
@@ -132,13 +132,30 @@ async function readUsed(over: Record<string, unknown> = {}) {
 const refusal = (over: Record<string, unknown> = {}) =>
   readUsed(over).then(() => null, (e: unknown) => (e as { code?: unknown }).code ?? String(e));
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 describe("which items of the run's released decision were used (cinatra#4860)", () => {
+  function approve(targets: typeof ITEMS, runGeneration = 0) {
+    vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
+      hasPendingProducedReview: async () => false,
+      listReviews: async () => [{ id: "g1", orgId: "org-1", runGeneration, targets,
+        status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: "user-1" }],
+    });
+  }
+
   beforeEach(() => {
+    approve(ITEMS);
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 0 }, { id: "run-2", orgId: "org-1", resetGeneration: 0 }];
     t.decisions = [decisionRow()];
     t.consumptions = [];
     t.revisions = ITEMS.map((i) => ({ id: i.representationRevisionId, orgId: "org-1", artifactId: i.artifactId,
       createdByRunId: "run-1" }));
+  });
+
+  it("omits a run-made row with only one approval", async () => {
+    approve(ITEMS.slice(0, 1));
+    // red-first-expect: partially approved items
+    expect(await readUsed(), "partially approved items").toEqual({ decisionUsedWhole: false, items: [] });
   });
 
   // red-first-expect: expected { …(6), [Symbol(Symbol.toStringTag)]: '…' } to have property "readRunDecisionItemsUsed"
@@ -202,6 +219,7 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
   it("answers only the newest released decision of the run's current attempt, not one a reset superseded", async () => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
     const newer = [{ artifactId: "item-9", representationRevisionId: "rev-9" }];
+    approve(newer, 1);
     t.revisions.push({ id: "rev-9", orgId: "org-1", artifactId: "item-9", createdByRunId: "run-1" });
     t.decisions = [decisionRow({ runGeneration: 0 }),
       decisionRow({ id: "decision-2", runGeneration: 1, createdAt: new Date("2026-12-01T10:00:00Z"),

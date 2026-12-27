@@ -111,7 +111,7 @@ export function laterDeclaredPause(gates: readonly GateTime[], reviewTaskId: str
 }
 
 // ---------------------------------------------------------------------------
-// The park, card, Allow and call check items the run did not make through cardItemsAdmittedByEarlierReviews.
+// The park, card, Allow and call check approvals through cardItemsAdmittedByEarlierReviews.
 // An earlier run's approval counts only when the attempt has no reviews of its own (cinatra#5649, cinatra#4893).
 //
 // The run's reviews and the reviews of the items are read through the boot-bound gate seam
@@ -218,14 +218,16 @@ export function reviewedPublishItems(rows: ReviewOfRun[], generation: number): A
     steps.set(base, step);
   }
 
-  const times = new Set<string>();
   let last: Step | undefined;
+  let tied = false;
   for (const step of steps.values()) {
-    if (steps.size > 1 && (!step.time || times.has(step.time))) return null;
-    if (step.time) times.add(step.time);
-    if (!last || (step.time && last.time && step.time > last.time)) last = step;
+    if (steps.size > 1 && !step.time) return null;
+    if (!last || (step.time && last.time && step.time > last.time)) {
+      last = step;
+      tied = false;
+    } else if (step.time === last.time) tied = true;
   }
-  if (!last || last.items.size > MAX_REVIEW_TARGETS) return null;
+  if (!last || tied || last.items.size > MAX_REVIEW_TARGETS) return null;
   return [...last.items.values()];
 }
 
@@ -276,6 +278,10 @@ function itemReviewSeam(): ItemReviewReads {
   return { listReviewsOfRevisions: seam.listReviewsOfRevisions, releaserMayReadArtifacts: seam.releaserMayReadArtifacts };
 }
 
+function approvedTargets(reviews: ReviewOfRun[], orgId: string): ArtifactReviewTarget[] {
+  return reviews.filter((g) => g.orgId === orgId && personApproved(g)).flatMap((g) => g.targets ?? []);
+}
+
 /** Every exact revision needs a person's approval and no open or adverse review in the organization.
  *  Only another run can supply an earlier approval. Own reviews must cover every item. */
 export async function itemsReviewedElsewhere(input: {
@@ -298,10 +304,7 @@ export async function itemsReviewedElsewhere(input: {
     const cardKeys = new Set(onCard.map(reviewTargetKey));
     if (!targets.length || !targets.every((target) => cardKeys.has(reviewTargetKey(target)))) return null;
     const settled = new Set(targets.map(reviewTargetKey));
-    for (const review of part.attempt) {
-      if (review.orgId !== orgId || !personApproved(review)) continue;
-      for (const target of review.targets ?? []) settled.add(reviewTargetKey(target));
-    }
+    for (const target of approvedTargets(part.attempt, orgId)) settled.add(reviewTargetKey(target));
     if (!onCard.every((target) => settled.has(reviewTargetKey(target)))) return null;
   }
   if (ownReviews && !approvedInThisAttempt(ownReviews, orgId, targets)) return null;
@@ -314,12 +317,12 @@ export async function itemsReviewedElsewhere(input: {
       found.reviews.every((g) => g.status === "resolved" && g.disposition === "approve");
   });
   if (!reviewed) return null;
-  if (items.releaser === CARD_NOT_ANSWERED) return targets;
+  if (items.releaser === CARD_NOT_ANSWERED) return onCard;
   if (!isPersonDecider(items.releaser)) return null;
   const readable = await seam.releaserMayReadArtifacts({
-    orgId, runId, userId: items.releaser, artifactIds: [...new Set(targets.map((t) => t.artifactId))],
+    orgId, runId, userId: items.releaser, artifactIds: [...new Set(onCard.map((t) => t.artifactId))],
   });
-  return readable === true ? targets : null;
+  return readable === true ? onCard : null;
 }
 
 /** Only reviews raised by this attempt count. Once it shows two versions of an artifact, start a new run. */
@@ -338,10 +341,11 @@ function approvedInThisAttempt(reviews: ReviewOfRun[], orgId: string, targets: A
   });
 }
 
-/** Items the run did not make, checked at the park, card, Allow and call. A caller may restrict
+/** Items admitted by review, checked at the park, card, Allow and call. A caller may restrict
  *  admission to one review basis. An invalid attempt or a failed read admits nothing. */
 export async function cardItemsAdmittedByEarlierReviews(input: {
   runId: string; orgId: string; generation: number | null; executor?: unknown; items: CardItems;
+  /** Outside revisions, empty for a run-made row. Omit to check the whole card. */
   targets?: ArtifactReviewTarget[];
   requiredReview?: "own_review" | "earlier_reviews";
 }): Promise<ArtifactReviewTarget[] | null> {
@@ -353,6 +357,10 @@ export async function cardItemsAdmittedByEarlierReviews(input: {
     const { own, approved } = attemptStatus(reviews, generation);
     if (requiredReview && requiredReview !== (own ? "own_review" : "earlier_reviews")) return null;
     if (own && !approved) return null;
+    // With no outside items, a carried approval counts for each exact revision.
+    if (own && input.targets?.length === 0) {
+      return approvedTargets(attemptReviews(reviews, generation), orgId);
+    }
     // Reproduction can settle the fence, but cannot supply this attempt's approval.
     const ownReviews = own ? reviews.filter((g) => g.runGeneration === generation) : undefined;
     // Earlier approvals must cover the whole card. Only beside this attempt's own reviews is a part of it judged.

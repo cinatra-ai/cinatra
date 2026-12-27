@@ -15,7 +15,7 @@
  * decision's insert (the real insertParkedDecision) takes only when its rendered SQL asks for it. A new decision becomes
  * visible when its statement commits.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -256,6 +256,16 @@ const decision = (over: Row = {}): Row => ({ id: "decision-1", orgId: "org-1", r
   declaredRows: JSON.stringify([{ label: "Subject", input: "subject" }]), a2aContextId: "ctx", decisionNote: null,
   expiresAt: new Date("2026-11-25T09:00:00Z"), ...over });
 const consumptions = () => h.tables.get(artifactReviewActionConsumptions) ?? [];
+
+function approveItems(targets: { artifactId: string; representationRevisionId: string }[]) {
+  vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
+    hasPendingProducedReview: async () => false,
+    listReviews: async () => [{ id: "g1", orgId: "org-1", runGeneration: 0, targets,
+      status: "resolved", disposition: "approve", fingerprint: "a".repeat(64), resolvedBy: "user-7" }],
+  });
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   h.calls = []; h.fail = null; h.barrier = null; h.decisionWhere = []; h.decisionOrder = [];
@@ -540,7 +550,7 @@ describe("the call's item and revision are among the items the released decision
   });
   beforeEach(() => {
     h.tables.set(agentRunPublishDecisions, [releasedDecision()]);
-    // The run made both items, so the card shows them (cinatra#4893 asks that again at the call).
+    approveItems([RELEASED, { artifactId: "post-2", representationRevisionId: "revision-C" }]);
     h.revisions = [{ id: "revision-A", orgId: "org-1", artifactId: "post-1", createdByRunId: "run-1" },
       { id: "revision-C", orgId: "org-1", artifactId: "post-2", createdByRunId: "run-1" }];
   });
@@ -974,10 +984,16 @@ describe("the values a bound outward call takes from the released decision (cina
     h.tables.set(agentRunOutwardActionPolicies, [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
       policy: { ...policy, source: boundSource, sourceSha256: boundSha, executedSourceSha256: boundSha, declarationSourceSha256: boundSha } }]);
     h.tables.set(agentRunPublishDecisions, [row()]);
-    // Both items of the artifacts row are revisions this run made, in its organization: the card's island draws the row.
+    approveItems(ITEMS);
     h.revisions = [{ id: "rev-1", orgId: "org-1", artifactId: "item-1", createdByRunId: "run-1" },
       { id: "rev-2", orgId: "org-1", artifactId: "item-2", createdByRunId: "run-1" }];
     h.revisionWhere = [];
+  });
+
+  it("refuses a fill when only the bound item was approved", async () => {
+    approveItems([ITEM]);
+    // red-first-expect: unreviewed neighbor
+    expect(await refusal(readInput()), "unreviewed neighbor").toBe("action_bound_item_not_drawn");
   });
 
   it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {

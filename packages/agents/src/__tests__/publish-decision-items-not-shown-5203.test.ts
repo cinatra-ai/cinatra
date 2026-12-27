@@ -114,7 +114,7 @@ const TEMPLATE = { id: "tmpl-1", packageName: "@acme/poster", sourceType: "inter
 function decision(overrides: Record<string, unknown> = {}) {
   return {
     id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", gateTaskId: "task-1", a2aContextId: "ctx-1",
-    status: "parked", surfacedValues: { reviewTargets: TARGETS, pageTitle: "About us" }, declaredRows: [TEXT_ROW, ARTIFACTS_ROW],
+    status: "parked", runGeneration: 0, surfacedValues: { reviewTargets: TARGETS, pageTitle: "About us" }, declaredRows: [TEXT_ROW, ARTIFACTS_ROW],
     decidedBy: null, decidedAt: null, decisionNote: null,
     createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
   };
@@ -130,7 +130,7 @@ beforeEach(() => {
   revs.rows = MADE;
   revs.throws = false;
   revs.readers = [];
-  reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", status: "resolved", disposition: "approve",
+  reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", orgId: RUN.orgId, targets: TARGETS, status: "resolved", disposition: "approve",
     createdAt: new Date("2026-11-01T00:00:00Z"), runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
   reviewSeam.hasPendingProducedReview.mockResolvedValue(false);
   storeMock.readAgentRunById.mockResolvedValue(RUN);
@@ -204,6 +204,14 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses Allow when only one run-made revision was approved", async () => {
+    reviewSeam.listReviews.mockResolvedValue([{ id: "g1", orgId: RUN.orgId, targets: TARGETS.slice(0, 1),
+      status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-a" }]);
+    // red-first-expect: partial approval
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR }), "partial approval").toEqual(ITEMS_NOT_SHOWN);
+    expect(released()).toEqual([]);
   });
 
   it("a decision with one drawn row whose items are shown and one valueless artifacts row releases as before", async () => {

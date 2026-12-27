@@ -322,6 +322,13 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     decisions.readLatestDecisionForRun.mockResolvedValue(mixed);
     store.reviews = [review(made, { runGeneration: -1, reproducedGeneration: 0 }), review(PICTURE)];
     expect((await card())?.targets, "missing mixed items").toEqual(items);
+    // red-first-expect: unreadable text
+    expect(await allow(), "unreadable text").toMatchObject({ ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN });
+    expect(decisions.decide).not.toHaveBeenCalled();
+    release();
+    for (const item of items) expect(await call(item)).toBe("action_bound_item_not_drawn");
+    expect(h.tables.get("artifact_review_action_consumptions")).toBeUndefined();
+    store.readable.add("user-a/text");
     expect(await allow()).toEqual({ ok: true, resumed: true });
     for (const item of items) {
       release();
@@ -335,6 +342,56 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
       expect(await allow()).toMatchObject({ ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN });
       for (const item of items) expect(await call(item)).toBe("action_bound_item_not_drawn");
     }
+  });
+
+  it.each(["own_review", "earlier_reviews"].flatMap((basis) => [true, false].map((first) => ({ basis, first }))))(
+    "checks both run-made revisions on $basis, approved first $first", async ({ basis, first }) => {
+      const items = first ? [POST, PICTURE] : [PICTURE, POST];
+      const surfacedValues = { title: "Hello", picture: items };
+      h.made = items.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+      store.readable.add("user-a/post");
+      decisions.readOpenDecisionForRun.mockResolvedValue(decision({ surfacedValues }));
+      decisions.readLatestDecisionForRun.mockResolvedValue(decision({ surfacedValues }));
+      const release = () => {
+        storeReleased({ releaseBasis: basis });
+        h.tables.get("agent_run_publish_decisions")![0]!.surfacedValues = JSON.stringify(surfacedValues);
+      };
+      const own = basis === "own_review";
+      const source = own ? {} : { runId: "run-0" };
+      store.reviews = [review(POST, source)];
+      const refused = async () => {
+        // red-first-expect: incomplete run-made row
+        expect(await card(), "incomplete run-made row").toBeNull();
+        expect(await allow()).toMatchObject({ ok: false });
+        expect(decisions.decide).not.toHaveBeenCalled();
+        release();
+        for (const item of items) {
+          expect(await call(item, { perItem: true, contentFromRevision: true })).toBe("action_bound_item_not_drawn");
+        }
+        expect(h.tables.get("artifact_review_action_consumptions")).toBeUndefined();
+      };
+      await refused();
+      store.reviews.push(review(PICTURE, source));
+      for (const adverse of [{ disposition: "reject" }, { status: "pending", disposition: null }]) {
+        store.reviews.push(review(PICTURE, { ...source, ...adverse }));
+        await refused();
+        store.reviews.pop();
+      }
+      expect((await card())?.targets).toEqual(items);
+      expect(await allow()).toMatchObject({ ok: true });
+      release();
+      for (const item of items) expect(await call(item, { perItem: true, contentFromRevision: true })).toBe("sent");
+    });
+
+  it("counts a carried approval only for the run-made revision it names", async () => {
+    h.made = [{ id: PICTURE.representationRevisionId, artifactId: PICTURE.artifactId }];
+    storeReleased();
+    const carried = { runGeneration: -1, reproducedGeneration: 0 };
+    store.reviews = [review(OTHER, carried)];
+    // red-first-expect: wrong carried revision
+    expect(await call(), "wrong carried revision").toBe("action_bound_item_not_drawn");
+    store.reviews = [review(PICTURE, carried)];
+    expect(await call()).toBe("sent");
   });
 
   const outside = [PICTURE, { artifactId: "photo", representationRevisionId: "photo-1" }];
@@ -462,10 +519,13 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     expect(h.tables.get("artifact_review_action_consumptions")).toBeUndefined();
   });
 
-  it("serves a named call for a run-made item with a null basis", async () => {
+  it("serves a named call for a run-made item with a null basis only once a person approved it", async () => {
     storeReleased({ releaseBasis: null });
     store.reviews = [review(POST)];
     h.made = [{ id: PICTURE.representationRevisionId, artifactId: PICTURE.artifactId }];
+    // red-first-expect: a run-made item nobody approved
+    expect(await call(), "a run-made item nobody approved").toBe("action_bound_item_not_drawn");
+    store.reviews.push(review(PICTURE));
     expect(await call()).toBe("sent");
   });
 });

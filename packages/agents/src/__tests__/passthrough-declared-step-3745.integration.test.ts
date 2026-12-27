@@ -122,15 +122,15 @@ let gates: typeof import("../artifact-review-gate-store");
 let dbMod: typeof import("../db");
 let POST: (req: Request) => Promise<Response>;
 
-type Run = { id: string; ctx: string; attempt: string };
-async function seedRun(flow = FLOW, madeHere = false) {
+type Run = Awaited<ReturnType<typeof seedRun>>;
+async function seedRun(flow = FLOW) {
   const run = { id: `run-${randomUUID()}`, ctx: `ctx-${randomUUID()}`, attempt: randomUUID() };
   await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at)
     VALUES ($1, 'tpl-3745-step', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour')`, [run.id, ORG, USER, run.attempt, run.ctx]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: flow }) });
   // The review a person approved earlier in this attempt: every external write needs one (cinatra#4762).
-  const targets = madeHere ? await seedItem(run.id) : [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }];
+  const targets = await seedItem(run.id);
   const { gateId } = await gates.emitArtifactReviewGate({ runId: run.id, orgId: ORG, reviewTaskId: `review-${randomUUID()}`, runGeneration: 0,
     targets });
   await admin.query(`UPDATE ${S}."artifact_review_gates" SET status = 'resolved', disposition = 'approve', fingerprint = $2,
@@ -153,7 +153,7 @@ async function seedItem(runId: string): Promise<Array<{ artifactId: string; repr
 async function card(run: Run, nodeId: string, over: { to?: "released" | "declined" | null; rows?: unknown; surfaced?: Record<string, unknown> } = {}) {
   const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId, gateTaskId: `task-${randomUUID()}`,
     a2aContextId: run.ctx, declaredRows: (over.rows ?? ROWS) as never,
-    surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: await seedItem(run.id), ...over.surfaced } });
+    surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: run.targets, ...over.surfaced } });
   const to = over.to === undefined ? "released" : over.to;
   if (to) await decisions.decide(decision.id, { from: "parked", to, actor: "person-1" } as never);
   return decision.id;
@@ -344,7 +344,7 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
   });
 
   it("a reviewed item cannot authorize the hidden fields from the code step", async () => {
-    const run = await seedRun(FLOW, true);
+    const run = await seedRun();
     const step = "write_page";
     const rows = ROWS.slice(0, 2);
     await admin.query(`UPDATE ${S}."agent_runs" SET dispatch_publish_rows = $2 WHERE id = $1`,
@@ -376,6 +376,17 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       "passthrough_step_argument_not_shown");
   });
 
+  it("refuses an unreviewed snapshot before the tool runs", async () => {
+    const run = await seedRun();
+    const step = "write_page";
+    const snapshot = await seedItem(run.id);
+    const decision = await card(run, step, { surfaced: { snapshot } });
+    const answer = await call(run, { step, tool: "example_page_write", decision });
+    // red-first-expect: unreviewed snapshot
+    expect(answer.status, "unreviewed snapshot").toBe(403);
+    await expectRefused(run, answer, "publish_not_released");
+  });
+
   it("refuses a value the card did not show unless a code step read it beside a shown item", async () => {
     for (const [id, over] of [
       // From a model step, and from a step that echoes its input.
@@ -386,7 +397,8 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     ] as const) {
       const run = await seedRun();
       const decision = await card(run, id, over);
-      await expectRefused(run, await call(run, { step: id, tool: "example_page_write", decision }), "passthrough_step_argument_not_shown");
+      await expectRefused(run, await call(run, { step: id, tool: "example_page_write", decision }),
+        "surfaced" in over ? "publish_not_released" : "passthrough_step_argument_not_shown");
     }
   });
 

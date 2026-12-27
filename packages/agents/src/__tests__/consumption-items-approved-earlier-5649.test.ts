@@ -237,6 +237,14 @@ describe("cinatra#5649 — the call under a card released on earlier reviews", (
     expect(consumptions()).toEqual([]);
   });
 
+  it("refuses run-made items when earlier reviews cannot be read", async () => {
+    h.made = MADE;
+    seam.fails = true;
+    // red-first-expect: missing earlier reviews
+    expect(await codeOf(send()), "missing earlier reviews").toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toEqual([]);
+  });
+
   it("refuses the pinned-text call when the review store cannot be read", async () => {
     seam.fails = true;
     expect(await codeOf(send())).toBe("action_bound_item_not_drawn");
@@ -270,7 +278,7 @@ describe("cinatra#5649 — a decision released on the run's own review, or befor
   });
 
   it("serves every call as before when the run made the items", async () => {
-    seam.own = [OWN_REVIEW];
+    seam.own = [{ ...OWN_REVIEW, orgId: "org-1", targets: [ITEM1, ITEM2] }];
     h.made = MADE;
     for (const releaseBasis of ["own_review", null]) {
       storeDecision({ releaseBasis });

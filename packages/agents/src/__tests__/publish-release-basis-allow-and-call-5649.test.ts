@@ -69,7 +69,7 @@ const TARGETS = [
   { artifactId: "art-1", representationRevisionId: "rev-1" },
   { artifactId: "art-2", representationRevisionId: "rev-2" },
 ];
-const OWN = { id: "own-1", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON, resolvedBy: "user-reviewer" };
+const OWN = { orgId: "org-1", targets: TARGETS, id: "own-1", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON, resolvedBy: "user-reviewer" };
 const seam = { own: [] as unknown[], readable: new Set<string>(), pending: false, declined: false, fails: false };
 const reviewSeam = {
   listReviews: async () => { if (seam.fails) throw new Error("review store down"); return seam.own; },
@@ -160,8 +160,18 @@ describe("cinatra#5649 — the call reads the basis its release stored", () => {
     expect(await callAllowed()).toBe(false);
   });
 
+  it("refuses to claim a call when one run-made revision lacks approval", async () => {
+    releasedOn("own_review");
+    made.rows = TARGETS.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+    seam.own = [{ ...OWN, targets: TARGETS.slice(0, 1) }];
+    // red-first-expect: unreviewed call
+    expect(await callAllowed(), "unreviewed call").toBe(false);
+    expect(decisions.claimPublishCall).not.toHaveBeenCalled();
+  });
+
   it("a card released on the run's own review, or before the basis was recorded, is served on the run's own rule as before", async () => {
     seam.own = [OWN];
+    made.rows = TARGETS.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
     for (const basis of ["own_review", null, undefined]) {
       releasedOn(basis);
       expect(await callAllowed()).toBe(true);
