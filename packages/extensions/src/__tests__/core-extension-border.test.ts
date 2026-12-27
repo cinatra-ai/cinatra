@@ -9302,12 +9302,26 @@ describe("vendor names in stack files", () => {
     expect(inspectVendorPositions({ [file]: accepted }).violations).toEqual([]);
   });
 
-  it("skips comment lines and counts each quoted name once per source line", () => {
-    const file = "docker/build/seed.php";
-    const text = ["  # 'quill'", " // 'quill'", " /* 'quill'", " * 'quill'", "['quill', 'quill']", "'quill'"].join("\n");
+  it.each([
+    ["a hash comment", "loader.py", "  # 'quill'", 1],
+    ["a slash comment", "seed.php", " // 'quill'", 1],
+    ["a block comment opening", "seed.php", " /* 'quill'", 1],
+    ["a starred comment line", "seed.php", " * 'quill'", 1],
+    ["a comment line without a star", "seed.php", "/*\n   'quill'\n*/", 2],
+    ["a list unpacking line", "loader.py", "items = [\n    *providers['quill'],\n]", 2],
+    ["a PHP attribute", "seed.php", "#[Provider('quill')]", 1],
+  ])("reads a quoted name on %s", (_, name, text, line) => {
+    const file = `docker/build/${name}`;
     expect(inspectVendorPositions({ [file]: text }).violations).toMatchObject([
-      { rule: dockerSource, detail: "text carries quill", line: 5 },
-      { rule: dockerSource, detail: "text carries quill (occurrence 2)", line: 6 },
+      { rule: dockerSource, detail: "text carries quill", line },
+    ]);
+  });
+
+  it("counts each quoted name once per source line", () => {
+    const file = "docker/build/seed.php";
+    expect(inspectVendorPositions({ [file]: "['quill', 'quill']\n'quill'" }).violations).toMatchObject([
+      { rule: dockerSource, detail: "text carries quill", line: 1 },
+      { rule: dockerSource, detail: "text carries quill (occurrence 2)", line: 2 },
     ]);
   });
 

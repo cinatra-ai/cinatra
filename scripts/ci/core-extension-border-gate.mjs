@@ -5745,8 +5745,8 @@ function vendorStackPositions(file, text, combined) {
   const out = [];
   if (build || source) {
     text.split(/\r?\n/).forEach((line, i) => {
+      // A source file has no comment reading: a quoted value counts wherever it stands.
       if (source) {
-        if (/^\s*(?:#|\/\/|\*|\/\*)/.test(line)) return;
         line = (line.match(/"[^"]*"|'[^']*'/g) ?? []).filter((s) => !/\s/.test(s)).join(" ");
       } else if (/^\s*#/.test(line)) return;
       for (const name of namesInText(line, combined)) {

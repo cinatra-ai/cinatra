@@ -1833,9 +1833,9 @@ Under `docker/`, this rule uses the same combined names, whole word comparison
 and occurrence counts as the stack rules above.
 
 - In `.py` and `.php` files it reads single- or double-quoted strings that fit
-  on one line and contain no whitespace. It skips lines beginning with `#`,
-  `//`, `*` or `/*` after indentation. Each name counts once per matching line
-  under `<file>::text carries <vendor>`.
+  on one line and contain no whitespace. It reads no comment syntax: a quoted
+  value in a comment counts like one in code and is reworded there. Each name
+  counts once per matching line under `<file>::text carries <vendor>`.
 - It reads `.json` files and files named `pins.lock` as JSON, using the same
   entry keys as for `config/`. It checks every key and each string value
   without whitespace. A parse error produces a finding.
@@ -1844,7 +1844,8 @@ and occurrence counts as the stack rules above.
 
 The rule compares literals only. In Python and PHP it misses a name inside a
 longer command string such as `"run quill now"` and an unquoted name such as
-a PHP namespace. It skips folders named `tests`, documentation (`.md`, `.txt`),
+a PHP namespace. Quotes are paired line by line, so a single apostrophe in a
+line can hide a quoted value after it. It skips folders named `tests`, documentation (`.md`, `.txt`),
 patches (`.patch`) and the backup and ignore-list endings above.
 
 ### `vendor-client-in-bundle-externals` (cinatra#7328, stage 2)
