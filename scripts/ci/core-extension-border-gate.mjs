@@ -3641,7 +3641,7 @@ function collectFiles(repoRoot, dir, accept, out) {
   for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
     const rel = `${dir}/${e.name}`;
     if (e.isDirectory()) collectFiles(repoRoot, rel, accept, out);
-    else if (e.isFile() && accept(e.name)) out.push(rel);
+    else if (e.isFile() && accept(e.name, rel)) out.push(rel);
   }
 }
 
@@ -5752,11 +5752,13 @@ function stackPart(value, id = false) {
   return /^[\p{L}\p{Nd}_-]+$/u.test(value) ? value : JSON.stringify(value);
 }
 
-// Unlike the pack rules, this reading includes every directory and file name of these kinds.
+// Unlike the pack rules, this reading includes every directory and file name of these kinds,
+// except JSON in a folder of tests under docker/.
 function vendorStackDataFiles(repoRoot) {
   const files = [];
   collectFiles(repoRoot, CONFIG_JSON_DIR, (name) => name.endsWith(".json"), files);
-  collectFiles(repoRoot, YAML_DIR, (name) => YAML_NAME_RE.test(name), files);
+  collectFiles(repoRoot, YAML_DIR, (name, file) =>
+    YAML_NAME_RE.test(name) || (name.endsWith(".json") && !file.includes("/tests/")), files);
   return files.sort();
 }
 
