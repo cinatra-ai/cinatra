@@ -180,6 +180,7 @@ vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
   issueAgentRunMcpActorToken: issueAgentRunMcpActorTokenMock,
 }));
 // cinatra#4150: the tool list the product's server serves the run (its own registration pass).
+vi.mock("@/lib/mcp-server-reads", () => ({ listMcpServerReads: vi.fn(async () => []) }));
 vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedReadOnlyToolNames: listAgentRunServedReadOnlyToolNamesMock }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
@@ -802,21 +803,26 @@ describe("the model bridge uses optional step membership for tool offers (cinatr
     readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
     readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: modelStepSource(true) });
     const tools = ["objects_get", "objects_list"];
+    const own = { type: "mcp", serverLabel: "cinatra", serverUrl: "https://example.test/mcp", allowedTools: tools };
+    buildLlmMcpServerToolForAgentRunMock.mockReturnValueOnce(own);
     listAgentRunServedReadOnlyToolNamesMock.mockResolvedValueOnce(tools);
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(readTrustedOptionalModelStepMock).toHaveBeenCalledWith(modelStepSource(true), NODE);
-    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "declared", tools, builtinTools });
+    const policy = dispatchInput().stepToolPolicy as { serverReads(server: typeof own): Promise<readonly string[]> };
+    expect(policy).toEqual({ kind: "declared", tools, builtinTools, serverReads: expect.any(Function) });
     expect(await selfServerAllowList()).toEqual(tools);
+    expect(await policy.serverReads(own)).toEqual(tools);
+    expect(await policy.serverReads({ ...own })).toEqual([]);
     expect(listAgentRunServedReadOnlyToolNamesMock).toHaveBeenCalledExactlyOnceWith(RUN.id);
   });
 
-  it("a failed listing leaves only built-ins available", async () => {
+  it("a failed registration listing leaves no reads on the delegated server", async () => {
     readTrustedOptionalModelStepMock.mockReturnValue(true);
     listAgentRunServedReadOnlyToolNamesMock.mockRejectedValueOnce(new Error("unavailable"));
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
-    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "declared", tools: [], builtinTools });
+    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "declared", tools: [], builtinTools, serverReads: expect.any(Function) });
     expect(await selfServerAllowList()).toBeNull();
     expect(listAgentRunServedReadOnlyToolNamesMock).toHaveBeenCalledTimes(1);
   });
@@ -1054,6 +1060,7 @@ afterAll(() => {
   vi.doUnmock("@/lib/agents-store");
   vi.doUnmock("@/lib/agent-run-mcp-actor-token");
   vi.doUnmock("@/lib/agent-run-actor-resolve");
+  vi.doUnmock("@/lib/mcp-server-reads");
   vi.doUnmock("@/lib/mcp-server");
   vi.doUnmock("@cinatra-ai/agents");
   vi.resetModules();

@@ -1,7 +1,8 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { openModelStepAnswer } from "@cinatra-ai/a2a";
 import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalModelStep } from "@cinatra-ai/agents/store";
-import type { StepToolOfferPolicy } from "@cinatra-ai/llm";
+import { listMcpServerReads } from "@/lib/mcp-server-reads";
+import type { LlmMcpServerTool, StepToolOfferPolicy } from "@cinatra-ai/llm";
 import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import "server-only";
 
@@ -1277,7 +1278,7 @@ function toPersonalDelta(
  * verified executing source is still current: a run re-dispatched since the
  * entry check is refused, and any failure of that read (a refusal, a store
  * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
- * text. Optional model steps get marked reads and built-ins on the text
+ * text. Optional model steps get each server's marked reads and built-ins on the text
  * road. Media calls only verify the source. A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
  * not restricted.
@@ -1286,7 +1287,7 @@ async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
   invocation: string | null | undefined,
-  listTools = false,
+  ownServers?: WeakSet<LlmMcpServerTool>,
 ): Promise<{ refused: Response; stepToolPolicy?: undefined } |
   { refused: null; stepToolPolicy: StepToolOfferPolicy | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
@@ -1304,13 +1305,15 @@ async function readRunPolicyBeforeProvider(
     return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
   let stepToolPolicy: StepToolOfferPolicy = { kind: "undeclared" };
-  if (insideOptionalStep && listTools) {
+  if (insideOptionalStep && ownServers) {
     const tools = await import("@/lib/mcp-server")
       .then((m) => m.listAgentRunServedReadOnlyToolNames(run.id))
       .catch(() => []);
-    // No step loses web search, code execution or the skill readers (cinatra#6459).
-    // The instance's egress setting controls what the sandbox can reach outside on every step.
-    stepToolPolicy = { kind: "declared", tools, builtinTools: ["shell", "container_skills", "web_search", "sandbox_execution"] };
+    // Only the delegated server uses the run's registration plan.
+    stepToolPolicy = {
+      kind: "declared", tools, builtinTools: ["shell", "container_skills", "web_search", "sandbox_execution"],
+      serverReads: async (server) => ownServers.has(server) ? tools : listMcpServerReads(server),
+    };
   }
   return filesAnswer && invocation ? { refused: null, stepToolPolicy, filed: { source, invocation } } : { refused: null, stepToolPolicy };
 }
@@ -2276,8 +2279,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // just before the provider is reached (readRunPolicyBeforeProvider; the
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
-    // inside an optional step, which gets marked reads and built-ins (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation, true);
+    // inside an optional step, which gets built-ins and each server's marked reads.
+    const ownServers = new WeakSet<LlmMcpServerTool>();
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation, ownServers);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
@@ -2584,7 +2588,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               );
               // The OBO token carries the run id itself (the reader's
               // delegated-actor path wins) — no durable binding needed.
-              if (oboTool) return oboTool;
+              if (oboTool) {
+                ownServers.add(oboTool);
+                return oboTool;
+              }
               return buildMachineToolWithDurableBinding();
             }
           : // cinatra#3745: a source-bound step on a provider without the

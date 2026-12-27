@@ -515,7 +515,7 @@ async function modelPolicy(source: string, stepId: string, served: Served) {
   const tools = Object.entries(registrations)
     .filter(([name, config]) => served(name) && isMarkedReadOnly(config) && !reserved.has(name))
     .map(([name]) => name);
-  return { kind: "declared", tools, builtinTools } as const;
+  return { kind: "declared", tools, builtinTools, serverReads: async () => tools } as const;
 }
 
 const mcpServer = (names: string[]) => ({
@@ -1807,12 +1807,12 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     expect(findings).toEqual([]);
   }, 600_000);
 
-  it("(a) a model step inside an optional step of a pinned agent is offered web search and the reading tools of the run", async () => {
+  async function optionalOfferFindings(agents: Pick<PinnedAgent, "name" | "flow" | "served">[]) {
     const findings: string[] = [];
     let optionalCount = 0;
-    for (const { name, flow, served } of fleet.agents) {
+    for (const { name, flow, served } of agents) {
       const source = JSON.stringify(flow);
-      for (const stepId of modelStepIds(flow)) {
+      for (const { id: stepId, node } of modelSteps(flow)) {
         const step = `${name}: ${FLOW_REL} ${stepId}`;
         let policy: Awaited<ReturnType<typeof modelPolicy>>;
         try {
@@ -1823,6 +1823,11 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
         }
         if (policy.kind !== "declared") continue;
         optionalCount++;
+        const ids = isObject(node.data) && Array.isArray(node.data.toolbox_ids) ? node.data.toolbox_ids : ["cinatra-mcp"];
+        const needsSearch = JSON.stringify(((node.metadata as { cinatra?: { tools?: unknown } } | undefined)?.cinatra?.tools) ?? []).includes('"web_search"');
+        const extraTools: LlmTool[] = [ownMount()];
+        if (ids.includes("cinatra-mcp")) extraTools.push(mcpServer([CONTEXT_READ_TOOL, UNLISTED_ACTION]));
+        if (ids.includes("web_search")) extraTools.push({ type: "web_search" });
         for (const { provider, way } of WAYS) {
           captured = undefined;
           try {
@@ -1833,22 +1838,35 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
                 system: "BASE",
                 user: "u",
                 injectedSkills,
-                extraTools: [ownMount(), mcpServer([CONTEXT_READ_TOOL, UNLISTED_ACTION]), { type: "web_search" }],
+                extraTools, declaredToolboxIds: [],
                 stepToolPolicy: policy,
               } as never),
             );
             const call = captured as GenerateInput | undefined;
             const tools = (call?.tools ?? []) as LlmTool[];
-            expect(tools).toContainEqual(expect.objectContaining({ type: "web_search" }));
-            expect(tools.filter((tool) => tool.type === "mcp")).toEqual([
-              expect.objectContaining(mcpServer([CONTEXT_READ_TOOL])),
-            ]);
+            if (needsSearch && !tools.some((tool) => tool.type === "web_search")) findings.push(`${step}: missing web search on ${way}`);
+            expect(tools.filter((tool) => tool.type === "mcp")).toEqual(
+              ids.includes("cinatra-mcp") ? [expect.objectContaining(mcpServer([CONTEXT_READ_TOOL]))] : [],
+            );
           } catch (e) {
             findings.push(`${step}: on the ${way} way ${e instanceof Error ? e.message : String(e)}`);
           }
         }
       }
     }
+    return { findings, optionalCount };
+  }
+
+  it("(a) reports missing web search when an optional step says it uses it and its toolboxes omit it", async () => {
+    const offer = (tools?: string[]) =>
+      optionalOfferFindings([{ name: MADE_UP, flow: flowOf([asOptionalStep(modelStep("made-up-step", tools))]), served: () => true }]);
+    expect(await offer()).toEqual({ findings: [], optionalCount: 1 });
+    const { findings } = await offer(["web_search"]);
+    expect(findings).toEqual(WAYS.map(({ way }) => expect.stringContaining(`missing web search on ${way}`)));
+  });
+
+  it("(a) a model step inside an optional step of a pinned agent is offered what its toolboxes name, and of a server only its reads", async () => {
+    const { findings, optionalCount } = await optionalOfferFindings(fleet.agents);
     expect(findings).toEqual([]);
     if (fleet.notRead.length === 0) expect(optionalCount).toBeGreaterThan(0);
   }, 600_000);

@@ -23,6 +23,14 @@ describe("provider-independent declared-tool ceiling",()=>{
   expect(restrictMcpServerOffer({},null,{kind:"declared",tools:["a"]})).toBeNull();
   expect(restrictStepToolOffers([{type:"mcp",serverUrl:"https://example.test",serverLabel:"s",allowedTools:["b"]}] as never,{kind:"declared",tools:["a"]})).toBeUndefined();
  });
+ it("drops MCP servers until their own reads have been resolved",async()=>{
+  await loadPolicy();
+  const server = { type: "mcp" as const, serverUrl: "https://example.test", serverLabel: "s", allowedTools: ["lookup"] };
+  const policy = { kind: "declared" as const, tools: ["lookup"], serverReads: vi.fn(async () => ["lookup"]) };
+  expect(restrictStepToolOffers([server], policy)).toBeUndefined();
+  expect(restrictMcpServerOffer(server, server.allowedTools, policy)).toBeNull();
+  expect(policy.serverReads).not.toHaveBeenCalled();
+ });
  it("drops ambiguous duplicate functions rather than choosing arbitrary credentials/handlers",async()=>{
   await loadPolicy();
   expect(restrictStepToolOffers([{type:"function",name:"a"},{type:"function",name:"a"}] as never,{kind:"declared",tools:["a"]})).toBeUndefined();

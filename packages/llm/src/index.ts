@@ -1071,7 +1071,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     system,
     prompt: input.user,
     model: input.model,
-    tools: restrictStepToolOffers(exec.tools, resolveStepToolPolicy(input.stepToolPolicy)),
+    tools: await resolveStepToolOffers(exec.tools, input.stepToolPolicy),
     maxSteps: exec.maxSteps,
     maxTokens: input.maxOutputTokens,
     // cinatra#2339: per-provider constraint sanitization at the core→adapter
@@ -1282,7 +1282,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     outputSchema: input.outputSchema,
   });
   const offeredTools = exec.tools ?? allTools;
-  const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
+  const execTools = (await resolveStepToolOffers(offeredTools, input.stepToolPolicy)) ?? [];
   // cinatra#6456: a skill reader the filter left out yielded its name to an action the step declares; its skills
   // still reach the step, as text.
   const yieldedReaders = offeredTools.filter((t) => t.type === "shell" && !execTools.includes(t));
@@ -1533,7 +1533,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
   });
   // Usage is emitted by the metering proxy (cinatra#2578); the frame carries the
   // skill attribution the transport seam cannot see.
-  return withUsageAttribution({ skillLabel: input.skillLabel ?? null }, () =>
+  return withUsageAttribution({ skillLabel: input.skillLabel ?? null }, async () =>
     adapter.generate({
       ...adapterInput,
       // Byte-identical when no cue (passthrough): keep the exact resolved system
@@ -1541,7 +1541,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
       system: exec.systemCue
         ? [resolvedAtt.system, exec.systemCue].filter(Boolean).join("\n\n")
         : resolvedAtt.system,
-      tools: restrictStepToolOffers(exec.tools, resolveStepToolPolicy(input.stepToolPolicy)),
+      tools: await resolveStepToolOffers(exec.tools, input.stepToolPolicy),
       maxSteps: exec.maxSteps,
       // cinatra#2339 — see runDeterministicLlmTaskImpl. This entry point may
       // resolve the adapter from the implicit-global default, so `input.provider`
@@ -1675,7 +1675,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
   // The metering proxy wraps `onUsageData` and emits ONE row PER usage report —
   // which is what makes a multi-step chat turn countable at all (cinatra#2578).
   // The caller's own `onUsageData` is preserved and still called.
-  return withUsageAttribution({ skillLabel: input.skillLabel ?? null }, () =>
+  return withUsageAttribution({ skillLabel: input.skillLabel ?? null }, async () =>
     adapter.stream({
       ...restNoMessages,
       // Byte-identical when no cue (passthrough): preserve the exact resolved
@@ -1684,7 +1684,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
         ? [streamResolve.system, exec.systemCue].filter(Boolean).join("\n\n")
         : streamResolve.system,
       messages: streamResolve.messages,
-      tools: restrictStepToolOffers(exec.tools, resolveStepToolPolicy(input.stepToolPolicy)),
+      tools: await resolveStepToolOffers(exec.tools, input.stepToolPolicy),
       ...(onUsageData ? { onUsageData } : {}),
     }),
   );
@@ -2209,7 +2209,9 @@ const STEP_BUILTIN_TOOL_TYPES: readonly string[] = Object.freeze(["shell", "cont
 export type StepToolOfferPolicy =
   | { readonly kind: "undeclared" }
   | { readonly kind: "declared"; readonly tools: readonly string[];
-      readonly builtinTools?: readonly StepBuiltinToolType[] };
+      readonly builtinTools?: readonly StepBuiltinToolType[];
+      /** When present, only this server's own reads can admit its MCP tools. */
+      readonly serverReads?: (server: LlmMcpServerTool) => Promise<readonly string[]> };
 export function intersectStepToolNames(
   offered: readonly string[], policy: StepToolOfferPolicy,
 ): string[] {
@@ -2225,12 +2227,17 @@ export function intersectStepToolNames(
 /** All ABIs get a nonempty intersection or no server, never unrestricted []. */
 export function restrictMcpServerOffer<T extends { allowedTools?: string[] | null }>(
   server: T, offeredNames: readonly string[] | null, policy: StepToolOfferPolicy,
+  reads?: readonly string[],
 ): T | null {
   if (policy.kind === "undeclared") return server;
-  if (!offeredNames) return null; // Unknown catalog/ABI cannot preserve a ceiling.
-  const initial = server.allowedTools == null ? offeredNames :
-    offeredNames.filter((n) => server.allowedTools!.includes(n));
-  const names = intersectStepToolNames(initial, policy);
+  const scoped = policy.serverReads !== undefined;
+  const catalog = scoped ? reads : offeredNames;
+  if (!catalog) return null;
+  const allowed = server.allowedTools;
+  const initial = allowed == null ? catalog : catalog.filter((name) => allowed.includes(name));
+  const names = scoped
+    ? [...new Set(initial)].filter((name) => !BUILTIN_NAMES.has(name))
+    : intersectStepToolNames(initial, policy);
   return names.length === 0 ? null : { ...server, allowedTools: names };
 }
 
@@ -2291,9 +2298,27 @@ function modelFacingToolNames(tool: LlmTool): string[] {
   const name = "name" in tool && typeof tool.name === "string" ? tool.name : kind;
   return name ? [name] : [];
 }
+const BUILTIN_NAMES = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+
+async function resolveStepToolOffers(tools: readonly LlmTool[] | undefined, input: StepToolOfferPolicy | undefined) {
+  const policy = resolveStepToolPolicy(input);
+  const serverReads = policy?.kind === "declared" && policy.serverReads;
+  if (!serverReads) return restrictStepToolOffers(tools, policy);
+  const servers = new Set(tools?.filter((tool): tool is LlmMcpServerTool => tool.type === "mcp"));
+  const reads = new Map<LlmMcpServerTool, readonly string[]>();
+  await Promise.all([...servers].map(async (server) => {
+    try {
+      reads.set(server, await serverReads(server));
+    } catch {
+      reads.set(server, []);
+    }
+  }));
+  return restrictStepToolOffers(tools, policy, reads);
+}
+
 /** Last filter AFTER every toolbox, skill and execution injection, for every adapter. */
 export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
-  policy: StepToolOfferPolicy | undefined): LlmTool[] | undefined {
+  policy: StepToolOfferPolicy | undefined, reads?: ReadonlyMap<LlmMcpServerTool, readonly string[]>): LlmTool[] | undefined {
   if (!policy || policy.kind === "undeclared") return tools === undefined ? undefined : [...tools];
   // Validate even a zero-tool input; malformed policy must not be ignored.
   intersectStepToolNames([], policy);
@@ -2326,7 +2351,7 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
     let retained: LlmTool | null = null; let key: string;
     if (tool.type === "mcp") {
       // No trustworthy catalog ceiling => suppress the server, never unrestricted [].
-      retained = restrictMcpServerOffer(tool, tool.allowedTools ?? null, policy);
+      retained = restrictMcpServerOffer(tool, tool.allowedTools ?? null, policy, reads?.get(tool));
       key = `mcp:${tool.serverUrl}:${tool.serverLabel}`;
       if (retained?.type === "mcp") for (const name of retained.allowedTools ?? []) carry(name);
     } else {
