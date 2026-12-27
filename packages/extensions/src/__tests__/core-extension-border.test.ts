@@ -8927,9 +8927,8 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
-function inspectVendorPositions(
-  files: Record<string, string>, entries: { rule: string; key: string }[] = [], packages = ["@example-org/nib-connector"],
-) {
+function inspectVendorPositions(files: Record<string, string>, entries: { rule: string; key: string }[] = []) {
+  const packages = ["@example-org/nib-connector"];
   const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
   return withDeclaredTree(packages, files, (root) => {
     const baselinePath = path.join(root, "ledger.json");
@@ -9108,103 +9107,74 @@ describe("core/extension border — four more vendor name positions", () => {
   });
 
   const file = "src/lib/constants.ts";
-  const constants = (text: string) => scan(CONSTANT, { [file]: text });
+  const constants = (text: string, path = file) => scan(CONSTANT, { [path]: text }).map((found) => found.slice(`${path}::`.length));
+  const name = (constant: string, vendor = "quill") => `constant ${constant} carries ${vendor}`;
+  const value = (constant: string, vendor = "quill") => `value of constant ${constant} carries ${vendor}`;
 
-  it("reads whole word parts of a module constant name", () => {
-    expect(constants("const QUILL_KEY = 1; const LOCAL_KEY = 1")).toEqual([`${file}::constant QUILL_KEY carries quill`]);
-    expect(constants([
-      "const QUILLING_KEY = 1, quillterId = 2, QUILL_ING = 3;",
-      'const a = "quilling", b = "tranquill", c = "sables";',
-    ].join("\n"))).toEqual([`${file}::constant QUILL_ING carries quill`]);
+  // The scope table of cinatra#7326, one row per case.
+  it.each<[string, string, string[]]>([
+    ["a name", "const QUILL_KEY = 1", [name("QUILL_KEY")]],
+    ["a neutral name", "const LOCAL_KEY = 1", []],
+    ["a name with a type", "const QUILL_KEY: { sable?: string } = {}", [name("QUILL_KEY")]],
+    ["a name in camel case", "const quillKey = 1", [name("quillKey")]],
+    ["a name that only starts with a vendor", "const QUILLING_KEY = 1, quillterId = 2", []],
+    ["an exported name", "export const QUILL_KEY = 1", [name("QUILL_KEY")]],
+    ["a name exported in a list", "const QUILL_KEY = 1; export { QUILL_KEY }", [name("QUILL_KEY")]],
+    ["two constants in one statement", "const QUILL_KEY = 1, SABLE_KEY = 2", [name("QUILL_KEY"), name("SABLE_KEY", "sable")]],
+    ["a string", 'const KEY = "quill-api"', [value("KEY")]],
+    ["a neutral string", 'const KEY = "local-api"', []],
+    ["a string that only starts with a vendor", 'const KEY = "quilling", OTHER = "tranquill"', []],
+    ["a template without a substitution", "const KEY = `quill`", [value("KEY")]],
+    ["a string behind as const", 'const KEY = "quill" as const', [value("KEY")]],
+    ["a string behind satisfies, brackets and !", 'const KEY = ("quill" satisfies string)!', [value("KEY")]],
+    ["a bare host name", 'const KEY = "api.quill.example"', [value("KEY")]],
+    ["a host service id", 'const KEY = "@cinatra-ai/host:quill"', [value("KEY")]],
+    ["a package name", 'const KEY = "@example-org/quill"', [value("KEY")]],
+    ["one vendor in name and value", 'const QUILL_KEY = "quill"', [name("QUILL_KEY"), value("QUILL_KEY")]],
+    ["two vendors in name and value", 'const QUILL_KEY = "sable"', [name("QUILL_KEY"), value("QUILL_KEY", "sable")]],
+    ["two vendors in one name", "const QUILL_BRISK_KEY = 1", [name("QUILL_BRISK_KEY", "brisk")]],
+    ["a value with a space", 'const KEY = "use quill"', []],
+    ["a web link with https", 'const KEY = "https://quill.example"', []],
+    ["a web link with another scheme", 'const KEY = "wss://quill.example"', []],
+    ["a web link without a scheme", 'const KEY = "//cdn.quill.example/x.js"', []],
+    ["a template with a substitution", "const KEY = `quill-${other}`", []],
+    ["a string in an object", 'const KEY = { key: "quill" }', []],
+    ["a string in a list", 'const KEY = ["quill"]', []],
+    ["an arrow function", "const quillRun = () => 1", []],
+    ["a function expression", "const quillRun = (function () {})", []],
+    ["let", 'let QUILL_KEY = "quill"', []],
+    ["var", 'var QUILL_KEY = "quill"', []],
+    ["using", "using QUILL_CLIENT = open()", []],
+    ["await using", "await using QUILL_CLIENT = open()", []],
+    ["declare const", "declare const quill: string", []],
+    ["destructuring", "const { quill } = data", []],
+    ["a constant in a function", 'function run() { const QUILL_KEY = "quill" }', []],
+    ["a constant in a block", "{ const QUILL_KEY = 1 }", []],
+  ])("reads %s as the table says", (_case, text, expected) => {
+    expect(constants(text)).toEqual(expected);
   });
 
-  it.each(['"quill"', "`quill`", '"quill" as const', '("quill" satisfies string)!'])("reads %s as a value", (value) => {
-    expect(constants(`const KEY = ${value}`)).toEqual([`${file}::value of constant KEY carries quill`]);
-    expect(constants(`const KEY = ${value.replace("quill", "local")}`)).toEqual([]);
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/quill/run.ts", 1], ["src/app/quill/run.ts", 1], ["packages/quill-tools/src/run.ts", 1],
+    ["packages/sample/src/run.mjs", 1], ["src/lib/build/run.ts", 0], ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0],
+    ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0], ["migrations/core/run.mjs", 0],
+  ])("reads the constants of %s: %i", (path, count) => {
+    expect(constants("const QUILL_KEY = 1", path)).toEqual(count ? [name("QUILL_KEY")] : []);
   });
 
-  it("reads a bare host name", () => {
-    expect(constants('const HOST = "api.quill.example"')).toEqual([`${file}::value of constant HOST carries quill`]);
-    expect(constants('const HOST = "api.local.example"')).toEqual([]);
-  });
-
-  it("leaves exported names to the export rule and reads distinct values", () => {
-    expect(constants('export const KEY = "quill"')).toEqual([`${file}::value of constant KEY carries quill`]);
-    expect(constants('export const QUILL_KEY = "quill"')).toEqual([]);
-    expect(constants('const QUILL_KEY = "quill";\nexport { QUILL_KEY }')).toEqual([]);
-    expect(constants('const QUILL_KEY = "quill"')).toEqual([`${file}::constant QUILL_KEY carries quill`]);
-    expect(constants('const QUILL_KEY = "sable"')).toEqual([
-      `${file}::constant QUILL_KEY carries quill`, `${file}::value of constant QUILL_KEY carries sable`,
-    ]);
-  });
-
-  it("leaves host ids and package names to the finding on the literal line", () => {
-    const host = inspect({ [file]: 'const KEY =\n  ("@cinatra-ai/host:quill-login" as const)' });
-    expect(host.violations.map((f) => f.rule)).toEqual([HOST]);
-    const pkg = "@cinatra-ai/quill-login";
-    const result = inspect({ [file]: `const KEY = "${pkg}"` }, [], [pkg]);
-    expect(result.violations.map((f) => f.rule)).toContain("pack-package-name-branch");
-    expect(result.violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
-  });
-
-  it("drops only names reported on the relevant lines before choosing a match", () => {
-    const text = 'const id = "@cinatra-ai/host:quill-login", QUILL_LOGIN_BRISK = 1, KEY =\n "quill-login-sable";';
-    const found = inspect({ [file]: text }).violations.filter((f) => f.rule === CONSTANT);
-    expect(found.map((f) => [f.detail, f.line])).toEqual([
-      ["constant QUILL_LOGIN_BRISK carries brisk", 1], ["value of constant KEY carries sable", 1],
-    ]);
-    expect(constants('const id = "@cinatra-ai/host:quill";\nconst KEY = "quill"'))
-      .toEqual([`${file}::value of constant KEY carries quill`]);
-  });
-
-  it("leaves names in the file path to the path rule", () => {
-    const path = "packages/sample/src/quill.ts";
-    expect(scan(CONSTANT, { [path]: 'const QUILL_KEY = 1, KEY = "quill-sable"' }))
-      .toEqual([`${path}::value of constant KEY carries sable`]);
-    expect(scan(CONSTANT, { "src/quill/run.ts": "const QUILL_KEY = 1", "packages/quill-tools/src/run.ts": "const QUILL_KEY = 1" }))
-      .toEqual([]);
-  });
-
-  it("reads a name whose words stand in two folders, which the path rule does not report", () => {
-    const text = 'const QUILL_LOGIN_KEY = 1, KEY = "quill-login"';
-    expect(scan(CONSTANT, { "src/lib/quill/login.ts": text })).toEqual([
-      "src/lib/quill/login.ts::constant QUILL_LOGIN_KEY carries quillLogin",
-      "src/lib/quill/login.ts::value of constant KEY carries quillLogin",
-    ]);
-    expect(scan(CONSTANT, { "src/lib/quill-login.ts": text })).toEqual([]);
-  });
-
-  it.each(["quill", "sable"])("reads a connection key that the path rule leaves out beside %s", (name) => {
-    const path = `src/lib/${name}-brisk.ts`;
-    const text = `const ${name.toUpperCase()}_KEY = 1, BRISK_KEY = 1;\nconst BRISK_ID = 1`;
-    expect(scan(CONSTANT, { [path]: text }))
-      .toEqual([`${path}::constant BRISK_ID carries brisk`, `${path}::constant BRISK_KEY carries brisk`]);
-  });
-
-  it.each(["https://quill.example", "//cdn.quill.example/x.js", "wss://quill.example"])("leaves out the web link %s", (link) => {
-    expect(constants(`const LINK = "${link}"`)).toEqual([]);
-    expect(constants(`const LINK = "${link.replace(/^.*\/\//, "")}"`)).toEqual([`${file}::value of constant LINK carries quill`]);
+  it("reports a constant also when another rule reports the same line", () => {
+    const sdk = "packages/sdk-sample/src/types.ts";
+    const found = inspect({ [sdk]: "const QUILL_CONFIG: { sable?: string } = {};", [file]: 'const KEY = "@cinatra-ai/host:quill"' });
+    expect(found.violations.filter((f) => f.rule === CONSTANT || f.rule === MEMBER || f.rule === HOST).map((f) => [f.file, f.rule]).sort()).toEqual([
+      [sdk, CONSTANT], [sdk, MEMBER], [file, HOST], [file, CONSTANT],
+    ].sort());
   });
 
   it("keeps a recorded shorter constant match when a longer name is declared", () => {
     const files = { [file]: "const QUILL_LOGIN = 1" };
     expect(scan(CONSTANT, files)).toEqual([`${file}::constant QUILL_LOGIN carries quillLogin`]);
     const key = `${file}::constant QUILL_LOGIN carries quill`;
-    expect(inspect(files, [{ rule: CONSTANT, key }])).toMatchObject({ violations: [], stale: [] });
-  });
-
-  it("skips functions, other bindings, nested strings, prose and migrations", () => {
-    expect(scan(CONSTANT, {
-      [file]: [
-        "const quillArrow = (() => 1) satisfies () => number, sableFn = (function () {});",
-        'let QUILL_KEY = "quill"; var BRISK_KEY = "brisk";',
-        'function local() { const SABLE_KEY = "sable" }',
-        "const { quill } = data; declare const brisk: string;",
-        'const text = "use quill";',
-        'const obj = { key: "quill" }, list = ["sable"], dynamic = `brisk-${key}`;',
-      ].join("\n"),
-      "migrations/core/example.mjs": 'const QUILL_KEY = "sable"',
-    })).toEqual([]);
+    expect(inspect(files, [{ rule: CONSTANT, key }]).violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
   });
 
   it("matches all four ledgers to one scan and records an issue for each row", () => {
@@ -9215,9 +9185,9 @@ describe("core/extension border — four more vendor name positions", () => {
       const entries = doc.entries.filter((row) => row.rule === rule);
       const keys = findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
-      // Three constants name the host of public archives, whose download stays in core.
+      // Three constants hold the host of public archives, whose download stays in core. One has it in name and value.
       const stays = entries.filter((row) => row.reason.endsWith("It stays in core: the download of public archives (cinatra#5069)."));
-      expect(stays).toHaveLength(rule === CONSTANT ? 3 : 0);
+      expect(stays).toHaveLength(rule === CONSTANT ? 4 : 0);
       for (const row of entries) if (!stays.includes(row)) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
     }
   }, 60_000);

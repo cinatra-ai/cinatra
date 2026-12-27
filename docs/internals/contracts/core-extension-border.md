@@ -1776,18 +1776,15 @@ counts a `require()` only where the type checker resolves the name to the module
 ### `vendor-name-in-module-constant`
 
 In the same product code roots, the gate reads each top-level `const` with an identifier
-name. It skips `declare const`, destructuring, arrows and function expressions. It reads
-the name and any plain string or template without substitutions after removing wrappers.
-It skips values with whitespace, web links (`https://…`, `wss://…`, `//…`) and strings inside
-objects or arrays. A bare
-host name such as `api.quill.example` counts.
+name, exported or not. It skips `declare const`, `using`, `await using`, destructuring, arrows
+and function expressions. It reads the name, and the value when it is a plain string or a
+template without substitutions after removing wrappers. It skips values with whitespace, web
+links (`https://…`, `wss://…`, `//…`) and strings inside objects or arrays. A bare host name
+such as `api.quill.example` counts.
 
-Each reading uses the whole word and ledger rules above. Both point to the name's line.
-A vendor that a path rule reports for the file, one of its folders or its package folder stays
-with that rule. The export rule keeps exported identifiers. A vendor
-in the identifier never counts again in its value. If another rule names the same vendor
-on the identifier line, it takes priority for both readings. For the value, a finding on
-the literal line also takes priority. This includes host service ids and package names.
+The name and the value each give at most one finding, with the whole word and ledger rules
+above. Both point to the name's line. This rule looks at no other rule: a place that another
+rule also records stands in both lists, and goes from both when it is removed.
 
 Later stages cover web links, migrations, call arguments, table names in raw SQL,
 local functions and schema values.
