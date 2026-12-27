@@ -41,45 +41,25 @@ describe("ReviewReportPanel", () => {
     expect(container.querySelector("pre")).toBeNull();
   });
 
-  it("keeps the title ink and the description muted, and shows a suggestion in the tinted ground, the border and the icon", () => {
+  it("draws a warning and a suggestion as the stock alert, with no colour of its own", () => {
     const { container } = render(
       <ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />,
     );
-    for (const [name, status, tint] of [["Suggestions", "info", "3"]] as const) {
+    // No status colour on the ground, the border, the text or the icon.
+    const colour = /(bg|border|text|fill|stroke)-(warning|info|destructive|mustard)/;
+    for (const name of ["Warnings", "Suggestions"]) {
       const alert = screen.getByRole("group", { name });
-      // The alert's own text colour is the card's ink, never the status colour.
-      expect(alert.className).not.toMatch(new RegExp(`(^|\\s)text-${status}`));
-      expect(alert.className).not.toMatch(/data-\[slot=alert-description\]:text-/);
+      for (const element of [alert, ...alert.querySelectorAll('svg, [data-slot^="alert-"]')]) {
+        expect(element.getAttribute("class")).not.toMatch(colour);
+      }
+      expect(alert.className).toMatch(/(^|\s)bg-card(\s|$)/);
       expect(alert.className).toContain("text-card-foreground");
-      expect(alert.className).toContain(`border-${status}/30`);
-      // The ground is tinted from the status colour, no stronger than the
-      // muted description's 4.5:1 allows, and not the plain card.
-      expect(alert.className).toMatch(new RegExp(`(^|\\s)bg-${status}/${tint}(\\s|$)`));
-      expect(alert.className).not.toMatch(/(^|\s)bg-card(\s|$)/);
-      const title = alert.querySelector('[data-slot="alert-title"]')!;
-      const description = alert.querySelector('[data-slot="alert-description"]')!;
-      expect(title.className).not.toMatch(/text-(warning|info|destructive)/);
-      expect(description.className).toContain("text-muted-foreground");
-      expect(description.className).not.toMatch(/text-(warning|info|destructive)/);
-      expect(alert.querySelector("svg")!.getAttribute("class")).toContain(`text-${status}!`);
+      expect(alert.querySelector('[data-slot="alert-description"]')!.getAttribute("class")).toContain(
+        "text-muted-foreground",
+      );
+      expect(alert.querySelector("svg")).not.toBeNull();
     }
     expect(container.querySelector('[data-tone]')).toBeNull();
-  });
-
-  it("draws a warning as the stock alert, with no colour of its own", () => {
-    render(<ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />);
-    const alert = screen.getByRole("group", { name: "Warnings" });
-    // Ground, border and text colour of the default variant, and nothing on top.
-    const colour = /(bg|border|text|fill|stroke)-(warning|info|destructive|mustard)/;
-    for (const element of [alert, ...alert.querySelectorAll('svg, [data-slot^="alert-"]')]) {
-      expect(element.getAttribute("class")).not.toMatch(colour);
-    }
-    expect(alert.className).toMatch(/(^|\s)bg-card(\s|$)/);
-    expect(alert.className).toContain("text-card-foreground");
-    expect(alert.querySelector('[data-slot="alert-description"]')!.getAttribute("class")).toContain(
-      "text-muted-foreground",
-    );
-    expect(alert.querySelector("svg")).not.toBeNull();
   });
 
   it("shows a review error as a sentence and no empty-report line", () => {
