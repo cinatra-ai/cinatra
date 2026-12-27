@@ -11,8 +11,7 @@ const mockCallTool = vi.fn();
 const mockConnect = vi.fn();
 const mockClose = vi.fn();
 
-vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@modelcontextprotocol/client")>(),
+vi.mock("@modelcontextprotocol/client", () => ({
   Client: function (this: unknown) {
     return {
       connect: mockConnect,
