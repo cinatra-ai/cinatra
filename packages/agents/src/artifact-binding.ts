@@ -979,6 +979,35 @@ export function resolveHeldComponent(value: unknown, scopes: readonly Record<str
   return isPlainObject(held) ? held : null;
 }
 
+/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
+export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
+
+/** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
+export function heldFlows(node: Record<string, unknown>): unknown[] {
+  const out: unknown[] = [node.subflow];
+  if (Array.isArray(node.subflows)) out.push(...node.subflows);
+  if (typeof node.component_type === "string" && CATCH_NODE_KINDS.has(node.component_type)) out.push(node.flow);
+  return out;
+}
+
+const LLM_BRIDGE_PATH = "/api/llm-bridge";
+
+/**
+ * Accepts:
+ *   - "/api/llm-bridge"                       (exact relative form)
+ *   - "{{CINATRA_BASE_URL}}/api/llm-bridge"   (template literal: the shape
+ *                                              agent files write)
+ *   - any absolute URL ending in "/api/llm-bridge"
+ *
+ * The `-stream` variant is not supported because that route does not exist.
+ */
+export function targetsLlmBridge(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  if (url === LLM_BRIDGE_PATH) return true;
+  if (url.endsWith(`{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`)) return true;
+  return url.endsWith(LLM_BRIDGE_PATH);
+}
+
 function* filingInputNames(content: string): Generator<string> {
   // Remove complete comments first, since their removal can join parts of a name.
   const parts: string[] = [];
@@ -1022,6 +1051,10 @@ export function checkRewriteSteps(
   registry: Record<string, unknown> = {},
 ): { ok: true } | { ok: false; error: string } {
   type Component = Record<string, unknown>;
+  // These hold flows too, but how their ports map to the flows inside is not known here: no data path is followed
+  // into, out of or through one.
+  const hasUnreadPorts = ({ component_type: kind }: Component): boolean =>
+    kind === "MapNode" || kind === "ParallelFlowNode" || (typeof kind === "string" && CATCH_NODE_KINDS.has(kind));
   type Step = {
     id: string;
     node: Component;
@@ -1087,13 +1120,18 @@ export function checkRewriteSteps(
       if (Object.hasOwn(flags, "rewriteStep")) declarations.push(step);
       if (parent && node.component_type === "StartNode") step.boundary.push(parent);
       if (parent && node.component_type === "EndNode") parent.boundary.push(step);
-      if (node.component_type === "FlowNode") {
-        const child = resolveHeldComponent(node.subflow, scopes);
-        if (!child || !Array.isArray(child.nodes)) problem ??= "unresolved sub-flow";
-        else if (seen.has(child)) problem ??= "sub-flow used more than once";
-        else {
-          seen.add(child);
-          pending.push({ flow: child, parent: step });
+      // Every node that holds flows is read, so no declaration inside one goes unchecked.
+      if (node.component_type === "FlowNode" || hasUnreadPorts(node)) {
+        const flows = heldFlows(node).filter((value) => value !== undefined && value !== null);
+        if (!flows.length) problem ??= "unresolved sub-flow";
+        for (const value of flows) {
+          const child = resolveHeldComponent(value, scopes);
+          if (!child || !Array.isArray(child.nodes)) problem ??= "unresolved sub-flow";
+          else if (seen.has(child)) problem ??= "sub-flow used more than once";
+          else {
+            seen.add(child);
+            pending.push({ flow: child, parent: step });
+          }
         }
       }
     }
@@ -1136,8 +1174,7 @@ export function checkRewriteSteps(
     const writer = byId.get(id);
     if (!writer) return refuse(writer === null ? "ambiguous rewriteStep" : "unknown rewriteStep");
     const kind = writer.node.component_type;
-    if (kind !== "LlmNode" && kind !== "AgentNode" &&
-        !(kind === "ApiNode" && writer.node.url === "{{CINATRA_BASE_URL}}/api/llm-bridge")) {
+    if (kind !== "LlmNode" && kind !== "AgentNode" && !(kind === "ApiNode" && targetsLlmBridge(writer.node.url))) {
       return refuse("rewriteStep must name a model step");
     }
     if (writer.publishes) return refuse("rewriteStep publishes");
@@ -1165,6 +1202,9 @@ export function checkRewriteSteps(
         if (source === writer) {
           if (dirty) return refuse("a step between rewriteStep and filing publishes");
           reached = true;
+        } else if (hasUnreadPorts(source.node) ||
+            (source.node.component_type === "StartNode" && source.boundary.some((outer) => hasUnreadPorts(outer.node)))) {
+          return refuse("graph cannot be read whole");
         } else if (source.node.component_type === "FlowNode" || source.node.component_type === "StartNode") {
           for (const next of source.boundary) stack.push([next, output, dirty || source.publishes || next.publishes]);
         } else if (!visited.has(source)) {

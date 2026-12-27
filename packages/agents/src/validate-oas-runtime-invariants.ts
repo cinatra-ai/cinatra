@@ -148,6 +148,8 @@ import {
   componentRefId,
   readContextMarker,
   resolveHeldComponent,
+  CATCH_NODE_KINDS,
+  heldFlows,
 } from "./artifact-binding";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
@@ -2581,8 +2583,7 @@ export function scanOasForInstallFindings(
 
 /** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
 export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
-/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
-export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
+export { CATCH_NODE_KINDS };
 
 /**
  * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a
@@ -2900,14 +2901,6 @@ function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | 
 }
 
 type Placement = { flow: Obj; key: string; scopes: readonly Obj[]; root: boolean };
-
-/** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
-function heldFlows(node: Obj): unknown[] {
-  const out: unknown[] = [node.subflow];
-  if (Array.isArray(node.subflows)) out.push(...node.subflows);
-  if (typeof node.component_type === "string" && CATCH_NODE_KINDS.has(node.component_type)) out.push(node.flow);
-  return out;
-}
 
 /** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. */
 function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => void): Map<Obj, Placement[]> {

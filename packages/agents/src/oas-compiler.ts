@@ -73,6 +73,7 @@ import {
   readFlowControlTopology,
   checkRewriteSteps,
   resolveHeldComponent,
+  targetsLlmBridge,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
@@ -1165,27 +1166,7 @@ export function compareAgentProducesMirror(
 // strips the OAS's LLM preference for any branch routed through a subflow.
 // ---------------------------------------------------------------------------
 
-const LLM_BRIDGE_PATH = "/api/llm-bridge";
 const INJECT_MAX_DEPTH = 16;
-
-/**
- * Accepts:
- *   - "/api/llm-bridge"                       (exact relative form)
- *   - "{{CINATRA_BASE_URL}}/api/llm-bridge"   (template literal — current
- *                                              authored shape across all OAS
- *                                              files; verified against
- *                                              extensions/cinatra-ai/email-drafting-
- *                                              agent and email-outreach-agent)
- *   - any absolute URL ending in "/api/llm-bridge"
- *
- * The `-stream` variant is not supported because that route does not exist.
- */
-function targetsLlmBridge(url: unknown): boolean {
-  if (typeof url !== "string") return false;
-  if (url === LLM_BRIDGE_PATH) return true;
-  if (url.endsWith(`{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`)) return true;
-  return url.endsWith(LLM_BRIDGE_PATH);
-}
 
 /**
  * Recursively walk an OAS Flow document and inject `cinatra_llm` into every

@@ -38,7 +38,10 @@ function flow(steps: { id: string; [key: string]: unknown }[], edges = [direct])
     })),
   };
 }
-const invalid = { ok: false, error: expect.stringMatching(/^REWRITE_STEP_INVALID: .+ \(node "file"\)$/) };
+const invalid = (why: string) => ({ ok: false, error: `REWRITE_STEP_INVALID: ${why} (node "file")` });
+const notFed = invalid("rewriteStep does not feed input.content");
+const notAModelStep = invalid("rewriteStep must name a model step");
+const unread = invalid("graph cannot be read whole");
 const read = node("check", "ApiNode");
 const via = [edge("draft", "check"), edge("check", "file")];
 const bridge = {
@@ -60,7 +63,7 @@ describe("rewriteStep", () => {
       edge("draft", "branch", input), edge("branch", "file"),
     ]);
     expect(checkRewriteSteps(build("body"))).toEqual({ ok: true });
-    expect(checkRewriteSteps(build("other"))).toEqual(invalid);
+    expect(checkRewriteSteps(build("other"))).toEqual(notFed);
   });
   it("reads a list from the first name of a filtered expression", () => {
     const input = { content: "{{ bundle.items | tojson }}", memberContentField: "text", memberTitleField: "heading" };
@@ -73,7 +76,7 @@ describe("rewriteStep", () => {
     const filing = { ...file, data: { ...file.data, input } };
     const build = (port: string) => flow([draft, filing], [edge("draft", "file", port)]);
     expect(checkRewriteSteps(build("draft"))).toEqual({ ok: true });
-    expect(checkRewriteSteps(build("other"))).toEqual(invalid);
+    expect(checkRewriteSteps(build("other"))).toEqual(notFed);
   });
   it.each(["{{#", "{{ a "])("finishes with 200000 unclosed %s openers", (opener) => {
     const input = { content: opener.repeat(200_000) };
@@ -85,37 +88,45 @@ describe("rewriteStep", () => {
       ...file, data: { tool: "artifact_image_generate", input: { prompt } },
     }], [edge("draft", "file", "image")]);
     expect(checkRewriteSteps(build("{# hint: {{ image }} #}{{ image.prompt }}"))).toEqual({ ok: true });
-    expect(checkRewriteSteps(build("{# hint: {{ image }} #}fixed"))).toEqual(invalid);
+    expect(checkRewriteSteps(build("{# hint: {{ image }} #}fixed"))).toEqual(invalid("rewriteStep does not feed input.prompt"));
   });
   it("reads the page URL", () => {
     const page = { ...file, data: { tool: "artifact_page_capture", input: { url: "{{ body }}" } } };
     expect(checkRewriteSteps(flow([draft, page]))).toEqual({ ok: true });
   });
   it("refuses a declaration on a non-filing node", () => {
-    expect(checkRewriteSteps(flow([draft, { ...file, data: { tool: "read_sheet" } }]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([draft, { ...file, data: { tool: "read_sheet" } }])))
+      .toEqual(invalid("rewriteStep requires a filing tool"));
   });
-  it.each(["missing", " ", 42, null])("refuses invalid rewriteStep %j", (rewriteStep) => {
-    expect(checkRewriteSteps(flow([draft, { ...file, metadata: { cinatra: { rewriteStep } } }]))).toEqual(invalid);
+  it.each([
+    ["missing", "unknown rewriteStep"],
+    [" ", "rewriteStep must be a non-empty string"],
+    [42, "rewriteStep must be a non-empty string"],
+    [null, "rewriteStep must be a non-empty string"],
+  ])("refuses invalid rewriteStep %j", (rewriteStep, why) => {
+    expect(checkRewriteSteps(flow([draft, { ...file, metadata: { cinatra: { rewriteStep } } }]))).toEqual(invalid(why));
   });
   it("refuses a read step", () => {
-    expect(checkRewriteSteps(flow([node("draft", "ApiNode"), file]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([node("draft", "ApiNode"), file]))).toEqual(notAModelStep);
   });
   it("refuses a publishing writer", () => {
-    expect(checkRewriteSteps(flow([node("draft", "LlmNode", { publishes: true }), file]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([node("draft", "LlmNode", { publishes: true }), file])))
+      .toEqual(invalid("rewriteStep publishes"));
   });
   it("refuses a writer feeding only the title", () => {
     const input = { ...file.data.input, title: "{{ heading }}" };
     expect(checkRewriteSteps(flow([draft, { ...file, data: { ...file.data, input } }], [
       edge("draft", "file", "heading"),
-    ]))).toEqual(invalid);
+    ]))).toEqual(notFed);
   });
   it("refuses literal content", () => {
     const input = { ...file.data.input, content: "fixed" };
-    expect(checkRewriteSteps(flow([draft, { ...file, data: { ...file.data, input } }]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([draft, { ...file, data: { ...file.data, input } }]))).toEqual(notFed);
   });
   it("refuses an intervening publisher even with another direct path", () => {
     const publish = node("check", "ApiNode", { publishes: true });
-    expect(checkRewriteSteps(flow([draft, publish, file], [direct, ...via]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([draft, publish, file], [direct, ...via])))
+      .toEqual(invalid("a step between rewriteStep and filing publishes"));
   });
   it("finds a nested declaration and resolves its writer from the enclosing flow", () => {
     const child = flow([draft, file]);
@@ -124,27 +135,55 @@ describe("rewriteStep", () => {
     Object.assign(doc.$referenced_components, { draft });
     expect(checkRewriteSteps(doc)).toEqual({ ok: true });
     Object.assign(doc.$referenced_components, { draft: node("draft", "ApiNode") });
-    expect(checkRewriteSteps(doc)).toEqual(invalid);
+    expect(checkRewriteSteps(doc)).toEqual(notAModelStep);
   });
   it("refuses a shared sub-flow", () => {
     const call = { ...branch, subflow: ref("shared") };
     const doc = flow([draft, file, call, { ...call, id: "again" }]);
     Object.assign(doc.$referenced_components, { shared: branch.subflow });
-    expect(checkRewriteSteps(doc)).toEqual(invalid);
+    expect(checkRewriteSteps(doc)).toEqual(invalid("sub-flow used more than once"));
   });
   it("defers unresolved sub-flow errors until a declaration opts in", () => {
     const call = { ...branch, subflow: ref("missing") };
     expect(checkRewriteSteps(flow([call], []))).toEqual({ ok: true });
-    expect(checkRewriteSteps(flow([draft, file, call]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([draft, file, call]))).toEqual(invalid("unresolved sub-flow"));
   });
   it("refuses an ambiguous name across flows", () => {
     const nested = { ...branch, subflow: flow([draft], []) };
-    expect(checkRewriteSteps(flow([draft, file, nested]))).toEqual(invalid);
+    expect(checkRewriteSteps(flow([draft, file, nested]))).toEqual(invalid("ambiguous rewriteStep"));
   });
+  it.each(["/api/llm-bridge", "https://app.example/api/llm-bridge"])("takes a bridge step at %s for a model step", (url) => {
+    expect(checkRewriteSteps(flow([{ ...bridge, url }, file]))).toEqual({ ok: true });
+  });
+
+  // The other nodes that hold flows: a declaration inside them is read; how their ports map to the flow around them is
+  // not known here, so no data path is followed through them.
+  const holders = [
+    ["MapNode", (child: ReturnType<typeof flow>) => ({ ...node("each", "MapNode"), subflow: child })],
+    ["ParallelFlowNode", (child: ReturnType<typeof flow>) => ({ ...node("each", "ParallelFlowNode"), subflows: [child] })],
+    ["PluginCatchExceptionNode", (child: ReturnType<typeof flow>) => ({ ...node("each", "PluginCatchExceptionNode"), flow: child })],
+  ] as const;
+  it.each(holders)("reads a declaration inside a %s", (_kind, hold) => {
+    expect(checkRewriteSteps(flow([hold(flow([draft, file]))], []))).toEqual({ ok: true });
+    expect(checkRewriteSteps(flow([hold(flow([node("draft", "ApiNode"), file]))], []))).toEqual(notAModelStep);
+  });
+  it.each(holders)("follows no data path into or out of a %s", (_kind, hold) => {
+    const filingInside = flow([draft, hold(flow([file], [edge("start", "file")]))], [edge("draft", "each")]);
+    expect(checkRewriteSteps(filingInside)).toEqual(unread);
+    const writerInside = flow([hold(flow([draft], [edge("draft", "end")])), file], [edge("each", "file")]);
+    expect(checkRewriteSteps(writerInside)).toEqual(unread);
+    const between = flow([draft, hold(flow([node("send", "ApiNode", { publishes: true })], [])), file],
+      [edge("draft", "each"), edge("each", "file")]);
+    expect(checkRewriteSteps(between)).toEqual(unread);
+  });
+  it("refuses a node that holds no flow it should", () => {
+    expect(checkRewriteSteps(flow([draft, file, node("each", "ParallelFlowNode")]))).toEqual(invalid("unresolved sub-flow"));
+  });
+
   it("refuses an unresolved node elsewhere in the graph", () => {
     const doc = flow([draft, file]);
     doc.nodes.push(ref("missing"));
-    expect(checkRewriteSteps(doc)).toEqual(invalid);
+    expect(checkRewriteSteps(doc)).toEqual(invalid("unresolved node"));
   });
 });
 
@@ -173,8 +212,7 @@ describe("compileOasAgentJson", () => {
   it("refuses a writer whose registry agent alone asks a person", async () => {
     const writer = { ...node("draft", "AgentNode"), agent: ref("scribe") };
     const result = await compile(flow([writer, file]), { scribe: node("scribe", "Agent", { requiresApproval: true }) });
-    expect(result).toMatchObject(invalid);
-    expect(result.ok ? "" : result.error).toContain("human input");
+    expect(result).toEqual(invalid("rewriteStep asks for human input"));
   });
   it("leaves a filing without a declaration alone", async () => {
     const result = await compile(flow([bridge, { ...file, metadata: { cinatra: {} } }]));
