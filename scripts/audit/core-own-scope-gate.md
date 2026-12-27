@@ -31,9 +31,9 @@ A piece is reported when it is one of these:
 | Written piece | Reported |
 |---|---|
 | a string or a template piece that is the bare scope | `"cinatra-ai"`, `"@cinatra-ai"`, `` `@cinatra-ai` `` |
-| a string or a template piece that ends in an open name: `@cinatra-ai/` with nothing fixed behind it | `"@cinatra-ai/"`, `` `@cinatra-ai/${slug}` `` |
+| a string or a template piece that ends in an open name: `@cinatra-ai/` with nothing fixed behind it; without the `@` it stands at the start of the piece, as in an agent id | `"@cinatra-ai/"`, `` `@cinatra-ai/${slug}` ``, `"cinatra-ai/"`, `` `cinatra-ai/${slug}` `` |
 | a regular expression with the bare scope as one of its fixed texts | `/^@cinatra-ai$/`, `/^@(?:cinatra-ai\|acme)$/` |
-| a regular expression with an open name as one of its fixed texts | `/^@cinatra-ai\//`, `/^@cinatra-ai\/([a-z-]+)$/` |
+| a regular expression with an open name as one of its fixed texts | `/^@cinatra-ai\//`, `/^cinatra-ai\//`, `/^@cinatra-ai\/([a-z-]+)$/` |
 
 The fixed texts of a regular expression are its runs of plain characters, read
 through its groups and choices. An open part (a class, `.`, an anchor, the end)
@@ -84,5 +84,9 @@ diff. That comparison is the next stage. It needs a base that holds the list.
 - A regular expression that is written as a string is read as a string.
 - Comments and the text between JSX tags are no string pieces.
 - A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read.
-- Other languages (SQL, shell, Python) and files outside the two roots are not
-  read.
+- A look ahead that completes a name in full (`/^@cinatra-ai\/(?=host$)/`) is
+  reported all the same.
+- Other languages (SQL, shell, Python) are not read, also SQL inside a string or
+  a template.
+- Files outside the two roots are not read, among them the rules of the install
+  check in `packages/extensions/check/src/`.

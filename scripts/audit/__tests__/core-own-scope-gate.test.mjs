@@ -57,6 +57,8 @@ describe("the pieces the check reads", () => {
     ["a string or a template piece that ends in an open name", {
       '"@cinatra-ai/"': ['"@cinatra-ai/"'],
       '"npm:@cinatra-ai/"': ['"npm:@cinatra-ai/"'],
+      '"cinatra-ai/"': ['"cinatra-ai/"'],
+      [`${T}cinatra-ai/\${slug}${T}`]: [`${T}cinatra-ai/\${`],
       [`${T}@cinatra-ai/\${slug}${T}`]: [`${T}@cinatra-ai/\${`],
       [`${T}\${kind}:@cinatra-ai/\${slug}${T}`]: ["}:@cinatra-ai/${"],
     }],
@@ -64,7 +66,7 @@ describe("the pieces the check reads", () => {
       "/^@cinatra-ai$/i", "/cinatra-ai/", "/^scope:(?!cinatra-ai$)[\\w-]+$/", "/^scope:(?=cinatra-ai$)/", "/(?<=scope:)cinatra-ai$/", "/^@(?:cinatra-ai|acme)$/", "/^@?cinatra-ai$/", "/(?<![\\w-])cinatra-ai(?!-)/", "/^@cinatra-ai(?:-labs)?$/",
     ].map((one) => [one, [one]]))],
     ["a regular expression with an open name", Object.fromEntries([
-      "/^@cinatra-ai\\//", "/^@cinatra-ai\\/([a-z0-9-]+)$/", "/^@cinatra-ai[/]./", "/^@(?:cinatra-ai|acme)\\//", "/^@cinatra-ai\\/(?:agents|[a-z]+)$/",
+      "/^@cinatra-ai\\//", "/^cinatra-ai\\//", "/^@cinatra-ai\\/([a-z0-9-]+)$/", "/^@cinatra-ai[/]./", "/^@(?:cinatra-ai|acme)\\//", "/^@cinatra-ai\\/(?:agents|[a-z]+)$/",
       "/^@cinatra-ai\\/(?:agents)?/", "/^@cinatra-ai\\/(?!host)\\w+/", "/^(?!@cinatra-ai\\/)/", "/^@cinatra-ai\\/(?:x-){0,2}[a-z]+/",
       "/^@cinatra-ai\\/(?=.{1,20}$)[a-z]+$/", "/^@(?!cinatra-ai\\/)/", "/^scope:(?!@cinatra-ai\\/)/", "/(?<=@cinatra-ai\\/)[a-z]+/", "/(?<=@)cinatra-ai\\/[a-z]+/",
     ].map((one) => [one, [one]]))],

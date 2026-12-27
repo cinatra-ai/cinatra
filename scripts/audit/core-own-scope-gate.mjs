@@ -25,7 +25,7 @@ export const LIST_REL = "scripts/audit/core-own-scope-gate.recorded.json";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** The one test. A fixed text that is core's own package scope, or that ends in it with an open name behind it. */
-const OWN_SCOPE = /^@?cinatra-ai$|@cinatra-ai\/$/;
+const OWN_SCOPE = /^@?cinatra-ai\/?$|@cinatra-ai\/$/;
 
 const CODE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const NOT_PRODUCT_FILE = /\.(?:test|spec|stories)\.[a-z]+$|\.d\.[cm]?ts$/;

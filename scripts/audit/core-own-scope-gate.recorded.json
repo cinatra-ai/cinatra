@@ -1,5 +1,5 @@
 {
-  "note": "Places where core's product code writes its own package scope or an open name in it (cinatra#7871), each with the reason it stands. Shrink-only: no place is added against the base branch, and a place that is gone leaves the list.",
+  "note": "Places where core's product code writes its own package scope or an open name in it (cinatra#7871), each with the reason it stands. Take an entry out when its place is gone.",
   "places": [
     {
       "file": "packages/agents/src/agent-source-dirs.ts",
