@@ -176,7 +176,10 @@ import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 // the matrix is the declarations the provider connectors ship (generated map).
 import { generatedLlmProviderDeclarationEntries } from "../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 import { coreDelegatedChatAdmittedNames } from "@cinatra-ai/mcp-server/core-delegated-chat-surface";
-import { delegatedWidgetAllowedToolNames } from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
+import {
+  DELEGATED_WIDGET_NAMED_AGENT_START,
+  delegatedWidgetAllowedToolNames,
+} from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
 // The connectors' REAL adapter factories. Imported by path (the packages'
 // `exports` maps do not publish the adapter module) — this file is a test, so
 // the core→extension import ban's `__tests__` exemption applies.
@@ -858,9 +861,17 @@ describe("Gemini — conversation-only, with NO tools block on the wire", () => 
 
 describe("a tool call the provider runs itself is reported to the host (cinatra#7642)", () => {
   const id = "mcp_7642";
-  const name = "agent_run";
-  const args = JSON.stringify({ agentId: "agent-7642" });
-  const result = '{"runId":"run-7642"}';
+  type Recording = { name: string; args: string; result: string };
+  const chat = {
+    name: "agent_run",
+    args: JSON.stringify({ agentId: "agent-7642" }),
+    result: '{"runId":"run-7642"}',
+  };
+  const widget = {
+    name: DELEGATED_WIDGET_NAMED_AGENT_START,
+    args: JSON.stringify({ packageName: "@example/draft-writer-agent", inputParams: "{}" }),
+    result: JSON.stringify({ ok: true, runId: "run-7642", status: "queued" }),
+  };
   const event = (type: string, data = {}) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
 
@@ -869,7 +880,7 @@ describe("a tool call the provider runs itself is reported to the host (cinatra#
       provider: "openai",
       model: "gpt-5.5",
       createAdapter: async () => createOpenAIProviderAdapter({ apiKey: "sk-wire-gate-test" }),
-      answer: () => sse([
+      answer: ({ name, args, result }: Recording) => sse([
         event("response.created", {
           response: { id: "resp_7642", object: "response", status: "in_progress", output: [] },
         }),
@@ -893,7 +904,7 @@ describe("a tool call the provider runs itself is reported to the host (cinatra#
       model: "claude-sonnet-4-6",
       createAdapter: async () =>
         createAnthropicProviderAdapter({ apiKey: "sk-ant-wire-gate", mcpMode: "native" } as never),
-      answer: () => sse([
+      answer: ({ name, args, result }: Recording) => sse([
         event("message_start", {
           message: {
             id: "msg_7642", type: "message", role: "assistant", model: "claude-sonnet-4-6",
@@ -959,8 +970,11 @@ describe("a tool call the provider runs itself is reported to the host (cinatra#
 
     // red-first-pin: openai reports the self-MCP call and result on chat and widget
     it(`${c.provider} reports the self-MCP call and result on chat and widget`, async () => {
-      install(c.answer);
-      for (const surface of surfaces().slice(0, 2)) {
+      for (const surface of surfaces()) {
+        const recording = surface.id === "browser chat" ? chat : widget;
+        const { name, result } = recording;
+        expect(surface.allowed, surface.id).toContain(name);
+        install(() => c.answer(recording));
         const send = vi.fn();
         await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(send, surface));
         const frames = send.mock.calls.filter(([type]) =>
