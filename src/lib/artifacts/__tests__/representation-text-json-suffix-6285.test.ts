@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ORG = "org-1";
-const rows = new Map<string, { mime: string; text: string; recorded?: string; hash?: boolean }>();
+const rows = new Map<string, { mime: string; text: string; bytes?: Buffer; recorded?: string; hash?: boolean }>();
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
@@ -23,7 +23,7 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
   resolveArtifactVersionForServe: (input: { artifactId: string }) => {
     const row = rows.get(input.artifactId);
     if (!row) return null;
-    const recorded = Buffer.from(row.recorded ?? row.text, "utf8");
+    const recorded = row.bytes ?? Buffer.from(row.recorded ?? row.text, "utf8");
     return { mime: row.mime, storageKey: input.artifactId, sizeBytes: recorded.length,
       ...(row.hash === false ? {} : { sha256: createHash("sha256").update(recorded).digest("hex") }) };
   },
@@ -31,7 +31,8 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
   createLocalDiskBlobStore: () => ({
     openRangeByStorageKey: async (input: { storageKey: string; start: number; end: number }) => {
-      const bytes = Buffer.from(rows.get(input.storageKey)?.text ?? "", "utf8");
+      const row = rows.get(input.storageKey);
+      const bytes = row?.bytes ?? Buffer.from(row?.text ?? "", "utf8");
       return { stream: [bytes.subarray(input.start, input.end + 1)], totalSize: bytes.length };
     },
   }),
@@ -104,6 +105,14 @@ describe("readArtifactRepresentationText for the whole recorded revision", () =>
     // red-first-expect: promise resolved
     await expect(read(true)).rejects.toMatchObject({ reason: "not-as-recorded" });
     expect(await read(false)).toMatchObject({ text, truncated: false });
+  });
+
+  it("refuses bytes that are not valid UTF-8 and keeps a byte order mark", async () => {
+    rows.set("art-1", { mime: "text/plain", text: "", bytes: Buffer.from([0x61, 0xff, 0x62]) });
+    await expect(read(true)).rejects.toMatchObject({ reason: "not-utf8" });
+    expect(await read(false)).toMatchObject({ text: "a\uFFFDb" });
+    rows.set("art-1", { mime: "text/plain", text: "\uFEFFdraft" });
+    expect(await read(true)).toMatchObject({ text: "\uFEFFdraft" });
   });
 
   it("refuses a revision longer than the cap", async () => {

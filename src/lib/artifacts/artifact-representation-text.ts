@@ -68,7 +68,8 @@ export async function readArtifactRepresentationText(input: {
   maxBytes?: number;
   /** Saves a second `getArtifact` when the caller already read the row. */
   knownLatestRevisionId?: string | null;
-  /** Refuse unless the bytes read are the whole recorded revision: its recorded size and, where recorded, its hash. */
+  /** Refuse unless the bytes read are the whole recorded revision (its recorded size and, where recorded, its hash)
+   *  and are valid UTF-8, so the text is exactly what the revision holds. */
   wholeAsRecorded?: boolean;
 }): Promise<ExtensionArtifactContent> {
   const request = input;
@@ -133,21 +134,33 @@ export async function readArtifactRepresentationText(input: {
   const chunks: Buffer[] = [];
   for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
   const buf = Buffer.concat(chunks);
-  if (
-    request.wholeAsRecorded &&
-    (buf.length !== resolved.sizeBytes ||
-      (resolved.sha256 && createHash("sha256").update(buf).digest("hex") !== resolved.sha256))
-  ) {
-    throw new ArtifactContentRefusal(
-      "not-as-recorded",
-      `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,
-    );
+  let text: string;
+  if (request.wholeAsRecorded) {
+    if (
+      buf.length !== resolved.sizeBytes ||
+      (resolved.sha256 && createHash("sha256").update(buf).digest("hex") !== resolved.sha256)
+    ) {
+      throw new ArtifactContentRefusal(
+        "not-as-recorded",
+        `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,
+      );
+    }
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
+    } catch {
+      throw new ArtifactContentRefusal(
+        "not-utf8",
+        `artifact_content_read: representation ${revisionId} is not valid UTF-8`,
+      );
+    }
+  } else {
+    text = buf.toString("utf8");
   }
   return {
     artifactId: request.artifactId,
     representationRevisionId: revisionId,
     mime: resolved.mime,
-    text: buf.toString("utf8"),
+    text,
     truncated: handle.totalSize > buf.length,
     bytesRead: buf.length,
     totalBytes: handle.totalSize,
