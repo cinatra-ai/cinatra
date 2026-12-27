@@ -241,6 +241,7 @@ const compiledValue = {
   hasArtifactBindings: false,
   artifactBindings: null,
   publishingSteps: [],
+  cinatraConfig: null,
 };
 
 describe("cinatra#4264 A1b — agent_source_compile revalidates and projects the regenerate list", () => {

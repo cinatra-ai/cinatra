@@ -110,6 +110,7 @@ function compiledFixture(over: Record<string, unknown> = {}) {
     artifactBindings: null,
     publishingSteps: [],
     publishRows: {},
+    cinatraConfig: null,
     ...over,
   };
 }

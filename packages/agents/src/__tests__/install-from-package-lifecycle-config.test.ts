@@ -145,6 +145,7 @@ vi.mock("../oas-compiler", () => ({
       agentSpecVersion: "26.1.0",
       triggerMode: "full",
       gatedSteps: [],
+      cinatraConfig: null,
     },
   }),
 }));
@@ -294,6 +295,7 @@ describe("cinatra#4264 A1b — syncCompiledTemplateToDb projects the lifecycle d
     hasArtifactBindings: false,
     artifactBindings: null,
     publishingSteps: [],
+    cinatraConfig: null,
   } as unknown as Parameters<typeof syncCompiledTemplateToDb>[2];
   type Reading = { readable: false } | { readable: true; lifecycle: unknown };
   const sync = (reading?: Reading) =>

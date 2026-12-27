@@ -148,6 +148,7 @@ function compiledFixture() {
     artifactBindings: null,
     publishingSteps: PUBLISHING_STEPS,
     publishRows: {},
+    cinatraConfig: null,
   };
 }
 

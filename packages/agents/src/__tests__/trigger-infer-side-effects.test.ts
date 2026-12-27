@@ -11,6 +11,9 @@
  *   pnpm exec vitest run src/__tests__/trigger-infer-side-effects.test.ts
  * from packages/agent-builder/.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, expectTypeOf } from "vitest";
 import {
   inferStepSideEffects,
@@ -287,7 +290,7 @@ describe("type-level guarantees", () => {
 // ---------------------------------------------------------------------------
 // type-level + structural assertions on CompiledAgentOas
 // ---------------------------------------------------------------------------
-import type { CompiledAgentOas, CompileOasResult } from "../oas-compiler";
+import { compileOasAgentJson, type CompiledAgentOas, type CompileOasResult } from "../oas-compiler";
 
 describe("CompiledAgentOas type extensions + discriminated-union shape", () => {
   it("23: success-path CompiledAgentOas has triggerMode + gatedSteps INSIDE .value", () => {
@@ -335,6 +338,46 @@ describe("CompiledAgentOas type extensions + discriminated-union shape", () => {
       // The fields are NOT at the wrapper level (TS would also catch this):
       expect((fake as Record<string, unknown>).triggerMode).toBeUndefined();
       expect((fake as Record<string, unknown>).gatedSteps).toBeUndefined();
+    }
+  });
+
+  it("reads the flow and package.json of an agent's folder, and no cinatra.json beside them (cinatra#5291)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "agent-folder-"));
+    try {
+      const packageName = "@example-org/plinth-agent";
+      const flow = {
+        component_type: "Flow",
+        agentspec_version: "26.1.0",
+        id: "plinth-flow",
+        name: "Plinth",
+        metadata: { cinatra: { packageName, packageVersion: "1.0.0", type: "leaf" } },
+        inputs: [],
+        outputs: [],
+        start_node: { $component_ref: "start" },
+        nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+        control_flow_connections: [{
+          component_type: "ControlFlowEdge",
+          name: "start_to_end",
+          from_node: { $component_ref: "start" },
+          to_node: { $component_ref: "end" },
+        }],
+        data_flow_connections: [],
+        $referenced_components: {
+          start: { component_type: "StartNode", id: "start", name: "Start", inputs: [], outputs: [] },
+          end: { component_type: "EndNode", id: "end", name: "End", inputs: [], outputs: [] },
+        },
+      };
+      mkdirSync(join(root, "cinatra"));
+      const oasSourcePath = join(root, "cinatra", "oas.json");
+      writeFileSync(oasSourcePath, JSON.stringify(flow));
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: packageName, version: "1.0.0" }));
+      const alone = await compileOasAgentJson({ packageName, oasSourcePath });
+      expect(alone.ok).toBe(true);
+
+      writeFileSync(join(root, "cinatra.json"), JSON.stringify({ limits: { plinths: 3 } }));
+      expect(await compileOasAgentJson({ packageName, oasSourcePath })).toEqual(alone);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
