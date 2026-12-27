@@ -569,7 +569,7 @@ describe("the thread container is taken from the VERIFIED principal, never from 
           // a well-formed assertion naming a different assistant AND a
           // different site — accepted by the schema, discarded by the branch
           chatContainer: {
-            assistantPackage: "@cinatra-ai/cinatra-assistant",
+            assistantPackage: "@example/helper-assistant",
             instanceId: "someone-elses-site",
           },
         },

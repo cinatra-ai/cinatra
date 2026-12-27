@@ -24,8 +24,8 @@ vi.mock("@/lib/postgres-schema-init", () => ({
   ensurePostgresSchema: () => undefined,
 }));
 
-import { buildChatPath } from "@cinatra-ai/chat/chat-path-codec";
-import { findChatConversationPathForAgentRun } from "../assistant-thread-store";
+import { buildChatPath, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
+import { findChatConversationPathForAgentRun, IMPLICIT_DEFAULT_ASSISTANT_PACKAGE } from "../assistant-thread-store";
 
 const RUN_ID = "85bd2267-3f9a-4f0d-a1da-bb3a54f1a50d";
 const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";
@@ -67,7 +67,7 @@ describe("findChatConversationPathForAgentRun", () => {
       {
         id: TURN_ID,
         thread_row_id: THREAD_ID,
-        assistant_package: "@cinatra-ai/cinatra-assistant",
+        assistant_package: "@example/helper-assistant",
         instance_id: null,
         title_slug: "draft-a-blog-post",
       },
@@ -75,8 +75,8 @@ describe("findChatConversationPathForAgentRun", () => {
 
     expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
-        vendor: "cinatra-ai",
-        slug: "cinatra-assistant",
+        vendor: "example",
+        slug: "helper-assistant",
         titleSlug: "draft-a-blog-post",
       }),
     );
@@ -108,7 +108,7 @@ describe("findChatConversationPathForAgentRun", () => {
       {
         id: TURN_ID,
         thread_row_id: THREAD_ID,
-        assistant_package: "@cinatra-ai/cinatra-assistant",
+        assistant_package: "@example/helper-assistant",
         instance_id: null,
         title_slug: null,
       },
@@ -116,8 +116,8 @@ describe("findChatConversationPathForAgentRun", () => {
 
     expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
-        vendor: "cinatra-ai",
-        slug: "cinatra-assistant",
+        vendor: "example",
+        slug: "helper-assistant",
         titleSlug: THREAD_ID,
       }),
     );
@@ -136,8 +136,7 @@ describe("findChatConversationPathForAgentRun", () => {
 
     expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
-        vendor: "cinatra-ai",
-        slug: "cinatra-assistant",
+        ...packageNameToVendorSlug(IMPLICIT_DEFAULT_ASSISTANT_PACKAGE)!,
         titleSlug: "draft-a-blog-post",
       }),
     );
