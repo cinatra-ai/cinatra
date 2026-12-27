@@ -1546,6 +1546,43 @@ function singleFamilyFields(repoRoot) {
   return singleFamilyUsers(users, familyGraph(manifests));
 }
 
+/** The expression whose value a string token gives unchanged: through parentheses, type wrappers,
+ *  the branches of a conditional and the operands of `??`, `||` and `&&`. */
+function stringPlace(node) {
+  let place = node;
+  for (;;) {
+    const p = place.parent;
+    const passes = ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)
+      || ts.isTypeAssertionExpression(p) || ts.isNonNullExpression(p)
+      || (ts.isConditionalExpression(p) && p.condition !== place)
+      || (ts.isBinaryExpression(p) && ts.isLogicalOrCoalescingBinaryOperator(p.operatorToken.kind));
+    if (!passes) return place;
+    place = p;
+  }
+}
+
+/** Whether a string token stands in a position the field rule reads and no literal type there
+ *  names it. The positions: an initializer or default, a call argument, a list element, a side of an
+ *  equality comparison and a `case`. */
+function isUntypedFieldString(checker, node) {
+  const place = stringPlace(node);
+  const p = place.parent;
+  let other;
+  if (ts.isBinaryExpression(p) && ts.isEqualityOperatorKind(p.operatorToken.kind)) other = p.left === place ? p.right : p.left;
+  else if (ts.isCaseClause(p) && p.expression === place) other = p.parent.parent.expression;
+  else if (!(
+    ((ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p)) && p.initializer === place)
+    || (ts.isCallExpression(p) && p.arguments.includes(place))
+    || ts.isArrayLiteralExpression(p)
+  )) return false;
+  // The type is asked for without what the string itself would make a type parameter.
+  const types = [checker.getContextualType(node, ts.ContextFlags.IgnoreNodeInferences), other && checker.getTypeAtLocation(other)];
+  return !types.some((type) => {
+    const held = type && (checker.getBaseConstraintOfType(type) ?? type);
+    return held && (held.isUnion() ? held.types : [held]).some((t) => t.isStringLiteral() && t.value === node.text);
+  });
+}
+
 function fieldNameFindings(repoRoot) {
   const fields = singleFamilyFields(repoRoot);
   // The program is the project as tsc sees it, so that global declarations are known.
@@ -1566,16 +1603,27 @@ function fieldNameFindings(repoRoot) {
     }
     const counts = new Map();
     walk(sf, (node) => {
-      if (!ts.isIdentifier(node)) return;
+      const isString = ts.isStringLiteralLike(node);
+      if (!ts.isIdentifier(node) && !isString) return;
       const users = fields.get(node.text);
       if (!users) return;
-      const p = node.parent;
+      const place = isString ? stringPlace(node) : node;
+      const p = place.parent;
       let symbol, source;
-      if (ts.isPropertyAccessExpression(p) && p.name === node) {
+      if (ts.isPropertyAccessExpression(p) ? p.name === node : isString && ts.isElementAccessExpression(p) && p.argumentExpression === place) {
         // The compiler says which access only writes; it has no write for `delete`.
-        if (ts.isWriteOnlyAccess(node) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
-        symbol = checker.getSymbolAtLocation(node);
+        if (ts.isWriteOnlyAccess(p) || ts.isDeleteExpression(ts.walkUpParenthesizedExpressions(p.parent))) return;
         source = p.expression;
+        symbol = isString
+          ? checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(source)), node.text)
+          : checker.getSymbolAtLocation(node);
+      } else if (isString && ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InKeyword && p.left === place) {
+        // `in` asks which member of a union it is, so one member that declares the name is enough.
+        source = p.right;
+        const type = checker.getTypeAtLocation(source);
+        const declarations = (type.isUnion() ? type.types : [type])
+          .flatMap((t) => checker.getPropertyOfType(t, node.text)?.declarations ?? []);
+        symbol = { declarations };
       } else if (ts.isBindingElement(p) && !p.dotDotDotToken && (p.propertyName ?? p.name) === node && ts.isObjectBindingPattern(p.parent)) {
         const decl = p.parent.parent;
         if (!ts.isParameter(decl) && !ts.isVariableDeclaration(decl)) return;
@@ -1583,7 +1631,7 @@ function fieldNameFindings(repoRoot) {
         // A `for of` binding has no initializer; what it reads is the list.
         const loop = decl.parent?.parent;
         source = loop && ts.isForOfStatement(loop) ? loop.expression : decl.initializer;
-      } else return;
+      } else if (!isString || !isUntypedFieldString(checker, node)) return;
 
       if (symbol?.declarations?.some((d) =>
         !source || !ts.isTypeLiteralNode(d.parent) ||

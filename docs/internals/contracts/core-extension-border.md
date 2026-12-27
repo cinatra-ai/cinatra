@@ -1132,7 +1132,7 @@ Next stage.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
 
-### `single-family-field-name-in-core` (stage 1)
+### `single-family-field-name-in-core`
 
 The gate collects field names from the components of a pinned flow (the flow itself, its
 `$referenced_components`, subflows and inline nodes), by position and never by a key name
@@ -1202,10 +1202,66 @@ a nullable `Note`.
 | Non-null write | `bag.ink! = 1` | None |
 | Rest target | `[...bag.ink] = rows` | None |
 
+In the same files the gate reads a string whose whole text is such a name, in quotes or in
+backticks without a placeholder. There are two questions.
+
+Where the string is a key of a value, the question is the one above: is that property declared
+anywhere else than in an inline type at the read itself? For `in` on a union, one member that
+declares it is enough. In every other position of the table the question is whether a literal
+type names the string at that place: the type the compiler expects there or, for a comparison
+and a `case`, the type of the other side. A name of the platform's own protocol has such a type
+and passes. The cure for a refused platform name is that type.
+
+The string is read directly in the position or through parentheses, a type wrapper, a branch of
+a conditional and an operand of `??`, `||` or `&&`. In the table `name` is a `string`, `part` is
+a nullable `Part`, `Part` is `"ink" | "lid"`, `own` takes a `string` and `pick` takes a `Part`.
+
+| Position of the string | Refused example | Accepted example |
+|---|---|---|
+| Element access | `bag["ink"]` | `note["ink"]` |
+| Optional element access | `x?.["ink"]` | `maybe?.["ink"]` |
+| Compound assignment to an element | `x["ink"] += 1` | `note["ink"] += 1` |
+| Plain write to an element | None | `bag["ink"] = 1` |
+| Delete of an element | None | `delete bag["ink"]` |
+| Inline type under an element access | `(x as { ink: number })["ink"]` | `(x as Note)["ink"]` |
+| `in` | `"ink" in bag` | `"ink" in note` |
+| `in` on a union | `"ink" in (x as { ink: number } \| { lid: number })` | `"ink" in either`, one member is `Note` |
+| Quoted key of a binding | `const { "ink": n } = x` | `const { "ink": n } = note` |
+| Call argument | `own("ink")` | `pick("ink")` |
+| Argument of a generic call | `free("ink")` with `K extends string` | `keyed("ink")` with `K extends keyof Note` |
+| List element | `["ink", "lid"]` | `["ink", "lid"] satisfies Part[]` |
+| List element of a set | `new Set(["ink"])` | `new Set<Part>(["ink"])` |
+| List under a const assertion | `["ink"] as const` | `["ink"] as const satisfies readonly Part[]` |
+| Initializer of a variable | `const field = "ink"` | `const field: Part = "ink"` |
+| Default of a parameter | `function f(field = "ink") {}` | `function g(field: Part = "ink") {}` |
+| Default of a binding | `const { field = "ink" } = x` | `const { field = "ink" } = x as { field?: Part }` |
+| Comparison (`===`, `!==`, `==`, `!=`), either side | `name === "ink"` | `part === "ink"` |
+| Comparison with the tag of a union | `x.part === "ink"` | `kind.part === "ink"` |
+| Comparison with a type parameter | `key === "ink"` with `K extends string` | `key === "ink"` with `K extends Part` |
+| `case` | `switch (name) { case "ink": }` | `switch (part) { case "ink": }` |
+| Fallback | `own(name \|\| "ink")` | `pick(part ?? "ink")` |
+| Logical and | `own(flag && "ink")` | `pick(flag && "ink")` |
+| Conditional | `const field = flag ? "ink" : name` | `const field: Part = flag ? "ink" : "lid"` |
+| Parentheses and a type wrapper | `own(("ink" as string))` | `own(("ink" as Part))` |
+| Template without a placeholder | `` own(`ink`) `` | `` pick(`ink`) `` |
+| Property value | None | `({ code: "ink" })` |
+| Return value | None | `return "ink"` |
+| Constructor argument | None | `new Error("ink")` |
+| Assignment | None | `x.name = "ink"` |
+| Quoted or bracketed key of an object | None | `({ "ink": 1 })`, `({ ["ink"]: 1 })` |
+| Key of a type | None | `type Drawn = { "ink": number }` |
+| Part of a longer string | None | `own("ink pot")` |
+| Template with a placeholder | None | `` own(`ink${name}`) `` |
+
 Stated limits.
 
-- The gate skips strings, computed keys, element access, and the names inside assignment and
-  nested patterns.
+- The gate skips a string in any position the table does not list, a bracketed key in a binding,
+  and the names inside assignment and nested patterns.
+- A property value and a constructor argument are where the checked files write states, error
+  codes and message kinds, so the gate does not read them.
+- A literal type passes wherever it is written. After a comparison has narrowed a value to the
+  string, a second comparison in that branch passes; the first one is refused.
+- It refuses a platform name that is compared with, or passed to, a plain `string`.
 - A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
 - It refuses even valid properties without declarations, such as those created by mapped types.
 - An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).

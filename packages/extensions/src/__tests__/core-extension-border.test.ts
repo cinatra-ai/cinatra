@@ -4898,6 +4898,65 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ].join("\n"))).toEqual(refused ? [`${submitFile}:3 ink`] : []);
     });
 
+    // One row per position a string is read in: refused, then accepted.
+    const strings = (refused: string, accepted: string) =>
+      read([
+        'interface Note { ink: number } type Part = "ink" | "lid"; type Kind = { part: "ink" } | { part: "lid" };',
+        "declare const x: any, bag: Record<string, unknown>, note: Note, maybe: Note | null, either: Note | { lid: number }, name: string, part: Part | null, kind: Kind, flag: boolean;",
+        "declare function own(key: string): unknown; declare function pick(part: Part): unknown; declare function free<K extends string>(key: K): unknown; declare function keyed<K extends keyof Note>(key: K): unknown;",
+        refused,
+        accepted,
+      ].join("\n"));
+    it.each([
+      ["element access", 'bag["ink"];', 'note["ink"];'],
+      ["optional element access", 'x?.["ink"];', 'maybe?.["ink"];'],
+      ["compound assignment to an element", 'x["ink"] += 1;', 'note["ink"] += 1;'],
+      ["plain write to an element", "", 'bag["ink"] = 1;'],
+      ["delete of an element", "", 'delete bag["ink"];'],
+      ["inline type under an element access", '(x as { ink: number })["ink"];', '(x as Note)["ink"];'],
+      ["in", '"ink" in bag;', '"ink" in note;'],
+      ["in on a union", '"ink" in (x as { ink: number } | { lid: number });', '"ink" in either;'],
+      ["quoted key of a binding", '{ const { "ink": n } = x; }', '{ const { "ink": n } = note; }'],
+      ["call argument", 'own("ink");', 'pick("ink");'],
+      ["argument of a generic call", 'free("ink");', 'keyed("ink");'],
+      ["list element", '["ink", "lid"];', '["ink", "lid"] satisfies Part[];'],
+      ["list element of a set", 'new Set(["ink"]);', 'new Set<Part>(["ink"]);'],
+      ["list under a const assertion", '["ink"] as const;', '["ink"] as const satisfies readonly Part[];'],
+      ["initializer", '{ const field = "ink"; }', '{ const field: Part = "ink"; }'],
+      ["parameter default", 'function f(field = "ink") {}', 'function g(field: Part = "ink") {}'],
+      ["binding default", '{ const { field = "ink" } = x; }', '{ const { field = "ink" } = x as { field?: Part }; }'],
+      ["comparison", 'name === "ink";', 'part === "ink";'],
+      ["comparison with the string on the left", '"ink" !== name;', '"ink" !== part;'],
+      ["loose comparison", 'name == "ink";', 'part != "ink";'],
+      ["comparison with the tag of a union", 'x.part === "ink";', 'kind.part === "ink";'],
+      ["comparison with a type parameter", 'function f<K extends string>(key: K) { return key === "ink"; }', 'function g<K extends Part>(key: K) { return key === "ink"; }'],
+      ["case", 'switch (name) { case "ink": }', 'switch (part) { case "ink": }'],
+      ["fallback", 'own(name || "ink");', 'pick(part ?? "ink");'],
+      ["logical and", 'own(flag && "ink");', 'pick(flag && "ink");'],
+      ["conditional", '{ const field = flag ? "ink" : name; }', '{ const field: Part = flag ? "ink" : "lid"; }'],
+      ["parentheses and a type wrapper", 'own(("ink" as string));', 'own(("ink" as Part));'],
+      ["template without a placeholder", "own(`ink`);", "pick(`ink`);"],
+      ["property value", "", '({ code: "ink" });'],
+      ["return value", "", 'function h() { return "ink"; }'],
+      ["constructor argument", "", 'new Error("ink");'],
+      ["assignment", "", 'x.name = "ink";'],
+      ["quoted key of an object", "", '({ "ink": 1 });'],
+      ["bracketed key of an object", "", '({ ["ink"]: 1 });'],
+      ["key of a type", "", 'type Drawn = { "ink": number };'],
+      ["part of a longer string", "", 'own("ink pot");'],
+      ["template with a placeholder", "", "own(`ink${name}`);"],
+    ])("a string in the position: %s", (_, refused, accepted) => {
+      expect(strings(refused, accepted)).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    it("accepts a string that no flow declares as a field", () => {
+      expect(strings('own("lid");', "")).toEqual([]);
+    });
+
+    it("counts a string and a property read of one name together", () => {
+      expect(strings('bag["ink"];', "bag.ink;")).toEqual([`${submitFile}:4 ink`, `${submitFile}:5 ink (occurrence 2)`]);
+    });
+
     it("accepts a quoted key in a named interface", () => {
       expect(read('interface Note { "ink": number } declare const note: Note; note.ink;')).toEqual([]);
     });
