@@ -97,6 +97,8 @@ export const MAX_LENT_COMMENT_CHARS = 10_000;
 
 /** What the page observed. Claims, not conclusions. */
 export type BoundCardClaim = {
+  /** Set only by the run window from its own card read. */
+  readonly publishNoteRef?: string;
   /** Every card the composer had on screen, as its server-minted ref. */
   readonly candidateRefs: readonly string[];
   /** The ref the reader explicitly pressed, or null. */
@@ -256,11 +258,18 @@ export async function resolveBoundCard(input: {
   readonly mintScreenRef?: (runId: string) => Promise<string | null>;
 }): Promise<BoundCardBinding> {
   const resolve = input.resolve ?? resolveBoundReference;
+  if (input.claim.publishNoteRef) {
+    const ref = input.claim.publishNoteRef;
+    const resolution = await resolve({ ref, actorCtx: input.actorCtx });
+    return resolution.kind === "publish_note"
+      ? { kind: "bound", ref, resolution, controls: controlsLentBy(resolution) }
+      : { kind: "none" };
+  }
   const seen = new Set<string>();
   const candidates: string[] = [];
   for (const ref of input.claim.candidateRefs) {
     if (typeof ref !== "string" || ref.length === 0) continue;
-    if (seen.has(ref)) continue;
+    if (ref.startsWith("publish-note:") || seen.has(ref)) continue;
     seen.add(ref);
     candidates.push(ref);
     if (candidates.length >= MAX_BOUND_CANDIDATE_REFS) break;
@@ -589,7 +598,7 @@ export function typedControlMenuFor(
   resolution: BoundReferenceResolution,
   words: string | null | undefined,
 ): readonly LentActionGrantControl[] {
-  if (resolution.kind === "hitl_screen" || resolution.kind === "schedule_form") {
+  if (resolution.kind === "hitl_screen" || resolution.kind === "schedule_form" || resolution.kind === "publish_note") {
     const granted = grantedControlFor(resolution);
     return granted ? [granted] : [];
   }
@@ -705,7 +714,7 @@ export async function issueTurnLentActionGrant(input: {
   // would have refused every one of them a grant, so both roads would have
   // answered "not allowed" on the very screens this slice is for.
   if (!claim) return NOT_BOUND;
-  if (claim.candidateRefs.length === 0 && (claim.screenRunIds ?? []).length === 0) {
+  if (!claim.publishNoteRef && claim.candidateRefs.length === 0 && (claim.screenRunIds ?? []).length === 0) {
     return NOT_BOUND;
   }
   const d = input.deps ?? {};
@@ -817,6 +826,15 @@ export async function issueTurnLentActionGrant(input: {
   // is not handed out at all — better no grant than one that fails at the call.
   if (!recorded) return NOT_BOUND;
 
+  if (binding.resolution.kind === "publish_note") {
+    return {
+      grant: minted.grant,
+      systemContext:
+        `\n\nFor a requested publish note, call \`lifecycle_bound_screen_fill\` with ref "${binding.ref}" ` +
+        `and only the string field note (maximum ${binding.resolution.maxLength} characters). ` +
+        "Only the person can press Allow or Do not allow. Filling the note submits nothing.",
+    };
+  }
   if (binding.resolution.kind === "schedule_form") {
     // THE SCHEDULE SCREEN'S OWN FORM. One road and one control: the rows are
     // filled and the person presses the form's own button. The rows are NAMED

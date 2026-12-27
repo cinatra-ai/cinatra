@@ -225,3 +225,75 @@ describe("nothing an unauthorised caller could learn has moved", () => {
     expect(approveScreen).not.toHaveBeenCalled();
   });
 });
+
+vi.mock("@cinatra-ai/agents/publish-decision-card-core", async () =>
+  import("../../../../packages/agents/src/publish-decision-card"));
+vi.mock("../run-window-turn", () => ({ canActorRespondToRun: vi.fn() }));
+vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
+  readRunWindowMessages: async () => [],
+  appendRunWindowMessage: vi.fn(),
+}));
+
+it("rechecks the publish note on fill and refuses every press before spending", async () => {
+  const { resolveBoundReference, controlsLentBy } = await import("../bound-reference-resolver");
+  const { LENT_ACTION_CONTROLS } = await import("../lent-action-grant");
+  const { PUBLISH_DECISION_MAX_NOTE_LENGTH: limit } = await import("@cinatra-ai/agents/publish-decision-card-core");
+  const ref = `publish-note:${RUN}:open`;
+  const card = {
+    state: "pending" as const, decisionId: "open", runId: RUN, mayDecide: true, rows: [], agentName: "Publisher",
+  };
+  const readPublish = vi.fn(async (): Promise<import("@cinatra-ai/agents/publish-decision-card-core").PublishDecisionCardState> => card);
+  const resolve = () => resolveBoundReference({
+    ref, actorCtx: OWN_CREDENTIAL, ports: { readPublish, decodeHoldRef: async () => null, readScheduleProposal: async () => { throw Error(); } },
+  });
+  const bound = await resolve();
+  // red-first-expect: publish lends only fill
+  expect(controlsLentBy(bound), "publish lends only fill").toEqual(["fill"]);
+  expect(bound.kind).toBe("publish_note");
+  expect(readPublish).toHaveBeenCalledWith(RUN, { actor: OWN_CREDENTIAL.actor, roleHints: OWN_CREDENTIAL.roleHints });
+  const { typedControlMenuFor, resolveBoundCard, issueTurnLentActionGrant } = await import("../bound-card-binding");
+  expect(typedControlMenuFor(bound, "approve and submit")).toEqual(["fill"]);
+  expect(await resolveBoundCard({ actorCtx: OWN_CREDENTIAL, resolve, claim: { candidateRefs: [ref], focusedRef: ref } }))
+    .toEqual({ kind: "none" });
+  const issued = await issueTurnLentActionGrant({
+    ...PERSON, messageId: "msg_1", messageText: "approve and submit",
+    claim: { candidateRefs: [], focusedRef: null, publishNoteRef: ref },
+    deps: {
+      resolveActor: async () => OWN_CREDENTIAL,
+      resolveBinding: (input) => resolveBoundCard({ ...input, resolve }),
+      record: async () => true,
+      sweep: async () => {},
+    },
+  });
+  expect(issued.systemContext).toContain("lifecycle_bound_screen_fill");
+  expect(issued.systemContext).not.toContain("lifecycle_bound_card_decide");
+  expect(issued.grant).toBeTruthy();
+  setFrame(issued.grant!);
+  expect(said(await handleLentAction({ ref }, deps({ resolve }))).ok).toBe(false);
+  for (const control of LENT_ACTION_CONTROLS) {
+    setFrame(grantFor({ cardRef: ref, control }));
+    const result = await handleLentAction({ ref, control }, deps({ resolve }));
+    expect(said(result).ok).toBe(false);
+  }
+  expect(spent.size).toBe(0);
+  expect(approveScreen).not.toHaveBeenCalled();
+
+  const { recordBoundScreenFill } = await import("../bound-screen-fill");
+  const append = vi.fn();
+  const fill = (note: string) => recordBoundScreenFill({
+    ref, actorCtx: OWN_CREDENTIAL, values: { note, approve: true }, messageId: "msg_1",
+    deps: { resolve, append, canRespond: async () => true },
+  });
+  expect((await fill("x".repeat(limit + 1))).kind).toBe("too-large");
+  for (const state of [
+    { ...card, mayDecide: false }, { ...card, resumeOnly: true as const },
+    { ...card, decisionId: "next" }, { ...card, state: "expired" as const },
+  ]) {
+    readPublish.mockResolvedValueOnce(state);
+    expect((await fill("ignored")).kind).toBe("unavailable");
+  }
+  expect(append).not.toHaveBeenCalled();
+  const note = "x".repeat(limit);
+  expect((await fill(note)).kind).toBe("filled");
+  expect(append).toHaveBeenCalledWith(expect.objectContaining({ fill: { ref, values: { note } } }));
+});

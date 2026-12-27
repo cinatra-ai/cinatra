@@ -201,6 +201,17 @@ vi.mock("@/lib/assistant-runtime/runtime", () => ({
   },
 }));
 
+const publishRead = vi.fn(async (): Promise<Record<string, unknown>> => ({ state: "none" }));
+const publishDecide = vi.fn();
+vi.mock("@cinatra-ai/agents/publish-decision-card-core", async () => ({
+  ...(await import("../../../../packages/agents/src/publish-decision-card")),
+  resolvePublishDecisionCardStateForActor: publishRead,
+  decidePublishDecisionCardForActor: publishDecide,
+}));
+vi.mock("@cinatra-ai/agents/publish-decision-card-actions", () => ({
+  decidePublishDecisionCardAction: publishDecide,
+}));
+
 const mod = await import("../run-window-turn");
 
 beforeEach(() => {
@@ -972,4 +983,50 @@ describe("what the window reads a press off", () => {
     expect(mod.didPress(undefined)).toBe(false);
     expect(mod.didPress("")).toBe(false);
   });
+});
+
+it.each(["run-page", "step-by-step"] as const)("binds the open publish card on %s and keeps settled reviews", async (surface) => {
+  const { RUN_WINDOW_FRAME_MAX_VALUE, RUN_WINDOW_FRAME_MAX_FIELDS } = await import("../run-window-frame");
+  const card = {
+    state: "pending", runId: "run-1", decisionId: "open", mayDecide: true,
+    rows: [
+      { label: "Destination", value: "site" },
+      { kind: "artifacts", label: "Items", ref: "private-ref" },
+      { kind: "list", label: "List", items: [["private-item"]] },
+      ...Array.from({ length: RUN_WINDOW_FRAME_MAX_FIELDS }, (_, i) => ({
+        label: `Row ${i}`, value: "x".repeat(RUN_WINDOW_FRAME_MAX_VALUE + 1),
+      })),
+    ],
+  };
+  reviewGatesByRun["run-1"] = [{ ...PENDING_REVIEW_GATE, status: "resolved", disposition: "approved" }];
+  const input = {
+    runId: "run-1", surface, prompt: "Allow",
+    boundCard: { candidateRefs: ["publish-note:run-1:claimed"], focusedRef: "publish-note:run-1:claimed" },
+  };
+  publishRead.mockResolvedValueOnce(card);
+  await mod.runWindowTurn(input);
+  const frame = String(lastTurnArgs?.runFrame);
+  // red-first-expect: waiting for the publish card
+  expect(frame, "waiting for the publish card").toContain("Waiting on: publish");
+  expect(frame).toContain("Only the person decides on the publish card with Allow or Do not allow");
+  expect(frame).toContain("Destination: site");
+  expect(frame).toContain("Also recorded on this run: review");
+  expect(frame).not.toContain("private-");
+  expect(frame).not.toContain("x".repeat(RUN_WINDOW_FRAME_MAX_VALUE + 1));
+  expect(frame).not.toContain(`Row ${RUN_WINDOW_FRAME_MAX_FIELDS - 1}:`);
+  expect(lastTurnArgs?.boundCard).toEqual({ candidateRefs: [], focusedRef: null, publishNoteRef: "publish-note:run-1:open" });
+  expect(publishRead).toHaveBeenCalledWith({
+    runId: "run-1", who: expect.objectContaining({ actor: expect.objectContaining({ userId: "u-owner", source: "ui" }) }),
+  });
+  for (const change of [{ mayDecide: false }, { resumeOnly: true }]) {
+    publishRead.mockResolvedValueOnce({ ...card, ...change });
+    await mod.runWindowTurn(input);
+    expect(lastTurnArgs?.boundCard).toBeUndefined();
+  }
+  publishRead.mockRejectedValueOnce(new Error("unavailable"));
+  await mod.runWindowTurn(input);
+  expect(lastTurnArgs?.runFrame).toContain("Also recorded on this run: review");
+  expect(lastTurnArgs?.runFrame).toContain("Book a demo");
+  expect(lastTurnArgs?.runFrame).not.toContain("Waiting on: publish");
+  expect(publishDecide).not.toHaveBeenCalled();
 });

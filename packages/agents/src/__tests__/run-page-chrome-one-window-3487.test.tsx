@@ -33,7 +33,7 @@
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
@@ -84,6 +84,15 @@ vi.mock("lucide-react", () => {
     getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true, value: StubIcon }),
   });
 });
+
+const publish = vi.hoisted(() => ({
+  read: vi.fn(),
+  decide: vi.fn(async () => "decided"),
+}));
+vi.mock("../publish-decision-card-actions", () => ({
+  getPublishDecisionCardStateAction: publish.read,
+  decidePublishDecisionCardAction: publish.decide,
+}));
 
 vi.mock("../run-window-actions", () => ({
   loadRunWindowConversation: vi.fn(async () => []),
@@ -149,7 +158,7 @@ vi.mock("../trigger-actions", () => ({
 }));
 
 /** A run parked on a gate with a form — the state the setup screen exists for. */
-const selectedGate = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+const selectedGate = vi.hoisted(() => ({ current: {} as Record<string, unknown> | null }));
 const OPEN_GATE = {
   schema: {
     type: "object",
@@ -181,6 +190,7 @@ import { approveReviewTask } from "../hitl-actions";
 import { useRunWindowScreen } from "../run-window-screen-context";
 
 beforeEach(() => {
+  publish.read.mockResolvedValue({ state: "none" });
   selectedGate.current = OPEN_GATE;
   cleanup();
   document.body.innerHTML = "";
@@ -661,5 +671,99 @@ describe("§I on the run page — the step card's fields follow the page's chat 
     expect(region).not.toBeNull();
     expect(region!.getAttribute("data-field-presentation")).toBe("primary");
     expect(region!.className).not.toContain("lifecycle-fields-subordinate");
+  });
+});
+
+describe.each(["run-page", "step-by-step"] as const)("publish on %s", (surface) => {
+  const pending = {
+    state: "pending", runId: "run-3487", decisionId: "open", agentName: "Publisher", rows: [], mayDecide: true,
+  };
+  async function mount() {
+    const { AgenticRunPanel } = await import("../agentic-run-panel");
+    const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
+    const { LifecycleCardSurfaceProvider } = await import("../lifecycle-card-runtime");
+    const props = {
+      runId: pending.runId, initialStatus: "pending_approval" as const, initialError: null,
+      agUiEnabled: true, templateId: "tmpl-3487",
+    };
+    const panel = (canRespondInWindow = true) => surface === "run-page" ? (
+      <AgenticRunPanel {...props} initialMessages={[]} canRespondInWindow={canRespondInWindow} />
+    ) : (
+      <OrchestratorStepperPanel {...props} canRespondInWindow={canRespondInWindow}
+        agentPackageName="publisher" inputParams={{}} agentId="publisher" lgThreadId={null}
+        templateName="Publisher" stepperSteps={[{ index: 1, stepNumber: 0, label: "Publish", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID }]} />
+    );
+    selectedGate.current = null;
+    publish.read.mockResolvedValue(pending);
+    const view = render(<RunPageChrome>{panel()}</RunPageChrome>);
+    await settle();
+    // red-first-expect: one publish window
+    expect(windows(view.container), "one publish window").toHaveLength(1);
+    const note = screen.getByTestId("publish-decision-note") as HTMLTextAreaElement;
+    const card = note.closest('[data-lifecycle-card="publish_decision"]')!;
+    const box = windows(view.container)[0];
+    expect(box.parentElement).toBe(chromeNode(view.container));
+    expect(card.contains(box)).toBe(false);
+    expect(card.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box.textContent).toContain(surface === "run-page"
+      ? "Ask Cinatra to fill the fields above, or ask about this step…"
+      : "Ask Cinatra to fill this step's fields, or ask about the run…");
+    return { ...view, note, panel, LifecycleCardSurfaceProvider };
+  }
+
+  it("fills only this note and records the edit only on Do not allow, even with a stale step", async () => {
+    const { note, panel, rerender } = await mount();
+    selectedGate.current = OPEN_GATE;
+    rerender(<RunPageChrome>{panel()}</RunPageChrome>);
+    await settle();
+    for (const [id, value] of [["other", "wrong"], ["open", "x".repeat(2001)], ["open", "draft"]]) {
+      vi.mocked(sendRunWindowTurn).mockResolvedValueOnce({
+        ok: true, acted: false, entries: [], fills: [{ ref: `publish-note:run-3487:${id}`, values: { note: value } }],
+      });
+      await act(async () => { await promptField.submit?.("fill my note"); });
+      expect(note.value).toBe(value === "draft" ? value : "");
+    }
+    fireEvent.change(note, { target: { value: "edited" } });
+    expect(publish.decide).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Do not allow" }));
+    expect(publish.decide).toHaveBeenCalledWith({
+      runId: pending.runId, decisionId: "open", answer: "decline", note: "edited",
+    });
+  });
+
+  it("withdraws the window without respond access and inside a conversation", async () => {
+    const { container, rerender, panel, LifecycleCardSurfaceProvider } = await mount();
+    rerender(<RunPageChrome>{panel(false)}</RunPageChrome>);
+    await settle();
+    expect(windows(container)).toHaveLength(0);
+    rerender(<RunPageChrome><LifecycleCardSurfaceProvider host="chat_thread">{panel()}</LifecycleCardSurfaceProvider></RunPageChrome>);
+    await settle();
+    expect(windows(container)).toHaveLength(0);
+  });
+
+  it.each([
+    { mayDecide: false }, { resumeOnly: true },
+    { state: "approved", deciderName: null }, { state: "declined", deciderName: null, reason: null }, { state: "expired" },
+  ])("ignores a late fill when the note disappears %j", async (reading) => {
+    const { container, note } = await mount();
+    const reply = Promise.withResolvers<Awaited<ReturnType<typeof sendRunWindowTurn>>>();
+    vi.mocked(sendRunWindowTurn).mockReturnValueOnce(reply.promise);
+    let turn: unknown;
+    act(() => { turn = promptField.submit?.("fill the note"); });
+    publish.read.mockResolvedValue({ ...pending, ...reading });
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(windows(container)).toHaveLength(0);
+    expect(screen.queryByTestId("publish-decision-note")).toBeNull();
+    await act(async () => {
+      reply.resolve({ ok: true, acted: false, entries: [], fills: [{ ref: "publish-note:run-3487:open", values: { note: "late" } }] });
+      await turn;
+    });
+    expect(note.value).toBe("");
+    expect(publish.decide).not.toHaveBeenCalled();
+    publish.read.mockResolvedValue(pending);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect((screen.getByTestId("publish-decision-note") as HTMLTextAreaElement).value).toBe("");
   });
 });

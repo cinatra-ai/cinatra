@@ -203,11 +203,10 @@ export async function recordBoundScreenFill(input: {
     ref: input.ref,
     actorCtx: input.actorCtx,
   });
-  // THE TWO SCREENS A FILL MAY REACH: the screen an agent is waiting on, and
-  // the SCHEDULER FORM the schedule surface sits under (cinatra#2934, repaired
-  // after the picture leg). Both answer the same question below — does this card
-  // lend `fill` — and a review, an absence and anything else lend nothing.
+  // Only these forms take a fill. A publish card lends its note and nothing else; a review and anything absent lend
+  // nothing.
   if (
+    bound.kind !== "publish_note" &&
     bound.kind !== "hitl_screen" &&
     bound.kind !== "schedule_form" &&
     bound.kind !== "armed_schedule_form"
@@ -254,6 +253,9 @@ export async function recordBoundScreenFill(input: {
   const shown = { ...bound.form.values, ...state.placedThisMessage };
   const read = classifyDrawnFillValues({ ...bound.form, values: shown }, input.values);
   const values = read.values;
+  if (bound.kind === "publish_note" && typeof values.note === "string" && values.note.length > bound.maxLength) {
+    return { kind: "too-large", fields: drawnScreenControls(bound.form) };
+  }
   const applied = Object.keys(values);
   if (applied.length === 0) {
     // WHICH REASON, AND NEVER THE WRONG ONE (cinatra#2934, the fourth graded

@@ -460,11 +460,35 @@ export async function runWindowTurn(
   // under this person's access, exactly as it re-checks a page's claim. Which
   // surface gets which is `boundScreenClaimForSurface` above.
   const surfaceBinding = boundScreenClaimForSurface(input.surface, input.runId);
+  const publish = await import("@cinatra-ai/agents/publish-decision-card-core")
+    .then(async ({ resolvePublishDecisionCardStateForActor, publishNoteRef }) => {
+      const card = await resolvePublishDecisionCardStateForActor({
+        runId: input.runId, who: { actor: actor.actor, roleHints: actor.roleHints },
+      });
+      const ref = card.state === "pending" && card.runId === input.runId && card.mayDecide && !card.resumeOnly
+        ? publishNoteRef(input.runId, card.decisionId)
+        : null;
+      return { card, ref };
+    })
+    .catch(() => null);
   const screenRunIds = surfaceBinding.screenRunIds;
   const candidateRefs = [
     ...(claim?.candidateRefs ?? []),
     ...surfaceBinding.candidateRefs,
   ];
+
+  // An open publish card replaces any stale screen or browser claim.
+  const boundCard = screenRunIds.length > 0 && publish?.card.state === "pending"
+    ? publish.ref
+      ? { candidateRefs: [], focusedRef: null, publishNoteRef: publish.ref }
+      : null
+    : candidateRefs.length > 0 || screenRunIds.length > 0
+      ? {
+          candidateRefs,
+          focusedRef: claim?.focusedRef ?? null,
+          ...(screenRunIds.length > 0 ? { screenRunIds } : {}),
+        }
+      : null;
 
   // The person's message is committed BEFORE the model runs. A turn that dies
   // in the model still leaves what the person typed on the run.
@@ -519,6 +543,7 @@ export async function runWindowTurn(
     const { buildRunWindowFrame, renderRunWindowFrame } = await loadRunWindowFrame();
     runFrame = renderRunWindowFrame(
       await buildRunWindowFrame({
+        publish: publish?.card,
         run: run as never,
         template: template as never,
         surface: input.surface,
@@ -565,18 +590,9 @@ export async function runWindowTurn(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
-      // W5a's claim, bounded and then passed through. The runtime re-resolves
-      // it under this person's access and mints the single-use grant, or does
-      // not; nothing here concludes anything from it.
-      ...(candidateRefs.length > 0 || screenRunIds.length > 0
-        ? {
-            boundCard: {
-              candidateRefs,
-              focusedRef: claim?.focusedRef ?? null,
-              ...(screenRunIds.length > 0 ? { screenRunIds } : {}),
-            },
-          }
-        : {}),
+      // A claim, bounded and passed through. The runtime re-resolves it under this person's access and mints the
+      // single-use grant, or does not.
+      ...(boundCard ? { boundCard } : {}),
       // The run the window sits under (cinatra#3016). Read state only — the
       // runtime composes it into the turn's system context and grants nothing
       // for it.

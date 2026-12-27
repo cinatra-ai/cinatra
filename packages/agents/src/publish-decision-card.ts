@@ -140,6 +140,10 @@ export type PublishDecisionCardState =
  *  route also apply. */
 export const PUBLISH_DECISION_MAX_NOTE_LENGTH = 2000;
 
+export function publishNoteRef(runId: string, decisionId: string): string {
+  return `publish-note:${encodeURIComponent(runId)}:${encodeURIComponent(decisionId)}`;
+}
+
 /** The card's two answers (cinatra#4758): Allow and Do not allow. */
 export type PublishDecisionCardAnswer = "approve" | "decline";
 

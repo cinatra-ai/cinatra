@@ -29,11 +29,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { useRunWindowConversation } from "./use-run-window-conversation";
+import { useRunWindowScreen } from "./run-window-screen-context";
 
 import {
   LIFECYCLE_PUBLISH_DECISION_DECIDE_PATH,
   LIFECYCLE_PUBLISH_DECISION_PATH,
   sendAcrossRenewal,
+  useInsideConversation,
   useLifecycleCardAuth,
   useLifecycleCardColorScheme,
   useLifecycleCardFrame,
@@ -44,6 +47,7 @@ import {
 import {
   PUBLISH_DECISION_CARD_NONE,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
+  publishNoteRef,
   publishRowKind,
   parsePublishDecisionCardState,
   parsePublishDecisionDecideOutcome,
@@ -587,13 +591,46 @@ type DecisionLocal = {
 const blankLocal = (decisionId: string | null, resumeOnly = false): DecisionLocal =>
   ({ decisionId, resumeOnly, note: "", sending: false, failed: false, noLongerOpen: false });
 
+type PublishWindowSurface = "run-page" | "step-by-step";
+
+function PublishNoteWindow({ runId, decisionId, surface, onFill }: {
+  runId: string;
+  decisionId: string;
+  surface: PublishWindowSurface;
+  onFill: (note: string) => void;
+}) {
+  const runWindow = useRunWindowConversation({ runId, surface });
+  const ref = publishNoteRef(runId, decisionId);
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  useRunWindowScreen({
+    surface, runId, stepId: ref, resetSignal: ref,
+    canManipulate: true,
+    storageKey: `cinatra_hitl_assist_${ref}`,
+    conversation: runWindow.entries,
+    promptPending: runWindow.pending,
+    onSubmit: async (prompt) => {
+      const { fill, acted } = await runWindow.send(prompt);
+      if (!live.current || acted || !fill || fill.ref !== ref) return;
+      const note = fill.values.note;
+      if (typeof note === "string" && note.length <= PUBLISH_DECISION_MAX_NOTE_LENGTH) onFill(note);
+    },
+  });
+  return null;
+}
+
 export function PublishDecisionCard({
+  windowSurface,
   runId,
   decide,
   wireRef,
   read,
 }: {
   runId: string;
+  windowSurface?: PublishWindowSurface;
   decide?: PublishDecisionDecide;
   /** The host's change signal for this run (its status): a change re-reads the card. See the hook above. */
   wireRef?: string | null;
@@ -626,6 +663,7 @@ export function PublishDecisionCard({
     });
   }, []);
   const waitsLineId = useId();
+  const insideConversation = useInsideConversation();
   const [local, setLocal] = useState<DecisionLocal>(() => blankLocal(shownId, shownResumeOnly));
   if (shownId !== null && (shownId !== local.decisionId || shownResumeOnly !== local.resumeOnly)) {
     setLocal(blankLocal(shownId, shownResumeOnly));
@@ -738,12 +776,22 @@ export function PublishDecisionCard({
         ) : null}
         {pending ? (
           <div className="px-3.5 pb-3">
+            {windowSurface && host === "run_card" && !insideConversation && !auth && !restricted && !resumeOnly ? (
+              <PublishNoteWindow
+                key={state.decisionId}
+                runId={state.runId}
+                decisionId={state.decisionId}
+                surface={windowSurface}
+                onFill={(note) => onDecision(state.decisionId, { note })}
+              />
+            ) : null}
             {restricted || resumeOnly ? null : (
               <label className="block">
                 <span className={`mb-1.5 block ${KICK}`}>
                   Note <span className="normal-case tracking-normal">(optional &middot; recorded with Do not allow)</span>
                 </span>
                 <Textarea
+                  data-testid="publish-decision-note"
                   value={note}
                   onChange={(event) => onDecision(state.decisionId, { note: event.target.value })}
                   placeholder={"Say why, if you do not allow this…"}

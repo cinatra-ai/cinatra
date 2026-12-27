@@ -2495,7 +2495,7 @@ export function AgenticRunPanel({
   // conversation, off for a marked review gate, off unless a gate with fields is
   // open, and off for a person the run would refuse (cinatra#2566, cinatra#2933).
   // All of it is exactly what "has this screen anything to manipulate" means.
-  useRunWindowScreen({
+  useRunWindowScreen(parkedAtPublishGate ? null : {
     surface: "run-page",
     runId: runId ?? null,
     stepId: currentXRenderer ?? null,
@@ -3013,9 +3013,10 @@ export function AgenticRunPanel({
   // THE PUBLISH CARD (cinatra#4150), keyed by the run under this panel's own `run_card` declaration. It stands down
   // inside a conversation host for the hitl screen's reason, and draws nothing with no decision. ONE element, drawn by
   // exactly one of the two arms below.
+  const publishWindowSurface = surface !== "chat" && canRespondInWindow !== false && parkedAtPublishGate ? "run-page" : undefined;
   const publishCard = panelMountsHitlScreenCard ? (
     <LifecycleCardSurfaceProvider host="run_card">
-      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />
+      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} windowSurface={publishWindowSurface} />
     </LifecycleCardSurfaceProvider>
   ) : null;
 

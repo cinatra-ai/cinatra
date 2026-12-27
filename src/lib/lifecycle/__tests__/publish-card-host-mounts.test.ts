@@ -42,21 +42,22 @@ function enclosingHost(source: string, index: number): string | null {
 describe("the publish card's mounts (cinatra#4150)", () => {
   it.each([
     // The panel hands the card the ONE read its approval banner is decided from, so the card reads nothing itself.
-    [PANEL, "run_card", "<PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />"],
+    [PANEL, "run_card", "<PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} windowSurface={publishWindowSurface} />"],
     // The stepper panel (a publishing FLOW run on the run page) hands its card the ONE read its stage card is decided from.
-    [STEPPER, "run_card", "<PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />"],
+    [STEPPER, "run_card", "<PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} windowSurface={publishWindowSurface} />"],
     // The review page is a server component: its door is the session action itself.
     [REVIEW_PAGE, "page_gate_region", "<PublishDecisionCard runId={runId} decide={decidePublishDecisionCardAction} />"],
   ])("%s mounts the card ONCE, keyed by the run, under %s", (file, host, element) => {
     const source = read(file);
     const elements = cardElements(source);
-    expect(elements).toEqual([element]);
+    // red-first-expect: the card is mounted once with its props
+    expect(elements, "the card is mounted once with its props").toEqual([element]);
     expect(enclosingHost(source, source.indexOf(elements[0]!))).toBe(host);
   });
 
   it("the run panel's mount stands down inside a conversation host, on the hitl screen's own switch", () => {
     const source = read(PANEL);
-    const at = source.indexOf("<PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />");
+    const at = source.indexOf("<PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} windowSurface={publishWindowSurface} />");
     const guard = source.lastIndexOf("const publishCard = panelMountsHitlScreenCard ? (", at);
     expect(guard).toBeGreaterThan(-1);
     // The switch opens right before this mount's own provider, with nothing between them.

@@ -40,6 +40,7 @@ import {
   enforcePublishDecisionAccess,
   releasedPublishAwaitsResume,
   widgetReaderMayDecidePublish,
+  windowReaderMayFillPublishNote,
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
@@ -53,6 +54,7 @@ export type {
   PublishDecisionCardState,
   PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
+export { publishNoteRef } from "./publish-decision-card";
 
 /** The verified actor a server entry hands in. Never supplied by a caller. */
 export type PublishDecisionCardActor = {
@@ -174,6 +176,14 @@ export async function resolvePublishDecisionCardStateForActor(input: {
   const run = await readAgentRunById(input.runId, input.who.actor, input.who.roleHints).catch(() => null);
   if (!run) return PUBLISH_DECISION_CARD_NONE;
   return publishDecisionCardStateForRun(run, input.who);
+}
+
+export async function readPublishNoteCard(runId: string, who: PublishDecisionCardActor): Promise<PublishDecisionCardState> {
+  const run = await readAgentRunById(runId, who.actor, who.roleHints);
+  if (!run) return PUBLISH_DECISION_CARD_NONE;
+  return cardStateForRun(run, who, () =>
+    windowReaderMayFillPublishNote({ runId, actorContext: who.actor, roleHints: who.roleHints }),
+  );
 }
 
 // ---------------------------------------------------------------------------

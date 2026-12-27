@@ -502,6 +502,14 @@ async function enforceWidgetPublishDecisionAccess(input: DecideInput): Promise<{
 
 type DecisionAccess = typeof enforcePublishDecisionAccess;
 
+/** Check the bound reader's rights without giving the window a decision path. */
+export async function windowReaderMayFillPublishNote(input: DecideInput): Promise<boolean> {
+  const actor = input.actorContext;
+  if (actor.actorType !== "human" || actor.source !== "agent" || !actor.userId ||
+      actor.tokenScopes !== undefined || actor.oboCeiling) return false;
+  return enforcePublishDecisionRights({ ...actor, userId: actor.userId }, input).then(() => true, () => false);
+}
+
 /** The rights half of the publish decision's access check, for a person already admitted by the caller. */
 async function enforcePublishDecisionRights(
   actor: PrimitiveActorContext & { userId: string },

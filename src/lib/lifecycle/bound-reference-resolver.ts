@@ -287,6 +287,13 @@ export type BoundScheduleProposal = {
 export type BoundReferenceAbsent = { readonly kind: "absent" };
 
 export type BoundReferenceResolution =
+  | {
+      readonly kind: "publish_note";
+      readonly runId: string;
+      readonly decisionId: string;
+      readonly form: { schema: Record<string, unknown>; values: Record<string, unknown> };
+      readonly maxLength: number;
+    }
   | BoundHitlScreen
   | BoundScheduleForm
   | BoundArmedScheduleForm
@@ -318,6 +325,7 @@ export type BoundReferencePorts = {
     runId: string,
     actorCtx: ReviewActorContext,
   ) => Promise<boolean>;
+  readonly readPublish: typeof import("@cinatra-ai/agents/publish-decision-card-core")["readPublishNoteCard"];
   readonly readPinnedTargets: typeof readGatePinnedTargets;
   readonly readParkedScreen: typeof readLatestDurableHitlGateArtifact;
   readonly readRunTrigger: typeof readRunTriggerByRunId;
@@ -389,6 +397,8 @@ const DEFAULT_PORTS: BoundReferencePorts = {
     );
     return verdict.ok === true;
   },
+  readPublish: async (...args) =>
+    (await import("@cinatra-ai/agents/publish-decision-card-core")).readPublishNoteCard(...args),
   readPinnedTargets: readGatePinnedTargets,
   readParkedScreen: readLatestDurableHitlGateArtifact,
   readRunTrigger: readRunTriggerByRunId,
@@ -432,6 +442,28 @@ export async function resolveBoundReference(input: {
   // gate ref does not decode here and this does not decode there, so neither arm
   // can be reached with the other's ref. The order is therefore free, and this
   // one is a decode with no read behind it.
+  if (input.ref.startsWith("publish-note:")) {
+    try {
+      const runId = decodeURIComponent(input.ref.split(":")[1] ?? "");
+      if (!runId) return ABSENT;
+      const card = await ports.readPublish(runId, {
+        actor: input.actorCtx.actor, roleHints: input.actorCtx.roleHints ?? {},
+      });
+      if (card.state !== "pending" || card.runId !== runId || !card.mayDecide || card.resumeOnly) return ABSENT;
+      const { publishNoteRef, PUBLISH_DECISION_MAX_NOTE_LENGTH: maxLength } =
+        await import("@cinatra-ai/agents/publish-decision-card-core");
+      if (input.ref !== publishNoteRef(runId, card.decisionId)) return ABSENT;
+      return {
+        kind: "publish_note", runId, decisionId: card.decisionId, maxLength,
+        form: {
+          schema: { type: "object", properties: { note: { type: "string", maxLength } } },
+          values: {},
+        },
+      };
+    } catch {
+      return ABSENT;
+    }
+  }
   const scheduleForm = decodeScheduleFormRef(input.ref);
   if (scheduleForm) {
     // THE SAME ORDER AS EVERY OTHER ARM: run READ first, before any row is
@@ -744,7 +776,7 @@ export function controlsLentBy(
 ): readonly LentCardControl[] {
   if (resolution.kind === "review") return ["comment", "regenerate", "approve"];
   if (resolution.kind === "hitl_screen") return ["fill", "submit"];
-  if (resolution.kind === "schedule_form") return ["fill"];
+  if (resolution.kind === "schedule_form" || resolution.kind === "publish_note") return ["fill"];
   if (resolution.kind === "recommendation_hold") return ["confirm", "skip"];
   if (resolution.kind === "schedule_proposal")
     return resolution.expired ? ["adjust"] : ["adjust", "confirm"];

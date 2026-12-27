@@ -96,7 +96,7 @@ export type RunWindowGate = {
    * it: composed from the paused HITL gate and the schedule alone, a run held
    * open by a review read as waiting on nothing.
    */
-  kind: "approval" | "schedule" | "review";
+  kind: "publish" | "approval" | "schedule" | "review";
   /**
    * Is the run WAITING on this, right now?
    *
@@ -302,6 +302,7 @@ export async function buildRunWindowFrame(args: {
   surface: RunWindowSurface;
   /** The reader the window's access check cleared (see {@link RunWindowFrameViewer}). */
   viewer: RunWindowFrameViewer;
+  publish?: import("@cinatra-ai/agents/publish-decision-card-core").PublishDecisionCardState;
   ports?: Partial<RunWindowFramePorts>;
 }): Promise<RunWindowFrame> {
   const ports: RunWindowFramePorts = { ...DEFAULT_PORTS, ...(args.ports ?? {}) };
@@ -318,10 +319,23 @@ export async function buildRunWindowFrame(args: {
 
   const gates: RunWindowGate[] = [];
 
+  const publish = args.publish;
+  if (publish?.state === "pending" && publish.runId === run.id && !publish.resumeOnly) {
+    gates.push({
+      kind: "publish",
+      waiting: true,
+      detail: "Only the person decides on the publish card with Allow or Do not allow",
+      reference: null,
+      fields: publish.rows
+        .filter((row) => row.kind === undefined)
+        .slice(0, RUN_WINDOW_FRAME_MAX_FIELDS)
+        .map((row) => ({ name: renderLabel(row.label, "(unnamed)"), value: renderValue(row.value) })),
+    });
+  }
   const hitl = await ports
     .deriveHitlContext(args.run, { template: args.template })
     .catch(() => null);
-  if (hitl) {
+  if (hitl && publish?.state !== "pending") {
     gates.push({
       kind: "approval",
       // A HITL context exists only while the run is paused on it.

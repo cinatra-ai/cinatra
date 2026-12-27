@@ -3333,9 +3333,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
   // Keyed by the run alone under this panel's own `run_card` declaration; it draws nothing with no decision.
+  const publishWindowSurface = canRespondInWindow !== false && parkedAtPublishGate ? "step-by-step" : undefined;
   const publishCard = panelMountsPublishCard ? (
     <LifecycleCardSurfaceProvider host="run_card">
-      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />
+      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} windowSurface={publishWindowSurface} />
     </LifecycleCardSurfaceProvider>
   ) : null;
 
