@@ -1054,7 +1054,7 @@ export async function getAssignedSkillIdsForAgent(
           });
         }
       } catch (err) {
-        console.warn(`[agents-store] readCustomSkillAssignmentsForAgent failed (agent=${name}):`, err);
+        console.warn("[agents-store] readCustomSkillAssignmentsForAgent failed", { agent: name }, err);
       }
     }
     customScopeRows = [...unique.values()].sort((a, b) =>
