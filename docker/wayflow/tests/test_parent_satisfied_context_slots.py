@@ -34,29 +34,17 @@ from context_subflow_injection import (
 )
 
 
-GATE_CASES = json.loads(
-    (Path(__file__).parent / "fixtures" / "context_gate_count.json").read_text()
-)
-
-
-def _count_gates(node: Any, gate_id: str) -> int:
-    if isinstance(node, list):
-        return sum(_count_gates(item, gate_id) for item in node)
-    if not isinstance(node, dict):
-        return 0
-    match = node.get("component_type") == "InputMessageNode" and node.get("id") == gate_id
-    return int(match) + sum(_count_gates(item, gate_id) for item in node.values())
-
-
-@pytest.mark.parametrize("case", GATE_CASES, ids=lambda case: case["name"])
-def test_context_gate_count(case: Dict[str, Any]) -> None:
-    try:
-        mounted, _ = inject_context_subflows(case["flow"], case["name"])
-    except ContextInjectionError:
-        count = 0
-    else:
-        count = _count_gates(mounted, f"ctx-{case['slot']}-context_select_gate")
-    assert count == case["gates"]
+def test_stored_context_flow_matches_mount() -> None:
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "context_run_flow.json").read_text()
+    )
+    mounted, _ = inject_context_subflows(fixture["installed"], "composite")
+    # The fixture names a made-up screen in place of the template's.
+    step = mounted["$referenced_components"]["left"]["$referenced_components"][
+        "context-detail-subflow"
+    ]["$referenced_components"]["ctx-detail-context_select_gate"]
+    step["metadata"]["cinatra"]["renderer"] = "@example/picker:context-selector"
+    assert mounted == fixture["stored"]
 
 
 def _cref(value: Any) -> Any:
@@ -102,7 +90,7 @@ def _all_ids(node: Any) -> set:
 def _slot(slot_id: str, **overrides: Any) -> Dict[str, Any]:
     base: Dict[str, Any] = {
         "slotId": slot_id,
-        "acceptedArtifactExtensions": ["@cinatra-ai/brand-voice-artifact"],
+        "acceptedArtifactExtensions": ["@example/brand-voice-artifact"],
         "selectionMode": "interactive",
         "resolutionMode": "accumulate",
         "minItems": 0,
@@ -189,8 +177,8 @@ def _composite(
         parent_slots = [_slot("brandVoice")]
     if children is None:
         children = [
-            _child("idea-flow", "@cinatra-ai/idea-agent", "ideaContext"),
-            _child("draft-flow", "@cinatra-ai/draft-agent", "draftContext"),
+            _child("idea-flow", "@example/idea-agent", "ideaContext"),
+            _child("draft-flow", "@example/draft-agent", "draftContext"),
         ]
     refs: Dict[str, Any] = {
         "start": {
@@ -263,7 +251,7 @@ def _composite(
     )
     cinatra: Dict[str, Any] = {
         "type": "agent",
-        "packageName": "@cinatra-ai/pipeline-agent",
+        "packageName": "@example/pipeline-agent",
         "contextSlots": parent_slots,
     }
     if lines is not None:
@@ -287,12 +275,12 @@ def _composite(
 BOTH_LINES = [
     {
         "parentSlotId": "brandVoice",
-        "childPackage": "@cinatra-ai/idea-agent",
+        "childPackage": "@example/idea-agent",
         "childSlotId": "ideaContext",
     },
     {
         "parentSlotId": "brandVoice",
-        "childPackage": "@cinatra-ai/draft-agent",
+        "childPackage": "@example/draft-agent",
         "childSlotId": "draftContext",
     },
 ]
@@ -300,6 +288,79 @@ BOTH_LINES = [
 
 def _definition(composed: Dict[str, Any], flow_id: str) -> Dict[str, Any]:
     return composed["$referenced_components"][flow_id]
+
+
+def _line(package: str, slot: str) -> dict:
+    return {"parentSlotId": "shared", "childPackage": package, "childSlotId": slot}
+
+
+@pytest.mark.parametrize(
+    "children, lines, expected",
+    [
+        ([("left", "shared"), ("right", "shared")],
+         [_line("@example/left", "shared"), _line("@example/right", "shared")],
+         [("pipeline-flow", "shared")]),
+        ([("left", "detail")], [_line("@example/left", "detail")],
+         [("pipeline-flow", "shared")]),
+        ([("left", "detail"), ("left", "detail")], [_line("@example/left", "detail")],
+         [("pipeline-flow", "shared"), ("child1", "detail")]),
+    ],
+    ids=["shared", "renamed", "same-package-twice"],
+)
+def test_mounted_context_steps(children, lines, expected):
+    flows = [_child(f"child{i}", f"@example/{name}", slot)
+             for i, (name, slot) in enumerate(children)]
+    doc = _composite(lines, [_slot("shared")], flows)
+    mounted, _ = inject_context_subflows(doc, "parent")
+    definitions = [mounted] + [_definition(mounted, child["id"]) for child in flows]
+    added = [
+        (flow["id"], step["id"].removeprefix("context_"))
+        for flow in definitions
+        for step in flow["$referenced_components"].values()
+        if step["id"].startswith("context_") and step["component_type"] == "FlowNode"
+    ]
+    assert added == expected
+    for flow_id, slot in added:
+        flow = mounted if flow_id == mounted["id"] else _definition(mounted, flow_id)
+        subflow = _definition(flow, f"context-{slot}-subflow")
+        gate = _definition(subflow, f"ctx-{slot}-context_select_gate")
+        assert gate["component_type"] == "InputMessageNode"
+
+
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("chain", "no resolved pick to hand down"),
+        ("no-start", "resolves 0 nodes running that agent"),
+        ("two-starts", "resolves 2 nodes running that agent"),
+        ("collision", "collides with an existing id"),
+    ],
+)
+def test_refused_context_mount(case, reason):
+    child = _child("child", "@example/child", "detail")
+    doc = _composite([_line("@example/child", "detail")], [_slot("shared")], [child])
+    refs = doc["$referenced_components"]
+    if case == "chain":
+        child["metadata"]["cinatra"]["parentSatisfiedContextSlots"] = [
+            {**_line("@example/inner", "inner"), "parentSlotId": "detail"}
+        ]
+        inner = child["$referenced_components"]
+        inner["inner"] = _child("inner", "@example/inner", "inner")
+        inner["run-inner"] = {
+            "id": "run-inner", "component_type": "FlowNode",
+            "subflow": {"$component_ref": "inner"},
+            "metadata": {"cinatra": {"packageName": "@example/inner"}},
+        }
+        child["nodes"].append({"$component_ref": "run-inner"})
+    elif case == "no-start":
+        doc["nodes"].remove({"$component_ref": "child-node"})
+    elif case == "two-starts":
+        refs["again"] = {**refs["child-node"], "id": "again"}
+        doc["nodes"].append({"$component_ref": "again"})
+    else:
+        doc = _composite([], [], [child, _child("other", "@example/other", "detail")])
+    with pytest.raises(ContextInjectionError, match=reason):
+        inject_context_subflows(doc, "parent")
 
 
 class TestEmbeddedAgentsPauseNowhere:
@@ -372,11 +433,11 @@ class TestEmbeddedAgentsPauseNowhere:
         _composedm, report = inject_context_subflows(_composite(BOTH_LINES), "pipeline")
         satisfied = [entry["satisfies"] for entry in report if "satisfies" in entry]
         assert {
-            "childPackage": "@cinatra-ai/idea-agent",
+            "childPackage": "@example/idea-agent",
             "childSlotId": "ideaContext",
         } in satisfied
         assert {
-            "childPackage": "@cinatra-ai/draft-agent",
+            "childPackage": "@example/draft-agent",
             "childSlotId": "draftContext",
         } in satisfied
 
@@ -428,7 +489,7 @@ class TestTheDeclarationIsExecutableInput:
     def test_a_line_that_names_no_embedded_agent_fails_the_mount(self) -> None:
         line = {
             "parentSlotId": "brandVoice",
-            "childPackage": "@cinatra-ai/absent-agent",
+            "childPackage": "@example/absent-agent",
             "childSlotId": "ideaContext",
         }
         with pytest.raises(ContextInjectionError) as err:
@@ -438,7 +499,7 @@ class TestTheDeclarationIsExecutableInput:
     def test_a_line_that_names_an_undeclared_child_slot_fails_the_mount(self) -> None:
         line = {
             "parentSlotId": "brandVoice",
-            "childPackage": "@cinatra-ai/idea-agent",
+            "childPackage": "@example/idea-agent",
             "childSlotId": "notASlot",
         }
         with pytest.raises(ContextInjectionError) as err:
@@ -467,7 +528,7 @@ def test_the_childs_start_node_is_never_its_own_consumer():
             [
                 {
                     "parentSlotId": "brandVoice",
-                    "childPackage": "@cinatra-ai/idea-agent",
+                    "childPackage": "@example/idea-agent",
                     "childSlotId": "ideaContext",
                 }
             ]
@@ -485,7 +546,7 @@ def test_the_childs_start_node_is_never_its_own_consumer():
         [
             {
                 "parentSlotId": "brandVoice",
-                "childPackage": "@cinatra-ai/idea-agent",
+                "childPackage": "@example/idea-agent",
                 "childSlotId": "ideaContext",
             }
         ]
@@ -508,7 +569,7 @@ def test_a_line_naming_a_slot_the_parent_does_not_declare_fails_the_mount():
                 [
                     {
                         "parentSlotId": "noSuchSlot",
-                        "childPackage": "@cinatra-ai/idea-agent",
+                        "childPackage": "@example/idea-agent",
                         "childSlotId": "ideaContext",
                     }
                 ]
@@ -527,7 +588,7 @@ def test_a_hand_down_from_an_already_carried_slot_fails_the_mount():
         [
             {
                 "parentSlotId": "brandVoice",
-                "childPackage": "@cinatra-ai/idea-agent",
+                "childPackage": "@example/idea-agent",
                 "childSlotId": "ideaContext",
             }
         ]
@@ -548,7 +609,7 @@ def test_a_hand_down_never_competes_with_existing_wiring():
         [
             {
                 "parentSlotId": "brandVoice",
-                "childPackage": "@cinatra-ai/idea-agent",
+                "childPackage": "@example/idea-agent",
                 "childSlotId": "ideaContext",
             }
         ]

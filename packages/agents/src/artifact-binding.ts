@@ -904,10 +904,7 @@ export function forEachNestedObject(
 // `metadata.cinatra.purpose` = `<prefix><slotId>`, and its `subflow` holds
 // the flow of the context step: in place, or by a reference in either form the
 // loader accepts (`{ "$component_ref": id }` or the bare id). The
-// compiler (readContextFlows) and the server's context verifier (src/lib/
-// artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
-// and readContextMarkers) ask here. It sits in this
-// module because all of them can load it without a new module on a route. The
+// compiler and context routes share this reader. The
 // loader writes the same two prefixes in its own language
 // (docker/wayflow/context_subflow_injection.py); a test compares them.
 // ---------------------------------------------------------------------------
@@ -1050,9 +1047,7 @@ export function readContextFlows(document: unknown): ReadonlySet<object> {
   return new Set([...marked].filter((flow) => !wrappedOtherwise.has(flow)));
 }
 
-/** Every context marker a document carries, at any depth and in any position,
- *  payload included, in walk order: the server's verifier refuses a slot such
- *  a marker names, as the loader injects no step for it. */
+/** All context markers in walk order, including those in payloads. */
 export function readContextMarkers(document: unknown): ContextMarker[] {
   const out: ContextMarker[] = [];
   const walk = (value: unknown): void => {

@@ -479,9 +479,6 @@ def test_non_integral_or_non_numeric_bounds_still_fail(mutate) -> None:
 
 
 def test_contextSlots_on_a_non_flow_definition_node_is_ignored() -> None:
-    """Carrier recognition requires the flow-definition shape; a contextSlots
-    blob on any other node is ignored (never injected, never a mount error)
-    — the server-side declaration scan mirrors this exactly."""
     doc = _slim_spec([_slot()])
     # Legacy marker present so the ROOT declaration is fully carried…
     doc["$referenced_components"]["context_ideaContext"] = {
