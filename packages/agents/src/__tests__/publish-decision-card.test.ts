@@ -138,6 +138,17 @@ describe("the list row (W4)", () => {
     ]);
   });
 
+  it("keeps the renderer's name and every fact of an item's header, and refuses a header that is not one", () => {
+    const facts = Array.from({ length: 10 }, (_, i) => `Fact ${i}`);
+    const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts, drawnBy: "page-view" };
+    const row = { kind: "artifacts", label: null, ref: "Abc_123-xyz", islandSrc: null, headers: [header], target: null };
+    const state = { state: "pending", ...COMMON, rows: [row], decisionId: "d1", mayDecide: true };
+    expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+    for (const bad of [null, "Draft", { ...header, facts: "none" }, { ...header, extra: "x" }]) {
+      expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [bad] }] })).toBeNull();
+    }
+  });
+
   it("round-trips a card that holds a text row and a list row", () => {
     const state = { state: "pending", ...COMMON, rows: [...COMMON.rows, LIST_ROW], decisionId: "d1", mayDecide: true };
     expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);

@@ -1,7 +1,7 @@
 import {
   LIFECYCLE_TARGET_HEADERS_MAX,
   projectReviewTargetKey,
-  readTargetHeaders,
+  readWholeTargetHeaders,
   withReviewIslandTarget,
   type ReviewTargetKey,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -63,7 +63,7 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
       return row.target === null ? { kind: "artifacts", label, ref, islandSrc, headers: null, target: null } : null;
     }
     if (ref === null) return null;
-    const reading = readTargetHeaders(row.headers);
+    const reading = readWholeTargetHeaders(row.headers);
     if (!reading || reading.headers.length === 0) return null;
     const { headers } = reading;
     if (row.target === null) return { kind: "artifacts", label, ref, islandSrc, headers, target: null };

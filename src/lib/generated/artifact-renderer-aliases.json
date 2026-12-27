@@ -101,6 +101,7 @@
     { "alias": "@cinatra-ai/google-calendar-connector/register", "file": "src/register.ts" },
     { "alias": "@cinatra-ai/google-calendar-connector/setup-page", "file": "src/setup-page.tsx" },
     { "alias": "@cinatra-ai/google-oauth-connector", "file": "src/index.ts" },
+    { "alias": "@cinatra-ai/google-oauth-connector/register", "file": "src/register.ts" },
     { "alias": "@cinatra-ai/google-oauth-connector/setup-page", "file": "src/setup-page.tsx" },
     { "alias": "@cinatra-ai/linkedin-connector", "file": "src/index.ts" },
     { "alias": "@cinatra-ai/linkedin-connector/mcp-handlers", "file": "src/mcp/handlers.ts" },
