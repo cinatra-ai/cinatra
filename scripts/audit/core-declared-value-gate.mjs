@@ -130,18 +130,23 @@ export async function scan(root, entries = []) {
 
 /** Every place where an id stands as a whole word. Each id is searched by
  * itself, so a match never hides one that starts inside it. A place inside a
- * longer one is dropped. Places that only overlap both count. */
-function wordPlaces(text, ids) {
+ * longer one is dropped. Places that only overlap both count. `part` says on which sides of
+ * the text a substitution stands. An id that touches one, or stands a point away from it, is not a
+ * whole word: the value may go on there. */
+function wordPlaces(text, ids, part) {
   const left = /(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)/uy;
   const right = /(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])/uy;
   const holds = (pattern, at) => {
     pattern.lastIndex = at;
     return pattern.test(text);
   };
+  const touches = (between) => between === "" || between === ".";
+  const continued = (from, to) => (part?.before && touches(text.slice(0, from))) || (part?.after && touches(text.slice(to)));
   const places = [];
   for (const value of ids) {
     for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) {
-      if (holds(left, index) && holds(right, index + value.length)) places.push({ value, index });
+      const end = index + value.length;
+      if (holds(left, index) && holds(right, end) && !continued(index, end)) places.push({ value, index });
     }
   }
   places.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
@@ -152,10 +157,6 @@ function wordPlaces(text, ids) {
     return true;
   });
 }
-
-/** What stands for a substitution beside a fixed part of a template: a letter, because the
- * value may go on there. No id holds this letter. */
-const SUBSTITUTION = "\u3400";
 
 function modelReader(models, entries) {
   const extra = new Map();
@@ -174,9 +175,7 @@ function modelReader(models, entries) {
       const trimmed = value.trim();
       const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
       if (part) {
-        const before = part.before ? SUBSTITUTION : "";
-        const places = written ? wordPlaces(before + value + (part.after ? SUBSTITUTION : ""), ids) : [];
-        for (const place of places) yield { value: place.value, line: lineAt(place.index - before.length) };
+        for (const place of written ? wordPlaces(value, ids, part) : []) yield { value: place.value, line: lineAt(place.index) };
       } else if (!written) {
         // A tagged template not written as it reads counts only as its whole text, untrimmed.
         if (models.has(value) || recorded?.has(value)) yield { value, line };

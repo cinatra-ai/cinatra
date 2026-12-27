@@ -96,8 +96,9 @@ The base and current files use the same rules.
 
 The TypeScript parser gives the fixed parts of a template with substitutions:
 the head, each middle and the tail. The check reads each part by itself, in an
-expression, a tagged template and a template type. A substitution counts as a
-letter, because its value can continue the word.
+expression, a tagged template and a template type. An id at an edge where a
+substitution stands is no whole word, because the value can continue it. The
+same holds when only a point stands between them.
 
 | Text, with the declared id `example-5` | Outcome |
 |---|---|
@@ -106,6 +107,8 @@ letter, because its value can continue the word.
 | Tail: `` `${a}('example-5')` `` | Reports the id. |
 | Tagged template written as read: `` tag`Use example-5 or ${a}` `` | Reports the id. |
 | Template type: `` type X = `Use example-5 or ${string}` `` | Reports the id. |
+| Template inside a substitution: `` `${`Use example-5 or ${a}`}` `` | Reports the id. |
+| The edge without a substitution: `` `example-5 ${a}` ``, `` `${a} example-5` `` | Reports the id. |
 | The id in two parts of one template | Counts two, each with its line. |
 | A substitution touches the id: `` `example-5${a}` ``, `` `${a}example-5` ``, `` `${a}example-5${b}` `` | Ignores it. |
 | Only a point stands between them: `` `example-5.${a}` ``, `` `${a}.example-5` `` | Ignores it. |

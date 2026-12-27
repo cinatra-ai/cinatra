@@ -207,6 +207,11 @@ describe("model ids", () => {
     ["tail of a template with a substitution", "const x = `${a}('ID')`;"],
     ["part of a tagged template written as read", "const x = tag`Use ID or ${a}`;"],
     ["part of a template type", "type X = `Use ID or ${string}`;"],
+    ["part of a template inside a substitution", "const x = `${`Use ID or ${a}`}`;"],
+    ["part of a tagged template inside a substitution", "const x = sql`a ${sql`'ID' = ${b}`}`;"],
+    ["start of a head", "const x = `ID ${a}`;"],
+    ["end of a tail", "const x = `${a} ID`;"],
+    ["head with a point and more after it", "const x = `ID. ${a}`;"],
     ["JSX text", "const x = <p>Use ID.</p>;"],
     ["JSX attribute", 'const x = <p title="Use ID." />;'],
     ["JSON value", '{"items":["Use ID."]}', "packages/example/data.json"],
@@ -292,6 +297,15 @@ describe("model ids", () => {
 
   it("does not read an id of letters and digits alone in a part of a template", () =>
     passes({ source: "const x = `example5 ${a} example5`;", cinatra: declares("example5") }));
+
+  // No character stands for a substitution, so an id is compared with written text alone.
+  it.each([["\u3400-5", "`${a}-5`"], ["5-\u3400", "`5-${a}`"], ["\ufffc-5", "`${a}-5`"], ["$-5", "`${a}-5`"], ["a-}", "`a-${a}`"]])(
+    "does not complete the id %s with a substitution", (id, template) =>
+      passes({ source: `const x = ${template};`, cinatra: declares(id) }));
+
+  it.each([["example-5", "-5"], ["example-5-mini", "example-5"]])(
+    "does not complete the id %s from the written part %s", (id, part) =>
+      passes({ source: "const x = `${a}" + part + "${b}`;", cinatra: declares(id) }));
 
   it("counts two occurrences in one sentence", () =>
     refuses({ source: code(`Use ${MODEL} or ${MODEL}.`), entries: [entry()] }, `(count 1 -> 2) at ${FILE}:1,1`));
