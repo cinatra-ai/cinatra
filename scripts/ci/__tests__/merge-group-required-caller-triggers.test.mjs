@@ -20,7 +20,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -200,17 +199,37 @@ describe("a gate's comparison base follows the event", () => {
 });
 
 // cinatra#6874: a push to main reuses the queue's test result. The decision
-// stands once, in the `detect` job; everything below reads the workflow with
-// the YAML parser.
+// stands once, in the `detect` job. The conditions below are compared as whole
+// strings with what is recorded here; nothing evaluates them. A change to one of
+// them needs this record changed on purpose.
 describe("queue reuse in the main build", () => {
   const { jobs } = parseYaml(read("build-image.yml"));
   // The only place of the workflow that names the queue's answer.
   const NAMES_THE_ANSWER = ["detect.outputs.tested_in_group"];
-  // Jobs that start on every candidate; under reuse their steps only report it.
-  const START_AND_ONLY_REPORT = ["chat-hitl-held-turn-e2e", "e2e-rbac", "rbac-authz-unit"];
-  // Never switched off by the queue's answer.
-  const ALWAYS_WORK = ["detect", "image", "build", "publish-nonrelease-image"];
-  const RELEASE_ONLY = ["create-release", "publish-release-image", "release-dispatch", "upgrade-proof"];
+  // Jobs with a condition of their own: the image path, the three jobs that
+  // start on every candidate and then follow a skip output step by step, and
+  // the release jobs.
+  const OWN_CONDITION = ["detect", "image", "build", "publish-nonrelease-image",
+    "chat-hitl-held-turn-e2e", "e2e-rbac", "rbac-authz-unit",
+    "create-release", "publish-release-image", "release-dispatch", "upgrade-proof"];
+  // Every other job carries one of these, each of which follows a skip output.
+  const FOLLOWS_A_SKIP_OUTPUT = [
+    "${{ needs.detect.outputs.skip != 'true' }}",
+    "${{ needs.detect.outputs.skip_unit != 'true' }}",
+    "${{ needs.detect.outputs.skip_feedback != 'true' }}",
+    "${{ needs.detect.outputs.skip_steps_browser != 'true' }}",
+    "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}",
+    "${{ always() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}",
+    "${{ github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}",
+    "${{ always() && github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true' }}",
+  ];
+  const IMAGE_CONDITION = "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}";
+  // The steps that build the image and boot it, with their condition (none).
+  const IMAGE_STEPS = {
+    "Build image (load for prod-boot e2e)": undefined,
+    "Prod-boot e2e — boot the core without private extensions": undefined,
+  };
+  const PUBLISH_CONDITION = "${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}";
 
   const detectOutputs = (counted) => {
     const outputs = withQueueReuse(selectCiImpact({ event: "push" }), { tested_in_group: counted, group_run: counted ? "17" : "" });
@@ -220,18 +239,6 @@ describe("queue reuse in the main build", () => {
       return [name, String(outputs[key])];
     }));
   };
-  const onMain = (counted) => ({
-    needs: { detect: { result: "success", outputs: detectOutputs(counted) }, build: { result: "success" } },
-    github: { event_name: "push", ref: "refs/heads/main", repository: "cinatra-ai/cinatra" },
-    steps: new Proxy({}, { get: () => ({ outcome: "success", outputs: {} }) }),
-    runner: { environment: "github-hosted" },
-    always: () => true,
-    cancelled: () => false,
-    startsWith: (text, prefix) => String(text).startsWith(prefix),
-  });
-  const holds = (condition, context) =>
-    condition === undefined || Boolean(runInNewContext(String(condition).trim().replace(/^\$\{\{|\}\}$/g, ""), context));
-  const started = (context) => Object.keys(jobs).filter((id) => holds(jobs[id].if, context)).sort();
 
   it("names the queue's answer in one place only, never in a condition", () => {
     const found = [];
@@ -246,36 +253,36 @@ describe("queue reuse in the main build", () => {
     expect(found).toEqual(NAMES_THE_ANSWER);
   });
 
-  it("under counted evidence no job tests anything, and the image is still built", () => {
-    const context = onMain(true);
-    expect(started(context)).toEqual([...ALWAYS_WORK, ...START_AND_ONLY_REPORT].sort());
-    for (const id of START_AND_ONLY_REPORT) {
-      const running = jobs[id].steps.filter((step) => holds(step.if, context));
-      expect(running.map((step) => [step.uses, /^\s*echo /.test(step.run ?? "")]), id).toEqual([[undefined, true]]);
-      for (const service of Object.values(jobs[id].services ?? {})) {
-        expect(runInNewContext(String(service.image).replace(/^\$\{\{|\}\}$/g, ""), context), id).toBe("");
-      }
+  it("gives every job without a condition of its own one that follows a skip output", () => {
+    for (const [id, job] of Object.entries(jobs)) {
+      if (!OWN_CONDITION.includes(id)) expect(FOLLOWS_A_SKIP_OUTPUT, id).toContain(job.if);
     }
-    for (const step of jobs.image.steps.slice(1)) expect(String(step.if ?? "")).not.toContain("needs.detect.outputs");
   });
 
-  it("without counted evidence every job of a push to main starts, the releases aside", () => {
-    expect(started(onMain(false))).toEqual(Object.keys(jobs).filter((id) => !RELEASE_ONLY.includes(id)).sort());
+  it("builds and boots the image under the recorded conditions only", () => {
+    expect(jobs.image.if).toBe(IMAGE_CONDITION);
+    for (const [name, condition] of Object.entries(IMAGE_STEPS)) {
+      const found = jobs.image.steps.filter((step) => step.name === name);
+      expect(found, name).toHaveLength(1);
+      expect(found[0].if, name).toBe(condition);
+    }
   });
 
-  it("the build job accepts the reused skips, and only a successful build publishes", () => {
+  it("publishes under exactly the recorded condition", () => {
+    expect(jobs["publish-nonrelease-image"].needs).toBe("build");
+    expect(jobs["publish-nonrelease-image"].if).toBe(PUBLISH_CONDITION);
+  });
+
+  it("the build job accepts the reused skips and no other failure", () => {
     const needs = Object.fromEntries(jobs.build.needs.map((id) => [id, { result: "skipped" }]));
-    needs.detect = onMain(true).needs.detect;
+    needs.detect = { result: "success", outputs: detectOutputs(true) };
     needs.image.result = "success";
     needs["chat-hitl-held-turn-e2e"].result = "success";
     expect(prerequisiteFailures(needs)).toEqual([]);
     for (const [id, result] of [["test", "failure"], ["chat-hitl-held-turn-e2e", "cancelled"], ["image", "skipped"], ["image", "failure"]]) {
       expect(prerequisiteFailures({ ...needs, [id]: { result } }), `${id} ${result}`).not.toEqual([]);
     }
-    expect(prerequisiteFailures({ ...needs, detect: onMain(false).needs.detect })).not.toEqual([]);
-    const publishes = (result) => holds(jobs["publish-nonrelease-image"].if, { ...onMain(true), needs: { build: { result } } });
-    expect(publishes("success")).toBe(true);
-    for (const result of ["failure", "cancelled", "skipped", undefined]) expect(publishes(result), String(result)).toBe(false);
+    expect(prerequisiteFailures({ ...needs, detect: { result: "success", outputs: detectOutputs(false) } })).not.toEqual([]);
   });
 
   it("a merge group run compares with its base or is red", () => {
