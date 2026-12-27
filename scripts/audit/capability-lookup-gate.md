@@ -26,7 +26,9 @@ An id counts as looked up in one place only: written as the argument of a lookup
 as a text or as the imported constant itself. The lookups are the `resolve*`
 functions that `src/lib/extension-capabilities-registry.ts` exports and the
 `resolve*` members of `HostCapabilitiesPort`; their names are read from those two
-files, and the id is their first argument. A wrapper is a function that hands an
+files, and the id is their first argument. The registry's functions are read where
+they are declared with `export`: a function declaration, or a `const` that holds an
+arrow function or a function expression. A wrapper is a function that hands an
 id on to a lookup. The check does not read functions to find wrappers: each one
 is recorded by name in the list, with the argument that carries the id. Every
 other mention counts for nothing.
@@ -84,6 +86,9 @@ belong to a separate stage.
 A recorded wrapper has one argument position for all functions of its name.
 `hostService` in `wordpress-client.ts` of the WordPress connector takes the id
 first, so its calls do not count; other lookups cover the ids they name.
+
+A name that the registry exports in another form (an export list, a re-export, or a
+constant that holds the result of a call) is not read as a lookup. It has none today.
 
 Next stage: a lookup function taken from an awaited `import(...)`. One place
 uses it, `src/lib/connection-use-gate.ts`, and the id it looks up

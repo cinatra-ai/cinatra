@@ -1,5 +1,5 @@
 // red-first-expect: capability-lookup-gate
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -37,6 +37,15 @@ const port = `export type HostCapabilitiesPort = {
 describe("the names of the lookups", () => {
   it("reads them from the registry and the port", () => {
     expect([...lookupNames(registry, port)]).toEqual(["resolveCapabilityProviders", "resolveProviders", "resolveChosenProvider"]);
+  });
+
+  it.each([
+    ["an arrow function", "(capability) => []"],
+    ["a function expression", "function (capability) { return []; }"],
+  ])("reads an exported constant of the registry that holds %s", (_, value) => {
+    expect([...lookupNames(`export const resolveOther = ${value};`, port)][0]).toBe("resolveOther");
+    expect(() => lookupNames(`const resolveOther = ${value};`, port)).toThrow("No lookup");
+    expect(() => lookupNames("export const resolveOther = 1;", port)).toThrow("No lookup");
   });
 
   it.each([["the registry", "export const x = 1;", port], ["the port", registry, "export type Other = {};"]])(
@@ -115,6 +124,17 @@ describe("the registry itself", () => {
   });
 });
 
+describe("a lookup that the registry holds in a constant", () => {
+  const own = "export const resolveOther = (capability) => [];\n";
+  const found = (file, code) => [...lookups(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true), constants, lookupNames(own, port))];
+
+  it("counts its call in the registry and through an import", () => {
+    expect(found("src/lib/extension-capabilities-registry.ts", own + 'resolveOther("sample-id");')).toEqual(["sample-id"]);
+    expect(found("src/lib/other.ts", 'import { resolveOther } from "./extension-capabilities-registry"; resolveOther("sample-id");')).toEqual(["sample-id"]);
+    expect(found("src/lib/other.ts", own + 'resolveOther("sample-id");')).toEqual([]);
+  });
+});
+
 const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
 const GATE = "scripts/audit/capability-lookup-gate.mjs";
 const PACK = "@example/pack";
@@ -122,12 +142,19 @@ const entry = { id: "sample-id", issue: "cinatra#1", reason: "Nothing looks it u
 const list = (entries = [], stage = 1, wrappers = []) => ({ stage, entries, wrappers });
 const lookup = 'ctx.capabilities.resolveProviders("sample-id")';
 
-function check({ base = { [LIST]: list([entry]) }, head = list(), core = "", pack = "", packFile = "src/index.ts", missing, dev = false, extra = {} } = {}) {
+function check({ base = { [LIST]: list([entry]) }, head = list(), core = "", pack = "", packFile = "src/index.ts", packLink, missing, dev = false, extra = {} } = {}) {
   const extension = makeFloorRepo({
     base: { "src/a.ts": "// λ", [packFile]: pack, "src/index.spec.ts": lookup, "fixtures/a.ts": lookup },
     head: { [packFile]: pack ? "" : lookup },
   });
   try {
+    if (packLink) {
+      fixtureGit(extension.root, ["checkout", "-q", "--detach", "origin/main"]);
+      symlinkSync(packLink, join(extension.root, "src/link.ts"));
+      fixtureGit(extension.root, ["add", "-A"]);
+      fixtureGit(extension.root, ["commit", "-q", "-m", "link"]);
+      fixtureGit(extension.root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    }
     const pin = { packageName: PACK, resolvedSha: fixtureGit(extension.root, ["rev-parse", "origin/main"]).trim() };
     const repo = makeFloorRepo({
       base,
@@ -214,6 +241,12 @@ describe("pinned code and recorded ids", () => {
     for (const folder of ["fixtures", "test", "design-fixtures"]) {
       refuses({ pack: lookup, packFile: `src/app/${folder}/page.tsx` }, "No lookup for sample-id");
     }
+  });
+
+  it("does not read a link in a pack", () => {
+    // Git keeps the target of a link as the content of its blob, so this one would read as a lookup.
+    refuses({ pack: "// no lookup", packLink: lookup }, "No lookup for sample-id");
+    expect(check({ pack: lookup, packLink: lookup }).ok).toBe(true);
   });
 
   it("requires unique ids and numeric issue references", () => {

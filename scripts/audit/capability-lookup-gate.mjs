@@ -85,14 +85,26 @@ export function declarations(sources) {
   return constants;
 }
 
+/** The names of the functions a source declares at its top level: function declarations, and constants that hold a function. */
+function declaredFunctions(source, exportedOnly) {
+  return source.statements
+    .filter((node) => !exportedOnly || node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword))
+    .flatMap((node) => {
+      if (ts.isFunctionDeclaration(node)) return node.name ? [node.name.text] : [];
+      if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) return [];
+      return node.declarationList.declarations.filter(({ name, initializer }) => {
+        const value = unwrap(initializer);
+        return ts.isIdentifier(name) && value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+      }).map(({ name }) => name.text);
+    });
+}
+
 /** The `resolve*` functions the registry exports and the `resolve*` members of the capability port. */
 export function lookupNames(registry, port) {
-  const exported = parse(REGISTRY, registry).statements.filter((node) => ts.isFunctionDeclaration(node) &&
-    node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
   const type = parse(PORT, port).statements.find((node) => ts.isTypeAliasDeclaration(node) && node.name.text === PORT_TYPE);
   const members = type && ts.isTypeLiteralNode(type.type) ? [...type.type.members] : [];
-  const names = (nodes) => nodes.map((node) => node.name?.text).filter((name) => name?.startsWith("resolve"));
-  const [own, ported] = [names(exported), names(members)];
+  const own = declaredFunctions(parse(REGISTRY, registry), true).filter((name) => name.startsWith("resolve"));
+  const ported = members.map((node) => node.name?.text).filter((name) => name?.startsWith("resolve"));
   if (!own.length) throw new Error(`No lookup function found in ${REGISTRY}`);
   if (!ported.length) throw new Error(`No lookup member found in ${PORT_TYPE} of ${PORT}`);
   return new Set([...own, ...ported]);
@@ -111,9 +123,7 @@ export function lookups(source, constants, names, wrappers = new Map(), used = n
     else for (const spec of bindings.elements) imported.set(spec.name.text, (spec.propertyName ?? spec.name).text);
   }
   // The registry calls the lookup functions that it declares without an import.
-  if (source.fileName === REGISTRY) {
-    for (const node of source.statements) if (ts.isFunctionDeclaration(node) && node.name) imported.set(node.name.text, node.name.text);
-  }
+  if (source.fileName === REGISTRY) for (const name of declaredFunctions(source, false)) imported.set(name, name);
   const member = (node) => {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
     if (!ts.isElementAccessExpression(node)) return undefined;
