@@ -441,15 +441,6 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
     expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/no answer arrived/));
   });
 
-  it("a list step: the pick", async () => {
-    ask(LIST, {});
-    draw();
-    await waitFor(() => expect(document.body.textContent).toContain("Pick one"));
-    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Pick one")!);
-    await pressContinue();
-    expect(sentText()).toContain('"listIds":["L1"]');
-  });
-
   const pickOne = () =>
     fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Pick one")!);
 
@@ -471,7 +462,7 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
       condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === DRAWN,
       renderer: PickedAsDrawn as never,
     });
-    ask(DRAWN, {});
+    ask(DRAWN, { type: "object", properties: { listIds: { type: "array", items: { type: "string" } } } });
     draw();
     await waitFor(() => expect(document.body.textContent).toContain("Picked: One"));
     await pressContinue();
@@ -481,7 +472,7 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
   // red-first-pin: run panel: a send that fails keeps the pick for the next press
   // red-first-pin: stepper: a send that fails keeps the pick for the next press
   it(`${_name}: a send that fails keeps the pick for the next press`, async () => {
-    ask(LIST, {});
+    ask(LIST, { type: "object", properties: { listIds: { type: "array", items: { type: "string" } } } });
     draw();
     await waitFor(() => expect(document.body.textContent).toContain("Pick one"));
     await act(async () => {});
@@ -507,6 +498,33 @@ it("stepper: the declared fields are what the run resumes with, also where the v
   fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Name it")!);
   await pressContinue();
   expect(sentText()).toBe(JSON.stringify({ listName: "Spring" }));
+});
+
+// cinatra#5291: a step that declares its choice sends the picked ids as they are,
+// on both run panels, whatever its component's name ends in. No note is built
+// from the name of one pack's step.
+describe.each(SURFACES.filter(([name]) => name === "run panel" || name === "stepper"))("%s: a declared choice of a list step", (_name, draw) => {
+  it("is what the run resumes with, under the former list step's name too", async () => {
+    const former = "@cinatra-test/pack-agent-former:list-picker";
+    fieldRendererRegistry.register({
+      id: former,
+      priority: 100,
+      midRunHitl: true,
+      condition: (_f: string, schema: unknown, ctx: { xRenderer?: string }) =>
+        (schema as { "x-renderer"?: unknown })?.["x-renderer"] === former || ctx.xRenderer === former,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange({ listIds: ["L1"] })}>
+          Pick one
+        </Button>
+      )) as never,
+    });
+    ask(former, { type: "object", properties: { listIds: { type: "array", items: { type: "string" } } } });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Pick one"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Pick one")!);
+    await pressContinue();
+    expect(sentText()).toBe(JSON.stringify({ listIds: ["L1"] }));
+  });
 });
 
 // The step view draws no JSON box for the product's own form: it draws a Continue alone.
@@ -588,7 +606,7 @@ describe("the server never turns a missing answer into an approval", () => {
     ["a press", SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, PRESS],
     ["no values", SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, undefined],
     ["an empty box", SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, ""],
-    ["a press beside what another component holds", LIST, {}, { ...PRESS, shown: "row" }],
+    ["a press beside what another component holds", FINAL_LIST, {}, { ...PRESS, shown: "row" }],
   ])("keeps the plain approve of a question without fields: %s", async (_what, id, schema, values) => {
     ask(id, schema);
     expect(await approveReviewTask(TASK, values)).toEqual({ ok: true });
@@ -683,10 +701,11 @@ describe("the server never turns a missing answer into an approval", () => {
     expect(sentText()).toBe(MARKER);
   });
 
+  // The call names no renderer: the code before cinatra#5291 read one for the list step.
+  // red-first-expect: Cannot read properties of undefined (reading 'endsWith')
   it("files join the answer, and never the approval marker in its place", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,
-      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       schema: ONE_FIELD,
       payload: { topic: "Winter travel" },
       attachments: [FILE as never],
