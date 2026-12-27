@@ -23,15 +23,25 @@ const LICENSE_WORDING = {
     "8. Limitation of Liability",
     "9. Accepting Warranty or Additional Liability",
   ],
+  // The four sentences in full. Between two parts stand the words that the official text
+  // marks as optional ("including the next paragraph") or as replaceable (who is not liable).
   MIT: [
-    "Permission is hereby granted, free of charge, to any person obtaining a copy",
-    "to deal in the Software without restriction",
+    `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+    to permit persons to whom the Software is furnished to do so, subject to the following conditions:`,
     "The above copyright notice and this permission notice",
-    "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND",
+    "shall be included in all copies or substantial portions of the Software.",
+    `THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+    THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE`,
+    `BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+    ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`,
   ],
 };
 
-const words = (text) => ` ${(text.toLowerCase().match(/[\p{L}\p{Nd}]+/gu) ?? []).join(" ")} `;
+// Markup is no word of the text: a tag, a comment and a character reference count as a space.
+const MARKUP = /<!--.*?-->|<\/?[a-z][^<>]*>|&(?:[a-z]+|#\d+|#x[\da-f]+);/gis;
+const words = (text) => ` ${(text.replace(MARKUP, " ").toLowerCase().match(/[\p{L}\p{Nd}]+/gu) ?? []).join(" ")} `;
 
 function holdsInOrder(text, parts) {
   const read = words(text);
@@ -47,8 +57,8 @@ function holdsInOrder(text, parts) {
 }
 
 export function licenseTextFindings(pkg, paths, readText) {
-  const name = typeof pkg.license === "string" ? pkg.license.trim() : "";
-  if (!Object.hasOwn(LICENSE_WORDING, name)) return [];
+  const name = pkg.license;
+  if (typeof name !== "string" || !Object.hasOwn(LICENSE_WORDING, name)) return [];
   const files = paths.filter((path) => LICENSE_FILE.test(path));
   if (files.length === 0 || files.some((file) => holdsInOrder(readText(file), LICENSE_WORDING[name]))) return [];
   return [{

@@ -21,8 +21,22 @@ copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 `;
+// The four sentences of the license, and the numbered sections with the text around them.
+const SENTENCES = [
+  MIT.slice(MIT.indexOf("Permission"), MIT.indexOf("The above")),
+  MIT.slice(MIT.indexOf("The above"), MIT.indexOf("THE SOFTWARE IS")),
+  MIT.slice(MIT.indexOf("THE SOFTWARE IS"), MIT.indexOf("IN NO EVENT")),
+  MIT.slice(MIT.indexOf("IN NO EVENT")),
+];
+const PARTS = APACHE.split(/^(?= {3}\d\. )/m);
+const without = (n) => PARTS.filter((_, i) => i !== n).join("");
+const swapped = [...PARTS.slice(0, 3), PARTS[4], PARTS[3], ...PARTS.slice(5)].join("");
 const NOTICE = 'Licensed under the Apache License, Version 2.0 (the "License");\nyou may not use this file except in compliance with the License.\n';
 
 function found(license, files) {
@@ -36,14 +50,29 @@ describe("reported", () => {
     ["the text of another license under the name MIT", "MIT", APACHE],
     ["the text of another license under the name Apache-2.0", "Apache-2.0", MIT],
     ["only the short notice of the license", "Apache-2.0", NOTICE],
-    ["a text with one section left out", "Apache-2.0", APACHE.replace("6. Trademarks.", "")],
-    ["a text with its sections in another order", "Apache-2.0", APACHE.replace("3. Grant of Patent License", "X").replace("8. Limitation of Liability", "3. Grant of Patent License. 8. Limitation of Liability")],
+    ["a text with two sections in the other order", "Apache-2.0", swapped],
     ["a blank file", "MIT", " \n"],
   ])("%s", (_, license, text) => {
     const [first, ...rest] = found({ license }, { LICENSE: text });
     expect(rest).toEqual([]);
     expect(first).toMatchObject({ rule: RULE, file: "LICENSE" });
     expect(first.detail).toContain(`Put the full text of ${license} in the file`);
+  });
+
+  it("the text of Apache-2.0 without any one of its sections", () => {
+    expect(PARTS).toHaveLength(10);
+    for (let n = 1; n < PARTS.length; n += 1) expect(found({ license: "Apache-2.0" }, { LICENSE: without(n) }), `section ${n}`).toHaveLength(1);
+  });
+
+  it("the text of MIT without any one of its sentences", () => {
+    for (const sentence of SENTENCES) expect(found({ license: "MIT" }, { LICENSE: MIT.replace(sentence, "") }), sentence).toHaveLength(1);
+  });
+
+  it("the text of MIT with a word of a sentence left out", () => {
+    for (const word of ["sublicense, ", "substantial ", "EXPRESS OR\n", "TORT "]) {
+      expect(MIT).toContain(word);
+      expect(found({ license: "MIT" }, { LICENSE: MIT.replace(word, "") }), word).toHaveLength(1);
+    }
   });
 
   it.each(["LICENSE.md", "license.txt", "COPYING"])("another text in the file %s", (file) => {
@@ -64,6 +93,19 @@ describe("accepted", () => {
     expect(found({ license: "Apache-2.0" }, { "LICENSE.md": APACHE.replace(/^ +(\d\. [A-Z][A-Za-z ]+)\./gm, "## $1\n\n") })).toEqual([]);
   });
 
+  // red-first-pin: accepts the text with tags, comments and character references in it
+  it("accepts the text with tags, comments and character references in it", () => {
+    const html = `<p class="x">${MIT.replace("hereby", "<strong>hereby</strong>").replace("obtaining a", "obtaining<br/>a <!-- a <b>comment</b> of two\nlines -->").replace('"AS IS"', "&quot;AS&#160;IS&quot;")}</p>`;
+    expect(found({ license: "MIT" }, { "LICENSE.md": html })).toEqual([]);
+  });
+
+  // red-first-pin: accepts the optional and the replaced words of the official text of MIT
+  it("accepts the optional and the replaced words of the official text of MIT", () => {
+    const text = MIT.replace("permission notice shall", "permission notice (including the next paragraph) shall").replace("AUTHORS OR COPYRIGHT HOLDERS", "EXAMPLE ORG");
+    expect(text).toContain("EXAMPLE ORG BE LIABLE");
+    expect(found({ license: "MIT" }, { LICENSE: text })).toEqual([]);
+  });
+
   // red-first-pin: accepts a package whose second license file holds the text
   it("accepts a package whose second license file holds the text", () => {
     expect(found({ license: "MIT" }, { COPYING: APACHE, "LICENSE.md": MIT })).toEqual([]);
@@ -76,7 +118,7 @@ describe("accepted", () => {
 
   // red-first-pin: gives no finding for a license whose text is not read
   it("gives no finding for a license whose text is not read", () => {
-    for (const license of ["ISC", "MIT OR Apache-2.0", "SEE LICENSE IN LICENSE", "toString", { type: "MIT" }]) {
+    for (const license of ["ISC", " MIT ", "mit", "MIT OR Apache-2.0", "SEE LICENSE IN LICENSE", "toString", { type: "MIT" }]) {
       expect(found({ license }, { LICENSE: APACHE }), JSON.stringify(license)).toEqual([]);
     }
     expect(found({ licenses: "MIT" }, { LICENSE: APACHE })).toEqual([]);
