@@ -1,0 +1,60 @@
+import { Agent, get } from "node:http"
+import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
+import { connect, freshDatabase } from "./database"
+
+const name = "@sample/ink-connector"
+export const record: NormalizedExtensionRecord = {
+  packageName: name, scope: "sample", kind: "connector", version: "1.0.0", sourceDir: "", serverEntry: "./register",
+  hasOas: false, hasMcpModule: false, hasSetupPage: false, hasSettingsPage: false, uiSurface: null,
+  configSchema: null, requestedHostPorts: ["capabilities", "ui", "authSession"], providesExternalMcpToolbox: false,
+  sdkAbiRange: null, dependencies: [], displayName: "Ink", logo: null,
+  accessConfig: { formatVersion: 1, access: { scope: { only: "admin" } } },
+}
+
+export function register({ ui, capabilities }: ExtensionHostContext) {
+  const service = capabilities.resolveProviders("nango-system")[0].impl
+  const config = capabilities.resolveProviders("@cinatra-ai/host:connector-config")[0].impl as HostConnectorConfigService
+  const mode = process.env.INK
+  const changed = mode === "changed"
+  const url = "http://connection-service.invalid"
+  const headers = { authorization: "Bearer " + process.env.SERVICE_KEY }
+
+  ui.registerAction({ id: "storeInk", async handler(input) {
+    const credentials = { apiKey: (input as { token: string }).token }
+    const providerConfigKey = "ink"
+    const connectionId = "ink-main"
+    await service.ensureNangoIntegration({ providerConfigKey, provider: "ink", displayName: changed ? "Paper" : "Ink" })
+    if (mode === "same" || changed) {
+      if (!changed) config.read("ink", null)
+      const response = await fetch(url + "/connections", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json", ...(changed && { "x-ink": "paper" }) },
+        body: JSON.stringify({ provider_config_key: providerConfigKey, connection_id: connectionId, credentials }),
+      })
+      await response.json()
+      if (!response.ok) throw new Error("Import failed")
+    } else {
+      await service.importNangoConnection({ providerConfigKey, connectionId, credentials })
+    }
+    config.write("ink", { color: "blue", ...(changed && { draft: true }),
+      ...(mode === "key in a row" && credentials) })
+    await connect(freshDatabase(), client =>
+      client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ('ink', NULL, $1::jsonb)", [changed ? "null" : null]))
+    if (changed) setTimeout(() => {
+      void fetch(url + "/integrations", { headers })
+      config.write("ink", { color: "red" })
+    }, 200)
+    if (mode === "elsewhere") {
+      await new Promise<void>((resolve, reject) => {
+        get("http://ink.invalid/check", { agent: new Agent() }, res => {
+          res.resume()
+          resolve()
+        }).on("error", reject)
+      }).catch(() => undefined)
+    }
+    if (mode === "unknown") {
+      await fetch(url + "/unknown", { headers }).then(response => response.json()).catch(() => undefined)
+    }
+    return { flag: changed ? "false" : false }
+  } })
+}

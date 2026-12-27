@@ -4397,6 +4397,12 @@ jobs:
         shell: bash
         run: pnpm test:typed-schedule-adjust
 
+      # Record connector actions against the product tables in a separate database.
+      - name: Connector behaviour — real-DB tier (cinatra#7378)
+        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
+        shell: bash
+        run: pnpm test:connector-behaviour
+
       # cinatra#2936 (epic #2926 W6). Plan (B) section 6, Conformance, verbatim:
       # "The lifecycle-screens epic's own gates — the one-card gate, the
       # host-parity ratchet, the held-turn card contract — stay green through
