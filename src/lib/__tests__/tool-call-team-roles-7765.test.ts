@@ -32,8 +32,6 @@ const PEOPLE: Record<string, Person> = {
   // Administers the organization and no team.
   eve: { orgs: { studio: "admin" }, teams: [] },
 };
-// Was an administrator of the team and is an ordinary member now.
-PEOPLE.cem = PEOPLE.bea!;
 
 const PROJECTS = [
   { id: "p-art", level: "team", owner: "art" },
@@ -148,7 +146,6 @@ describe("a person's own call", () => {
     ["dan", { board: "team_admin" }, [grant("p-studio", "read", "organization")], "member"],
     ["eve", undefined, [grant("p-studio", "admin", "organization")], "org_admin"],
     ["bea", { art: "member" }, [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")], "member"],
-    ["cem", { art: "member" }, [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")], "member"],
   ])("%s has the same rights on a page and through a tool", async (id, teamRoles, projectGrants, orgRole) => {
     const page = await onPage(id);
     expect(page).toEqual({
@@ -161,6 +158,21 @@ describe("a person's own call", () => {
     });
     expect(rightsOf(await throughTool(id))).toEqual(page);
     expect(rightsOf(await throughTool(id, { frame: { delegatedActor: inChat(id) } }))).toEqual(page);
+  });
+
+  // red-first-expect: to match object
+  it("a former administrator has the rights of a member from the next call on", async () => {
+    const frame: McpRequestContext = { orgRole: "org_admin" };
+    PEOPLE.cem = { orgs: { studio: "admin" }, teams: [{ id: "art", org: "studio", role: "admin" }] };
+    expect(await throughTool("cem", { frame })).toMatchObject({ teamRoles: { art: "team_admin" }, orgRole: "org_admin" });
+    PEOPLE.cem = PEOPLE.bea!;
+    const now = rightsOf(await throughTool("cem", { frame }));
+    expect(now).toMatchObject({
+      teamRoles: { art: "member" },
+      projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")],
+      orgRole: "member",
+    });
+    expect(now).toEqual(await onPage("cem"));
   });
 
   // red-first-expect: to match object

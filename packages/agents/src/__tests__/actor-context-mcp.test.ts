@@ -7,13 +7,15 @@
 // The two roads are compared with the real readers in
 // src/lib/__tests__/tool-call-team-roles-7765.test.ts.
 //
-// red-first-pin: reads nothing and leaves teamIds/projectIds undefined when the user id is missing
-// red-first-pin: reads nothing and leaves teamIds/projectIds undefined when the organization is null
+// red-first-pin: reads no team and no project and leaves teamIds/projectIds undefined when the user id is missing
+// red-first-pin: reads no team and no project and leaves teamIds/projectIds undefined when the organization is null
+// red-first-pin: a run takes the organization role of the request frame for the frame's own person
+// red-first-pin: a run does not take the organization role of the request frame for another person
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
-import { readTeamsForUser } from "@/lib/better-auth-db";
+import { readProjectGrantsForUser, readTeamsForUser } from "@/lib/better-auth-db";
 import { actorContextFromMcpRequest } from "../auth-policy";
 
 // ---------------------------------------------------------------------------
@@ -60,12 +62,13 @@ describe("actorContextFromMcpRequest", () => {
   it.each([
     ["the user id is missing", {}, "org-1"],
     ["the organization is null", { userId: "user-1" }, null],
-  ])("reads nothing and leaves teamIds/projectIds undefined when %s", async (_label, who, orgId) => {
+  ])("reads no team and no project and leaves teamIds/projectIds undefined when %s", async (_label, who, orgId) => {
     const actor = { ...who, source: "ui" } as unknown as PrimitiveActorContext;
     const result = await actorContextFromMcpRequest(actor, orgId);
 
     expect(resolveActorGrantsForUserInOrg).not.toHaveBeenCalled();
     expect(readTeamsForUser).not.toHaveBeenCalled();
+    expect(readProjectGrantsForUser).not.toHaveBeenCalled();
     expect(result.teamIds).toBeUndefined();
     expect(result.projectIds).toBeUndefined();
   });
@@ -91,5 +94,18 @@ describe("actorContextFromMcpRequest", () => {
       () => actorContextFromMcpRequest(actor, "org-1"),
     );
     expect(result.orgRole).toBe("member");
+  });
+
+  it.each([
+    ["takes the organization role of the request frame for the frame's own person", "user-1", "org_admin"],
+    ["does not take the organization role of the request frame for another person", "someone-else", undefined],
+  ])("a run %s", async (_label, userId, orgRole) => {
+    const actor = { userId, source: "mcp" } as unknown as PrimitiveActorContext;
+    const result = await inStore(
+      { orgId: "org-1", userId: "user-1", orgRole: "org_admin", runId: "run-1" },
+      () => actorContextFromMcpRequest(actor, "org-1"),
+    );
+    expect(readTeamsForUser).toHaveBeenCalledWith(userId, "org-1");
+    expect(result.orgRole).toBe(orgRole);
   });
 });
