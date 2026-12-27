@@ -270,7 +270,7 @@ function canonical(value: unknown): unknown {
 export function continueBindingDigest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }
-export function continueGateDigest(gate: ContinueGateSnapshot): string {
+export function continueGateDigest(gate: Omit<ContinueGateSnapshot, "storedInputSchema">): string {
   return continueBindingDigest({runId:gate.runId, reviewTaskId:gate.reviewTaskId,
     xRenderer:gate.xRenderer,inputSchema:gate.inputSchema,materializedAt:gate.materializedAt});
 }
