@@ -30,7 +30,12 @@ function mcpText(text: string) {
   return { content: [{ type: "text", text }] };
 }
 
-type ToolAnswer = ReturnType<typeof mcpText> & { isError?: boolean };
+/** An answer of several text items. */
+function mcpTexts(...texts: string[]) {
+  return { content: texts.map((text) => ({ type: "text", text })) };
+}
+
+type ToolAnswer = { content: { type: string; text?: string }[]; isError?: boolean };
 
 const EPISODE = {
   name: "Acme Corp",
@@ -52,7 +57,9 @@ function projectedMarks() {
   return runPg.mock.calls.filter(([call]) => /SET\s+graphiti_sync_status = 'synced'/.test(call.queries[0].text));
 }
 
-const { addEpisode, deleteEpisode } = await import("../graphiti-client");
+const {
+  addEpisode, addTriplet, clearGraph, deleteEpisode, getEpisodeEntities, getEpisodes, searchNodes,
+} = await import("../graphiti-client");
 const { projectObjectToGraphiti } = await import("../graphiti-projector");
 
 beforeEach(() => {
@@ -118,6 +125,12 @@ describe("one episode = one usage row", () => {
     ["an MCP error with JSON", { ...mcpText(ACCEPTED), isError: true }],
     ["an MCP error with text", { ...mcpText("private episode"), isError: true }],
     ["the indexer's own refusal", mcpText('{"error":"private episode"}')],
+    ["the acknowledgement before a refusal", mcpTexts(ACCEPTED, '{"error":"private episode"}')],
+    ["a refusal before the acknowledgement", mcpTexts('{"error":"private episode"}', ACCEPTED)],
+    ["the acknowledgement before broken JSON", mcpTexts(ACCEPTED, '{"error":"private episode')],
+    ["the acknowledgement before an item without text", { content: [...mcpText(ACCEPTED).content, { type: "image" }] }],
+    ["an item without text before the acknowledgement", { content: [{ type: "image" }, ...mcpText(ACCEPTED).content] }],
+    ["two acknowledgements", mcpTexts(ACCEPTED, ACCEPTED)],
     ["a transport error", new Error("connection refused")],
     ["a time-out", new DOMException("Timed out", "TimeoutError")],
   ])("counts the episode and marks the row as projected only for the real acknowledgement: %s", async (label, answer) => {
@@ -146,6 +159,31 @@ describe("one episode = one usage row", () => {
     await expect(deleteEpisode({ uuid: "ep-1" })).rejects.toThrow(
       "Graphiti delete_episode: request refused",
     );
+  });
+
+  const REFUSAL = '{"error":"private episode"}';
+  const LISTS = '{"message":"ok","nodes":[],"edges":[]}';
+  const calls: [string, () => Promise<unknown>, string][] = [
+    ["delete_episode", () => deleteEpisode({ uuid: "ep-1" }), '{"message":"ok"}'],
+    ["clear_graph", () => clearGraph({ group_ids: ["g-1"] }), '{"message":"ok"}'],
+    ["add_triplet", () => addTriplet({
+      source_node_name: "a", edge_name: "b", fact: "c", target_node_name: "d", group_id: "g-1",
+    }), LISTS],
+    ["get_episode_entities", () => getEpisodeEntities({ episode_uuids: ["ep-1"] }), LISTS],
+    ["search_nodes", () => searchNodes({ query: "a" }), '{"message":"ok","nodes":[]}'],
+    ["get_episodes", () => getEpisodes({ group_ids: ["g-1"] }), '{"message":"ok","episodes":[]}'],
+  ];
+
+  it.each(calls)("%s fails when the indexer refuses, in any item of the answer", async (_tool, call, success) => {
+    mockCallTool.mockResolvedValue(mcpText(success));
+    await call();
+
+    for (const answer of [mcpText(REFUSAL), mcpTexts(success, REFUSAL), mcpTexts(REFUSAL, success), mcpText("{}")]) {
+      mockCallTool.mockResolvedValue(answer);
+      const outcome = await call().then(() => null, (error: unknown) => error as Error);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome?.message).not.toContain("private episode");
+    }
   });
 
   it("never lets a metering failure break the projection path", async () => {

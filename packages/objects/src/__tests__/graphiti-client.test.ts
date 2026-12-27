@@ -290,8 +290,8 @@ describe("graphiti-client (MCP)", () => {
       expect(mockClose).toHaveBeenCalledOnce();
     });
 
-    it("deleteEpisode and clearGraph resolve void without parsing the payload", async () => {
-      mockCallTool.mockResolvedValue(mcpText({ anything: true }));
+    it("deleteEpisode and clearGraph resolve void on the acknowledgement", async () => {
+      mockCallTool.mockResolvedValue(mcpText({ message: "ok" }));
       const { deleteEpisode, clearGraph } = await import("../graphiti-client");
       await expect(deleteEpisode({ uuid: "ep-1" })).resolves.toBeUndefined();
       await expect(clearGraph({ group_ids: ["cinatra-default"] })).resolves.toBeUndefined();

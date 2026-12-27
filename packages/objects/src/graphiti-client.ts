@@ -34,7 +34,7 @@ import type {
   EntityEdge,
 } from "./graphiti-types";
 import {
-  addEpisodeResultSchema,
+  acknowledgementSchema,
   searchNodesResultSchema,
   getEpisodesResultSchema,
   addTripletResultSchema,
@@ -124,7 +124,7 @@ const GRAPHITI_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "legacy"
 // and SDK failures with plain errors carrying only the failure kind and code.
 // Connection failures, aborts and local errors pass through. Result schemas
 // run outside callMcp, so their validation errors also reach callers intact.
-// A stated tool error and a refused episode name the tool only.
+// A stated tool error and a missing acknowledgement name the tool only.
 // ---------------------------------------------------------------------------
 function graphitiError(toolName: string, error: unknown): unknown {
   const prefix = `Graphiti ${toolName}: `;
@@ -158,8 +158,10 @@ async function callMcp(toolName: string, args: Record<string, unknown>): Promise
     await client.connect(transport);
     const result = await client.callTool({ name: toolName, arguments: args });
     if (result.isError === true) throw new Error(`Graphiti ${toolName}: request refused`);
-    const textItem = (result.content ?? []).find((c) => c.type === "text");
-    if (!textItem || !("text" in textItem) || typeof textItem.text !== "string") {
+    // Every tool of the indexer answers with one item. A second item could hold a refusal, so it is never skipped.
+    const [textItem, ...further] = result.content ?? [];
+    if (further.length > 0) throw new Error(`Graphiti ${toolName}: unexpected response format (more than one item)`);
+    if (textItem?.type !== "text" || typeof textItem.text !== "string") {
       throw new Error(`Graphiti ${toolName}: unexpected response format (no text content)`);
     }
     return JSON.parse(textItem.text);
@@ -194,9 +196,8 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResult> {
   // Tool is named "add_memory" in knowledge-graph-mcp 1.0.x (not "add_episode")
   const raw = await callMcp("add_memory", input as Record<string, unknown>);
-  // The indexer states its own refusals as `{ error }` without `isError`. Only its acknowledgement is an accepted
-  // episode; any other answer is neither counted nor marked as projected.
-  const accepted = addEpisodeResultSchema.safeParse(raw);
+  // Only the acknowledgement is an accepted episode; any other answer is neither counted nor marked as projected.
+  const accepted = acknowledgementSchema.safeParse(raw);
   if (!accepted.success) throw new Error("Graphiti add_memory: the episode was not accepted");
   recordEpisodeUsage();
   return accepted.data;
@@ -269,12 +270,18 @@ export async function getEpisodes(input: GetEpisodesInput): Promise<GetEpisodesR
   return getEpisodesResultSchema.parse(raw);
 }
 
+/** For a tool whose answer carries nothing but its acknowledgement. */
+async function callAcknowledged(toolName: string, args: Record<string, unknown>): Promise<void> {
+  const answer = acknowledgementSchema.safeParse(await callMcp(toolName, args));
+  if (!answer.success) throw new Error(`Graphiti ${toolName}: not acknowledged`);
+}
+
 export async function deleteEpisode(input: DeleteEpisodeInput): Promise<void> {
-  await callMcp("delete_episode", input as Record<string, unknown>);
+  await callAcknowledged("delete_episode", input as Record<string, unknown>);
 }
 
 export async function clearGraph(input: ClearGraphInput): Promise<void> {
-  await callMcp("clear_graph", input as Record<string, unknown>);
+  await callAcknowledged("clear_graph", input as Record<string, unknown>);
 }
 
 export async function getStatus(): Promise<{ status: "connected" | "not_connected"; detail: string }> {
