@@ -168,7 +168,7 @@ export function bindArtifactReviewGateSeam(): void {
       try {
         const { readArtifactRepresentationText, isExtensionArtifactTextMime } =
           await import("@/lib/artifacts/artifact-representation-text");
-        const result = await readArtifactRepresentationText({ orgId, artifactId, representationRevisionId });
+        const result = await readArtifactRepresentationText({ orgId, artifactId, representationRevisionId, wholeAsRecorded: true });
         if (result.artifactId !== artifactId || result.representationRevisionId !== representationRevisionId ||
           result.truncated !== false || !isExtensionArtifactTextMime(result.mime) || typeof result.text !== "string") return null;
         return { text: result.text };

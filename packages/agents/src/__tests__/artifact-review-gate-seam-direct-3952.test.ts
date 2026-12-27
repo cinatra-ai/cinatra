@@ -81,7 +81,7 @@ describe("the actual artifact-review gate seam", () => {
     store.readArtifactRepresentationText.mockResolvedValueOnce(result);
     // red-first-expect: the seam returns the pinned revision text
     expect(await seam.readRevisionText?.(input), "the seam returns the pinned revision text").toEqual({ text: "draft" });
-    expect(store.readArtifactRepresentationText).toHaveBeenCalledExactlyOnceWith(input);
+    expect(store.readArtifactRepresentationText).toHaveBeenCalledExactlyOnceWith({ ...input, wholeAsRecorded: true });
     for (const change of [{ truncated: true }, { representationRevisionId: "other" }, { artifactId: "other" },
       { mime: "application/octet-stream" }]) {
       store.readArtifactRepresentationText.mockResolvedValueOnce({ ...result, ...change });

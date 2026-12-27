@@ -89,6 +89,18 @@ describe("the arguments of a publishing step's own call", () => {
     expect(args(`{{ ${name} | tojson }}`, JSON.stringify(value), { surfaced: { [name]: value }, contents })).toBe(NOT_SHOWN);
   });
 
+  it("compares a number as the approved item writes it, not as it is rounded", () => {
+    const serves = (written: string, value: unknown) => args("{{ y | tojson }}", JSON.stringify(value),
+      { surfaced: { y: value }, contents: [`{"other":0.10000000000000000001,"cinatraCall":{"y":${written}}}`] });
+    for (const [written, value] of [["1.0000000000000001", 1], ['{"amount":[0.30000000000000001]}', { amount: [0.3] }],
+      ["1e-400", 0], ["9007199254740993", 9007199254740992], ["-1.0000000000000001", -1]] as const) {
+      expect([NOT_SHOWN, UNREADABLE], `a rounded number is not the approved one: ${written}`).toContain(serves(written, value));
+    }
+    for (const [written, value] of [["1.50", 1.5], ["1e2", 100], ["100", 100], ["0.1", 0.1], ["0.0", 0], ["-2.5E-7", -2.5e-7]] as const) {
+      expect(serves(written, value), written).toBe(JSON.stringify(value));
+    }
+  });
+
   it("the step lists a tool only by its own fixed call of the host's route", () => {
     expect(typeof mod.assertPassthroughStepTool).toBe("function");
     const listed = (...nodes: object[]) => {

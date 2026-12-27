@@ -8,11 +8,11 @@
  * could not read their own items. The fixture mime below is a test fixture,
  * not a real pack's type.
  */
-// red-first-expect: isExtensionArtifactTextMime is not a function
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ORG = "org-1";
-const rows = new Map<string, { mime: string; text: string }>();
+const rows = new Map<string, { mime: string; text: string; recorded?: string; hash?: boolean }>();
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
@@ -22,7 +22,10 @@ vi.mock("@/lib/artifacts/artifact-service", () => ({
 vi.mock("@/lib/artifacts/artifact-read", () => ({
   resolveArtifactVersionForServe: (input: { artifactId: string }) => {
     const row = rows.get(input.artifactId);
-    return row ? { mime: row.mime, storageKey: input.artifactId } : null;
+    if (!row) return null;
+    const recorded = Buffer.from(row.recorded ?? row.text, "utf8");
+    return { mime: row.mime, storageKey: input.artifactId, sizeBytes: recorded.length,
+      ...(row.hash === false ? {} : { sha256: createHash("sha256").update(recorded).digest("hex") }) };
   },
 }));
 vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
@@ -78,5 +81,33 @@ describe("readArtifactRepresentationText with a +json representation", () => {
     await expect(readArtifactRepresentationText({ orgId: ORG, artifactId: "pic-1" })).rejects.toMatchObject({
       reason: "not-text",
     });
+  });
+});
+
+describe("readArtifactRepresentationText for the whole recorded revision", () => {
+  const read = (wholeAsRecorded: boolean) =>
+    readArtifactRepresentationText({ orgId: ORG, artifactId: "art-1", wholeAsRecorded });
+
+  it("serves the text whose size and hash are the recorded ones", async () => {
+    rows.set("art-1", { mime: "text/plain", text: "draft-final é" });
+    expect(await read(true)).toMatchObject({ text: "draft-final é", truncated: false });
+    rows.set("art-1", { mime: "text/plain", text: "draft-final", hash: false });
+    expect(await read(true)).toMatchObject({ text: "draft-final" });
+  });
+
+  it.each([
+    ["shorter", "draft", false],
+    ["longer", "draft-final!", false],
+    ["of the same length", "draft-finaL", true],
+  ])("refuses a stored file that became %s", async (_, text, hash) => {
+    rows.set("art-1", { mime: "text/plain", text, recorded: "draft-final", hash });
+    // red-first-expect: promise resolved
+    await expect(read(true)).rejects.toMatchObject({ reason: "not-as-recorded" });
+    expect(await read(false)).toMatchObject({ text, truncated: false });
+  });
+
+  it("refuses a revision longer than the cap", async () => {
+    rows.set("art-1", { mime: "text/plain", text: "a".repeat(256 * 1024 + 1) });
+    await expect(read(true)).rejects.toMatchObject({ reason: "not-as-recorded" });
   });
 });

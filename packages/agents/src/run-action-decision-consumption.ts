@@ -671,10 +671,26 @@ export function assertPassthroughStepTool(source: string, stepId: string, toolNa
   return { flow, data: calls[0] as Json };
 }
 
+/** A JSON number as its digits without outer zeros and its power of ten, so two spellings of one number are equal. Null for a
+ *  text of more than 100 characters: no number JavaScript prints is that long. */
+function decimalOf(text: string): string | null {
+  if (text.length > 100) return null;
+  const [, sign, whole, fraction = "", power = "0"] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text) ?? [];
+  if (whole === undefined) return null;
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const kept = digits.replace(/0+$/, "");
+  return kept === "" ? "0" : `${sign}${kept}e${Number(power) - fraction.length + digits.length - kept.length}`;
+}
+
+/** `JSON.parse` rounds a number JavaScript cannot hold. Such a number becomes a symbol, which equals no JSON value. */
+function keepWrittenNumber(_key: string, value: unknown, context?: { source?: string }): unknown {
+  return typeof value !== "number" || decimalOf(context?.source ?? "") === decimalOf(String(value)) ? value : Symbol("rounded");
+}
+
 function revisionHolds(text: string, name: string, value: unknown): boolean {
   if (isDeepStrictEqual(text, value)) return true;
   let document: unknown;
-  try { document = JSON.parse(text); } catch { return false; }
+  try { document = JSON.parse(text, keepWrittenNumber); } catch { return false; }
   const call = isRecord(document) && ownValue(document, "cinatraCall");
   return isRecord(call) && isDeepStrictEqual(ownValue(call, name), value);
 }

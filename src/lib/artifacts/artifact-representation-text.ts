@@ -10,6 +10,8 @@ import "server-only";
 // a run call. It lives apart from `./artifact-read` so that the revision
 // resolver it loads from there stays a separate module, as before the move.
 
+import { createHash } from "node:crypto";
+
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
 import { isJsonDocumentMime } from "./artifact-content-channel";
@@ -66,6 +68,8 @@ export async function readArtifactRepresentationText(input: {
   maxBytes?: number;
   /** Saves a second `getArtifact` when the caller already read the row. */
   knownLatestRevisionId?: string | null;
+  /** Refuse unless the bytes read are the whole recorded revision: its recorded size and, where recorded, its hash. */
+  wholeAsRecorded?: boolean;
 }): Promise<ExtensionArtifactContent> {
   const request = input;
   const artifact =
@@ -129,6 +133,16 @@ export async function readArtifactRepresentationText(input: {
   const chunks: Buffer[] = [];
   for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
   const buf = Buffer.concat(chunks);
+  if (
+    request.wholeAsRecorded &&
+    (buf.length !== resolved.sizeBytes ||
+      (resolved.sha256 && createHash("sha256").update(buf).digest("hex") !== resolved.sha256))
+  ) {
+    throw new ArtifactContentRefusal(
+      "not-as-recorded",
+      `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,
+    );
+  }
   return {
     artifactId: request.artifactId,
     representationRevisionId: revisionId,
