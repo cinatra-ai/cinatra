@@ -9,7 +9,7 @@
 // change to one copy fails here until the other copy has it too. The status pill
 // is the application's composite of the stock badge, so the badge is held with it.
 //
-// Not listed, because the SDK has no copy of it yet: alert, spinner and select.
+// Not listed, because the SDK has no copy of it yet: select.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -37,6 +37,8 @@ describe("the SDK's copy has the application's code", () => {
     ["status-pill", "packages/sdk-ui/src/status-pill.tsx", "src/components/ui/status-pill.tsx"],
     ["badge", "packages/sdk-ui/src/ui/badge.tsx", "src/components/ui/badge.tsx"],
     ["empty", "packages/sdk-ui/src/ui/empty.tsx", "src/components/ui/empty.tsx"],
+    ["alert", "packages/sdk-ui/src/ui/alert.tsx", "src/components/ui/alert.tsx"],
+    ["spinner", "packages/sdk-ui/src/ui/spinner.tsx", "src/components/ui/spinner.tsx"],
   ])("%s is the same code in both copies", (name, sdkFile, appFile) => {
     expect(existsSync(join(ROOT, sdkFile)), `the SDK has no ${name}`).toBe(true);
     expect(code(sdkFile)).toEqual(code(appFile));
