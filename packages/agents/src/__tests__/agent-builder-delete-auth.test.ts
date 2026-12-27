@@ -215,6 +215,9 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     expect(vi.mocked(deleteAgentTemplate)).toHaveBeenCalledWith("tpl-1");
   });
 
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role member and no primary owner
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_admin and no primary owner
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_owner and no primary owner
   it.each(["member", "org_admin", "org_owner"] as const)(
     "checks uninstall permission for a creator with role %s and no primary owner",
     async (orgRole) => {
