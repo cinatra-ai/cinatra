@@ -701,7 +701,11 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
 
   const recovery = {
     withheld: { status: "completed" as const },
-    stepResults: [{ kind: "wayflow_response", output: "the draft" }],
+    stepResults: [{
+      kind: "wayflow_response",
+      output: "the draft",
+      history: [{ role: "agent", parts: [{ kind: "text", text: "the draft" }] }],
+    }],
   };
 
   it("records the hold when the review still holds the run, and writes nothing", async () => {
@@ -719,27 +723,26 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
       withheld: { status: string };
       stepResults: Array<Record<string, unknown>>;
     };
-    expect(input.withheld.status).toBe("completed");
+    expect(input.withheld).toEqual({ status: "completed", finalResponse: "the draft" });
     // The payload the failed attempt was withholding travels with it.
     expect(input.stepResults[0]?.output).toBe("the draft");
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
     expect(agUiEventTypes()).not.toContain("RUN_FINISHED");
   });
 
-  it("stores the withheld answer once before completion when recovery finds no hold", async () => {
+  it("recovers a declared answer", async () => {
     await recoverProducedReviewHold({
       runId: "run-3007",
       run: { orgId: "org-3007", status: "running" },
-      recovery: { withheld: { status: "completed", finalResponse: "recovered draft" } },
+      recovery: {
+        withheld: { status: "completed" },
+        stepResults: [{ kind: "wayflow_response", output_data: { draft: "recovered draft" } }],
+      },
       authority: TEST_AUTHORITY,
     });
-    expect(storeMock.appendAgentRunMessage).toHaveBeenCalledTimes(1);
-    expect(storeMock.appendAgentRunMessage).toHaveBeenCalledWith({
-      runId: "run-3007", sequence: 1,
-      body: { messageType: "final", role: "assistant", text: "recovered draft" },
-    });
-    expect(storeMock.appendAgentRunMessage.mock.invocationCallOrder[0]).toBeLessThan(
-      storeMock.transitionRunStatus.mock.invocationCallOrder[0],
+    expect(storeMock.appendAgentRunMessage).not.toHaveBeenCalled();
+    expect(storeMock.transitionRunStatus).toHaveBeenCalledWith(
+      "run-3007", "running", "completed", expect.objectContaining({ finalResponse: "recovered draft" }), TEST_AUTHORITY,
     );
   });
 
@@ -771,6 +774,7 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
     expect(calls).toHaveLength(1);
     expect([calls[0][1], calls[0][2]]).toEqual(["running", "completed"]);
     expect(calls[0][3]?.stepResults).toEqual(recovery.stepResults);
+    expect(calls[0][3]?.finalResponse).toBe("the draft");
     expect(calls[0][3]?.derivationOutbox).toMatchObject({ contentHash: "hash-3007" });
     expect(agUiEventTypes()).toContain("RUN_FINISHED");
   });
@@ -836,6 +840,7 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
 
     expect(err).toBeInstanceOf(ProducedReviewHoldUnpersistedError);
     expect(err.recovery.withheld.status).toBe("completed");
+    expect(err.recovery.withheld).not.toHaveProperty("finalResponse");
     // The payload rides with it: the run's row never received it, so the
     // re-delivered attempt is the only thing that has it. The derivation capture
     // is no longer part of that payload — cinatra#3029 (PR 3311) retired it.
@@ -927,7 +932,7 @@ describe("cinatra#3007 — the carried recovery is bounded in UTF-8 bytes", () =
     expect(String(recovery.withheld.error)).toContain("error text truncated");
   });
 
-  it("a payload UNDER the cap rides untouched, byte for byte", async () => {
+  it("keeps the steps without duplicating the answer", async () => {
     materializeRunArtifactsSpy.mockResolvedValue([
       { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
     ]);
@@ -935,12 +940,10 @@ describe("cinatra#3007 — the carried recovery is bounded in UTF-8 bytes", () =
     const err = (await run().catch((e: unknown) => e)) as ProducedReviewHoldUnpersistedError;
 
     expect(err).toBeInstanceOf(ProducedReviewHoldUnpersistedError);
-    const withheldWrite = holdInput() as { withheld: unknown; stepResults: unknown[] };
-    // Not "equivalent" — identical: the same JSON the executor was withholding,
-    // derivation capture and payload included.
-    expect(JSON.stringify(err.recovery)).toBe(
-      JSON.stringify({ withheld: withheldWrite.withheld, stepResults: withheldWrite.stepResults }),
-    );
+    expect(err.recovery).toEqual({
+      withheld: { status: "completed" },
+      stepResults: holdInput().stepResults,
+    });
     expect(payloadBytes(err.recovery)).toBeLessThanOrEqual(
       PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES,
     );

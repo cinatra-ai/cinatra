@@ -36,6 +36,7 @@ import { eq, and, max } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunMessages } from "./schema";
 import { appendAgentRunMessage, type AgentRunMessageRecord } from "./store";
+import type { GuardedRunTx } from "./org-write-run-seam";
 import type { SendFence } from "./run-status";
 import { lockSendFenceInTx } from "./run-send-fence";
 
@@ -75,7 +76,7 @@ export async function recordRunFinalResponseMessage(input: {
 }): Promise<AgentRunMessageRecord | null> {
   if (!input.runId) throw new Error("recordRunFinalResponseMessage: runId is required");
   if (input.text.length === 0) return null;
-  if (input.sendFence) return recordFencedFinalResponseMessage({ ...input, sendFence: input.sendFence });
+  if (input.sendFence) return retryFinalResponse(db, input);
 
   if (await hasFinalMessage(input.runId)) return null;
 
@@ -113,18 +114,28 @@ export async function recordRunFinalResponseMessage(input: {
     : new Error("recordRunFinalResponseMessage: could not claim a sequence number");
 }
 
-/** The fenced form: the same writer, each attempt in one transaction that holds the run row while it still holds the
- *  sender's token. A sequence collision aborts that transaction, so the retry opens a new one and checks again. */
-async function recordFencedFinalResponseMessage(input: {
-  runId: string;
-  text: string;
-  sendFence: SendFence;
-}): Promise<AgentRunMessageRecord | null> {
+/** The status update holds the run row. Each attempt gets its own savepoint. */
+export async function recordRunFinalResponseInTx(tx: GuardedRunTx, runId: string, text: string): Promise<void> {
+  try {
+    await retryFinalResponse(tx as unknown as typeof db, { runId, text });
+  } catch (err) {
+    // The database's own reason: the query error around it holds the answer's text.
+    const cause = (err as { cause?: unknown } | null)?.cause ?? err;
+    console.warn(`[run-final-response-receipt] run=${runId} could not store the answer:`, cause instanceof Error ? cause.message : "unknown error");
+  }
+}
+
+async function retryFinalResponse(
+  executor: Pick<typeof db, "transaction">,
+  input: { runId: string; text: string; sendFence?: SendFence },
+): Promise<AgentRunMessageRecord | null> {
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < RUN_FINAL_RESPONSE_SEQUENCE_ATTEMPTS; attempt += 1) {
     try {
-      return await db.transaction(async (tx) => {
-        await lockSendFenceInTx(tx, input.runId, input.sendFence, "the final transcript message");
+      return await executor.transaction(async (tx) => {
+        if (input.sendFence) {
+          await lockSendFenceInTx(tx, input.runId, input.sendFence, "the final transcript message");
+        }
         if (await hasFinalMessage(input.runId, tx)) return null;
         const [{ highWater } = { highWater: null }] = await tx
           .select({ highWater: max(agentRunMessages.sequence) })
@@ -142,7 +153,7 @@ async function recordFencedFinalResponseMessage(input: {
     } catch (err) {
       lastErr = err;
       if (!isUniqueViolation(err)) throw err;
-      if (await hasFinalMessage(input.runId)) return null;
+      if (input.sendFence && await hasFinalMessage(input.runId)) return null;
     }
   }
   throw lastErr instanceof Error

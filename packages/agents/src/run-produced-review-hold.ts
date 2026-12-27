@@ -113,7 +113,7 @@ export interface WithheldTerminal {
   /** The terminal status the executor had decided on: `completed`, or `failed`
    *  when the materialization-honesty gate had already ruled the run a failure. */
   status: "completed" | "failed";
-  /** The answer to store just before an accepted run completes. */
+  /** The answer to store when an accepted run completes. */
   finalResponse?: string;
   /** The failure reason, on the `failed` branch only. */
   error?: string;
@@ -956,15 +956,6 @@ export async function releaseHeldRun(
       "the review of this run's output was rejected, so the output was not accepted"
     : withheld.error;
 
-  if (terminal === "completed" && withheld.finalResponse) {
-    try {
-      const { recordRunFinalResponseMessage } = await import("./run-final-response-receipt");
-      await recordRunFinalResponseMessage({ runId, text: withheld.finalResponse });
-    } catch (err) {
-      console.warn(`[run-final-response-receipt] run=${runId} could not store the reviewed answer`, err);
-    }
-  }
-
   let stale = false;
   await transitionRunStatus(
     runId,
@@ -982,6 +973,7 @@ export async function releaseHeldRun(
       // defect this column was added to end, only inverted.
       producedReviewPark: null,
       ...(error !== undefined ? { error } : {}),
+      ...(terminal === "completed" && withheld.finalResponse ? { finalResponse: withheld.finalResponse } : {}),
       ...(terminal === "completed" ? { completedAt: new Date() } : {}),
       // The derivation capture is legal on the terminal-SUCCESS edge only, and a
       // rejected run does not take it.

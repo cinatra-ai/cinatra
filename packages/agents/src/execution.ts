@@ -717,6 +717,23 @@ export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
 
+/** The answer: the run's last words; else the one text output it declares; else the last words in its history.
+ *  Several outputs are not one answer. Both "agent" and "assistant" speak for the run. */
+function wayflowResponseText(
+  history: readonly HistoryMessage[] | undefined,
+  endNodeOutputs: Record<string, unknown> | null,
+) {
+  const lastAgentMessage = history?.slice().reverse().find((m) => m?.role === "agent" || m?.role === "assistant");
+  const finalText: string =
+    (lastAgentMessage?.parts as Array<{ kind?: string; text?: string }> | undefined)
+      ?.filter((p) => p.kind === "text" && typeof p.text === "string")
+      .map((p) => p.text!)
+      .join("") ?? "";
+  return {
+    finalText,
+    finalResponseText: finalText || declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // THE DEFAULT ROAD's runner slot (cinatra#3029, epic #3023 W5).
@@ -1319,13 +1336,16 @@ function buildProducedReviewRecovery(
   withheld: WithheldTerminalWrite,
   stepResults: readonly unknown[],
 ): ProducedReviewRecovery {
+  // The step history already carries the answer.
+  const verdict = { ...withheld };
+  delete verdict.finalResponse;
   const full: ProducedReviewRecovery = {
-    withheld,
+    withheld: verdict,
     ...(stepResults.length > 0 ? { stepResults: [...stepResults] } : {}),
   };
   const size = producedReviewRecoveryBytes(full);
   if (size <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) return full;
-  const bounded = boundedProducedReviewFallback(withheld);
+  const bounded = boundedProducedReviewFallback(verdict);
   console.warn(
     `[produced-review-hold] run=${runId} terminal payload too large to carry on the re-delivery ` +
       `(${size} bytes) — the recovery carries the verdict in ${bounded.bytes} bytes and lands the ` +
@@ -1496,7 +1516,15 @@ export async function recoverProducedReviewHold(args: {
   chain?: string;
 }): Promise<void> {
   const { runId, run, recovery, authority } = args;
-  const withheld = recovery.withheld;
+  const step = recovery.stepResults?.find(
+    (entry) => (entry as { kind?: unknown } | null)?.kind === "wayflow_response",
+  ) as { history?: HistoryMessage[]; output_data?: Record<string, unknown> } | undefined;
+  const withheld = { ...recovery.withheld };
+  delete withheld.finalResponse;
+  if (withheld.status === "completed" && step) {
+    const { finalResponseText } = wayflowResponseText(step.history, step.output_data ?? null);
+    if (finalResponseText) withheld.finalResponse = finalResponseText;
+  }
   if (
     await producedReviewHoldsRun({
       runId,
@@ -1519,14 +1547,6 @@ export async function recoverProducedReviewHold(args: {
   // Nothing holds the run, so the terminal write the previous attempt never made
   // is owed now — with its payload and, on the success edge, its derivation
   // capture, exactly as the original transition would have carried them.
-  if (withheld.status === "completed" && withheld.finalResponse) {
-    try {
-      await recordRunFinalResponseMessage({ runId, text: withheld.finalResponse });
-    } catch (err) {
-      console.warn(`[run-final-response-receipt] run=${runId} could not store the recovered answer`, err);
-    }
-  }
-
   // Announce only after the status CAS lands. A terminal
   // event published ahead of the write would tell every client the run ended
   // even when a concurrent stop or release owned the row. That is the order
@@ -1539,6 +1559,7 @@ export async function recoverProducedReviewHold(args: {
     {
       ...(withheld.error !== undefined ? { error: withheld.error } : {}),
       ...(recovery.stepResults ? { stepResults: recovery.stepResults } : {}),
+      ...(withheld.finalResponse ? { finalResponse: withheld.finalResponse } : {}),
       ...(withheld.status === "completed" ? { completedAt: new Date() } : {}),
       ...(withheld.status === "completed" && withheld.derivationOutbox
         ? { derivationOutbox: withheld.derivationOutbox }
@@ -3694,7 +3715,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // Extract structured EndNode outputs from the synthetic
   // sentinel DataPart message before any text-extraction reads the history,
   // and strip the sentinel from the working history so it cannot shadow
-  // the real last-assistant text message (`lastAgentMessage` below) or
+  // the real last-assistant text message or
   // leak into the persisted `scrubbedHistory` payload.
   const endNodeOutputs = extractCinatraEndNodeOutputs(rawHistory);
   // The pause claims (cinatra#3745) are recorded at their interrupts; the
@@ -3709,16 +3730,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       ),
     ),
   );
-  // A2A spec: role is "user" | "agent". Cinatra also emits "assistant". Accept BOTH.
-  const lastAgentMessage = history?.slice().reverse().find((m) => m?.role === "agent" || m?.role === "assistant");
-  // Narrow parts at access time — the signature accepts `unknown[]` so all three
-  // call sites can pass WayFlow's discriminated `Part[]` (TextPart | DataPart | FilePart)
-  // without an unsafe cast at the boundary.
-  const finalText: string =
-    (lastAgentMessage?.parts as Array<{ kind?: string; text?: string }> | undefined)
-      ?.filter((p) => p.kind === "text" && typeof p.text === "string")
-      .map((p) => p.text!)
-      .join("") ?? "";
+  const { finalText, finalResponseText } = wayflowResponseText(history, endNodeOutputs);
   let parsedOutput: unknown = finalText;
   try {
     parsedOutput = JSON.parse(finalText);
@@ -3972,13 +3984,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     materializationFailures.length > 0
       ? describeMaterializationFailure(materializationFailures, artifactMaterializations.length)
       : null;
-  // The answer: the run's last words; else the one text output it declares;
-  // else the last words in its history. Several outputs are not one answer.
-  const finalResponseText =
-    finalText.length > 0
-      ? finalText
-      : declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history);
-
   // cinatra#3007 — the review moment comes before the terminal status; see
   // `producedReviewHoldsRun`. The artifacts this run produced were written
   // above, and whether one of them opens a review is decided HERE, before either

@@ -1017,6 +1017,7 @@ function assertAttemptGenerationEdge(
  * meta write never receives them.
  */
 const CONTROL_META_KEYS = [
+  "finalResponse",
   "dispatch",
   "humanWaitGate",
   "pauseFence",
@@ -1059,6 +1060,8 @@ export async function transitionRunStatus(
         dispatch?: AgentRunDispatchFields;
         /** cinatra#1893 (epic #1883 A5): when present, delegate to transitionRunToCompletedWithDerivationOutbox — terminal CAS + final-output snapshot + derivation-outbox INSERT in ONE transaction (legal ONLY for `to === "completed"`). Absent for every other caller — the historical two-write path is unchanged. */
         derivationOutbox?: DerivationOutboxCapture;
+        /** The run's answer, stored as its final message in this transaction once the CAS has won; legal only for `to === "completed"`. A failed write of it does not stop the edge. Not a DB column. */
+        finalResponse?: string;
         /** cinatra#4245 pause claim rule 3 (see PauseSeamFields): `pending_approval → running` only under this live `claimed` lease. Not a DB column. */
         pauseFence?: PauseFence;
         /** cinatra#4245 pause claim rule 5: `→ stopped` only while the pause carries the change-request end mark at this generation. Not a DB column. */
@@ -1114,6 +1117,9 @@ export async function transitionRunStatus(
   // an authority refusal, so it throws BEFORE any org-write work.
   if (!LEGAL_TRANSITIONS.has(`${from}->${to}` as const)) {
     throw new RunTransitionError({ code: "illegal_transition", runId, from, to });
+  }
+  if (meta?.finalResponse !== undefined && to !== "completed") {
+    throw new Error(`transitionRunStatus: finalResponse supplied for ${from}→${to} on run ${runId}`);
   }
   if (meta?.resumeIntentLease) assertResumeIntentLeaseEdge(runId, from, to);
   if (meta?.resumeGate) assertResumeGateEdge(runId, from, to, meta.resumeGate);
@@ -1182,6 +1188,10 @@ export async function transitionRunStatus(
         // CAS + outbox INSERT + lease DELETE commit atomically.
         settleLeaseInTx,
       );
+      if (meta?.finalResponse) {
+        const { recordRunFinalResponseInTx } = await import("./run-final-response-receipt");
+        await recordRunFinalResponseInTx(guardedTx, runId, meta.finalResponse);
+      }
       // cinatra#3046 fix leg 12 (convergence): the derivation-outbox delegate
       // commits its OWN terminal UPDATE and never names the park's column, so a
       // parked run released WITH a derivation capture used to land `completed`
@@ -1232,6 +1242,10 @@ export async function transitionRunStatus(
       // cinatra#5983: a reply's edge that lost its sender's token is logged as a skipped write (no token, no value).
       if (meta?.sendFence) sendFenceLost(runId, meta.sendFence, `the move ${from} → ${to}`);
       throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+    }
+    if (meta?.finalResponse) {
+      const { recordRunFinalResponseInTx } = await import("./run-final-response-receipt");
+      await recordRunFinalResponseInTx(guardedTx, runId, meta.finalResponse);
     }
     // cinatra#3745: no lease, no edge — a lost lease rolls the CAS back with it.
     if (meta?.resumeIntentLease) {

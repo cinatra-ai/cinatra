@@ -25,7 +25,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 
 const shared = vi.hoisted(() => ({
-  append: vi.fn(),
   selectQueue: [] as Array<() => unknown>,
   transition: vi.fn(async (..._args: unknown[]) => undefined as unknown),
   updates: [] as unknown[],
@@ -75,7 +74,6 @@ vi.mock("../db", () => ({
 }));
 
 vi.mock("../run-transition", () => ({ transitionRunStatus: shared.transition }));
-vi.mock("../store", () => ({ appendAgentRunMessage: shared.append }));
 vi.mock("../skill-autosave", () => ({ runSkillAutosaveOnRunCompletion: async () => undefined }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn() }));
 
@@ -120,7 +118,6 @@ function parkedPayload(): unknown[] {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  shared.append.mockReset();
   shared.selectQueue.length = 0;
   shared.updates.length = 0;
   shared.parkUpdateRows = [{ id: "run-3007" }];
@@ -154,36 +151,19 @@ describe("the reviewed answer", () => {
       () => [], // no pending production
       linked, resolved, // hold check
       linked, resolved, // decision
-      () => [], // no existing final message
-      () => [{ highWater: 2 }],
     );
   }
 
-  it("stores the parked answer before completion and only once across two releases", async () => {
+  it("passes the answer on acceptance", async () => {
     decided("accept");
     expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "completed" });
-    expect(shared.append).toHaveBeenCalledWith({
-      runId: "run-3007", sequence: 3,
-      body: { messageType: "final", role: "assistant", text: "the reviewed draft" },
-    });
-    expect(shared.append.mock.invocationCallOrder[0]).toBeLessThan(shared.transition.mock.invocationCallOrder[0]);
-
-    shared.selectQueue.push(() => [{ status: "completed" }]);
-    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: false, reason: "not-parked" });
-    expect(shared.append).toHaveBeenCalledTimes(1);
+    expect(shared.transition.mock.calls[0][3]).toHaveProperty("finalResponse", "the reviewed draft");
   });
 
-  it("stores no answer when review declines the output", async () => {
+  it("omits the answer on rejection", async () => {
     decided("reject");
     expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "failed" });
-    expect(shared.append).not.toHaveBeenCalled();
-  });
-
-  it("still completes if the final message write fails", async () => {
-    decided("accept");
-    shared.append.mockRejectedValueOnce(new Error("write failed"));
-    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "completed" });
-    expect(shared.transition.mock.calls[0][2]).toBe("completed");
+    expect(shared.transition.mock.calls[0][3]).not.toHaveProperty("finalResponse");
   });
 });
 
