@@ -91,9 +91,10 @@ describe("NewProjectForm client component", () => {
     expect(SOURCE).toContain("Pick an organization to own this project, or change the ownership level.");
   });
 
-  it("gives an example project name that names no extension family (cinatra#5375)", () => {
-    // Every `placeholder=` of the form, read as written; the name field's is the one example.
-    const placeholders = [...SOURCE.matchAll(/placeholder="([^"]*)"/g)].map((m) => m[1]);
-    expect(placeholders).toContain("e.g. Q3 product launch");
+  it("gives the project name field no example (cinatra#5375)", () => {
+    // The name field's source, up to the next field: it sets no `placeholder`.
+    const nameField = SOURCE.slice(SOURCE.indexOf('name="name"'), SOURCE.indexOf('name="description"'));
+    expect(nameField).toContain("<Input");
+    expect(nameField).not.toContain("placeholder");
   });
 });

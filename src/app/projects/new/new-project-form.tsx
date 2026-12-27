@@ -123,10 +123,7 @@ export function NewProjectForm({ teams, organizations, action, initialError }: N
             <FormItem>
               <FormLabel>Project name</FormLabel>
               <FormControl>
-                <Input
-                  placeholder="e.g. Q3 product launch"
-                  {...field}
-                />
+                <Input {...field} />
               </FormControl>
               <FormMessage />
             </FormItem>
