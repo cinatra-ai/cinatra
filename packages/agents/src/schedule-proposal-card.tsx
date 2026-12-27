@@ -1010,12 +1010,11 @@ function ProposalPhase({
         ) : null}
         <Button
           type="button"
-          size="sm"
           data-action="confirm-schedule -> scheduled"
           disabled={!canConfirm || pending}
           onClick={confirm}
         >
-          <Check aria-hidden="true" className="size-3.5" />
+          <Check aria-hidden="true" />
           {pending ? "Confirming…" : "Confirm"}
         </Button>
       </div>
@@ -1078,12 +1077,11 @@ function ExpiredPhase({
       >
         <Button
           type="button"
-          size="sm"
           data-action="confirm-schedule -> scheduled"
           disabled={pending}
           onClick={repropose}
         >
-          <Check aria-hidden="true" className="size-3.5" />
+          <Check aria-hidden="true" />
           {pending ? "Confirming…" : "Confirm"}
         </Button>
       </div>
@@ -1373,12 +1371,11 @@ function SettledPhase({
           ) : null}
           <Button
             type="button"
-            size="sm"
             data-action="save-schedule-changes"
             disabled={!body.canSave || !edited || pending !== null}
             onClick={save}
           >
-            <Check aria-hidden="true" className="size-3.5" />
+            <Check aria-hidden="true" />
             {pending === "save" ? "Saving…" : "Save changes"}
           </Button>
           {/* CANCEL SCHEDULE, BESIDE SAVE CHANGES, WHEREVER THE SCHEDULE IS
@@ -1396,7 +1393,6 @@ function SettledPhase({
               <Button
                 type="button"
                 variant="secondary"
-                size="sm"
                 data-action="cancel-trigger-schedule"
                 disabled={pending !== null}
               >

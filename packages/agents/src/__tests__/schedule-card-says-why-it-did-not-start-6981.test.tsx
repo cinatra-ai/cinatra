@@ -248,3 +248,8 @@ it("two tabs: an untouched card follows a schedule set in the other tab, an edit
   expect(two.shows()).toEqual({ time: "2027-01-12T16:00", lines: [], canSave: false });
   expect(sent).toEqual([next, "2027-01-12T14:00", "2027-01-12T16:00"]);
 });
+
+it("the button of the card has the normal size of the shared button (#6981)", async () => {
+  const { button } = await mount();
+  expect(button.closest("button")!.getAttribute("data-size")).toBe("default");
+});
