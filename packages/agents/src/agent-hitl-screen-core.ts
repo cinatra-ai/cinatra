@@ -102,7 +102,7 @@ export async function agentHitlScreenStateForRun(
   //
   // The stated moment is still read, as PROVENANCE: when the coordinator did
   // record it, its server-checked reference travels with the answer.
-  const context = await deriveRunHitlContext(run).catch(nullOnRefusal);
+  const context = await deriveRunHitlContext(run, { failOnUnreadable: true }).catch(nullOnRefusal);
   if (!context || !context.xRenderer) return AGENT_HITL_SCREEN_NONE;
   // …AND THE PANEL'S EXCLUSION TRAVELS WITH THE PANEL'S CONDITION. A MARKED
   // artifact-review gate parks the run the same way and derives the same shape,
@@ -145,20 +145,31 @@ export async function agentHitlScreenStateForRun(
   };
 }
 
-/**
- * THE READ, for one verified actor. The access door runs FIRST — a reader who
- * may not see the run never observes anything about its moment.
- */
+/** Only the starter can see access read failures before access is proven. */
+export async function readAgentHitlScreenRun(
+  id: string,
+  { actor, roleHints }: { actor: PrimitiveActorContext; roleHints?: ActorRoleHints },
+  ownsRun?: (row: AgentRunRecord) => boolean,
+): Promise<AgentRunRecord | null> {
+  const row = await readAgentRunById(id);
+  if (!row) return null;
+  const started = ownsRun ? ownsRun(row) : !!row.runBy && row.runBy === actor.userId;
+  if (ownsRun && !started) return null;
+
+  try {
+    return await readAgentRunById(id, actor, roleHints);
+  } catch (error) {
+    if (!started || error instanceof AuthzError) return null;
+    throw error;
+  }
+}
+
 export async function resolveAgentHitlScreenStateForActor(input: {
   runId: string;
   who: AgentHitlScreenActor;
 }): Promise<AgentHitlScreenState> {
   if (!input.runId) return AGENT_HITL_SCREEN_NONE;
-  const run = await readAgentRunById(
-    input.runId,
-    input.who.actor,
-    input.who.roleHints,
-  ).catch(nullOnRefusal);
+  const run = await readAgentHitlScreenRun(input.runId, input.who);
   if (!run) return AGENT_HITL_SCREEN_NONE;
   return agentHitlScreenStateForRun(run);
 }

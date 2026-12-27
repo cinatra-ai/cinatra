@@ -146,15 +146,44 @@ describe("which run is asking", () => {
     expect((await agentHitlScreenStateForRun(RUN)).state).toBe("none");
   });
 
-  it("propagates run read failures and hides refusals", async () => {
-    const read = () => resolveAgentHitlScreenStateForActor({
-      runId: RUN.id,
-      who: { actor: { actorType: "human", source: "ui", userId: "reader" }, roleHints: {} },
+  const read = (userId = "reader") => resolveAgentHitlScreenStateForActor({
+    runId: RUN.id,
+    who: { actor: { actorType: "human", source: "ui", userId }, roleHints: {} },
+  });
+
+  it("hides access failures from other readers and reports them to the starter", async () => {
+    const error = new Error("co-owners unavailable");
+    const store = vi.mocked(readAgentRunById);
+    store.mockResolvedValueOnce(null);
+    const missing = await read();
+    expect(missing).toEqual({ state: "none" });
+    store.mockImplementation(async (_, actor) => {
+      if (actor) throw error;
+      return { ...RUN, runBy: "starter" };
     });
+    await expect(read()).resolves.toEqual(missing);
+    await expect(read("starter")).rejects.toBe(error);
+    const formError = new Error("form unavailable");
+    const shared = { ...RUN, runBy: "starter" };
+    store.mockResolvedValueOnce(shared).mockResolvedValueOnce(shared);
+    deriveRunHitlContext.mockRejectedValueOnce(formError);
+    await expect(read()).rejects.toBe(formError);
+    store.mockReset();
+  });
+
+  it.each(["reader", "starter"])("reports a failed row read to %s before checking access", async (userId) => {
+    const error = new Error("row unavailable");
+    const store = vi.mocked(readAgentRunById).mockClear();
+    store.mockRejectedValueOnce(error);
+    await expect(read(userId)).rejects.toBe(error);
+    expect(store.mock.calls).toEqual([[RUN.id]]);
+  });
+
+  it("propagates run read failures and hides refusals", async () => {
     const error = new Error("store unavailable");
     vi.mocked(readAgentRunById).mockRejectedValueOnce(error);
     expect(await read().catch((thrown: unknown) => thrown)).toBe(error);
-    vi.mocked(readAgentRunById).mockRejectedValueOnce(
+    vi.mocked(readAgentRunById).mockResolvedValueOnce({ ...RUN, runBy: "reader" }).mockRejectedValueOnce(
       new AuthzError({ statusCode: 404, reason: "hidden" }),
     );
     await expect(read()).resolves.toEqual({ state: "none" });

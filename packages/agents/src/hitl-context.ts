@@ -67,6 +67,11 @@ export type HitlContext = {
  *  persisted INTERRUPT is readable for a setup-loop run. */
 const SETUP_FALLBACK_RENDERER = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
 
+type HitlContextOptions = {
+  template?: AgentTemplateRecord | null;
+  failOnUnreadable?: boolean;
+};
+
 /**
  * Derive the HITL context for a run, or null when the run is not paused on a
  * gate (status !== "pending_approval", or parked on the review of what it
@@ -78,7 +83,7 @@ const SETUP_FALLBACK_RENDERER = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
  */
 export async function deriveRunHitlContext(
   run: AgentRunRecord,
-  options?: { template?: AgentTemplateRecord | null },
+  options?: HitlContextOptions,
 ): Promise<HitlContext | null> {
   if (run.status !== "pending_approval") return null;
   // A RUN PARKED ON THE REVIEW OF WHAT IT PRODUCED IS ASKING NO QUESTION
@@ -90,7 +95,12 @@ export async function deriveRunHitlContext(
   // answers the same way at the one source every surface reads.
   if (isParkedOnProducedReview(run)) return null;
 
-  const interrupt = await readLatestAgUiInterrupt(run.id).catch(() => null);
+  const failures: unknown[] = [];
+  function recordFailure(error: unknown) {
+    failures.push(error);
+    return null;
+  }
+  const interrupt = await readLatestAgUiInterrupt(run.id).catch(recordFailure);
   const runInputParams =
     run.inputParams && typeof run.inputParams === "object"
       ? (run.inputParams as Record<string, unknown>)
@@ -150,7 +160,7 @@ export async function deriveRunHitlContext(
   // that lost its renderer is NOT usable — it would pass the panel's "has
   // xRenderer" check and then render nothing — so it is treated as no row and
   // the synthetic identities below take over.
-  const durable = await readLatestDurableHitlGateArtifact(run.id).catch(() => null);
+  const durable = await readLatestDurableHitlGateArtifact(run.id).catch(recordFailure);
   if (durable?.xRenderer) {
     return {
       xRenderer: durable.xRenderer,
@@ -167,6 +177,8 @@ export async function deriveRunHitlContext(
       ...(durable.fieldName ? { fieldName: durable.fieldName } : {}),
     };
   }
+
+  if (options?.failOnUnreadable && failures.length) throw failures[0];
 
   if (run.a2aTaskId) {
     // WayFlow gate with no readable interrupt and no durable row: surface the
@@ -227,12 +239,15 @@ export async function runWaitsForDecision(
  */
 async function readTemplateInputSchema(
   run: AgentRunRecord,
-  options?: { template?: AgentTemplateRecord | null },
+  options?: HitlContextOptions,
 ): Promise<Record<string, unknown>> {
   const template =
     options?.template !== undefined
       ? options.template
-      : await readAgentTemplateById(run.templateId).catch(() => null);
+      : await readAgentTemplateById(run.templateId).catch((error: unknown) => {
+          if (options?.failOnUnreadable) throw error;
+          return null;
+        });
   return template?.inputSchema && typeof template.inputSchema === "object"
     ? (template.inputSchema as Record<string, unknown>)
     : {};

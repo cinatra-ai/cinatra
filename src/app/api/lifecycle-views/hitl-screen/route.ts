@@ -2,10 +2,11 @@ import "server-only";
 
 import { z } from "zod";
 
-import { readAgentRunById } from "@cinatra-ai/agents/store";
-import { agentHitlScreenStateForRun } from "@cinatra-ai/agents/agent-hitl-screen-core";
+import {
+  agentHitlScreenStateForRun,
+  readAgentHitlScreenRun,
+} from "@cinatra-ai/agents/agent-hitl-screen-core";
 
-import { AuthzError } from "@/lib/authz/errors";
 import { WIDGET_HITL_SCREEN_READ_GRANT } from "@/lib/lifecycle/widget-lifecycle-actor";
 import {
   resolveWidgetRecommendationCaller,
@@ -75,17 +76,16 @@ export async function POST(request: Request): Promise<Response> {
 
   const headers = { "Cache-Control": "no-store" };
   try {
-    const run = await readAgentRunById(
+    const run = await readAgentHitlScreenRun(
       parsed.data.runId,
-      caller.actorCtx.actor,
-      caller.actorCtx.roleHints,
+      caller.actorCtx,
+      (row) => widgetSessionOwnsRun(row, caller.claims),
     );
     if (!run || !widgetSessionOwnsRun(run, caller.claims)) {
       return Response.json(NO_SCREEN, { headers });
     }
     return Response.json(await agentHitlScreenStateForRun(run), { headers });
-  } catch (error) {
-    if (error instanceof AuthzError) return Response.json(NO_SCREEN, { headers });
+  } catch {
     return Response.json({ error: "Internal server error" }, { status: 500, headers });
   }
 }

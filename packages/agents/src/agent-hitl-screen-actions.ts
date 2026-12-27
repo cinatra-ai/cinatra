@@ -16,7 +16,8 @@
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
-import { requireActorContext, requireAuthSession } from "@/lib/auth-session";
+import { getAuthSession, requireActorContext } from "@/lib/auth-session";
+import { AuthzError } from "@/lib/authz/errors";
 
 import type { ActorRoleHints } from "./auth-policy";
 import {
@@ -26,19 +27,12 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen-core";
 
-/**
- * The session caller, as the core's verified-actor shape.
- *
- * FAIL-CLOSED: a request with no session, or one whose kernel context cannot be
- * resolved, is not a narrower actor — it is no actor, and the read below turns
- * it into the same silence an unauthorized reader gets.
- */
+/** A missing session or refusal hides the screen. Other read failures propagate. */
 async function sessionActor(): Promise<AgentHitlScreenActor | null> {
-  const session = await requireAuthSession().catch(() => null);
+  const session = await getAuthSession();
   const userId = session?.user?.id ?? null;
   if (!userId) return null;
-  const viewer = await requireActorContext().catch(() => null);
-  if (!viewer) return null;
+  const viewer = await requireActorContext();
   const roleHints: ActorRoleHints = {
     ...(viewer.platformRole ? { platformRole: viewer.platformRole } : {}),
     ...(viewer.orgRole ? { orgRole: viewer.orgRole } : {}),
@@ -60,7 +54,10 @@ async function sessionActor(): Promise<AgentHitlScreenActor | null> {
 export async function getAgentHitlScreenStateAction(input: {
   runId: string;
 }): Promise<AgentHitlScreenState> {
-  const who = await sessionActor();
+  const who = await sessionActor().catch((error: unknown) => {
+    if (error instanceof AuthzError) return null;
+    throw error;
+  });
   if (!who) return AGENT_HITL_SCREEN_NONE;
   return resolveAgentHitlScreenStateForActor({ runId: input.runId, who });
 }
