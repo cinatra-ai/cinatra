@@ -5,6 +5,9 @@ import { z } from "zod";
 import {
   MAX_SUGGESTION_ID_CHARS,
   MAX_SUGGESTION_PARTITION_IDS,
+  MAX_TICKED_ROW_ITEMS,
+  MAX_TICKED_ROW_KEY_CHARS,
+  MAX_TICKED_ROWS,
   type SuggestionDecisionPartition,
 } from "@/lib/artifacts/artifact-review-decision";
 
@@ -53,6 +56,20 @@ export const REVIEW_FLOOR_SUBMISSION_FIELDS = {
       dismissed: z.array(z.string().min(1).max(MAX_SUGGESTION_ID_CHARS)).max(MAX_SUGGESTION_PARTITION_IDS).optional(),
     })
     .strict()
+    .nullable()
+    .optional(),
+  // The rows left ticked in the review of a list (cinatra#7947), keys only. Which
+  // keys are rows of the reviewed version is decided inside the decision core.
+  tickedRows: z
+    .array(
+      z
+        .object({
+          representationRevisionId: z.string().min(1).max(200),
+          rows: z.array(z.string().min(1).max(MAX_TICKED_ROW_KEY_CHARS)).min(1).max(MAX_TICKED_ROWS),
+        })
+        .strict(),
+    )
+    .max(MAX_TICKED_ROW_ITEMS)
     .nullable()
     .optional(),
 };

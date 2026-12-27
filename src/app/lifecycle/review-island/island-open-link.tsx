@@ -33,7 +33,7 @@ const ISLAND_TARGET_KEY_ATTRIBUTE = "data-island-target-key";
 const OPEN_IN_CMS_LINK = 'a[data-cms-open], a[data-action="open-in-cms -> cms-opened"]';
 
 /** The item an element is drawn under, or null outside every item. */
-function itemOf(element: Element): string | null {
+export function itemOf(element: Element): string | null {
   let item: string | null = null;
   for (let node: Element | null = element; node; node = node.parentElement) {
     item = node.getAttribute(ISLAND_TARGET_KEY_ATTRIBUTE) ?? item;

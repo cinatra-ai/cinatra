@@ -4,6 +4,7 @@ import {
   ARTIFACT_REVIEW_DECISION_API_VERSION,
   type ArtifactReviewDecision,
   type SuggestionDecisionPartition,
+  type TickedRowsOfRevision,
 } from "@/lib/artifacts/artifact-review-decision";
 import {
   submitReviewDecision,
@@ -121,7 +122,12 @@ export async function submitReviewDecisionAction(
    * the run's pause: there the button's Comment stays the non-terminal note
    * ("leaves the gate pending - nothing resumes, and the run stays paused").
    */
-  options?: { readonly typedChangeRequest?: boolean },
+  options?: {
+    readonly typedChangeRequest?: boolean;
+    /** The rows left ticked in the review of a list (cinatra#7947). Continue only;
+     *  checked against the reviewed version inside the decision core. */
+    readonly tickedRows?: TickedRowsOfRevision[];
+  },
 ): Promise<ReviewSubmitOutcome> {
   // WHAT WAS ASKED FOR, RESOLVED FIRST. A retired word is answered before an
   // actor is resolved, an access check runs or a gate is read: the refusal is a
@@ -176,6 +182,12 @@ export async function submitReviewDecisionAction(
       kind: "error",
       message: "Suggestion decisions require a Continue — the decision they ride on.",
     };
+  }
+
+  // The ticks ride Continue as well, and are refused elsewhere for the same reason.
+  const tickedRows = options?.tickedRows;
+  if (tickedRows && action !== "continue") {
+    return { kind: "error", message: "Ticked rows require a Continue — the decision they ride on." };
   }
 
   // The whole gate under one decision (§IV all-or-nothing): read the frozen
@@ -309,6 +321,7 @@ export async function submitReviewDecisionAction(
     comment,
     reviewedTargets: pinnedTargets,
     suggestionDecisions: suggestionDecisions ?? null,
+    ...(tickedRows ? { tickedRows } : {}),
   };
 
   const result = await submitReviewDecision({ decision, actorCtx });
