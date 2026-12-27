@@ -695,41 +695,55 @@ parentheses, `!`, `as`, `<T>` and `satisfies` inside brackets. It skips the whol
 keys include at least two distinct pack short names spanning at least two packs
 (`pack-short-name-set-in-core`).
 
-**Declared position.** The rule takes the first recognized table type, starting with the
-innermost `as`, `<T>` or `satisfies` and working out to the variable or class property annotation
-or the value type of an enclosing table property. An explicit assertion or `satisfies` also
-counts on an argument or return expression. The rule follows parentheses, `!` and the first
-argument of `Object.freeze`.
+**A. Where the object literal stands**
 
-In `.js`, `.mjs`, `.cjs` and `.jsx` files, the rule reads JSDoc `@type {T}` and
-`@satisfies {T}` on `const`, `let` and `var` declarations, class properties and parenthesized
-expressions. A cast such as `/** @type {T} */ ({ ... })` counts even in an argument or return
-value. The innermost recognized table still wins. TypeScript files ignore JSDoc.
+1. The initializer of a `const`, `let` or `var`.
+2. The initializer of a class property.
+3. An assertion or `satisfies` that initializes nothing, such as an argument or a returned
+   value. In JavaScript this is a JSDoc cast in parentheses.
+4. A member value of a table that the rule itself reads.
 
-For a nested property assignment, the first recognized enclosing table supplies the value
-type. A numeric literal key or a quoted key matching `^(?:0|[1-9][0-9]*)$` takes the first
-`number` signature if present. Otherwise the rule takes the first signature whose key type
-is neither `number` nor `symbol`.
+The rule reads through parentheses, `!` and the first argument of `Object.freeze`.
 
-A table is an unqualified `Record<K, V>` or a type literal or interface with index signatures.
-The rule follows parentheses and the unqualified wrappers `Readonly<T>`, `Partial<T>` and
-`Required<T>`. It resolves unqualified names without type arguments in their own scope to a
-single non-generic alias or interface declaration in the same file. Interfaces must have no
-heritage clauses.
+**B. Where the type is written**
 
-JSDoc tables can use `Record<K, V>`, an index signature such as `{ [id: string]: V }`,
-or the JavaScript-only forms `Object<K, V>` and `Object.<K, V>`. The rule follows a name
-that resolves in scope to one non-generic `@typedef` in the same file.
+The first recognized table counts, starting with the innermost type.
 
-At least one key type of that first table must be `string`, unqualified `PropertyKey`, a type
-reference whose final name ends in `provider`, `connectorId`, `connectorKey`, `slug`, `vendor`
-or `packageName` ignoring case, or a union containing such a type. Parentheses are transparent.
+- In TypeScript files, the type is an annotation (1, 2), `as T`, `satisfies T` or `<T>`
+  (1, 2, 3), or the value type of the enclosing table (4). TypeScript files ignore JSDoc.
+- In JavaScript files, the type is JSDoc `@type {T}` or `@satisfies {T}` (1, 2, 3), or the
+  value type of the enclosing table (4). With both tags in one block, the rule takes the
+  first that is a table, trying `@type` first.
 
-**Limits.** The rule does not evaluate keys built at run time or infer table types from function
-parameters or return types. The text prefilter does not decode escapes.
+For the value type of the enclosing table (4), a numeric literal key or a quoted key matching
+`^(?:0|[1-9][0-9]*)$` takes the first `number` signature if present. Otherwise the rule takes
+the first signature whose key type is neither `number` nor `symbol`.
 
-**Next stage.** Cover tables without a declared type that are read by a computed key and
-key types with other names, such as `SettingsId`.
+**C. What T can be**
+
+- A type written in place, either `Record<K, V>` or a type literal with an index signature.
+  JavaScript also allows `Object<K, V>` and `Object.<K, V>`. The rule reads through
+  `Readonly`, `Partial`, `Required` and parentheses.
+- An unqualified name declared in the same file. TypeScript allows one type alias or one
+  interface, without type parameters and with no `extends` on the interface. JavaScript
+  allows one `@typedef` without a template. A value with the same name does not matter.
+
+**Keys K that name an identity** are `string`, unqualified `PropertyKey`, a type name ending
+in `provider`, `connectorId`, `connectorKey`, `slug`, `vendor` or `packageName` (ignoring case),
+or a union that holds one of these.
+
+**Next stage (not read)**
+
+- A table declared only by a function's return or parameter type, including a parameter's default value.
+- An assignment after the declaration.
+- A member of an object without a table type.
+- An imported or generic type name.
+- An interface with `extends` or declared twice.
+- A mapped type.
+- A union or intersection of table types.
+- Key types with other names, such as `SettingsId`.
+- Keys built at run time and escaped spellings.
+- A table without a declared type that is read by a computed key.
 
 Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
 same derived set) in a type position that picks or names one extension's entry, in a product file of

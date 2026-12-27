@@ -2891,8 +2891,9 @@ function tableTypeResolver(file, text, sf) {
     })();
     const at = state.refs.get(`${ref.pos}:${ref.end}`);
     if (!at) return null;
-    const decls = state.checker.getSymbolAtLocation(at.typeName)?.declarations ?? [];
-    if (decls.length !== 1) return null;
+    const decls = state.checker.getSymbolAtLocation(at.typeName)?.declarations?.filter((d) =>
+      ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isEnumDeclaration(d));
+    if (decls?.length !== 1) return null;
     const d = decls[0];
     if (ts.isTypeAliasDeclaration(d) && !d.typeParameters?.length) return d;
     if (ts.isInterfaceDeclaration(d) && !d.typeParameters?.length && !d.heritageClauses?.length) return d;
@@ -2902,10 +2903,10 @@ function tableTypeResolver(file, text, sf) {
 
 function jsDocTableResolver(checker) {
   return (ref) => {
-    const declarations = checker.getSymbolAtLocation(ref.typeName)?.declarations;
+    const declarations = checker.getSymbolAtLocation(ref.typeName)?.declarations?.filter(ts.isJSDocTypedefTag);
     if (declarations?.length !== 1) return null;
     const d = declarations[0];
-    if (!ts.isJSDocTypedefTag(d) || !d.typeExpression || !ts.isJSDocTypeExpression(d.typeExpression)) return null;
+    if (!d.typeExpression || !ts.isJSDocTypeExpression(d.typeExpression)) return null;
     if (d.parent.tags?.some(ts.isJSDocTemplateTag)) return null;
     return d;
   };
@@ -2988,8 +2989,8 @@ function isIdentityKeyType(type) {
   return false;
 }
 
-function jsDocTableType(node) {
-  return ts.getJSDocType(node) ?? ts.getJSDocSatisfiesTag(node)?.typeExpression?.type;
+function jsDocTableTypes(node) {
+  return [ts.getJSDocType(node), ts.getJSDocSatisfiesTag(node)?.typeExpression?.type].filter(Boolean);
 }
 
 /** The object literal an expression holds (cinatra#5481, stage 6), read down through parentheses, `!`,
@@ -3000,8 +3001,8 @@ function heldObjectLiteral(expr, types, jsDoc) {
   if (!n) return null;
   if (ts.isObjectLiteralExpression(n)) return { object: n, types };
   if (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n)) {
-    const cast = jsDoc && ts.isParenthesizedExpression(n) && jsDocTableType(n);
-    return heldObjectLiteral(n.expression, cast ? [cast, ...types] : types, jsDoc);
+    const cast = jsDoc && ts.isParenthesizedExpression(n) && jsDocTableTypes(n);
+    return heldObjectLiteral(n.expression, cast?.length ? [...cast, ...types] : types, jsDoc);
   }
   if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n)) {
     const isConst = ts.isTypeReferenceNode(n.type) && ts.isIdentifier(n.type.typeName) && n.type.typeName.text === "const";
@@ -3041,12 +3042,12 @@ function objectLiteralPlaces(sf, context) {
         if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name, decl: null });
       }
     } else if ((ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n)) && n.initializer) {
-      const type = n.type ?? (jsDoc && jsDocTableType(n));
-      const held = heldObjectLiteral(n.initializer, type ? [type] : [], jsDoc);
+      const types = n.type ? [n.type] : jsDoc ? jsDocTableTypes(n) : [];
+      const held = heldObjectLiteral(n.initializer, types, jsDoc);
       const named = ts.isIdentifier(n.name) || ts.isPrivateIdentifier(n.name);
       if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: named ? n.name.text : null, decl: named ? n : null });
     } else if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) ||
-               (jsDoc && ts.isParenthesizedExpression(n) && jsDocTableType(n))) {
+               (jsDoc && ts.isParenthesizedExpression(n) && jsDocTableTypes(n).length)) {
       const held = heldObjectLiteral(n, [], jsDoc);
       if (held && !places.has(held.object)) places.set(held.object, { types: held.types, name: null, decl: null });
     }

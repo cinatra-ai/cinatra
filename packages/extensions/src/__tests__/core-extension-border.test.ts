@@ -8687,6 +8687,81 @@ describe("core/extension border — settings-id-key-in-core", () => {
   const scan = (text: string, extension = "ts") =>
     scanTable(text, new Map(), extension).filter((f) => f.rule === "settings-id-key-in-core");
 
+  const record = "Record<K, boolean>";
+  const index = "{ [id: K]: boolean }";
+  const literal = "{ quill_ink: true }";
+  const alias = `type Flags = ${record};`;
+  const iface = `interface Flags ${index}`;
+  const typedef = `/** @typedef {${record}} Flags */`;
+  const pairedCases = (source: string, extension: string) =>
+    (["string", "ShareNetwork"] as const).map((key) => ({
+      extension, source: source.replace(/\bK\b/g, key), count: key === "string" ? 1 : 0,
+    }));
+  const cross = (places: string[], types: [string, string?][], extension: string) =>
+    places.flatMap((place) => types.flatMap(([type, declaration]) =>
+      pairedCases([declaration, place.replace("T", type)].filter(Boolean).join("\n"), extension)));
+
+  const tsPlaces = [
+    ...["const", "let", "var"].map((kind) => `${kind} flags: T = Object.freeze((${literal})!);`),
+    `class Config { flags: T = ${literal}; }`,
+    ...[`${literal} as T`, `${literal} satisfies T`, `<T>${literal}`].flatMap((expr) => [
+      ...["const", "let", "var"].map((kind) => `${kind} flags = ${expr};`),
+      `class Config { flags = ${expr}; }`,
+      `use(${expr});`,
+      `function get() { return ${expr}; }`,
+    ]),
+    `const groups: Record<string, T> = { flags: ${literal} };`,
+  ];
+  const jsPlaces = (tags: string) => {
+    const doc = `/** ${tags} */`;
+    const cast = `${doc} (${literal})`;
+    return [
+      ...["const", "let", "var"].flatMap((kind) => [
+        `${doc} ${kind} flags = Object.freeze(${literal});`,
+        `${kind} flags = ${cast};`,
+      ]),
+      `class Config {\n${doc}\nflags = ${literal}; }`,
+      `class Config { flags = ${cast}; }`,
+      `use(${cast});`,
+      `function get() { return ${cast}; }`,
+    ];
+  };
+  it.each([
+    ...cross(tsPlaces, [
+      [record], [index], [`Readonly<${record}>`], [`Partial<${record}>`], [`Required<${record}>`],
+      [`(${record})`], ["Flags", alias], ["Flags", iface],
+    ], "ts"),
+    ...cross(["@type", "@satisfies"].flatMap((tag) => [
+      ...jsPlaces(`${tag} {T}`),
+      `/** ${tag} {Record<string, T>} */ const groups = { flags: ${literal} };`,
+    ]), [
+      [record], [index], ["Object<K, boolean>"], ["Object.<K, boolean>"],
+      [`Readonly<${record}>`], ["Flags", typedef],
+    ], "js"),
+    ...cross(jsPlaces("@type {object} @satisfies {T}"), [[record]], "js"),
+    ...["mjs", "cjs", "jsx"].flatMap((extension) =>
+      pairedCases(`/** @type {${record}} */ const flags = ${literal};`, extension)),
+    ...[alias, iface].flatMap((declaration) =>
+      pairedCases(`${declaration}\nconst Flags: Flags = ${literal};`, "ts")),
+    ...pairedCases(`${typedef}\n/** @type {Flags} */ const Flags = ${literal};`, "js"),
+  ])("finds $count settings keys in .$extension for $source", ({ source, extension, count }) => {
+    expect(scan(source, extension)).toHaveLength(count);
+  });
+
+  it.each(jsPlaces("@type {Record<ShareNetwork, boolean>} @satisfies {Record<string, boolean>}"))(
+    "takes the first table in %s", (source) => {
+      expect(scan(source, "js")).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["string", 1], ["PropertyKey", 1], ["AppProvider", 1], ["AppConnectorId", 1],
+    ["AppConnectorKey", 1], ["AppSlug", 1], ["AppVendor", 1], ["AppPackageName", 1],
+    ["ShareNetwork | AppSlug", 1], ["ShareNetwork", 0], ["number", 0],
+  ] as const)("checks the key type %s", (key, count) => {
+    expect(scan(`const flags: Record<${key}, boolean> = ${literal};`)).toHaveLength(count);
+  });
+
   it.each([
     "const flags: Record<string, boolean> = { quill_ink: false };",
     "const flags = { quill_ink: false } as Record<string, boolean>;",
