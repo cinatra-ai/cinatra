@@ -209,6 +209,13 @@ export async function publishApprovedText(approved: { instanceId: string; postId
 }
 `,
   ],
+  "a publishing function core has already": [
+    "publishBlogPostDraftToWordPress",
+    `import { publishBlogPostDraftToWordPress } from "@/lib/blog/wordpress";
+
+export const publishApprovedText = (approved: Parameters<typeof publishBlogPostDraftToWordPress>[0]) => publishBlogPostDraftToWordPress(approved);
+`,
+  ],
   "the service core offers to connectors": [
     "HostConnectorInstanceInvokerService",
     `import type { HostConnectorInstanceInvokerService } from "@cinatra-ai/sdk-extensions";

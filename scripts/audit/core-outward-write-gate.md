@@ -20,7 +20,8 @@ Files, by the module they import. It reads the tracked `.ts`, `.tsx` and `.d.ts`
 contracts. TypeScript resolves each import with the paths of
 `tsconfig.json` and the installed workspace packages.
 
-- **Writers** (`WRITERS`): nine functions of core that write outside. They count by value; a
+- **Writers** (`WRITERS`): fifteen functions of core that write outside or queue such a
+  write, the finished publishing functions of the blog among them. They count by value; a
   type-only import or re-export is no use.
 - **Contracts** (`CONTRACTS`): the connector contracts that can write, with their types, their
   capability ids and the functions that hand out a client, and the two services of the host that
@@ -70,7 +71,7 @@ Each row is one test with the same number.
 | 6 | against the base branch: a new recorded import / a removed one | fails / passes |
 | 7 | a watched name is no longer in its file | fails |
 | 8 | the real tree | passes |
-| 9 | core puts an approved text into an outside system by itself: through a connector's client, a tool of the website, the service core offers to connectors, the client of a repository, or a request to Google | fails |
+| 9 | core puts an approved text into an outside system by itself: through a connector's client, a tool of the website, a publishing function core has already, the service core offers to connectors, the client of a repository, or a request to Google | fails |
 | 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
 | 11 | such an import, or a whole module that exports one, under `recorded` / under `allowed` | passes / fails |
 
@@ -80,6 +81,7 @@ Each row is one test with the same number.
   the SDK.
 - A listed file can add a further write without a change of the list. The check does not read calls.
 - A client or a module that a listed file hands to another file is not followed.
+- A job put on the queue whose worker writes outside is seen at the worker, not where it is queued.
 - A capability asked for by a written-out id (core has none today) is not read, and neither is a
   service of the host taken by an id of `HOST_CONNECTOR_SERVICE_CAPABILITIES` without its type.
 - A module path that is put together at run time is not read, and neither is a `require` under

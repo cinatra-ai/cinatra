@@ -38,7 +38,7 @@ export const KINDS = Object.freeze(["agent call", "core function", "administrato
 const TAG = `[${GATE}]`;
 const SDK = "packages/sdk-extensions/src";
 
-/** The functions of core that write to an outside system, each with the file that declares it. */
+/** The functions of core that write to an outside system, or queue such a write, each with the file that declares it. */
 export const WRITERS = Object.freeze({
   invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
   callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
@@ -49,6 +49,12 @@ export const WRITERS = Object.freeze({
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
   deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
+  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
+  publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
+  startWordPressDraftCreation: "src/lib/blog/generation.ts",
+  runWordPressDraftCreationJob: "src/lib/blog/generation.ts",
+  deleteWordPressDraft: "src/lib/blog/generation.ts",
+  runLinkedInDraftPublishJob: "src/lib/blog/generation.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
