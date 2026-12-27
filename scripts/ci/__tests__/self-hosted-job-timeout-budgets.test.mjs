@@ -62,7 +62,8 @@ const SELF_HOSTED_BUDGETS = {
     "perpetual-extension-suites": 27,
     "presence-degraded-root-suite-1": 45, // 20 + 18 (60% of the 30 root suite, cinatra#5058, as perpetual-core: half the files, room for an uneven split) + 2 listed files + 5
     "presence-degraded-root-suite-2": 45, // as shard 1
-    "presence-degraded-agents-suite": 61, // 20 + 34 agents suite (17 doubled) + 2 listed files + 5
+    "presence-degraded-agents-suite-1": 45, // 20 + 18 unit shard + 2 listed files + 5
+    "presence-degraded-agents-suite-2": 45,
     "presence-degraded-packages-suite": 35, // 20 + 8 package suites (7.1 at worst, cinatra#5310, own job since cinatra#3477) + 2 listed files + 5
   },
   // Sized 2026-09-27, after a loaded pool ended runs of these jobs at their
@@ -72,7 +73,6 @@ const SELF_HOSTED_BUDGETS = {
   // runners, rounded up to a minute.
   "gates.yml": { "gates-pnpm": 28 }, // 20 + 3 + 5
   "knip-report.yml": { "knip-report": 27 }, // 20 + 2 + 5
-  "mcp-route-gate.yml": { "mcp-route-gate": 26 }, // 20 + 1 + 5
 };
 
 // The jobs on the self-hosted classes whose budgets are NOT sized yet. Each

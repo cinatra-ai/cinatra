@@ -78,7 +78,7 @@ describe("parseFrontmatter based_on list round-trip", () => {
       "title: T",
       "based_on:",
       '  - "@cinatra-ai/asset-blog:generate-blog-ideas"',
-      '  - "@cinatra-ai/email-outreach-agent:campaign-email-outreach"',
+      '  - "@example/outreach-agent:campaign-email-outreach"',
       "---",
       "body",
     ].join("\n");
@@ -96,7 +96,7 @@ describe("parseFrontmatter based_on list round-trip", () => {
     const basedOnValue = String(result.attributes["based_on"]);
     expect(basedOnValue).toContain("asset-blog");
     expect(basedOnValue).toContain("generate-blog-ideas");
-    expect(basedOnValue).toContain("email-outreach");
+    expect(basedOnValue).toContain("outreach-agent");
     expect(basedOnValue).toContain("campaign-email-outreach");
   });
 });

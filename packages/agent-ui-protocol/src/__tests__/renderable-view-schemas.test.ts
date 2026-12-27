@@ -17,19 +17,6 @@ import {
 // ---------------------------------------------------------------------------
 
 const VALID: Record<string, Record<string, unknown>> = {
-  content_change_proposal: {
-    viewType: "content_change_proposal",
-    schemaVersion: 1,
-    surface: "wordpress",
-    postId: "42",
-    proposalId: "wp-42-prop-1",
-    changeSetId: "rev-311",
-    rich: false,
-    fields: [
-      { field: "title", before: "Old", after: "New" },
-      { field: "excerpt", after: "Added" },
-    ],
-  },
   artifact_preview: {
     viewType: "artifact_preview",
     schemaVersion: 1,
@@ -80,7 +67,7 @@ describe("registry integrity", () => {
     }
   });
 
-  it("covers exactly the four S4 views plus the three S1 lifecycle cards", () => {
+  it("covers exactly the three S4 views plus the three S1 lifecycle cards", () => {
     expect([...KNOWN_RENDERABLE_VIEW_TYPES].sort()).toEqual([
       "artifact_preview",
       // cinatra#2565 — the DATA_PART-carried lifecycle kinds. The fourth
@@ -89,7 +76,6 @@ describe("registry integrity", () => {
       "artifact_review_gate",
       "change_history",
       "citation_group",
-      "content_change_proposal",
       "trigger_schedule_proposal",
       "verification_summary",
     ]);
@@ -118,21 +104,21 @@ describe("hostile / malformed payloads → null (never throws)", () => {
 
   it("rejects a forward-incompatible schemaVersion", () => {
     expect(
-      parseRenderableView({ ...VALID.content_change_proposal, schemaVersion: 2 }),
+      parseRenderableView({ ...VALID.change_history, schemaVersion: 2 }),
     ).toBeNull();
   });
 
   it("rejects a missing required field", () => {
-    const noRich = { ...VALID.content_change_proposal };
-    delete (noRich as { rich?: boolean }).rich;
-    expect(parseRenderableView(noRich)).toBeNull();
+    const noEntries = { ...VALID.change_history };
+    delete (noEntries as { entries?: unknown }).entries;
+    expect(parseRenderableView(noEntries)).toBeNull();
   });
 
   it("rejects an over-long field value (bounds enforced)", () => {
     expect(
       parseRenderableView({
-        ...VALID.content_change_proposal,
-        fields: [{ field: "x", after: "y".repeat(20_001) }],
+        ...VALID.change_history,
+        entries: [{ runId: "r1", label: "y".repeat(501), undoable: false }],
       }),
     ).toBeNull();
   });
@@ -170,7 +156,7 @@ describe("hostile / malformed payloads → null (never throws)", () => {
 
   it("does not throw on a Proxy with a throwing get trap", () => {
     const trap = new Proxy(
-      { viewType: "content_change_proposal" },
+      { viewType: "change_history" },
       {
         get() {
           throw new Error("trap");
@@ -181,73 +167,17 @@ describe("hostile / malformed payloads → null (never throws)", () => {
     expect(parseRenderableView(trap)).toBeNull();
   });
 
-  it("preserves a script-bearing field value as inert data (no throw, kept as text)", () => {
+  it("preserves a script-bearing label as inert data (no throw, kept as text)", () => {
     const parsed = parseRenderableView({
-      ...VALID.content_change_proposal,
-      fields: [{ field: "body", before: "clean", after: "<script>alert(1)</script>" }],
+      ...VALID.change_history,
+      entries: [{ runId: "r1", label: "<script>alert(1)</script>", undoable: false }],
     });
     // The schema does not strip the text — XSS is prevented at RENDER time by
     // emitting it as a text node. But the value must survive validation intact.
     expect(parsed).not.toBeNull();
-    if (parsed && parsed.viewType === "content_change_proposal") {
-      expect(parsed.fields[0].after).toBe("<script>alert(1)</script>");
+    if (parsed && parsed.viewType === "change_history") {
+      expect(parsed.entries[0].label).toBe("<script>alert(1)</script>");
     }
-  });
-});
-
-describe("content_change_proposal correlation ids (Option A: refresh of the already-written draft)", () => {
-  it("preserves proposalId / changeSetId through validation (the S5 refresh consumer keys on them)", () => {
-    const parsed = parseRenderableView(VALID.content_change_proposal);
-    expect(parsed).not.toBeNull();
-    if (parsed && parsed.viewType === "content_change_proposal") {
-      expect(parsed.proposalId).toBe("wp-42-prop-1");
-      expect(parsed.changeSetId).toBe("rev-311");
-    }
-  });
-
-  it("both ids stay optional — a proposal without them still parses (no draft correlation)", () => {
-    const bare = { ...VALID.content_change_proposal };
-    delete (bare as { proposalId?: string }).proposalId;
-    delete (bare as { changeSetId?: string }).changeSetId;
-    const parsed = parseRenderableView(bare);
-    expect(parsed).not.toBeNull();
-    if (parsed && parsed.viewType === "content_change_proposal") {
-      expect(parsed.proposalId).toBeUndefined();
-      expect(parsed.changeSetId).toBeUndefined();
-    }
-  });
-
-  it("rejects an over-long correlation id (bounds enforced)", () => {
-    expect(
-      parseRenderableView({
-        ...VALID.content_change_proposal,
-        proposalId: "p".repeat(201),
-      }),
-    ).toBeNull();
-    expect(
-      parseRenderableView({
-        ...VALID.content_change_proposal,
-        changeSetId: "c".repeat(201),
-      }),
-    ).toBeNull();
-  });
-
-  it("rejects an empty-string correlation id (present means non-empty)", () => {
-    expect(
-      parseRenderableView({ ...VALID.content_change_proposal, proposalId: "" }),
-    ).toBeNull();
-    expect(
-      parseRenderableView({ ...VALID.content_change_proposal, changeSetId: "" }),
-    ).toBeNull();
-  });
-
-  it("rejects a non-string correlation id (opaque STRING, never an object)", () => {
-    expect(
-      parseRenderableView({
-        ...VALID.content_change_proposal,
-        proposalId: { $oid: "x" },
-      }),
-    ).toBeNull();
   });
 });
 

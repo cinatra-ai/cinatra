@@ -132,7 +132,7 @@ export type ExtensionDevSetupCapabilities = {
  * If it returns a promise, they close in the host's first step after it settles.
  * The host waits for calls already started to finish. Both ports refuse every
  * later call. A hook that never answers keeps its ports.
- * Extensions that need these ports declare an `sdkAbiRange` from 2.23.0 on.
+ * Extensions that need these ports declare an `sdkAbiRange` from 2.26.0 on.
  */
 export type ExtensionDevSetupContext = {
   settings?: HostSettingsPort;

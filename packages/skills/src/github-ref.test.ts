@@ -1,10 +1,10 @@
 /**
  * Hermetic tests for the GitHub-skill install path:
- *  - parseGitHubRepositoryReference rejects non-github hosts
- *  - installSkillPackageFromGitHub clones at the resolved tree sha when a
+ *  - parseRepositoryReference rejects non-github hosts
+ *  - installSkillPackageFromRepository clones at the resolved tree sha when a
  *    ref is supplied (annotated tag, lightweight tag, branch)
  *
- * The tests fully mock Octokit and the store layer — no network, no DB.
+ * The tests fully mock the connector repository client and the store layer — no network, no DB.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -12,6 +12,10 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Before the fix core asked the connector for a token (getAccessToken) and
+// built its own client; the connector mock here offers only the repository
+// client, so the earlier code fails at that call.
+// red-first-expect: parseRepositoryReference is not a function
 vi.mock("server-only", () => ({}));
 
 const {
@@ -51,22 +55,17 @@ const {
 
 vi.mock("@/lib/connector-client-providers", () => ({
   requireGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
   resolveGitHubConnectionClient: () => ({
-    getAccessToken: getGitHubAccessTokenMock,
+    openRepositoryClient: vi.fn(async () => ({ client: octokitInstance, connection: {}, repository: null })),
     getStatus: vi.fn(),
     getOAuthSettings: getGitHubOAuthSettingsMock,
   }),
 }));
 
-vi.mock("octokit", () => ({
-  Octokit: function MockOctokit() {
-    return octokitInstance;
-  },
-}));
 
 vi.mock("./skills-store", () => ({
   upsertRepositoryBackedSkillPackage: upsertMock,
@@ -82,39 +81,39 @@ vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("@/lib/agents-store", () => ({ readAgentsForSkillMatching: vi.fn() }));
 
 import {
-  parseGitHubRepositoryReference,
-  parseGitHubArchiveLink,
-  gitHubArchiveZipUrl,
-  installSkillPackageFromGitHub,
+  parseRepositoryReference,
+  parseRepositoryArchiveLink,
+  repositoryArchiveZipUrl,
+  installSkillPackageFromRepository,
 } from "./github";
 
-describe("parseGitHubRepositoryReference (host validation)", () => {
+describe("parseRepositoryReference (host validation)", () => {
   it("accepts the owner/repo shorthand", () => {
-    expect(parseGitHubRepositoryReference("owner/repo")).toEqual({ owner: "owner", repo: "repo" });
+    expect(parseRepositoryReference("owner/repo")).toEqual({ owner: "owner", repo: "repo" });
   });
 
   it("accepts https://github.com URLs", () => {
-    expect(parseGitHubRepositoryReference("https://github.com/owner/repo")).toEqual({
+    expect(parseRepositoryReference("https://github.com/owner/repo")).toEqual({
       owner: "owner",
       repo: "repo",
     });
   });
 
   it("strips a trailing .git from the repo segment", () => {
-    expect(parseGitHubRepositoryReference("https://github.com/owner/repo.git")).toEqual({
+    expect(parseRepositoryReference("https://github.com/owner/repo.git")).toEqual({
       owner: "owner",
       repo: "repo",
     });
   });
 
   it("rejects non-github hosts", () => {
-    expect(parseGitHubRepositoryReference("https://gitlab.com/owner/repo")).toBeNull();
-    expect(parseGitHubRepositoryReference("https://example.com/owner/repo")).toBeNull();
+    expect(parseRepositoryReference("https://gitlab.com/owner/repo")).toBeNull();
+    expect(parseRepositoryReference("https://example.com/owner/repo")).toBeNull();
   });
 
   it("rejects malformed input", () => {
-    expect(parseGitHubRepositoryReference("")).toBeNull();
-    expect(parseGitHubRepositoryReference("owner")).toBeNull();
+    expect(parseRepositoryReference("")).toBeNull();
+    expect(parseRepositoryReference("owner")).toBeNull();
   });
 
   // Path-injection guard (js/path-injection, code-scanning): owner/repo flow
@@ -124,20 +123,20 @@ describe("parseGitHubRepositoryReference (host validation)", () => {
   // and reach the clobber-guard fs reads (existsSync/readdirSync/readFileSync)
   // and the destructive rm/writeFile. The parser MUST reject any traversal.
   it("rejects path-traversal owner/repo segments", () => {
-    expect(parseGitHubRepositoryReference("../..")).toBeNull();
-    expect(parseGitHubRepositoryReference("..")).toBeNull();
-    expect(parseGitHubRepositoryReference("owner/..")).toBeNull();
-    expect(parseGitHubRepositoryReference("../repo")).toBeNull();
-    expect(parseGitHubRepositoryReference(".../...")).toBeNull();
-    expect(parseGitHubRepositoryReference("owner/.")).toBeNull();
-    expect(parseGitHubRepositoryReference("https://github.com/owner/..%2F..%2Fevil")).toBeNull();
-    expect(parseGitHubRepositoryReference("git@github.com:owner/../../x.git")).toBeNull();
+    expect(parseRepositoryReference("../..")).toBeNull();
+    expect(parseRepositoryReference("..")).toBeNull();
+    expect(parseRepositoryReference("owner/..")).toBeNull();
+    expect(parseRepositoryReference("../repo")).toBeNull();
+    expect(parseRepositoryReference(".../...")).toBeNull();
+    expect(parseRepositoryReference("owner/.")).toBeNull();
+    expect(parseRepositoryReference("https://github.com/owner/..%2F..%2Fevil")).toBeNull();
+    expect(parseRepositoryReference("git@github.com:owner/../../x.git")).toBeNull();
     // Backslash separators (Windows-style traversal) must also be rejected.
-    expect(parseGitHubRepositoryReference("owner/..\\..\\evil")).toBeNull();
+    expect(parseRepositoryReference("owner/..\\..\\evil")).toBeNull();
   });
 
   it("still accepts legitimate owner/repo names with dots, dashes, underscores", () => {
-    expect(parseGitHubRepositoryReference("octo-org/my.repo_name-2")).toEqual({
+    expect(parseRepositoryReference("octo-org/my.repo_name-2")).toEqual({
       owner: "octo-org",
       repo: "my.repo_name-2",
     });
@@ -155,23 +154,23 @@ describe("parseGitHubRepositoryReference (host validation)", () => {
 // repository, which ref (none = the default branch), and whether the link named
 // a RELEASE - because a release's source archive lives under `refs/tags/`.
 // ---------------------------------------------------------------------------
-describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => {
+describe("parseRepositoryArchiveLink (the link says which archive to fetch)", () => {
   it("takes a repository page and names no ref", () => {
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing")).toEqual({
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
       archive: "repository",
     });
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing.git")).toEqual({
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing.git")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
       archive: "repository",
     });
-    expect(parseGitHubArchiveLink("acme/thing")).toEqual({
+    expect(parseRepositoryArchiveLink("acme/thing")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
@@ -181,7 +180,7 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
   });
 
   it("takes a branch page, including a branch name with slashes", () => {
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/tree/main")).toEqual({
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/tree/main")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
@@ -189,12 +188,12 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
       archive: "repository",
     });
     expect(
-      parseGitHubArchiveLink("https://github.com/acme/thing/tree/feature/nested-name"),
+      parseRepositoryArchiveLink("https://github.com/acme/thing/tree/feature/nested-name"),
     ).toEqual({ host: "github.com", owner: "acme", repo: "thing", ref: "feature/nested-name", archive: "repository" });
   });
 
   it("takes a release page and remembers that the ref is a TAG", () => {
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/releases/tag/sample-release-tag")).toEqual({
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/releases/tag/sample-release-tag")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
@@ -209,19 +208,19 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
     // called "main" has two different archives, so the qualification survives
     // the parse instead of being collapsed to the bare name.
     expect(
-      parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/heads/main.zip"),
+      parseRepositoryArchiveLink("https://github.com/acme/thing/archive/refs/heads/main.zip"),
     ).toEqual({ host: "github.com", owner: "acme", repo: "thing", ref: "refs/heads/main", archive: "repository" });
     expect(
-      parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/tags/sample-release-tag.zip"),
+      parseRepositoryArchiveLink("https://github.com/acme/thing/archive/refs/tags/sample-release-tag.zip"),
     ).toEqual({ host: "github.com", owner: "acme", repo: "thing", ref: "refs/tags/sample-release-tag", archive: "release" });
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/archive/main.zip")).toEqual({
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/archive/main.zip")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "main",
       archive: "repository",
     });
-    expect(parseGitHubArchiveLink("https://codeload.github.com/acme/thing/zip/HEAD")).toEqual({
+    expect(parseRepositoryArchiveLink("https://codeload.github.com/acme/thing/zip/HEAD")).toEqual({
       host: "github.com",
       owner: "acme",
       repo: "thing",
@@ -233,15 +232,15 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
   it("REFUSES a link whose ref segments are present but unreadable, never falling back to the default branch", () => {
     // Every one of these SAYS it names a ref. Reading them as "no ref" would
     // download the default branch - other bytes than the operator pasted.
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/tree/%ZZ")).toBeNull();
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/tree/")).toBeNull();
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/archive/%ZZ.zip")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/tree/%ZZ")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/tree/")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/archive/%ZZ.zip")).toBeNull();
     // An empty path segment is not a shape the host serves, and collapsing it
     // would silently change which ref was asked for.
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/tree/main//other")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/tree/main//other")).toBeNull();
     // A qualified archive path with no ref after the namespace.
     expect(
-      parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/heads.zip"),
+      parseRepositoryArchiveLink("https://github.com/acme/thing/archive/refs/heads.zip"),
     ).toBeNull();
   });
 
@@ -253,45 +252,45 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
       "git@github.com:acme/thing.git",
       "acme/thing",
     ]) {
-      expect(parseGitHubArchiveLink(link)?.host, link).toBe("github.com");
+      expect(parseRepositoryArchiveLink(link)?.host, link).toBe("github.com");
     }
   });
 
   it("refuses a link outside the repository host", () => {
-    expect(parseGitHubArchiveLink("https://gitlab.com/acme/thing")).toBeNull();
-    expect(parseGitHubArchiveLink("https://github.example.com/acme/thing")).toBeNull();
-    expect(parseGitHubArchiveLink("https://example.com/acme/thing/archive/main.zip")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://gitlab.com/acme/thing")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.example.com/acme/thing")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://example.com/acme/thing/archive/main.zip")).toBeNull();
   });
 
   it("refuses a link that names no repository, an unknown shape, or a traversing ref", () => {
-    expect(parseGitHubArchiveLink("")).toBeNull();
-    expect(parseGitHubArchiveLink("https://github.com/acme")).toBeNull();
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/issues/12")).toBeNull();
-    expect(parseGitHubArchiveLink("https://github.com/acme/thing/releases")).toBeNull();
+    expect(parseRepositoryArchiveLink("")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/issues/12")).toBeNull();
+    expect(parseRepositoryArchiveLink("https://github.com/acme/thing/releases")).toBeNull();
     // A percent-encoded traversal survives URL normalization, so the ref guard
     // is what has to refuse it.
     expect(
-      parseGitHubArchiveLink("https://github.com/acme/thing/tree/%2e%2e%2f%2e%2e%2fevil"),
+      parseRepositoryArchiveLink("https://github.com/acme/thing/tree/%2e%2e%2f%2e%2e%2fevil"),
     ).toBeNull();
     expect(
-      parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/heads/main.tar.gz"),
+      parseRepositoryArchiveLink("https://github.com/acme/thing/archive/refs/heads/main.tar.gz"),
     ).toBeNull();
   });
 });
 
-describe("gitHubArchiveZipUrl (where the bytes come from)", () => {
+describe("repositoryArchiveZipUrl (where the bytes come from)", () => {
   it("fetches the default branch when the link named no ref", () => {
     expect(
-      gitHubArchiveZipUrl({ owner: "acme", repo: "thing", ref: null, archive: "repository" }),
+      repositoryArchiveZipUrl({ owner: "acme", repo: "thing", ref: null, archive: "repository" }),
     ).toBe("https://codeload.github.com/acme/thing/zip/HEAD");
   });
 
   it("fetches the named branch or tag, and a release under refs/tags", () => {
     expect(
-      gitHubArchiveZipUrl({ owner: "acme", repo: "thing", ref: "main", archive: "repository" }),
+      repositoryArchiveZipUrl({ owner: "acme", repo: "thing", ref: "main", archive: "repository" }),
     ).toBe("https://codeload.github.com/acme/thing/zip/main");
     expect(
-      gitHubArchiveZipUrl({
+      repositoryArchiveZipUrl({
         owner: "acme",
         repo: "thing",
         ref: "feature/nested-name",
@@ -299,13 +298,13 @@ describe("gitHubArchiveZipUrl (where the bytes come from)", () => {
       }),
     ).toBe("https://codeload.github.com/acme/thing/zip/feature/nested-name");
     expect(
-      gitHubArchiveZipUrl({ owner: "acme", repo: "thing", ref: "sample-release-tag", archive: "release" }),
+      repositoryArchiveZipUrl({ owner: "acme", repo: "thing", ref: "sample-release-tag", archive: "release" }),
     ).toBe("https://codeload.github.com/acme/thing/zip/refs/tags/sample-release-tag");
   });
 
   it("keeps an already-qualified ref exactly as the link qualified it", () => {
     expect(
-      gitHubArchiveZipUrl({
+      repositoryArchiveZipUrl({
         owner: "acme",
         repo: "thing",
         ref: "refs/heads/main",
@@ -313,7 +312,7 @@ describe("gitHubArchiveZipUrl (where the bytes come from)", () => {
       }),
     ).toBe("https://codeload.github.com/acme/thing/zip/refs/heads/main");
     expect(
-      gitHubArchiveZipUrl({
+      repositoryArchiveZipUrl({
         owner: "acme",
         repo: "thing",
         ref: "refs/tags/sample-release-tag",
@@ -323,7 +322,7 @@ describe("gitHubArchiveZipUrl (where the bytes come from)", () => {
   });
 });
 
-describe("installSkillPackageFromGitHub (ref resolution)", () => {
+describe("installSkillPackageFromRepository (ref resolution)", () => {
   let refSuiteTmpRoot: string;
   let refSuiteCwdSpy: ReturnType<typeof vi.spyOn>;
 
@@ -362,7 +361,7 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
       data: { commit: { commit: { tree: { sha: "default-branch-tree-sha" } } } },
     });
 
-    await installSkillPackageFromGitHub("owner/repo");
+    await installSkillPackageFromRepository("owner/repo");
 
     expect(octokitInstance.rest.repos.getBranch).toHaveBeenCalledWith({
       owner: "owner",
@@ -387,7 +386,7 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
       data: { tree: { sha: "annotated-tag-tree-sha" } },
     });
 
-    await installSkillPackageFromGitHub("owner/repo", { ref: "release-1.2.3" });
+    await installSkillPackageFromRepository("owner/repo", { ref: "release-1.2.3" });
 
     expect(octokitInstance.rest.git.getRef).toHaveBeenCalledWith({
       owner: "owner",
@@ -419,7 +418,7 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
       data: { tree: { sha: "lightweight-tag-tree-sha" } },
     });
 
-    await installSkillPackageFromGitHub("owner/repo", { ref: "release-0.1.0" });
+    await installSkillPackageFromRepository("owner/repo", { ref: "release-0.1.0" });
 
     expect(octokitInstance.rest.git.getTag).not.toHaveBeenCalled();
     expect(octokitInstance.rest.git.getCommit).toHaveBeenCalledWith({
@@ -438,7 +437,7 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
       data: { commit: { commit: { tree: { sha: "develop-branch-tree-sha" } } } },
     });
 
-    await installSkillPackageFromGitHub("owner/repo", { ref: "develop" });
+    await installSkillPackageFromRepository("owner/repo", { ref: "develop" });
 
     expect(octokitInstance.rest.repos.getBranch).toHaveBeenCalledWith({
       owner: "owner",
@@ -454,7 +453,7 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
     octokitInstance.rest.git.getRef.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
     octokitInstance.rest.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
 
-    await expect(installSkillPackageFromGitHub("owner/repo", { ref: "ghost" })).rejects.toThrow(
+    await expect(installSkillPackageFromRepository("owner/repo", { ref: "ghost" })).rejects.toThrow(
       /GitHub ref "ghost" could not be resolved/,
     );
   });
@@ -466,7 +465,7 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
       data: { tree: { sha: "short-sha-tree-sha" } },
     });
 
-    await installSkillPackageFromGitHub("owner/repo", { ref: "abc1234" });
+    await installSkillPackageFromRepository("owner/repo", { ref: "abc1234" });
 
     expect(octokitInstance.rest.git.getCommit).toHaveBeenCalledWith({
       owner: "owner",
@@ -478,6 +477,32 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
     );
   });
 
+  it.each([404, 422])(
+    "ends in the could-not-be-resolved error when the raw sha lookup answers %i (a sha GitHub does not know)",
+    async (status) => {
+      octokitInstance.rest.git.getRef.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.git.getCommit.mockRejectedValue(Object.assign(new Error("No commit found"), { status }));
+
+      await expect(installSkillPackageFromRepository("owner/repo", { ref: "abc1234" })).rejects.toThrow(
+        /GitHub ref "abc1234" could not be resolved/,
+      );
+    },
+  );
+
+  it.each([401, 403, 500])(
+    "rethrows a %i from the raw sha lookup instead of reporting the ref as unresolved",
+    async (status) => {
+      octokitInstance.rest.git.getRef.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+      octokitInstance.rest.git.getCommit.mockRejectedValue(Object.assign(new Error(`GitHub answered ${status}`), { status }));
+
+      await expect(installSkillPackageFromRepository("owner/repo", { ref: "abc1234" })).rejects.toThrow(
+        `GitHub answered ${status}`,
+      );
+    },
+  );
+
   it("propagates non-404 errors from the tag lookup (does NOT classify as miss)", async () => {
     // 403 (rate-limit / auth) errors must propagate instead of being
     // classified as ref misses. The implementation uses Octokit's `status`
@@ -486,14 +511,14 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
       Object.assign(new Error("API rate limit exceeded"), { status: 403 }),
     );
 
-    await expect(installSkillPackageFromGitHub("owner/repo", { ref: "release-1.0.0" })).rejects.toThrow(
+    await expect(installSkillPackageFromRepository("owner/repo", { ref: "release-1.0.0" })).rejects.toThrow(
       /API rate limit exceeded/,
     );
     expect(octokitInstance.rest.repos.getBranch).not.toHaveBeenCalled();
   });
 });
 
-describe("installSkillPackageFromGitHub (clobber guard)", () => {
+describe("installSkillPackageFromRepository (clobber guard)", () => {
   let tmpRoot: string;
   let cwdSpy: ReturnType<typeof vi.spyOn>;
 
@@ -533,7 +558,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
   });
 
   it("writes a .cinatra-skill-source.json marker after a successful install", async () => {
-    const result = await installSkillPackageFromGitHub("owner/repo");
+    const result = await installSkillPackageFromRepository("owner/repo");
     const markerPath = path.join(result.repositoryPath, ".cinatra-skill-source.json");
     const raw = await readFile(markerPath, "utf8");
     const marker = JSON.parse(raw);
@@ -556,7 +581,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
       "utf8",
     );
 
-    await expect(installSkillPackageFromGitHub("owner/repo")).rejects.toThrow(
+    await expect(installSkillPackageFromRepository("owner/repo")).rejects.toThrow(
       /Refusing to overwrite an existing skill package at data\/skills\/owner-repo/,
     );
     // Octokit's tree fetch must not have been called when the guard fires.
@@ -575,7 +600,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
       "utf8",
     );
 
-    await expect(installSkillPackageFromGitHub("owner/repo")).resolves.toBeDefined();
+    await expect(installSkillPackageFromRepository("owner/repo")).resolves.toBeDefined();
     expect(octokitInstance.rest.git.getTree).toHaveBeenCalled();
   });
 
@@ -587,7 +612,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
     await mkdir(targetDir, { recursive: true });
     await writeFile(path.join(targetDir, ".cinatra-skill-source.json"), "{not-valid-json", "utf8");
 
-    await expect(installSkillPackageFromGitHub("owner/repo")).rejects.toThrow(
+    await expect(installSkillPackageFromRepository("owner/repo")).rejects.toThrow(
       /has no provenance marker/,
     );
     expect(octokitInstance.rest.git.getTree).not.toHaveBeenCalled();
@@ -601,7 +626,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
     await mkdir(targetDir, { recursive: true });
     await writeFile(path.join(targetDir, "SOMETHING.md"), "manual content", "utf8");
 
-    await expect(installSkillPackageFromGitHub("owner/repo")).rejects.toThrow(
+    await expect(installSkillPackageFromRepository("owner/repo")).rejects.toThrow(
       /has no provenance marker/,
     );
     expect(octokitInstance.rest.git.getTree).not.toHaveBeenCalled();
@@ -615,7 +640,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
     await mkdir(targetDir, { recursive: true });
     // No files dropped — dir is empty.
 
-    await expect(installSkillPackageFromGitHub("owner/repo")).resolves.toBeDefined();
+    await expect(installSkillPackageFromRepository("owner/repo")).resolves.toBeDefined();
     expect(octokitInstance.rest.git.getTree).toHaveBeenCalled();
   });
 });
@@ -630,7 +655,7 @@ describe("installSkillPackageFromGitHub (clobber guard)", () => {
 // tests assert legitimate installs are byte-identical AND a GitHub-tree entry
 // that tries to escape the clone target is never written outside it.
 // ---------------------------------------------------------------------------
-describe("installSkillPackageFromGitHub (path-injection containment)", () => {
+describe("installSkillPackageFromRepository (path-injection containment)", () => {
   let tmpRoot: string;
   let cwdSpy: ReturnType<typeof vi.spyOn>;
 
@@ -673,7 +698,7 @@ describe("installSkillPackageFromGitHub (path-injection containment)", () => {
       data: { encoding: "utf8", content: "hello-skill" },
     });
 
-    const result = await installSkillPackageFromGitHub("owner/repo");
+    const result = await installSkillPackageFromRepository("owner/repo");
 
     const expectedTarget = path.join(tmpRoot, "data", "skills", "workspace", "owner", "repo");
     expect(result.repositoryPath).toBe(expectedTarget);
@@ -695,7 +720,7 @@ describe("installSkillPackageFromGitHub (path-injection containment)", () => {
       data: { encoding: "utf8", content: file_sha === "evil-sha" ? "ESCAPED" : "safe" },
     }));
 
-    await installSkillPackageFromGitHub("owner/repo");
+    await installSkillPackageFromRepository("owner/repo");
 
     const target = path.join(tmpRoot, "data", "skills", "workspace", "owner", "repo");
     // The escaping entry must NOT have been written above the workspace dir.

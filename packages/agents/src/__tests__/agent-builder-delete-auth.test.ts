@@ -80,6 +80,9 @@ vi.mock("../agent-runtime-mount", () => ({ resolveAgentRuntimeMountDir: vi.fn(),
 // Tests
 // ---------------------------------------------------------------------------
 
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 describe("handleAgentBuilderDelete registry.uninstall gate", () => {
   let handlers: ReturnType<typeof import("../mcp/handlers").createAgentBuilderPrimitiveHandlers>;
 
@@ -136,6 +139,56 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     );
   });
 
+  it("returns 'Access denied.' when the organization changes while waiting for the lock", async () => {
+    const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
+    const { actorContextFromMcpRequest } = await import("../auth-policy");
+    const { can } = await import("@/lib/authz");
+    const { can: realCan } = await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz");
+    const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+    const template = { id: "tpl-1", orgId: "org-1" };
+    vi.mocked(readAgentTemplateById).mockResolvedValue(template as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({
+      principalId: "u1",
+      organizationId: "org-1",
+      orgRole: "org_admin",
+    } as never);
+    const authorized = Promise.withResolvers<void>();
+    vi.mocked(can).mockImplementation((...args) => {
+      const allowed = realCan(...args);
+      if (allowed) authorized.resolve();
+      return allowed;
+    });
+
+    const release = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const holder = withGlobalExtensionLifecycleLock(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    await entered.promise;
+    const pending = handlers["agent_delete"]({
+      primitiveName: "agent_delete",
+      input: { templateId: template.id },
+      actor: { userId: "u1", source: "ui" } as unknown as PrimitiveActorContext,
+      mode: "deterministic",
+    });
+    try {
+      await Promise.race([authorized.promise, pending]);
+      await oneTurn();
+      expect(readAgentTemplateById).toHaveBeenCalledOnce();
+      vi.mocked(readAgentTemplateById).mockResolvedValue({ ...template, orgId: "org-2" } as never);
+    } finally {
+      release.resolve();
+    }
+    await holder;
+    expect(await pending).toEqual({ error: "Access denied." });
+    expect(actorContextFromMcpRequest).toHaveBeenLastCalledWith(expect.anything(), "org-2");
+    expect(can).toHaveBeenLastCalledWith(
+      expect.anything(), "registry.uninstall", expect.objectContaining({ organizationId: "org-2" }),
+    );
+    expect(deleteAgentTemplate).not.toHaveBeenCalled();
+  });
+
   it("proceeds to deleteAgentTemplate when actor is org admin (can returns true)", async () => {
     const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
     vi.mocked(readAgentTemplateById).mockResolvedValue({ orgId: "org-1", id: "tpl-1" } as never);
@@ -161,4 +214,39 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
     expect(result).toMatchObject({ templateId: "tpl-1", deleted: true });
     expect(vi.mocked(deleteAgentTemplate)).toHaveBeenCalledWith("tpl-1");
   });
+
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role member and no primary owner
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_admin and no primary owner
+  // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role org_owner and no primary owner
+  it.each(["member", "org_admin", "org_owner"] as const)(
+    "checks uninstall permission for a creator with role %s and no primary owner",
+    async (orgRole) => {
+      const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
+      vi.mocked(readAgentTemplateById).mockResolvedValue({
+        orgId: "org-1", id: "tpl-1", creatorId: "u1",
+      } as never);
+      vi.mocked(deleteAgentTemplate).mockResolvedValue(true as never);
+      const { actorContextFromMcpRequest } = await import("../auth-policy");
+      vi.mocked(actorContextFromMcpRequest).mockResolvedValue({
+        principalType: "HumanUser", principalId: "u1", organizationId: "org-1", orgRole,
+        platformRole: "member", authSource: "mcp",
+      } as never);
+      const { can } = await import("@/lib/authz");
+      const actual = await import("@/lib/authz/enforce");
+      vi.mocked(can).mockImplementation(actual.can);
+      const result = await handlers["agent_delete"]({
+        primitiveName: "agent_delete",
+        input: { templateId: "tpl-1" },
+        actor: { userId: "u1", source: "ui" } as unknown as PrimitiveActorContext,
+        mode: "deterministic",
+      });
+      if (orgRole === "member") {
+        expect(result).toEqual({ error: "Access denied." });
+        expect(deleteAgentTemplate).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject({ templateId: "tpl-1", deleted: true });
+        expect(deleteAgentTemplate).toHaveBeenCalledWith("tpl-1");
+      }
+    },
+  );
 });

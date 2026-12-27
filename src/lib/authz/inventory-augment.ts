@@ -300,11 +300,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── email ─────
   email_send: { resourceType: "connector_instance", action: "execute", status: "enforced" },
-  // Run-scoped campaign-recipients-review persist (#1960) — persists the reviewed
-  // (kept) recipient set onto the run's own recipients bundle object under
-  // respondToHitl (update-tier) run authz; run + declaring package + actor are
-  // context-derived.
-  email_outreach_recipients_update: { resourceType: "agent_run", action: "update", status: "enforced" },
 
   // ───── extensions ─────
   extensions_archive:             { resourceType: "extension_registry", action: "uninstall", status: "enforced" },
@@ -432,15 +427,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   project_agent_template_bindings_delete:     { resourceType: "project", action: "update", status: "enforced" },
   project_agent_template_bindings_list:       { resourceType: "project", action: "read",   status: "enforced" },
   project_agent_template_bindings_update:     { resourceType: "project", action: "update", status: "enforced" },
-  // Project-manager pilot host tool seam (cinatra#1033 W3). COARSE Posture-B
-  // class only — the real authorization (run-token identity + OBO scope-ceiling
-  // containment + PM-seat/lease/provider gates) lives in the seam handlers
-  // (src/lib/project-seam-mcp.ts) and the composed W2 primitives. instantiate
-  // creates the project instance; dispatch advances project execution; tick is
-  // a read.
-  project_dispatch_worker:                    { resourceType: "project", action: "update", status: "enforced" },
-  project_instantiate:                        { resourceType: "project", action: "create", status: "enforced" },
-  project_tick_context:                       { resourceType: "project", action: "read",   status: "enforced" },
   projects_archive:                           { resourceType: "project", action: "update", status: "enforced" },
   projects_create:                            { resourceType: "project", action: "create", status: "enforced" },
   projects_get:                               { resourceType: "project", action: "read",   status: "enforced" },
@@ -618,7 +604,6 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   artifacts_list:          { resourceType: "artifact",  action: "list",    status: "passthrough_route" },
   // The route's own branch (run-dashboard-create.ts) calls the host dashboards_create handler.
   dashboards_create: viaHostHandler("dashboards_create"),
-  email_outreach_recipients_update: viaHostHandler("email_outreach_recipients_update"),
   extension_data:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   extension_tool:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   // The route's own scoped binding (extension-scoped-tools.ts → flow-list-bind.ts):

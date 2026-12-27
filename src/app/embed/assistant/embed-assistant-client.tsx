@@ -21,9 +21,7 @@
 //      `ok`, else renders the honest GATED state (Lane-A interlock);
 //   4. mounts the SHARED conversation column, which drives the turn against
 //      `/api/assistants/chat` with the §9.1 broker seams (`assistant`,
-//      `authHeaders`, `credentials: "omit"`);
-//   5. mirrors the renderer's apply-intent gesture (§6e) back to the parent over
-//      the bridge as a signal-only uplink (§6f — the parent does the CMS check).
+//      `authHeaders`, `credentials: "omit"`).
 //
 // WHAT S8f (cinatra#2683) CHANGED HERE, AND WHY IT IS A DELETION. This file used
 // to mount `ConversationTurn` — a renderer whose state is ONE reduced assistant
@@ -37,7 +35,7 @@
 // So this file no longer renders conversation UI at all. It renders the FRAME
 // and hands the shared `ConversationColumn` its host adapters: the broker
 // transport, the lifecycle host declaration, the extension catalogs the server
-// component resolved, and the apply-intent uplink. Everything a reader sees
+// component resolved. Everything a reader sees
 // inside the column is now the SAME component `/chat` renders — which is the
 // epic's rule, and the reason a future conversation affordance cannot land on
 // one surface and miss the other.
@@ -63,7 +61,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ThemeName } from "@cinatra-ai/chat/renderer";
 import type {
-  ApplyIntentRef,
   ChatViewComponents,
   ConversationTransport,
   ConversationTurnStatus,
@@ -953,12 +950,6 @@ export function EmbedAssistantClient(props: EmbedAssistantClientProps) {
     return () => ro.disconnect();
   }, [phase.kind]);
 
-  // §6e apply-intent gesture → signal-only uplink (§6f: the PARENT does the CMS
-  // permission check + in-place draft refresh; the iframe asserts nothing).
-  const onApplyIntent = useCallback((ref: ApplyIntentRef) => {
-    bridgeRef.current?.sendApplyIntent(ref);
-  }, []);
-
   // The mounted column's turn status, bound to the sign-in that mounted it
   // (cinatra#4357). A turn keeps the callback it was given: one that is still
   // in flight when its sign-in ends (for example inside the client's wait
@@ -1058,7 +1049,6 @@ export function EmbedAssistantClient(props: EmbedAssistantClientProps) {
             chatViews={props.chatViews}
             seededMessages={seededMessages ?? restoredMessages}
             remoteChat={props.remoteChat}
-            onApplyIntent={onApplyIntent}
             onTurnStatusChange={onMountedTurnStatus}
           />
         </div>
@@ -1086,7 +1076,6 @@ function EmbedConversation({
   chatViews,
   seededMessages,
   remoteChat,
-  onApplyIntent,
   onTurnStatusChange,
 }: {
   session: MountedSession;
@@ -1098,7 +1087,6 @@ function EmbedConversation({
   chatViews?: ChatViewComponents;
   seededMessages?: UiMessage[];
   remoteChat?: { label: string; href: string };
-  onApplyIntent: (ref: ApplyIntentRef) => void;
   onTurnStatusChange: (status: ConversationTurnStatus) => void;
 }) {
   // The BROKER transport, in the shape the shared services take. One object, so
@@ -1241,8 +1229,8 @@ function EmbedConversation({
     });
   }, [localTurnStatus, messages, serviceTransport, session.threadId, session.assistant, turns]);
   const host = useMemo(
-    () => ({ lifecycleSurface, onApplyIntent }),
-    [lifecycleSurface, onApplyIntent],
+    () => ({ lifecycleSurface }),
+    [lifecycleSurface],
   );
   return (
     <ConversationColumn

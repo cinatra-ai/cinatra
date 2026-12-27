@@ -11,6 +11,7 @@ import {
 } from "@cinatra-ai/org-write-kernel";
 import { TERMINAL_RUN_STATUSES } from "@cinatra-ai/agents/run-status";
 
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { resolveOrganizationLifecycleEligibility } from "@/lib/organization-lifecycle";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -327,17 +328,17 @@ export async function deleteOrganizationReferenceGuarded(
         if (!org) throw new DeleteNotFoundError();
         if (org.slug === "default") throw new DeleteDefaultOrgError();
 
-        // In-tx authz re-verify: the actor must STILL be an owner (member.role
-        // = 'owner' is exactly what the gate maps to org_owner). A demotion /
+        // In-tx authz re-verify: the actor must STILL be an owner. A demotion /
         // removal racing the capability read rolls the delete back.
-        const ownerRow = await tx.execute(sql`
-          SELECT 1 AS is_owner FROM public."member"
+        const membership = await tx.execute<{ actor_role: string | null }>(sql`
+          SELECT role AS actor_role FROM public."member"
           WHERE "organizationId" = ${organizationId}
             AND "userId" = ${actorUserId}
-            AND role = 'owner'
           LIMIT 1
         `);
-        if (ownerRow.rows.length === 0) throw new DeleteDeniedError();
+        if (!storedMembershipRoles(membership.rows[0]?.actor_role).includes("owner")) {
+          throw new DeleteDeniedError();
+        }
 
         // Blockers re-counted UNDER the locks (the pre-count is UX only).
         const blockers = await countBlockers(tx, organizationId);
