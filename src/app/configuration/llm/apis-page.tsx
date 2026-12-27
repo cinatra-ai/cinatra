@@ -47,6 +47,8 @@ import { readOpenAIConnection, type OpenAIConnection } from "@/lib/openai-connec
 import { loadConnectorModule } from "@/lib/connector-modules.server";
 import { getConnectorSettingsPageLoader } from "@/lib/connector-setup-pages";
 import { isDegradedExtensionLoad } from "@/lib/extension-load-guard";
+import { getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 
 type ProviderStatus = { status: string };
 
@@ -306,6 +308,11 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
   const configuredOpenAIConnection = (await openai?.getConfiguredOpenAIConnection()) ?? null;
   const anthropicModels = [...(anthropic?.CLAUDE_MODELS ?? [])];
   const currentDefaultProvider = readDefaultLlmProviderFromDatabase();
+  // The name its connector declares, for a stored provider outside the list.
+  const defaultProviderPackage = getLlmProviderSurfacePackageName(currentDefaultProvider);
+  const defaultProviderName = defaultProviderPackage
+    ? STATIC_EXTENSION_MANIFEST[defaultProviderPackage]?.displayName
+    : undefined;
   const openaiConnected = Boolean(configuredOpenAIConnection?.apiKey);
   const anthropicConnected = claudeStatus.status === "connected";
   const geminiConnected = geminiStatus.status === "connected";
@@ -364,6 +371,7 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
               <CardContent className="p-6">
                 <DefaultProvidersCard
                   defaultLlmProvider={currentDefaultProvider}
+                  defaultLlmProviderName={defaultProviderName}
                   defaultCapableProviders={[...buildKnownDefaultCapableProviders()]}
                   defaultImageProvider={currentImageProvider}
                   openaiConnected={openaiConnected}

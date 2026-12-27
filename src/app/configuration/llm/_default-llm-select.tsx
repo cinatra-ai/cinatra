@@ -12,6 +12,8 @@ import { Separator } from "@/components/ui/separator";
 
 type DefaultProvidersCardProps = {
   defaultLlmProvider: string;
+  /** The name its connector declares. Shown when the stored provider is not in the list. */
+  defaultLlmProviderName?: string | null;
   /**
    * S3 (cinatra#2388): the FULL default-capable provider set, serialized by
    * the server page from the ABI v2 `defaultCapable` declarations. The LLM
@@ -55,6 +57,7 @@ type DefaultProvidersCardProps = {
 
 export function DefaultProvidersCard({
   defaultLlmProvider,
+  defaultLlmProviderName,
   defaultCapableProviders = ["openai"],
   defaultImageProvider,
   openaiConnected,
@@ -159,7 +162,7 @@ export function DefaultProvidersCard({
         <div className="flex items-center gap-2">
           <Select value={llmValue} onValueChange={setLlmValue}>
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
-              <SelectValue placeholder={defaultLlmProvider} />
+              <SelectValue placeholder={defaultLlmProviderName ?? defaultLlmProvider} />
             </SelectTrigger>
             <BoundedSelectContent>
               {llmOptions.map((p) => (

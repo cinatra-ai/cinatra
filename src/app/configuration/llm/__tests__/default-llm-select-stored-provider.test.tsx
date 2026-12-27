@@ -9,7 +9,10 @@ vi.mock("@/app/campaigns/actions", () => ({
   setDefaultLlmProviderAction: vi.fn(),
 }));
 
-it("shows an unlisted stored provider without preselecting a replacement", () => {
+it.each([
+  ["its connector's name", "Made-up Provider", "Made-up Provider"],
+  ["its id when no name is known", undefined, "made-up-offline"],
+])("shows an unlisted stored provider by %s and preselects no replacement", (_case, name, shown) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -19,6 +22,7 @@ it("shows an unlisted stored provider without preselecting a replacement", () =>
       root.render(
         <DefaultProvidersCard
           defaultLlmProvider="made-up-offline"
+          defaultLlmProviderName={name}
           defaultCapableProviders={["openai"]}
           defaultImageProvider="openai"
           openaiConnected
@@ -33,7 +37,7 @@ it("shows an unlisted stored provider without preselecting a replacement", () =>
     });
     const select = container.querySelector('[data-testid="default-llm-provider-select"]');
     const change = container.querySelector<HTMLButtonElement>('[data-testid="default-llm-provider-change"]');
-    expect(select?.textContent).toContain("made-up-offline");
+    expect(select?.textContent).toBe(shown);
     expect(change?.disabled).toBe(true);
   } finally {
     React.act(() => root.unmount());
