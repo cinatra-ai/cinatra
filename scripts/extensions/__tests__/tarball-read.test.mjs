@@ -116,6 +116,25 @@ describe("reading a package tarball", () => {
     await refuses(archive(good, renamed("package/a", 156, "Z".charCodeAt(0))), "entry-type", "package/a");
   });
 
+  it("refuses a path prefix the library would leave out", async () => {
+    const bytes = Buffer.from(header("package/a"));
+    bytes.write("\0\0", 263, "latin1");
+    bytes.write("package/hidden", 345);
+    bytes.fill(" ", 148, 156);
+    bytes.write(`${bytes.reduce((sum, value) => sum + value, 0).toString(8).padStart(6, "0")}\0 `, 148);
+    await refuses(archive(good, bytes), "invalid-archive", "package/a");
+  });
+
+  // The library reads a name as on Windows when this variable says so.
+  it("refuses a backslash also where the library turns it into a slash", () => {
+    const module = new URL("../../../packages/extensions/check/src/read-tarball.mjs", import.meta.url).href;
+    const script = `const { readPackageTarball } = await import(${JSON.stringify(module)});
+      await readPackageTarball(Buffer.from(process.argv[1], "base64")).then(() => console.log("read"), (error) => console.log(error.code));`;
+    const input = archive(header("package/a\\b")).toString("base64");
+    const env = { ...process.env, TESTING_TAR_FAKE_PLATFORM: "win32" };
+    expect(execFileSync(process.execPath, ["--input-type=module", "-e", script, input], { env }).toString().trim()).toBe("unsafe-path");
+  }, 60_000);
+
   it("requires the package prefix", async () => {
     await refuses(archive(header("elsewhere/a")), "outside-package", "elsewhere/a");
   });

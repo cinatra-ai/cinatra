@@ -100,6 +100,14 @@ async function scan(input, collect) {
     if (type !== FOLDER_TYPE && !FILE_TYPES.includes(type)) {
       throw new TarballError("entry-type", "Only files and folders are allowed.", name);
     }
+    // The library takes a path prefix only under the magic of the POSIX format:
+    // under another one it would leave these bytes out of the name.
+    if (block.toString("latin1", 257, 265) !== "ustar\x0000" && block.subarray(345, 500).some((byte) => byte !== 0)) throw broken(name);
+    // On Windows the library turns a backslash into a slash.
+    const prefixEnd = block[475] === 0 ? 475 : 500;
+    if (block.subarray(0, 100).includes(0x5c) || block.subarray(345, prefixEnd).includes(0x5c)) {
+      throw new TarballError("unsafe-path", "Unsafe entry path.", name);
+    }
     const digits = SIZE_FIELD.exec(block.toString("latin1", 124, 136))?.[1];
     if (digits === undefined) throw broken(name);
     const size = parseInt(digits, 8);
