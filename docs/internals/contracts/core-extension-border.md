@@ -148,7 +148,7 @@ expressions are not read for declared ids or namespaces (main holds none in them
 Like every reading of the gate, these readings skip the folders the walk skips (`build/`,
 `coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
 like the other literal readings they skip declaration files and the modules named
-`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
+`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `*.mock.*`, `vitest.*`,
 `vite.config.*` and `playwright.config.*`. No product file stands in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
@@ -219,7 +219,7 @@ finding of this position when it landed, so the rule is seeded with no entry.
 Stage 4 reads core's own JSON files under its own rule id, `pack-slug-in-core-json`: every `.json`
 file in `src/` and `packages/`, with the same directory exclusions (the generated inventories under
 `src/lib/authz/__generated__` and `src/lib/object-history/__generated__` and the design fixture
-tree are not read) and no test, spec or fixture file by name. A file is read with `JSON.parse`; a
+tree are not read) and no test, spec, mock, story or fixture file by name. A file is read with `JSON.parse`; a
 `tsconfig*.json` or `jsconfig*.json` with TypeScript's config reader, which accepts comments and
 trailing commas as tsc does. Every string value and every object key, at any depth, is split and
 judged as stage 1 judges a string. A finding's detail carries the JSON Pointer of the token,
@@ -373,7 +373,7 @@ regular expression or JSON is not read.
 
 Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
 under `src/` or `packages/`, outside `packages/connectors-catalog` itself, gets one finding
-at its first catalog read. The shared filename check skips test runner configuration
+at its first catalog read. The shared filename check skips mocks (`*.mock.*`) and test runner configuration
 (`vitest.*`, `vite.config.*`, `playwright.config.*`).
 
 The shared `moduleValueReads` function counts a specifier without its own `type`, a default or
@@ -1177,7 +1177,7 @@ The pinned extensions are the ones the check's existing lock reading yields; thi
 
 What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
 segments are the folders under `src/app`), except the test and tooling file names of the gate's
-shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+shared predicate (`*.test.*`, `*.spec.*`, `*.mock.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
 `vite.config.*`, `playwright.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
 `dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`, `__fixtures__`,
 `__snapshots__`), the generated map folders (`src/lib/generated`, `src/lib/authz/__generated__`,
@@ -1210,8 +1210,8 @@ In detail:
   dot keeps its whole name. Every folder under `src/app` counts as a route segment. Left out: the
   `SKIP_DIRS` folders (`__tests__`, `tests`, `__fixtures__`, `__mocks__`, `__stubs__`,
   `__snapshots__`, `build`, `dist`, `coverage`, `node_modules` and the like), the generated map
-  folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
-  test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+  folders, the design fixture folder, and file names that mark a test, spec, mock, fixture, story or
+  test runner config (`*.test.*`, `*.spec.*`, `*.mock.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
   `vite.config.*`, `playwright.config.*`).
 - The matching. One splitter serves all three kinds of names and the short name itself. It splits on
   `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
@@ -1590,7 +1590,7 @@ core imports it from a brand icon package, whatever core does with it.
 What it reads:
 
 - The code files under `src/` and `packages/` that the literal rules read (`walkProductFiles` and
-  `parseLiteralRuleFile`: no test, story, fixture, generated map, declaration file or test helper).
+  `parseLiteralRuleFile`: no test, mock, story, fixture, generated map, declaration file or test helper).
 - Four import forms, with the module named by a string literal: a static `import`, `export … from`, a
   dynamic `import("…")`, and `require("…")` (also `import x = require("…")`; the two calls also take a
   template without a substitution). A type-only import or export (`import type`, `{ type X }`,

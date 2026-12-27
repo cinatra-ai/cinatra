@@ -45,7 +45,7 @@
 // coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
 // and like the other literal readings they skip declaration files and the module names of
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
-// *.fixture.*, vitest.*, vite.config.*, playwright.config.*); no product file stands in them today.
+// *.fixture.*, *.mock.*, vitest.*, vite.config.*, playwright.config.*); no product file stands in them today.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
@@ -62,7 +62,7 @@
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
 // GENERATED_PATHS, src/lib/authz/__generated__ and src/lib/object-history/__generated__, and the
-// design fixture tree are not read), minus test, spec and fixture files by name. Every string value
+// design fixture tree are not read), minus test, spec, mock, story and fixture files by name. Every string value
 // and every object key is read after `JSON.parse` (a tsconfig/jsconfig through TypeScript's config
 // reader), never by text match; a file that does not parse is a finding ("form not read yet"). No
 // lockfile stands in these directories: the two extension locks and pnpm-lock.yaml are at the
@@ -383,10 +383,10 @@ export const GENERATED_PATHS = new Set(["src/lib/generated", "src/lib/authz/__ge
  *  suite renders. They are fixtures, out of the scan like every fixture, skipped by exact path. */
 export const FIXTURE_PATHS = new Set(["src/app/design-fixtures"]);
 
-/** The file names no reading takes, whatever the extension: tests, specs, fixtures, stories and
+/** The file names no reading takes, whatever the extension: tests, specs, mocks, fixtures, stories and
  *  configuration for Vitest, Vite and Playwright. One predicate keeps the list together. */
 export function isTestOrToolingName(name) {
-  if (/\.(test|spec)\./.test(name)) return true;
+  if (/\.(test|spec|mock)\./.test(name)) return true;
   if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return true;
   return /^(?:vitest|vite\.config|playwright\.config)\./.test(name);
 }
@@ -399,7 +399,7 @@ export function isProductFile(name) {
 }
 
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own, by name: it ends
- *  `.json` and is not a test, spec, story or fixture file (the name exclusions of isProductFile and of
+ *  `.json` and is not a test, spec, mock, story or fixture file (the name exclusions of isProductFile and of
  *  FIXTURE_OR_TEST_HELPER_MODULE_RE). */
 export function isProductJsonFile(name) {
   if (!name.endsWith(".json")) return false;
@@ -3990,7 +3990,7 @@ export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
  *  called with the exact catalog package name counts on purpose. For both calls the first
  *  argument must be a string literal or a template without substitutions. specifierOwner
  *  matches the package name, its subpaths and paths that resolve into HAND_CATALOG_DIR.
- *  The rule skips the catalog's own files, declarations, tests, tooling and fixture modules.
+ *  The rule skips the catalog's own files, declarations, tests, mocks, tooling and fixture modules.
  *  A re-export counts only in the re-exporting file. The message names every specifier.
  *
  *  Next stage — The rule skips calls to `createRequire` results under other names or invoked
