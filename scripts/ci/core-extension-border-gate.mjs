@@ -5663,8 +5663,10 @@ function vendorStackDataFiles(repoRoot) {
 }
 
 function isStackBuildFile(file) {
-  return file === "Dockerfile" || file === "Makefile" ||
-    (file.startsWith("docker/") && DOCKERFILE_NAME_RE.test(file.split("/").at(-1)));
+  if (!file.startsWith("docker/")) return file === "Dockerfile" || file === "Makefile";
+  const name = file.split("/").at(-1);
+  return /^Dockerfile(?:\..+)?$/.test(name) &&
+    !/(?:\.(?:dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
 }
 
 function stackItemIdentity(item) {

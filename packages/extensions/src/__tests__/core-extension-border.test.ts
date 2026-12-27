@@ -9157,6 +9157,7 @@ describe("vendor names in stack files", () => {
     ["config/nested/tests/fixtures.json", '{"image":"quill"}', '{"notes":"Use quill here."}'],
     ["config/services.json", '{"use quill":true}', '{"use quills":true}'],
     ["docker/build/Dockerfile.dev", "RUN quill", "RUN quills"],
+    ["docker/build/Dockerfile.template", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile", "FROM quill", "  # FROM quill"],
     ["docker/build/service.yml", "command: run quill", "command: run quills"],
     ["docker/build/settings.yaml", "quill: true", "quills: true"],
@@ -9176,6 +9177,10 @@ describe("vendor names in stack files", () => {
   ])("reads whole names in %s with %s", (file, refused, accepted) => {
     expect(scan(file, refused)).toEqual([[expect.stringMatching(/ carries quill$/), 1]]);
     expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it.each(["Dockerfile.dockerignore", "Dockerfile.dev.bak"])("skips %s under docker/", (name) => {
+    expect(scan(`docker/build/${name}`, "RUN quill")).toEqual([]);
   });
 
   it("gives the same name in a second Dockerfile its own recorded key", () => {
