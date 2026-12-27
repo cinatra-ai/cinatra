@@ -77,9 +77,8 @@ import { passthroughStepRefusalText, RUN_ACTION_REFUSED, runActionRefusalCode } 
  * Request shape:
  *   POST { tool: string, input: object, agent_run_id: string }
  *
- * Allowlist: only deterministic-dispatch primitives are exposed. Anything
- * not on the list returns 403 (defense-in-depth even though the bridge
- * token is required).
+ * The route serves its allowlist and declared connector steps. A declared
+ * step or a later start must match the tool in the verified flow.
  */
 
 const ALLOWED_TOOLS = new Set([
@@ -405,8 +404,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     return publishDecisionInvalid();
   }
 
-  // Such a tool needs the step and the flow it was dispatched with proven; a step id alone proves no flow.
-  if (declaredStep !== null && !verifiedExecutedSource) return stepRefused("passthrough_step_unverified");
+  // Later starts and declared connector calls need proof of the step in its bound flow.
+  const boundToStep = declaredStep !== null || tool === "agent_runs_start_later";
+  if (boundToStep && !verifiedExecutedSource) return stepRefused("passthrough_step_unverified");
 
   const shaper = declaredStep === null ? TOOL_INPUT_SHAPERS[tool] : undefined;
   let input: Record<string, unknown>;
@@ -584,9 +584,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     }, async () => {
     // Every deterministic branch shares the verified executing-source frame;
     // no materializer, extension-data branch or primitive gets a legacy bypass.
-    // cinatra#3745: before any branch runs, the call must carry the run's
-    // current verified executing source and name a tool the step declares, and
-    // every branch gets the frozen copy of the input.
+    // Preparation checks the current source and freezes the arguments for every branch.
     // cinatra#6322: the author agent's proposal is filed only from a publishing step under the person's released card,
     // and with exactly the text the card showed: its arguments are rebuilt from the released values and any other
     // argument is refused, the binding a connector's declared publishing step gets. The draft's own checks (the run's
@@ -600,8 +598,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       );
     }
     if (declaredStep === null) {
+      // "read" checks that this step calls the tool. Later starts need no released decision.
       input = await prepareDeclaredRunToolArguments(tool, input,
-        authorProposal ? { passthroughStep: "publishing" } : undefined) as Record<string, unknown>;
+        authorProposal ? { passthroughStep: "publishing" } : boundToStep ? { passthroughStep: "read" } : undefined) as Record<string, unknown>;
     }
     if (authorProposal) {
       const { checkAuthorRunProposal } = await import("@cinatra-ai/agents");
@@ -1107,7 +1106,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: a refused run tool call is answered 403 with one fixed
     // sentence and the refusal's code, never with exception text.
     const refusal = await runActionRefusalCode(err).catch(() => null);
-    if (refusal && declaredStep !== null) return stepRefused(refusal);
+    if (refusal && boundToStep) return stepRefused(refusal);
     if (refusal) return NextResponse.json({ error: RUN_ACTION_REFUSED, code: refusal }, { status: 403 });
     // cinatra#4762: a writer refused because a publishing call of the run is in
     // flight (lifecycle-emit PublishCallInFlightError, read by its code so the

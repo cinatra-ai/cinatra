@@ -240,7 +240,7 @@ import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPu
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
-import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
+import { describeStartedRun, readRunUntilItMovedOn, START_REFUSAL } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
 // (requireActorFrame in packages/llm/src/index.ts).
@@ -782,7 +782,7 @@ async function handleAgentBuilderRun(
       }
     }
   }
-  if (!template) return { error: `Template not found: ${identifierForError}` };
+  if (!template) return { code: START_REFUSAL.unavailable, error: `Template not found: ${identifierForError}` };
   // Resolved templateId is what every downstream code path expects.
   const resolvedTemplateId = template.id;
 
@@ -790,7 +790,7 @@ async function handleAgentBuilderRun(
   const actor = request.actor as PrimitiveActorContext;
   const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
     const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
-    if (notRunnable) return notRunnable;
+    if (notRunnable) return { ...notRunnable, code: START_REFUSAL.notInstalled };
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
     const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
     if (notConfigured) return notConfigured;
@@ -821,7 +821,7 @@ async function handleAgentBuilderRun(
     });
   if (!start.allowed) {
     auditStart("denied");
-    return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
+    return { ...authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`), code: START_REFUSAL.unavailable };
   }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
@@ -840,7 +840,7 @@ async function handleAgentBuilderRun(
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    if ("error" in laterProject) return laterProject;
+    if ("error" in laterProject) return { ...laterProject, code: START_REFUSAL.unavailable };
   }
   // A starter's own answer stands, "no project" included: the frame's project is for a start without a starter.
   const projectIdForRun = (laterStarterRunId ? laterProject?.projectId : mcpRequestContextStorage.getStore()?.projectContext?.projectId) ?? null;
@@ -875,9 +875,9 @@ async function handleAgentBuilderRun(
           primitiveName: "agent_run",
         },
 );
-    } catch {
-      // requireAccess throws AuthzError + already emitted audit event.
-      return { error: "Missing project_access grant for project context." };
+    } catch (err) {
+      const error = "Missing project_access grant for project context.";
+      return err instanceof AuthzError ? { error, code: START_REFUSAL.project } : { error };
     }
   }
 
@@ -891,7 +891,11 @@ async function handleAgentBuilderRun(
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
     findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
     readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
-    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+    denial: (err, id) => {
+      if (!(err instanceof AuthzError)) return null;
+      emitReadDenialAudit(actor, id);
+      return { ...authzErrorToResponse(err, "Run access denied."), code: START_REFUSAL.unreadable };
+    },
   });
   if (idempotencyKey !== undefined) {
     let startedByRunId: string | null = null;

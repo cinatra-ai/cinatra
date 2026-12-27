@@ -16,6 +16,8 @@
 // every start of the list is tried, also after one that was refused or that threw,
 // and a repeat of the step sets only what is still missing.
 
+import { START_AT_PAST, START_REFUSAL } from "@cinatra-ai/agents/run-status";
+import { AGENT_RUN_CONNECTIONS_UNCONFIGURED } from "@/lib/agent-run-readiness";
 import { z } from "zod";
 
 export const LATER_STARTS_MAX = 30;
@@ -59,8 +61,8 @@ export type LaterRunStart = Omit<z.infer<typeof START>, "inputParams"> & { input
 export function shapeLaterRunStarts(raw: Record<string, unknown>): { starts: LaterRunStart[] } {
   const parsed = LIST.safeParse({ ...raw, starts: typeof raw.starts === "string" ? parseList(raw.starts) : raw.starts });
   if (!parsed.success) {
-    const { path, message } = parsed.error.issues[0]!;
-    throw refused(`${path.length > 0 ? path.join(".") : "the input"}: ${message}`);
+    const { path, message, code } = parsed.error.issues[0]!;
+    throw refused(`${path.length > 0 ? path.join(".") : "the input"}: ${code === "unrecognized_keys" ? "has an unknown field" : message}`);
   }
   const keys = new Set<string>();
   const starts = parsed.data.starts.map(({ inputParams, ...start }, index) => {
@@ -97,7 +99,15 @@ export function laterStartsRefusal(
 
 const refused = (why: string) => new Error(`agent_runs_start_later: ${why}. Nothing was started.`);
 
-type StartedLater = { runId?: unknown; error?: unknown };
+type StartedLater = {
+  runId?: string;
+  status?: string;
+  startAt?: string;
+  alreadyStarted?: boolean;
+  message?: string;
+  error?: string;
+  code?: string;
+};
 export type LaterRunsOutcome =
   | { ok: true; result: { runs: (StartedLater & { idempotencyKey: string })[] } }
   | { ok: false; error: string; runs: StartedLater[] };
@@ -105,13 +115,53 @@ export type LaterRunsOutcome =
 export const LATER_START_UNCONFIRMED =
   "The start could not be confirmed. Repeating the step with the same key is safe.";
 
-/**
- * Make each start through `agent_run`, in order. One start without a run makes the
- * step's answer a failure, which names the own answer of every start. A throw is that
- * start's answer only: `unconfirmed` logs it and gives the text, never the error's own.
- * A caller's key never reaches an error, so a failure names each start by its place in
- * the list (`starts.<index>`, and the order of `runs`) and carries no key.
- */
+const NOT_READY = "This agent is not ready to run. Nothing was started.";
+const OUT_OF_SCOPE = "The scope of this run does not cover this agent. Nothing was started.";
+const OTHER_RUN = "This key already names another run. Nothing was started or changed. Use another key.";
+const REFUSALS = new Map<string, string>([
+  [START_REFUSAL.unavailable, "This agent was not found, or this run may not start it. Nothing was started."],
+  [START_REFUSAL.notInstalled, "This agent is not installed, or an extension it needs is missing. Nothing was started."],
+  [AGENT_RUN_CONNECTIONS_UNCONFIGURED, "This agent needs a connection that is not set up yet. Nothing was started."],
+  ["preflight_failed", NOT_READY],
+  ["WAYFLOW_AGENT_NOT_REGISTERED", NOT_READY],
+  ["WAYFLOW_NOT_CONFIGURED", NOT_READY],
+  [START_REFUSAL.past, START_AT_PAST],
+  [START_REFUSAL.project, "This run may not start a run in its project. Nothing was started."],
+  ["AGENT_OBO_CEILING_DISJOINT", OUT_OF_SCOPE],
+  ["AGENT_TEMPLATE_SCOPE_DENIED", OUT_OF_SCOPE],
+  [START_REFUSAL.otherAgent, OTHER_RUN],
+  [START_REFUSAL.otherScope, OTHER_RUN],
+  [START_REFUSAL.unreadable, OTHER_RUN],
+  [START_REFUSAL.notCompared, "This key already names a run that could not be compared with this start. Nothing was started or changed."],
+]);
+
+/** Keep only run facts. A run that exists needs different advice from a refused start. */
+function entry(answer: unknown, unconfirmed: (err: unknown) => string): StartedLater {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new Error("Missing agent_run answer");
+  const { runId, status, startAt, alreadyStarted, message, error, code } = answer as Record<string, unknown>;
+  const facts: StartedLater = {};
+  if (typeof status === "string") facts.status = status;
+  if (typeof startAt === "string") facts.startAt = startAt;
+  if (typeof alreadyStarted === "boolean") facts.alreadyStarted = alreadyStarted;
+  if (typeof runId === "string" && runId) {
+    facts.runId = runId;
+    if (error === undefined) {
+      if (typeof message === "string") facts.message = message;
+      return facts;
+    }
+    facts.error = alreadyStarted === true
+      ? "This key already names a run that does not wait for this start as asked. Nothing was started or changed."
+      : "A run was created, but it is not confirmed that it will start. Check that run before you start the same work again.";
+  }
+  if (typeof code === "string" && REFUSALS.has(code)) {
+    facts.code = code;
+    facts.error ??= REFUSALS.get(code);
+  }
+  facts.error ??= unconfirmed(new Error("Unconfirmed agent_run answer"));
+  return facts;
+}
+
+/** Try every start. Only a wholly successful list carries keys. A failure names its first entry by position. */
 export async function startLaterRuns(
   starts: readonly LaterRunStart[],
   agentRun: (start: LaterRunStart) => Promise<unknown>,
@@ -119,17 +169,13 @@ export async function startLaterRuns(
 ): Promise<LaterRunsOutcome> {
   const runs: StartedLater[] = [];
   for (const start of starts) {
-    let answer: object;
     try {
-      const said = await agentRun(start);
-      if (typeof said !== "object" || said === null || Array.isArray(said)) throw new TypeError("agent_run answered no object");
-      answer = said;
+      runs.push(entry(await agentRun(start), unconfirmed));
     } catch (err) {
-      answer = { error: unconfirmed(err) };
+      runs.push({ error: unconfirmed(err) });
     }
-    runs.push({ ...answer });
   }
-  const isFailed = (run: StartedLater) => typeof run.runId !== "string" || run.error !== undefined;
+  const isFailed = (run: StartedLater) => run.error !== undefined;
   const first = runs.findIndex(isFailed);
   if (first === -1) {
     return { ok: true, result: { runs: runs.map((run, index) => ({ ...run, idempotencyKey: starts[index]!.idempotencyKey })) } };
@@ -137,7 +183,7 @@ export async function startLaterRuns(
   const { error } = runs[first]!;
   return {
     ok: false,
-    error: `${runs.filter(isFailed).length} of ${runs.length} later starts were not made or not confirmed. The first one is starts.${first}: ${typeof error === "string" ? error : "no run was named"}`,
+    error: `${runs.filter(isFailed).length} of ${runs.length} later starts were not made or not confirmed. The first one is starts.${first}: ${error}`,
     runs,
   };
 }
