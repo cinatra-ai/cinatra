@@ -1,0 +1,7 @@
+{
+  "note": "Unused card registrations at introduction. Remove each entry when wired or removed. This list only shrinks.",
+  "registrations": [
+    {"file": "packages/agents/src/suggestion-application-delivery.ts", "name": "registerSuggestionApplier", "issue": "cinatra#7512"},
+    {"file": "src/lib/lifecycle/suggestion-projector-registry.ts", "name": "registerSuggestionProjector", "issue": "cinatra#7512"}
+  ]
+}
