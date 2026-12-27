@@ -2609,7 +2609,9 @@ function ReviewTargetIsland({
         ? "timed-out"
         : "loading";
   const publishTimeout = state === "timed-out" && onSettledEmpty !== undefined;
-  const height = measured.fits && measured.height !== null
+  // Only a drawn preview is as small as its content. The skeleton and the failed state need the minimum height, and a
+  // frame can report a height long before its pictures arrive, or without them ever arriving.
+  const height = state === "loaded" && measured.fits && measured.height !== null
     ? measured.height
     : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
   // The host learns ONE bit: the island stands settled empty, or it does not.
@@ -2843,10 +2845,12 @@ function islandCanFitContent(frame: HTMLIFrameElement): boolean {
   try {
     const doc = frame.contentDocument;
     if (!doc) return false;
-    if (doc.querySelector("[data-artifact-renderer='pdf-shell'][data-floor]")) return true;
-    if (doc.querySelector("[data-artifact-renderer='pdf-shell']")) return false;
-    const slot = doc.querySelector("[data-review-representation-slot]");
-    return !slot?.querySelector("[class*='h-'][class*='vh'], [class*='h-screen'], [style*='height'][style*='vh']");
+    // A frame can hold several items, and one view that follows the window is enough to keep the minimum height.
+    const pdfFloor = "[data-artifact-renderer='pdf-shell'][data-floor]";
+    if (doc.querySelector("[data-artifact-renderer='pdf-shell']:not([data-floor])")) return false;
+    const followsWindow = ["[class*='h-'][class*='vh']", "[class*='h-screen']", "[style*='height'][style*='vh']"]
+      .map((view) => `[data-review-representation-slot] ${view}`).join(", ");
+    return Array.from(doc.querySelectorAll(followsWindow)).every((view) => view.closest(pdfFloor) !== null);
   } catch {
     return false;
   }

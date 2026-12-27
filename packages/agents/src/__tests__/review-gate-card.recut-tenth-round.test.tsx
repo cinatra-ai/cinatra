@@ -255,6 +255,7 @@ describe("every pinned target gets a representation slot on the card", () => {
       expect(framesIn(container)).toHaveLength(count);
       const drawn = Array.from({ length: count }, (_unused, index) => 324 + 100 * index);
       for (let index = 0; index < count; index += 1) {
+        fireEvent.load(frameIn(container, index));
         await islandReports(frameIn(container, index), drawn[index]);
       }
       // red-first-expect: each frame as tall as its work

@@ -125,6 +125,12 @@ const frameIn = (container: HTMLElement, index = 0): HTMLIFrameElement => {
 
 const frameHeightIn = (frame: HTMLIFrameElement): number => Number.parseFloat(frame.style.height);
 
+/** Where a test writes the document of one frame. */
+function islandRootOf(frame: HTMLIFrameElement): HTMLElement {
+  const doc = frame.contentDocument!;
+  return doc.body ?? doc.documentElement ?? doc.appendChild(doc.createElement("html"));
+}
+
 /** THE ISLAND SPEAKS. One number, posted by one island document at its own
  *  origin — exactly the shape the reporter inside the island sends. */
 async function islandReports(frame: HTMLIFrameElement, height: number): Promise<void> {
@@ -200,6 +206,7 @@ describe("each frame's height is its own island document's reported height", () 
     const { container } = mountCard();
     await settle();
     const frame = frameIn(container);
+    fireEvent.load(frame);
     await islandReports(frame, 20);
     // red-first-expect: one line
     expect(frame.style.height, "one line").toBe("20px");
@@ -213,8 +220,8 @@ describe("each frame's height is its own island document's reported height", () 
     const { container } = mountCard();
     await settle();
     const frame = frameIn(container);
-    const doc = frame.contentDocument!;
-    const root = doc.body ?? doc.documentElement ?? doc.appendChild(doc.createElement("html"));
+    fireEvent.load(frame);
+    const root = islandRootOf(frame);
     root.innerHTML = '<div data-review-representation-slot><video class="max-h-[60vh]"></video></div>';
     await islandReports(frame, 240);
     expect(frame.style.height).toBe("380px");
@@ -222,6 +229,62 @@ describe("each frame's height is its own island document's reported height", () 
     await islandReports(frame, 240);
     // red-first-expect: natural height
     expect(frame.style.height, "natural height").toBe("240px");
+  });
+
+  // One frame can hold several items, as on the publish card. The minimum stays while any of them follows the window.
+  const TEXT = "<div data-review-representation-slot><p>One line</p></div>";
+  const VIDEO = '<div data-review-representation-slot><video class="max-h-[60vh]"></video></div>';
+  const PDF = '<div data-review-representation-slot><div data-artifact-renderer="pdf-shell"></div></div>';
+  const PDF_FLOOR =
+    '<div data-review-representation-slot><div data-artifact-renderer="pdf-shell" data-floor="blocked"><i class="h-screen"></i></div></div>';
+  it.each([
+    ["two texts", TEXT + TEXT, 240],
+    ["a text, then a video", TEXT + VIDEO, 380],
+    ["a video, then a text", VIDEO + TEXT, 380],
+    ["a page viewer that opened, then one that did not", PDF + PDF_FLOOR, 380],
+    ["a page viewer that did not open, then one that did", PDF_FLOOR + PDF, 380],
+    ["a page viewer that did not open, then a video", PDF_FLOOR + VIDEO, 380],
+    ["a text, then a page viewer that did not open", TEXT + PDF_FLOOR, 240],
+  ])("reads every item of one frame: %s", async (_name, items, height) => {
+    paintHost("light");
+    mockResolve(headers(1));
+    const { container } = mountCard();
+    await settle();
+    const frame = frameIn(container);
+    fireEvent.load(frame);
+    islandRootOf(frame).innerHTML = items;
+    await islandReports(frame, 240);
+    // red-first-expect: every item of the frame
+    expect(frame.style.height, "every item of the frame").toBe(`${height}px`);
+  });
+
+  it("keeps the minimum for the skeleton and the failed state after a short report", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      paintHost("light");
+      mockResolve(headers(1));
+      const { container } = mountCard();
+      await settle();
+      const frame = frameIn(container);
+      const box = () => frame.closest<HTMLElement>("[data-island-load-state]")!;
+      await islandReports(frame, 60);
+      expect(box().dataset.islandLoadState).toBe("loading");
+      expect(frame.style.height, "skeleton").toBe("380px");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(box().dataset.islandLoadState).toBe("timed-out");
+      expect(container.querySelector('[data-conformance-id="review-target-island-timeout"]')).not.toBeNull();
+      expect(frame.style.height, "failed state").toBe("380px");
+      // The pictures arrive after all: the frame is as small as its item again.
+      fireEvent.load(frame);
+      await settle();
+      expect(box().dataset.islandLoadState).toBe("loaded");
+      // red-first-expect: loaded late
+      expect(frame.style.height, "loaded late").toBe("60px");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ignores a height that did not come from this frame's own document", async () => {

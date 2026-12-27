@@ -868,6 +868,21 @@ describe("the decide door", () => {
     expect(root.textContent).toContain("Allow again to let it go on.");
   });
 
+  it("the Allow-again button keeps its space above when the card has no rows", async () => {
+    for (const [shown, space] of [[[], true], [ROWS, false]] as const) {
+      stateMock.mockImplementation(async () => ({ ...PENDING, rows: [...shown], resumeOnly: true }));
+      const mounted = mountOn("run_card", okDoor());
+      const root = await waitFor(() => {
+        const found = mounted.container.querySelector<HTMLElement>('[data-conformance-id="publish-card-allow-again"]');
+        if (!found) throw new Error("no Allow-again card");
+        return found;
+      });
+      // red-first-expect: space above the button
+      expect(root.querySelector(`[data-slot="publish-footer"]`)?.classList.contains("pt-3") ?? false, "space above the button").toBe(space);
+      mounted.unmount();
+    }
+  });
+
   it("the Allow-again card carries the anchor the approved design names for it (app-lifecycle-cards.html XV)", async () => {
     stateMock.mockImplementation(async () => ({ ...PENDING, resumeOnly: true }));
     const root = await rootOf(mountOn("run_card", okDoor()));

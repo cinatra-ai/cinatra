@@ -2600,7 +2600,7 @@
     & > p { margin-top: 0.625rem; padding-bottom: 0; }
     & strong { color: inherit; font-weight: inherit; }
   }
-  & [data-slot="publish-footer"] { margin-top: 0.75rem; padding-bottom: 0; }
+  & [data-slot="publish-footer"] { margin-top: 0.75rem; padding-block: 0; }
   & [data-slot="publish-loading"] {
     display: grid;
     gap: 0.5rem;

@@ -15,7 +15,7 @@
 // shorter report, as before.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { LifecycleCardState, LifecycleTargetHeader } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 const routerRefresh = vi.fn();
@@ -118,6 +118,7 @@ describe("the island frame in the pdf floor state", () => {
     const { container } = mountCard();
     await settle();
     const frame = frameIn(container);
+    fireEvent.load(frame);
     islandDraws(frame, PDF_FLOOR);
     await islandReports(frame, FLOOR_REPORT);
     expect(frame.style.height).toBe(`${FLOOR_REPORT}px`);
@@ -128,6 +129,7 @@ describe("the island frame in the pdf floor state", () => {
     const { container } = mountCard();
     await settle();
     const frame = frameIn(container);
+    fireEvent.load(frame);
     islandDraws(frame, '<article data-artifact-renderer="pdf-shell" data-slot="detail"><embed type="application/pdf"></article>');
     await islandReports(frame, FLOOR_REPORT);
     expect(frame.style.height).toBe(`${ISLAND_MIN_HEIGHT}px`);
@@ -138,6 +140,7 @@ describe("the island frame in the pdf floor state", () => {
     const { container } = mountCard();
     await settle();
     const frame = frameIn(container);
+    fireEvent.load(frame);
     islandDraws(frame, PDF_FLOOR);
     await islandReports(frame, 512);
     expect(frame.style.height).toBe("512px");

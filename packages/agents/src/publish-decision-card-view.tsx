@@ -758,7 +758,7 @@ export function PublishDecisionCard({
                 />
               </label>
             )}
-            <div data-slot="publish-footer" className={`flex flex-wrap items-center justify-end gap-2 px-3.5 ${restricted || resumeOnly ? "" : "pb-3.25"}`}>
+            <div data-slot="publish-footer" className={`flex flex-wrap items-center justify-end gap-2 px-3.5 ${restricted || resumeOnly ? "" : "pb-3.25"} ${resumeOnly && !restricted && state.rows.length === 0 ? "pt-3" : ""}`}>
               {resumeOnly ? null : (
                 <Button type="button" variant="outline" data-action="decline-publish -> declined"
                   disabled={disabled} onClick={() => void send("decline")}>
