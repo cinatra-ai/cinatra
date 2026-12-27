@@ -626,7 +626,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     try {
       await driveAssistantChatTurn({
         threadId,
-        assistantId,
+        assistantId, promptMessageId: anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null,
         authorUserId,
         // Host-runtime assistant: explicit producer endpoint + selector; @cinatra/default neither. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),

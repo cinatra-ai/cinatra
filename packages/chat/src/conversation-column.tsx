@@ -882,6 +882,7 @@ export function useConversationColumnTurns({
         await driveAssistantChatTurn({
           threadId,
           assistantId,
+          promptMessageId: history[history.length - 1]?.id ?? null,
           messages: wire,
           slack: false,
           signal: abort.signal,
