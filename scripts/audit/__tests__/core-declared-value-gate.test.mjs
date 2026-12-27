@@ -220,6 +220,13 @@ describe("model ids", () => {
   ])("does not read %s", (_, template) =>
     passes({ files: { "src/example.tsx": template.replace("ID", MODEL) } }));
 
+  it.each([
+    ["written escapes around the id", "const x = String.raw`\\nID\\n`;"],
+    ["carriage returns around the id", "const x = tag`\r\nID\r\n`;"],
+  ])("does not trim a tagged template with %s", (_, template) =>
+    passes({ files: { "src/example.tsx": template.replace("ID", "example_id") },
+      cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }));
+
   it("still reports a tagged template whose whole text is the id", () =>
     refuses({ files: { "src/example.tsx": "const x = tag`example\\_id`;" },
       cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }, "model id :: src/example.tsx :: example_id"));
@@ -742,6 +749,15 @@ describe("against the base branch", () => {
 
   it("accepts a sentence at the base when a moved pin declares its id", () =>
     passes({ base: floor(code(`use ${MODEL}`)), ...head, change: "moved" }));
+
+  it("reads the base with the ids it records, so a shorter id is not found inside a longer one", () => {
+    const [short, long] = ["example-5", "org/example-5"];
+    const declares = (id) => ({ llmProvider: { models: { allowed: [id] } } });
+    return refuses({
+      base: floor(code(long), [entry(1, long)]), source: code(short), entries: [entry(1, short)],
+      previous: declares(long), cinatra: declares(short), change: "moved",
+    }, `${short} (new)`);
+  });
 
   it("refuses a new sentence when a moved pin declares its id", () =>
     refuses({ base: floor(code()), ...head, source: code(`use ${MODEL}`) }, `${MODEL} (new)`));

@@ -169,10 +169,11 @@ function modelReader(models, entries) {
     for (const { value, line, multiline, written } of pieces) {
       const trimmed = value.trim();
       const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
-      if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
+      if (!written) {
+        // A tagged template not written as it reads counts only as its whole text, untrimmed.
+        if (models.has(value) || recorded?.has(value)) yield { value, line };
+      } else if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
         yield { value: trimmed, line: lineAt(value.indexOf(trimmed)) };
-      } else if (!written) {
-        if (models.has(trimmed) || recorded?.has(trimmed)) yield { value: trimmed, line };
       } else {
         for (const place of wordPlaces(value, ids)) yield { value: place.value, line: lineAt(place.index) };
       }
@@ -308,7 +309,8 @@ function movedPins({ repoRoot, ref }, pinned) {
 
 export function recordedGrowth(base, head, found, lines, jobs) {
   let moved;
-  const readModels = modelReader(found.models, head.entries);
+  // The base is read with the ids it records too, so an id it held whole is not read as a shorter one.
+  const readModels = modelReader(found.models, [...head.entries, ...base.entries]);
   function admitted(e) {
     if (e.kind === "skill name") {
       if (!jobs) {
