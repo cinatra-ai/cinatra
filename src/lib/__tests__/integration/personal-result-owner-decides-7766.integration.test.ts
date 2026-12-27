@@ -18,12 +18,14 @@ vi.mock("@/lib/database", () => ({
 // The connectors register against settings that this file does not need.
 vi.mock("@/lib/register-host-connector-services", () => ({ registerHostConnectorServices: () => {} }));
 // The page actions ask for the session of an administrator; each case sets it.
-const page = vi.hoisted(() => ({ session: null as unknown, orgRole: undefined as string | undefined }));
+const page = vi.hoisted(() => ({
+  session: null as unknown, orgRole: undefined as string | undefined, context: undefined as unknown,
+}));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: async () => page.session,
   requireAuthSession: async () => page.session,
   resolveOrgRoleForSession: async () => page.orgRole,
-  getActorContext: async () => undefined,
+  getActorContext: async () => page.context,
 }));
 // The writer asks this right directly before its transaction, after every check:
 // a case can change the object at that moment.
@@ -70,7 +72,7 @@ const ways = [
 type Outcome = "allowed" | "hidden" | "refused" | "changed";
 type Case = {
   way: typeof ways[number];
-  person: { userId: string; orgRole: "member" | "org_admin" | "org_owner"; teamRoles?: Record<string, string> };
+  person: { userId: string; orgRole: "member" | "org_admin" | "org_owner"; teamRoles?: Record<string, string>; teamIds?: string[] };
   /** The scope of the object while the change was recorded, and the scope of the object now. */
   recorded?: string;
   scope: string;
@@ -131,6 +133,12 @@ for (const { run, limit, grant, outcome } of [
   cases.push({ way: "tool undo update", person: owner, recorded: "project A", scope: "project", run, limit, grant, outcome });
 }
 cases.push({ way: "page undo update", person: admin, recorded: "project A", scope: "project", outcome: "allowed" });
+// The history in a dashboard: the teams and the projects of the person count.
+const teamMember = { userId: "team-member", orgRole: "member" as const, teamIds: ["team-7766"] };
+cases.push({ way: "page portlet", person: teamMember, scope: "team", outcome: "allowed" });
+cases.push({ way: "page portlet", person: people[1], scope: "project A", grant: "read", outcome: "allowed" });
+cases.push({ way: "page portlet", person: people[1], scope: "organization", outcome: "allowed" });
+cases.push({ way: "page portlet", person: people[1], scope: "team", outcome: "hidden" });
 // A version restore stores the project the request works in.
 for (const { run, grant, outcome } of [
   { grant: "write", outcome: "allowed" },
@@ -274,13 +282,17 @@ describe.skipIf(!HAS_REAL_DB)("personal result writes (#7766)", () => {
     const { handlers, objectIdForIdentity } = await import("@cinatra-ai/objects/mcp-handlers");
     const { upsertObjectAndEnqueue, softDeleteObject } = await import("@/lib/objects-store");
     const ceiling = limit === "project" ? { tier: limit, id: "project-7766" } : { tier: "organization" as const, id: orgId };
+    const projectGrants = grant && [{ projectId: "project-a", effectiveRole: grant }];
+    page.context = { teamIds: person.teamIds, projectGrants, projectIds: projectGrants?.map((g) => g.projectId) };
     const actor = {
       actorType: "human", source: run ? "a2a" : "ui", orgId, ...person,
       orgWriteAuthority: authority,
       ...(limit ? { oboCeiling: [ceiling] } : {}),
-      ...(grant ? { projectGrants: [{ projectId: "project-a", effectiveRole: grant }] } : {}),
+      ...(projectGrants ? { projectGrants } : {}),
     } as unknown as PrimitiveActorContext;
-    page.session = { user: { id: person.userId, role: "user,admin" }, session: { activeOrganizationId: orgId } };
+    // The dashboard is for everybody; the other pages are for administrators of the installation.
+    const role = way === "page portlet" ? "user" : "user,admin";
+    page.session = { user: { id: person.userId, role }, session: { activeOrganizationId: orgId } };
     page.orgRole = person.orgRole;
     const request = (primitiveName: string, input: unknown) =>
       ({ primitiveName, actor, mode: "deterministic" as const, input });

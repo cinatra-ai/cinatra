@@ -105,8 +105,11 @@ export async function loadObjectVersionHistoryPortlet(args: {
   if (!authz.orgId) return [];
   const row = getObjectById(args.objectId, { orgId: authz.orgId });
   if (!row) return [];
+  // The row rule also asks for the teams and the projects of the person.
+  const { teamIds, projectIds, projectGrants } = authz.actorContext ?? {};
+  const reader = { ...authz.primitiveActor, teamIds, projectIds, projectGrants };
   try {
-    await enforceHistoryReadAccess(row.id, row, authz.primitiveActor, authz.roleHints);
+    await enforceHistoryReadAccess(row.id, row, reader, authz.roleHints);
   } catch {
     return [];
   }
