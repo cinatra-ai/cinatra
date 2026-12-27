@@ -25,7 +25,8 @@ import {
 } from "./agent-error-display";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { StartNewRunButton, RunCompletionCard } from "./run-completion-affordances";
+import { StartNewRunButton, RunCompletionCard, ThreadRow } from "./run-completion-affordances";
+import { isRunOutputMessage } from "./run-status";
 import { resetAgentRun } from "./run-actions";
 import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
@@ -208,10 +209,7 @@ export type AgenticRunPanelProps = {
   // FieldRendererContext below so renderers can read context.templateId
   // (parity with OrchestratorStepperPanel + HitlApprovalCard).
   templateId?: string;
-  // DB-hydrated initial text for external-A2A runs that completed before the
-  // page opened. Passed through to useAgUiRunStream's options so the
-  // "Agent output" block renders on first paint from the DB value, without
-  // waiting for SSE reconnect. Empty string or undefined for internal runs.
+  // Initial text for the external run stream.
   initialStreamedText?: string;
   // Chat prompt-window HITL. When this panel is mounted inside the chat thread
   // (via InlineAgentRunCard), the chat needs to know when a HITL gate is open
@@ -442,95 +440,6 @@ type RunPollResponse = {
 // used to draw beside the status word left with the badge (cinatra#3002, fix
 // leg 3): the ratified drawing's run-detail pill carries a dot, not an icon,
 // and the pill's own family supplies it.
-
-function buildLabelAndContent(body: AgentRunMessageBody): {
-  label: string;
-  content: string;
-} {
-  switch (body.messageType) {
-    case "text":
-      return {
-        label: body.role === "user" ? "Input" : body.role === "system" ? "System" : "Assistant",
-        content: body.text,
-      };
-    case "tool_call":
-      return {
-        label: `Tool call: ${body.toolName}`,
-        content: JSON.stringify(body.args, null, 2),
-      };
-    case "tool_result":
-      return {
-        label: `Tool result: ${body.toolName}${body.isError ? " (error)" : ""}`,
-        content:
-          typeof body.result === "string"
-            ? body.result
-            : JSON.stringify(body.result, null, 2),
-      };
-    case "final":
-      return { label: "Final response", content: body.text };
-  }
-}
-
-/**
- * One row of the run transcript — and, for the run's `final` message, THE row
- * the completion card's sentence points at (cinatra#3002, fix leg 3).
- *
- * Every row used to be drawn the same way: a small muted label over a mono
- * `<pre>` with `break-all`. For a tool call or a tool result that is right —
- * those carry JSON, and the design system sets code in mono. For the run's
- * `final` message it is not: that row carries the run's ANSWER, prose the third
- * proof round measured at 2773 characters, and the design system reserves mono
- * for metadata, tokens, labels and code (specs/app-components.html) while
- * `break-all` snaps a word mid-character.
- *
- * So the `final` row is drawn as an answer, in the row form the ratified
- * drawing gives the run's own work — `border: 1px solid var(--line);
- * border-radius: 8px; background: var(--surface-strong)` with a sans title
- * (specs/app-artifact-review.html, the run's last step). Its label keeps the
- * words it had, "Final response", because that is what the card's sentence
- * sends the reader to find. Every other row is byte-identical to what it was.
- */
-function ThreadRow({ message }: { message: SerializedAgentRunMessage }) {
-  const { label, content } = buildLabelAndContent(message.body);
-  const isTool =
-    message.messageType === "tool_call" || message.messageType === "tool_result";
-  const isFinal = message.messageType === "final";
-  const containerClass = isTool
-    ? "rounded-control border border-line bg-surface-muted px-4 py-3"
-    : isFinal
-      ? "rounded-card border border-line bg-surface-strong px-4 py-3"
-      : "rounded-control border border-line bg-surface px-4 py-3";
-
-  return (
-    <div className={containerClass} data-run-transcript-row={message.messageType}>
-      <div
-        data-run-transcript-label=""
-        className={
-          isFinal
-            ? "text-sm font-semibold text-foreground mb-1.5"
-            : "text-xs font-medium text-muted-foreground mb-1"
-        }
-      >
-        {label}
-      </div>
-      {isFinal ? (
-        <p
-          data-run-transcript-body=""
-          className="text-sm leading-6 text-foreground whitespace-pre-wrap break-words max-h-96 overflow-y-auto"
-        >
-          {content}
-        </p>
-      ) : (
-        <pre
-          data-run-transcript-body=""
-          className="text-xs text-foreground whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
-        >
-          {content}
-        </pre>
-      )}
-    </div>
-  );
-}
 
 /**
  * Strip the lifecycle card ref out of a gate's values before they travel
@@ -956,7 +865,8 @@ export function AgenticRunPanel({
       : null;
   const status = resolveRunSurfaceStatus({
     streamEnabled,
-    streamedStatus: streamResult.status,
+    // A replayed RUN_STARTED cannot reopen a completed run.
+    streamedStatus: initialStatus === "completed" ? "completed" : streamResult.status,
     polledStatus: pollStatus,
     rowStatus,
     // The interrupt on file, read off the same two readings
@@ -2443,41 +2353,11 @@ export function AgenticRunPanel({
   const showCompletionCard = status === "completed";
   const completionAgentId = agentId;
 
-  // ONE PLACE FOR A FINISHED RUN'S OUTPUT (cinatra#3002, fix leg 3).
-  //
-  // The ratified drawing's completed reading is the header pill and ONE card:
-  // "Run complete", the sentence, and "Start new run"
-  // (specs/app-artifact-review.html, example `run-schedule-step-fired`). The
-  // card's own sentence then names exactly one place the output lives — "Its
-  // output is in the run transcript below." The third proof round read a raw
-  // "Agent output" dump sitting ABOVE that card in every frame: a second panel
-  // the drawing does not give, carrying the same text the sentence had just
-  // pointed somewhere else. That is the "undrawn second panel" it recorded.
-  //
-  // So the raw stream panels are a LIVE-RUN reading. They stand down once the
-  // run is over AND the transcript below is actually carrying rows — and only
-  // then: an external run that finished with nothing but its stream has no
-  // transcript to be pointed at, and hiding its one panel would delete the
-  // output instead of drawing it once. That is the same rule the card's own
-  // sentence already follows, so the two can never disagree about where a
-  // finished run's output is.
-  // WHICH ROWS COUNT (convergence round, 2026-09-04). The test is not "the
-  // transcript has rows" but "the transcript carries the run's own produced
-  // output". A run window accepts turns from the reader (cinatra#2933), so a
-  // completed external run whose answer lives only in the accumulated stream
-  // can hold a transcript made of nothing but the reader's own text row with
-  // role "user" — and keying the stand-down on messages.length alone would
-  // hide that run's only copy of its answer behind a transcript that never
-  // carried it. The rows that DO carry produced output are the run's final
-  // message and any non-user text row; a tool call or a tool result is the
-  // run's working, not its answer.
-  const transcriptCarriesTheRunsOutput = messages.some(
-    (m) =>
-      m.body.messageType === "final" ||
-      (m.body.messageType === "text" && m.body.role !== "user"),
-  );
-  const showRawOutputPanels = !(
-    status === "completed" && transcriptCarriesTheRunsOutput
+  const transcriptCarriesTheRunsOutput =
+    !inputStepInRail && messages.some(({ body }) => isRunOutputMessage(body));
+  const showStructuredOutput = status !== "completed" || !messages.some(
+    ({ body }) => body.messageType === "final" ||
+      (body.messageType === "text" && body.role !== "user"),
   );
 
   // THE SCREEN REGISTERS; THE PAGE OWNS THE WINDOW (cinatra#3487).
@@ -3800,7 +3680,7 @@ export function AgenticRunPanel({
           TEXT_MESSAGE_CONTENT deltas accumulated in streamedText. When non-empty,
           render inline. React's default JSX escaping sanitises the text node —
           no dangerouslySetInnerHTML. Internal LangGraph runs never populate this field. */}
-      {streamedText && showRawOutputPanels && (
+      {streamedText && status !== "completed" && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Agent output</h3>
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all font-mono">
@@ -3813,7 +3693,7 @@ export function AgenticRunPanel({
           Payload rendered via React JSX text-node escaping only — no raw-HTML
           injection prop is used. Block is conditional on non-empty frames so
           internal-LangGraph runs (which never emit DATA_PART) never see it. */}
-      {dataPartFrames.length > 0 && showRawOutputPanels && (
+      {dataPartFrames.length > 0 && showStructuredOutput && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Structured output</h3>
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all font-mono">
@@ -3834,11 +3714,6 @@ export function AgenticRunPanel({
           agentId={completionAgentId}
           launchBase={launchBase}
           outputHint="transcript"
-          // The panel already decided this synchronously, from its own
-          // `messages`, to stand the raw stream panels down. Handing the card
-          // the SAME fact is what keeps the two from disagreeing about where a
-          // finished run's output is during the paint before the card's own
-          // read lands (cinatra#3002, fix leg 4).
           transcriptCarriesOutput={transcriptCarriesTheRunsOutput}
         />
       )}

@@ -66,6 +66,7 @@ vi.mock("../run-produced-review-hold", () => ({
 }));
 
 const storeMock = vi.hoisted(() => ({
+  appendAgentRunMessage: vi.fn(),
   readAgentRunById: vi.fn(),
   readAgentTemplateById: vi.fn(async () => null),
   // cinatra#3089: a pause reads the steps its dispatch compiled from the mounted source; none until the test binds them.
@@ -86,6 +87,15 @@ const storeMock = vi.hoisted(() => ({
   updateAgentRunA2AContextId: vi.fn(async () => undefined),
 }));
 vi.mock("../store", () => storeMock);
+vi.mock("../db", () => ({
+  db: {
+    select: ({ highWater }: Record<string, unknown>) => ({
+      from: () => ({
+        where: () => highWater ? [{ highWater: null }] : { limit: async () => [] },
+      }),
+    }),
+  },
+}));
 // cinatra#3089: the steps the dispatch compiled from the mounted source and bound with it: here the template's policy as
 // it was when the test bound it (a copy), never a later template read; with no policy, none compiled (the reader refuses).
 function bindTemplate(t: unknown): void {
@@ -241,6 +251,8 @@ describe("cinatra#3007 — the review question precedes the terminal write", () 
     expect(input.fromStatus).toBe("running");
     expect(input.withheld.status).toBe("completed");
     expect(input.withheld.error).toBeUndefined();
+    expect(input.withheld).toHaveProperty("finalResponse", "here is the draft");
+    expect(storeMock.appendAgentRunMessage).not.toHaveBeenCalled();
     // THE WITHHELD WRITE IS THE TERMINAL WRITE, WHOLE. cinatra#3029 (PR 3311)
     // retired the response-text derivation outbox on this path, so there is no
     // outbox left to ride with the hold — and the payload must say so rather
@@ -712,6 +724,23 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
     expect(input.stepResults[0]?.output).toBe("the draft");
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
     expect(agUiEventTypes()).not.toContain("RUN_FINISHED");
+  });
+
+  it("stores the withheld answer once before completion when recovery finds no hold", async () => {
+    await recoverProducedReviewHold({
+      runId: "run-3007",
+      run: { orgId: "org-3007", status: "running" },
+      recovery: { withheld: { status: "completed", finalResponse: "recovered draft" } },
+      authority: TEST_AUTHORITY,
+    });
+    expect(storeMock.appendAgentRunMessage).toHaveBeenCalledTimes(1);
+    expect(storeMock.appendAgentRunMessage).toHaveBeenCalledWith({
+      runId: "run-3007", sequence: 1,
+      body: { messageType: "final", role: "assistant", text: "recovered draft" },
+    });
+    expect(storeMock.appendAgentRunMessage.mock.invocationCallOrder[0]).toBeLessThan(
+      storeMock.transitionRunStatus.mock.invocationCallOrder[0],
+    );
   });
 
   it("performs the withheld terminal write, payload and derivation included", async () => {

@@ -7,7 +7,7 @@
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
 // Hoisted hook-mock state — mutated per-test before render.
@@ -127,13 +127,14 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("AgenticRunPanel — streamedText render block", () => {
-  it("renders 'Agent output' section with streamed text when non-empty", async () => {
+  it.each(["failed", "stopped"])("keeps streamed text for a %s run", async (status) => {
+    hookState.status = status;
     hookState.streamedText = "Hello from helloworld peer";
 
     render(
       <AgenticRunPanel
         runId="run-ext-render"
-        initialStatus="completed"
+        initialStatus={status}
         initialError={null}
         initialMessages={[]}
         agentPackageName="@a2a-dev-localhost-10001/hello-world"
@@ -182,11 +183,7 @@ describe("AgenticRunPanel — streamedText render block", () => {
     expect(screen.queryByText("Agent output")).toBeNull();
   });
 
-  // Panel renders Agent output from initialStreamedText on first paint when no
-  // live SSE streamedText has arrived yet.
-  it("renders 'Agent output' from initialStreamedText prop when hook streamedText is empty", async () => {
-    // Hook mock returns empty streamedText — simulates a post-completion page load
-    // where SSE is closed but the DB has the persisted text.
+  it("does not show the raw stream for a completed run with initial text", async () => {
     hookState.streamedText = "persisted from DB via initial prop";
 
     render(
@@ -201,8 +198,9 @@ describe("AgenticRunPanel — streamedText render block", () => {
       />,
     );
 
-    expect(await screen.findByText("Agent output")).toBeTruthy();
-    expect(await screen.findByText("persisted from DB via initial prop")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector("[data-run-completion]")).not.toBeNull());
+    expect(screen.queryByText("Agent output")).toBeNull();
+    expect(screen.queryByText("persisted from DB via initial prop")).toBeNull();
   });
 
   // Structured output block renders when hook returns non-empty dataPartFrames.

@@ -25,6 +25,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 
 const shared = vi.hoisted(() => ({
+  append: vi.fn(),
   selectQueue: [] as Array<() => unknown>,
   transition: vi.fn(async (..._args: unknown[]) => undefined as unknown),
   updates: [] as unknown[],
@@ -74,10 +75,16 @@ vi.mock("../db", () => ({
 }));
 
 vi.mock("../run-transition", () => ({ transitionRunStatus: shared.transition }));
+vi.mock("../store", () => ({ appendAgentRunMessage: shared.append }));
+vi.mock("../skill-autosave", () => ({ runSkillAutosaveOnRunCompletion: async () => undefined }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn() }));
 
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
 import { RunTransitionError } from "../run-status";
 import {
+  decodeProducedReviewPark,
+  encodeProducedReviewPark,
+  releaseHeldRun,
   holdRunForProducedReview,
   isUnpersistedHold,
   UNPERSISTED_HOLD_REASON,
@@ -113,6 +120,7 @@ function parkedPayload(): unknown[] {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  shared.append.mockReset();
   shared.selectQueue.length = 0;
   shared.updates.length = 0;
   shared.parkUpdateRows = [{ id: "run-3007" }];
@@ -124,6 +132,59 @@ beforeEach(() => {
 afterAll(() => {
   if (previousFence === undefined) delete process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV];
   else process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = previousFence;
+});
+
+describe("the reviewed answer", () => {
+  it("round-trips the answer through the park column", () => {
+    const withheld = { status: "completed" as const, finalResponse: "draft\nwith edits" };
+    expect(decodeProducedReviewPark(encodeProducedReviewPark(withheld))).toEqual(withheld);
+  });
+
+  function decided(disposition: "accept" | "reject") {
+    const linked = () => [{ gateId: "gate" }];
+    const resolved = () => [{ gateId: "gate", status: "resolved", disposition }];
+    shared.selectQueue.push(
+      () => [{
+        status: "pending_approval",
+        stepResults: null,
+        producedReviewPark: encodeProducedReviewPark({
+          status: "completed", finalResponse: "the reviewed draft",
+        }),
+      }],
+      () => [], // no pending production
+      linked, resolved, // hold check
+      linked, resolved, // decision
+      () => [], // no existing final message
+      () => [{ highWater: 2 }],
+    );
+  }
+
+  it("stores the parked answer before completion and only once across two releases", async () => {
+    decided("accept");
+    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "completed" });
+    expect(shared.append).toHaveBeenCalledWith({
+      runId: "run-3007", sequence: 3,
+      body: { messageType: "final", role: "assistant", text: "the reviewed draft" },
+    });
+    expect(shared.append.mock.invocationCallOrder[0]).toBeLessThan(shared.transition.mock.invocationCallOrder[0]);
+
+    shared.selectQueue.push(() => [{ status: "completed" }]);
+    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: false, reason: "not-parked" });
+    expect(shared.append).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores no answer when review declines the output", async () => {
+    decided("reject");
+    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "failed" });
+    expect(shared.append).not.toHaveBeenCalled();
+  });
+
+  it("still completes if the final message write fails", async () => {
+    decided("accept");
+    shared.append.mockRejectedValueOnce(new Error("write failed"));
+    expect(await releaseHeldRun("run-3007", AUTHORITY)).toEqual({ released: true, terminal: "completed" });
+    expect(shared.transition.mock.calls[0][2]).toBe("completed");
+  });
 });
 
 describe("cinatra#3007 — an unanswerable question parks the run", () => {

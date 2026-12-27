@@ -118,6 +118,7 @@ vi.mock("../run-actions", () => ({
     ok: true,
     outputs: [],
     hasTranscript: true,
+    finalResponse: hookState.streamedText || FINAL_ANSWER,
     hasStepResults: false,
     outputsUnavailable: false,
     unlinkableOutputs: 0,
@@ -316,13 +317,35 @@ describe("the completion card's drawn items on the run's own page", () => {
     ).toContain(FINAL_ANSWER);
   });
 
-  it("still draws the raw output panel for a completed run that left no transcript", async () => {
+  it("draws a stored answer directly below the card with no messages", async () => {
     hookState.streamedText = FINAL_ANSWER;
-    render(<SetupCompletionWatcher {...runPageProps({ initialMessages: [] })} />);
+    await renderRunPage({ initialMessages: [] });
 
-    // Nothing is hidden that has nowhere else to live: an external run whose
-    // only output is its stream keeps its panel.
-    expect(await screen.findByText("Agent output")).toBeTruthy();
+    expect(screen.queryByText("Agent output")).toBeNull();
+    const answer = await screen.findByText(FINAL_ANSWER);
+    expect(document.querySelector("[data-run-completion]")?.nextElementSibling)
+      .toBe(answer.closest('[data-run-transcript-row="final"]'));
+  });
+
+  it("keeps the answer when the input step hides the thread", async () => {
+    await renderRunPage({ inputStepInRail: true });
+    expect(await screen.findByText(FINAL_ANSWER)).toBeTruthy();
+  });
+
+  it("skips blank rows and keeps system, reader and tool rows alongside the answer", async () => {
+    const system: SerializedAgentRunMessage = {
+      ...readerTurnRow(), id: "system", role: "system",
+      body: { messageType: "text", role: "system", text: "Instructions" },
+    };
+    await renderRunPage({ initialMessages: [
+      system, readerTurnRow(), toolTranscriptRow(),
+      { ...finalTranscriptRow(), body: { messageType: "final", role: "assistant", text: "  " } },
+      { ...readerTurnRow(), id: "blank", body: { messageType: "text", role: "assistant", text: "\n" } },
+    ] });
+
+    expect(await screen.findByText(FINAL_ANSWER)).toBeTruthy();
+    expect(Array.from(document.querySelectorAll("[data-run-transcript-label]"), el => el.textContent))
+      .toEqual(["Final response", "System", "Input", "Tool result: read_file"]);
   });
 
   it("draws the 'Final response' row as the run's answer, not as a raw mono dump", async () => {
@@ -391,8 +414,9 @@ describe("the convergence round's three findings, pinned on the run's own page",
 
     await renderRunPage({ initialMessages: [readerTurnRow()] });
 
-    expect(await screen.findByText("Agent output")).toBeTruthy();
-    expect(screen.queryByText("the answer this run produced")).not.toBeNull();
+    expect(screen.queryByText("Agent output")).toBeNull();
+    expect(await screen.findByText("the answer this run produced")).toBeTruthy();
+    expect(screen.getByText("any update?")).toBeTruthy();
   });
 
   it("still stands the panel down when the transcript does carry the run's answer", async () => {
@@ -403,8 +427,8 @@ describe("the convergence round's three findings, pinned on the run's own page",
     await renderRunPage({ initialMessages: [readerTurnRow(), finalTranscriptRow()] });
 
     expect(screen.queryByText("Agent output")).toBeNull();
-    expect(
-      document.querySelector('[data-run-transcript-row="final"]'),
-    ).not.toBeNull();
+    expect(document.querySelectorAll('[data-run-transcript-row="final"]')).toHaveLength(1);
+    expect(screen.getByText(FINAL_ANSWER)).toBeTruthy();
+    expect(screen.queryByText("the answer this run produced")).toBeNull();
   });
 });

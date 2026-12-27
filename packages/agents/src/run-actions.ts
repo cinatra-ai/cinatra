@@ -32,7 +32,9 @@ import {
 } from "./store";
 import {
   deriveProducedOutputTitle,
+  hasAnswerText,
   hasTranscriptEvidence,
+  isRunOutputMessage,
   type RunOutputEvidence,
   type RunProducedOutput,
 } from "./run-status";
@@ -1061,10 +1063,16 @@ export async function readRunOutputEvidence(args: {
   if (!run) return { ok: false, error: "run not found" };
 
   const hasStepResults = Array.isArray(run.stepResults) && run.stepResults.length > 0;
-  const hasStreamedText = (run.streamedText ?? "") !== "";
-  const messages = hasStreamedText ? [] : await readAgentRunMessages(run.id);
+  const messages = (await readAgentRunMessages(run.id))
+    .map(({ body }) => body)
+    .filter(isRunOutputMessage);
+  const streamedText = run.streamedText ?? undefined;
+  const finalResponse =
+    messages.findLast((body) => body.messageType === "final")?.text ??
+    messages.at(-1)?.text ??
+    (hasAnswerText(streamedText) ? streamedText : undefined);
   const hasTranscript = hasTranscriptEvidence({
-    streamedText: run.streamedText,
+    streamedText,
     messageCount: messages.length,
   });
 
@@ -1220,6 +1228,7 @@ export async function readRunOutputEvidence(args: {
     ok: true,
     outputs,
     hasTranscript,
+    finalResponse,
     hasStepResults,
     outputsUnavailable,
     unlinkableOutputs,

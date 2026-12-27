@@ -113,6 +113,8 @@ export interface WithheldTerminal {
   /** The terminal status the executor had decided on: `completed`, or `failed`
    *  when the materialization-honesty gate had already ruled the run a failure. */
   status: "completed" | "failed";
+  /** The answer to store just before an accepted run completes. */
+  finalResponse?: string;
   /** The failure reason, on the `failed` branch only. */
   error?: string;
   /** The unbound-output derivation capture the terminal write commits with the
@@ -165,6 +167,7 @@ export function readWithheldTerminal(stepResults: unknown): WithheldTerminal | n
     return {
       status,
       ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+      ...(typeof raw.finalResponse === "string" ? { finalResponse: raw.finalResponse } : {}),
       ...(isRecord(raw.derivationOutbox)
         ? { derivationOutbox: raw.derivationOutbox as unknown as WithheldDerivationOutbox }
         : {}),
@@ -952,6 +955,15 @@ export async function releaseHeldRun(
     ? withheld.error ??
       "the review of this run's output was rejected, so the output was not accepted"
     : withheld.error;
+
+  if (terminal === "completed" && withheld.finalResponse) {
+    try {
+      const { recordRunFinalResponseMessage } = await import("./run-final-response-receipt");
+      await recordRunFinalResponseMessage({ runId, text: withheld.finalResponse });
+    } catch (err) {
+      console.warn(`[run-final-response-receipt] run=${runId} could not store the reviewed answer`, err);
+    }
+  }
 
   let stale = false;
   await transitionRunStatus(

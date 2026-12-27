@@ -44,6 +44,7 @@
  *     src/__tests__/run-completion-card-record-outputs.test.tsx
  */
 import React from "react";
+import { isRunOutputMessage } from "../run-status";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 
@@ -117,9 +118,11 @@ function readerBelongsTo(teamIds: string[], projectIds: string[]) {
   });
 }
 
+type StoredMessage = Pick<import("../store").AgentRunMessageRecord, "id" | "messageType" | "body">;
+
 const store = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  readAgentRunMessages: vi.fn(async (): Promise<{ id: string }[]> => []),
+  readAgentRunMessages: vi.fn(async (): Promise<StoredMessage[]> => []),
 }));
 
 const objectsStore = vi.hoisted(() => ({
@@ -220,13 +223,13 @@ afterAll(() => {
 });
 
 /** Mount the real card with no pre-resolved evidence, and let its read settle. */
-async function drawSettledCard() {
+async function drawSettledCard(outputHint: "steps" | "no-steps" | "transcript" = "transcript") {
   const { RunCompletionCard } = await import("../run-completion-affordances");
   const view = render(
     <RunCompletionCard
       runId={RUN_ID}
       agentId="cinatra-ai/list-curator-agent"
-      outputHint="transcript"
+      outputHint={outputHint}
     />,
   );
   await waitFor(() => {
@@ -245,6 +248,116 @@ function drawnOutputIds(): string[] {
     document.querySelectorAll<HTMLElement>("[data-run-output-link]"),
   ).map((el) => el.getAttribute("data-run-output-link") ?? "");
 }
+
+function finalMessage(text: string): StoredMessage {
+  return { id: "answer", messageType: "final", body: { messageType: "final", role: "assistant", text } };
+}
+
+function textMessage(text: string, role: "user" | "assistant" | "system" = "assistant"): StoredMessage {
+  return { id: "text", messageType: "text", body: { messageType: "text", role, text } };
+}
+
+describe("isRunOutputMessage", () => {
+  it.each<[Parameters<typeof isRunOutputMessage>[0], boolean]>([
+    [finalMessage("Done").body, true],
+    [finalMessage(" \n").body, false],
+    [textMessage("Done").body, true],
+    [textMessage("\t").body, false],
+    [textMessage("Request", "user").body, false],
+    [textMessage("Instructions", "system").body, false],
+    [{ messageType: "tool_call", role: "assistant" }, false],
+    [{ messageType: "tool_result", role: "tool" }, false],
+  ])("classifies %j", (body, expected) => {
+    expect(isRunOutputMessage(body)).toBe(expected);
+  });
+});
+
+const transcript = "This run finished. Its output is in the run transcript below.";
+const empty = "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again.";
+const saved = "This run finished and saved its output.";
+
+describe.each(["steps", "no-steps"] as const)("%s completion card", (hint) => {
+  it.each<[string, StoredMessage[], string | null, boolean, string, string | null]>([
+    ["final", [finalMessage("Done")], null, false, transcript, "Done"],
+    ["assistant text", [textMessage("Reply")], null, false, transcript, "Reply"],
+    ["blank final", [finalMessage(" \n")], null, false, empty, null],
+    ["blank assistant text", [textMessage("\t")], null, false, empty, null],
+    ["stream", [], "Stream", false, transcript, "Stream"],
+    ["blank stream", [], " \n", false, empty, null],
+    ["artifact", [], null, true, saved, null],
+    ["artifact and final", [finalMessage("Done")], null, true, transcript, "Done"],
+    ["reader", [textMessage("Request", "user")], null, false, empty, null],
+    ["nothing", [], null, false, empty, null],
+  ])("%s", async (_, messages, streamedText, artifact, sentence, answer) => {
+    store.readAgentRunById.mockResolvedValue({
+      id: RUN_ID, orgId: ORG_ID, status: "completed", streamedText, stepResults: [],
+    });
+    store.readAgentRunMessages.mockResolvedValue(messages);
+    if (artifact) runWrote("saved");
+
+    const { container } = await drawSettledCard(hint);
+    const card = container.querySelector("[data-run-completion]")!;
+    expect(card.textContent).toContain(sentence);
+    expect(Array.from(card.querySelectorAll("[data-run-output-link]"), (el) => el.getAttribute("href")))
+      .toEqual(artifact ? ["/artifacts/saved"] : []);
+    const rows = container.querySelectorAll("[data-run-transcript-row]");
+    expect(rows).toHaveLength(answer ? 1 : 0);
+    if (answer) {
+      expect(card.nextElementSibling).toBe(rows[0]);
+      expect(rows[0].querySelector("[data-run-transcript-label]")?.textContent).toBe("Final response");
+      expect(rows[0].querySelector("[data-run-transcript-body]")?.textContent).toBe(answer);
+    }
+  });
+});
+
+describe("final response on the step list", () => {
+  it("shows the last stored answer on reload even when the run streamed text", async () => {
+    store.readAgentRunById.mockResolvedValueOnce({
+      id: RUN_ID, orgId: ORG_ID, status: "completed", streamedText: "Partial text",
+    });
+    store.readAgentRunMessages.mockResolvedValue([
+      { ...finalMessage("Earlier answer"), id: "earlier" },
+      finalMessage("  Work complete.  "),
+      { ...finalMessage(" \n "), id: "blank" },
+      textMessage("Later text"),
+    ]);
+    const { container } = await drawSettledCard("steps");
+    expect(container.textContent).toContain("This run finished. Its output is in the run transcript below.");
+    const rows = container.querySelectorAll('[data-run-transcript-row="final"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector("[data-run-transcript-body]")?.textContent).toBe("  Work complete.  ");
+  });
+
+  it("uses the last non-blank assistant text before the stream", async () => {
+    store.readAgentRunById.mockResolvedValue({
+      id: RUN_ID, orgId: ORG_ID, status: "completed", streamedText: "Partial",
+    });
+    store.readAgentRunMessages.mockResolvedValue([
+      textMessage("Earlier"), textMessage("Latest"), textMessage(" "), finalMessage(" "),
+    ]);
+    const { container } = await drawSettledCard("steps");
+    expect(container.querySelector("[data-run-transcript-body]")?.textContent).toBe("Latest");
+  });
+
+  it.each([null, "  \n "])("keeps the step sentence for an absent or blank answer (%j)", async (text) => {
+    if (text !== null) store.readAgentRunMessages.mockResolvedValue([finalMessage(text)]);
+    const { container } = await drawSettledCard("steps");
+    expect(container.querySelector("[data-run-transcript-row]")).toBeNull();
+    expect(container.textContent).toContain("select a completed step to review it");
+    expect(container.textContent).not.toContain("transcript below");
+  });
+
+  it("never reads messages when access to the run is refused", async () => {
+    const { AuthzError } = await import("@/lib/authz");
+    store.readAgentRunById.mockRejectedValueOnce(new (AuthzError as unknown as new () => Error)());
+    store.readAgentRunMessages.mockResolvedValue([finalMessage("Private answer")]);
+    const { container } = await drawSettledCard("steps");
+    expect(store.readAgentRunMessages).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("could not be loaded here");
+    expect(container.textContent).not.toContain("Private answer");
+    expect(container.querySelector("[data-run-transcript-row]")).toBeNull();
+  });
+});
 
 describe("the finished run's card draws the output its record carries (cinatra#3449)", () => {
   it("draws a finalized written ledger row as a link to the artifact's own page", async () => {

@@ -44,6 +44,7 @@ const authSession = vi.hoisted(() => ({
   resolveOrgRoleForSession: vi.fn(async () => "owner"),
   resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [] }),
 }));
+type StoredMessage = Pick<import("../store").AgentRunMessageRecord, "id" | "body">;
 type ProducedRow = { id: string; type: string; data: unknown };
 type ObjectsFilter = {
   orgId?: string | null;
@@ -53,7 +54,7 @@ type ObjectsFilter = {
 
 const store = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  readAgentRunMessages: vi.fn(async (): Promise<{ id: string }[]> => []),
+  readAgentRunMessages: vi.fn(async (): Promise<StoredMessage[]> => []),
 }));
 const objectsStore = vi.hoisted(() => ({
   listObjectsByFilter: vi.fn(
@@ -240,13 +241,16 @@ describe("readRunOutputEvidence — candidate scan window (cinatra#2482)", () =>
     objectsStore.listObjectsByFilter.mockImplementation(() => {
       throw new Error("objects store down");
     });
-    store.readAgentRunMessages.mockResolvedValue([{ id: "m1" }]);
+    store.readAgentRunMessages.mockResolvedValue([
+      { id: "m1", body: { messageType: "final", role: "assistant", text: "Done." } },
+    ]);
 
     const result = await readRunOutputEvidence({ runId: RUN_ID });
 
     expect(result.ok).toBe(true);
     expect(result.ok === true && result.outputs).toEqual([]);
     expect(result.ok === true && result.hasTranscript).toBe(true);
+    expect(result.ok === true && result.finalResponse).toBe("Done.");
   });
 
   // Codex round-2 finding: a broken read must report "could not look", never

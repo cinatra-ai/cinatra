@@ -24,8 +24,10 @@ import {
 } from "@/components/ui/card";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
+import type { AgentRunMessageBody, AgentRunMessageRecord } from "./store";
 import { createAndTriggerRun, readRunOutputEvidence } from "./run-actions";
 import {
+  hasAnswerText,
   resolveRunTerminalOutcome,
   type RunOutputEvidence,
 } from "./run-status";
@@ -71,6 +73,82 @@ export function StartNewRunButton({ agentId, launchBase }: StartNewRunButtonProp
       <Button onClick={handleClick} disabled={isPending}>
         {isPending ? "Starting…" : "Start new run"}
       </Button>
+    </div>
+  );
+}
+
+function buildLabelAndContent(body: AgentRunMessageBody): {
+  label: string;
+  content: string;
+} {
+  switch (body.messageType) {
+    case "text":
+      return {
+        label: body.role === "user" ? "Input" : body.role === "system" ? "System" : "Assistant",
+        content: body.text,
+      };
+    case "tool_call":
+      return {
+        label: `Tool call: ${body.toolName}`,
+        content: JSON.stringify(body.args, null, 2),
+      };
+    case "tool_result":
+      return {
+        label: `Tool result: ${body.toolName}${body.isError ? " (error)" : ""}`,
+        content:
+          typeof body.result === "string"
+            ? body.result
+            : JSON.stringify(body.result, null, 2),
+      };
+    case "final":
+      return { label: "Final response", content: body.text };
+  }
+}
+
+/** Both run views use the same row for the final response. */
+export function ThreadRow({
+  message,
+}: {
+  message: Pick<AgentRunMessageRecord, "messageType" | "body">;
+}) {
+  const { label, content } = buildLabelAndContent(message.body);
+  const isTool =
+    message.messageType === "tool_call" || message.messageType === "tool_result";
+  if (!isTool && !hasAnswerText(content)) return null;
+  const isFinal = message.messageType === "final";
+  const containerClass = isTool
+    ? "rounded-control border border-line bg-surface-muted px-4 py-3"
+    : isFinal
+      ? "rounded-card border border-line bg-surface-strong px-4 py-3"
+      : "rounded-control border border-line bg-surface px-4 py-3";
+
+  return (
+    <div className={containerClass} data-run-transcript-row={message.messageType}>
+      <div
+        data-run-transcript-label=""
+        className={
+          isFinal
+            ? "text-sm font-semibold text-foreground mb-1.5"
+            : "text-xs font-medium text-muted-foreground mb-1"
+        }
+      >
+        {label}
+      </div>
+      {isFinal ? (
+        <p
+          data-run-transcript-body=""
+          className="text-sm leading-6 text-foreground whitespace-pre-wrap break-words max-h-96 overflow-y-auto"
+        >
+          {content}
+        </p>
+      ) : (
+        <pre
+          data-run-transcript-body=""
+          className="text-xs text-foreground whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
+        >
+          {content}
+        </pre>
+      )}
     </div>
   );
 }
@@ -183,13 +261,7 @@ export function RunCompletionCard({
         setResolved({
           runId,
           read: "settled",
-          evidence: {
-            outputs: result.outputs,
-            hasTranscript: result.hasTranscript,
-            hasStepResults: result.hasStepResults,
-            outputsUnavailable: result.outputsUnavailable,
-            unlinkableOutputs: result.unlinkableOutputs,
-          },
+          evidence: result,
         });
       })
       .catch(() => {
@@ -278,6 +350,10 @@ export function RunCompletionCard({
   const outputEvidence =
     outcome.kind === "completed-with-output" ? outcome.outputEvidence : "none";
 
+  const finalResponse = !transcriptCarriesOutput && hasAnswerText(evidence?.finalResponse)
+    ? evidence?.finalResponse
+    : undefined;
+  const transcriptDescription = "This run finished. Its output is in the run transcript below.";
   const description = producedNothing
     ? "This run reached the end of its steps but produced no output — nothing was returned and nothing was saved. Start a new run to try again."
     : linkedOutputs.length > 0
@@ -288,7 +364,7 @@ export function RunCompletionCard({
           ? "This run finished. Its output could not be loaded here — reload the page to try again."
           : outputHint === "transcript"
             ? outputEvidence === "transcript"
-              ? "This run finished. Its output is in the run transcript below."
+              ? transcriptDescription
               : // Step results only: something WAS recorded, so neither the
                 // transcript pointer (there is no transcript) nor the no-output
                 // reading (the run did not finish empty) is true. Say the true
@@ -298,7 +374,7 @@ export function RunCompletionCard({
               ? "This run finished. Its output is recorded on the run's steps — select a completed step to review it."
               : "This run finished. Its output was recorded during the run, but there is no step list here to select from.";
 
-  return (
+  const card = (
     <Card
       data-run-completion={producedNothing ? "no-output" : "with-output"}
       // WHICH state the reading rests on, readable from the DOM (cinatra#3002,
@@ -322,7 +398,7 @@ export function RunCompletionCard({
           {producedNothing ? "Run finished without output" : "Run complete"}
         </CardTitle>
         <CardDescription className="text-sm leading-6 text-muted-foreground">
-          {description}
+          {finalResponse ? transcriptDescription : description}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 p-6 pt-0">
@@ -350,5 +426,18 @@ export function RunCompletionCard({
         ) : null}
       </CardContent>
     </Card>
+  );
+
+  if (!finalResponse) return card;
+  return (
+    <>
+      {card}
+      <ThreadRow
+        message={{
+          messageType: "final",
+          body: { messageType: "final", role: "assistant", text: finalResponse },
+        }}
+      />
+    </>
   );
 }
