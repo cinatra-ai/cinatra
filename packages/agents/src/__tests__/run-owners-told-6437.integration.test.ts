@@ -106,7 +106,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
        VALUES ($1, $2, $3, $4, '{}', $5, $6)`,
       [runId, `${TAG}-tpl`, ORG, status, runBy, `task-${runId}`],
     );
-    frames.set(runId, REVIEW);
+    frames.set(runId, { ...REVIEW, reviewTaskId: `wayflow-task-${runId}` });
     for (const userId of coOwners) {
       await c.query(
         `INSERT INTO ${SHARED_LIST} (resource_kind, resource_id, user_id, granted_by) VALUES ('agent_run', $1, $2, $3)`,
@@ -176,7 +176,11 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
 
   /** Raise a pause and stop the run at it, as the park does. */
   async function pauseAt(runId: string, pause: Record<string, unknown>) {
-    frames.set(runId, { xRenderer: "a-form", schema: {}, values: {}, ...pause });
+    // The host names the paused task on the run's row before it raises the pause. A setup question has no task.
+    const taskId = String(pause.reviewTaskId).startsWith("wayflow-") ? `${String(pause.reviewTaskId).slice(8)}-${runId}` : null;
+    const reviewTaskId = taskId ? `wayflow-${taskId}` : pause.reviewTaskId;
+    await c.query(`UPDATE ${RUNS} SET a2a_task_id = $2 WHERE id = $1`, [runId, taskId]);
+    frames.set(runId, { xRenderer: "a-form", schema: {}, values: {}, ...pause, reviewTaskId });
     await store.transitionRunStatus(runId, "running", "pending_approval", {}, { orgId: ORG, can: () => true });
   }
   const CHOICE = { reviewTaskId: "wayflow-pick", values: { stepNumber: 2, rows: [{ id: "a", title: "A" }] } };
