@@ -26,6 +26,7 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "unbounded-host-service-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
@@ -53,7 +54,8 @@
     "vendor-name-in-sdk-member",
     "vendor-name-in-host-service-id",
     "vendor-name-in-package-folder",
-    "settings-id-key-in-core"
+    "settings-id-key-in-core",
+    "vendor-name-in-stack-file"
   ],
   "entries": [
     {
@@ -65,16 +67,6 @@
       "rule": "brand-icon-import-in-core",
       "key": "packages/chat/src/chat-messages-view.tsx::SiGooglegemini (@icons-pack/react-simple-icons)",
       "reason": "The chat view imports an LLM provider's mark for the assistant avatar. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiDrupal (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "brand-icon-import-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::SiWordpress (@icons-pack/react-simple-icons)",
-      "reason": "The connectors client imports the vendor's mark for a paired brand. It stood in core when this rule landed. cinatra#4517 removes it."
     },
     {
       "rule": "brand-icon-import-in-core",
@@ -1743,16 +1735,6 @@
     },
     {
       "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-draft-writer-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-pipeline-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
       "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/brand-voice-artifact",
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
@@ -1860,6 +1842,16 @@
       "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
+      "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
+      "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
     },
     {
       "rule": "unbounded-port-member",
@@ -2960,6 +2952,126 @@
       "rule": "vendor-name-in-sdk-member",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::member useNangoUserConnect.nangoFrontendConfig carries nango",
       "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry caseExceptions[0] carries nango",
+      "reason": "The upgrade exception for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-files] carries drupal",
+      "reason": "The upgrade record for the Drupal site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[drupal-mariadb] carries drupal",
+      "reason": "The upgrade record for the Drupal database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[nango-postgres] carries nango",
+      "reason": "The upgrade record for the Nango database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-files] carries wordpress",
+      "reason": "The upgrade record for the WordPress site files. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "config/upgrade/upgrade-matrix.json::entry services[wordpress-mariadb] carries wordpress",
+      "reason": "The upgrade record for the WordPress database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.dev.yml::entry services.nango-db carries nango",
+      "reason": "The development port mapping for the connection database. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.a2a-peer-adk-reimbursement carries gemini",
+      "reason": "The reimbursement peer's provider environment key. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.drupal carries drupal",
+      "reason": "The Drupal site service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.drupal-db carries drupal",
+      "reason": "The Drupal database service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.graphiti carries anthropic",
+      "reason": "The knowledge graph service's Anthropic environment key. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.graphiti carries openai",
+      "reason": "The knowledge graph service's OpenAI environment keys. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.nango-db carries nango",
+      "reason": "The connection database service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.nango-server carries nango",
+      "reason": "The connection server. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wayflow carries drupal",
+      "reason": "The Drupal profile of the workflow service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wayflow carries wordpress",
+      "reason": "The WordPress profile of the workflow service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wordpress carries wordpress",
+      "reason": "The WordPress site service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry services.wordpress-db carries wordpress",
+      "reason": "The WordPress database service. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-drupal carries drupal",
+      "reason": "The Drupal site files volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-drupal-db carries drupal",
+      "reason": "The Drupal database volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-wordpress carries wordpress",
+      "reason": "The WordPress content volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.cinatra-wordpress-db carries wordpress",
+      "reason": "The WordPress database volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "docker-compose.yml::entry volumes.nango-postgres carries nango",
+      "reason": "The connection database volume. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-stack-file",
+      "key": "Dockerfile::text carries nango",
+      "reason": "The build placeholder for the connection service encryption key. It stood in core when this rule landed (cinatra#7328). cinatra#5374 removes it."
     },
     {
       "rule": "vendor-provider-name-in-core",
