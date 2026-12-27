@@ -29,7 +29,6 @@ const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
   (err as { code?: string } | null)?.code === AGENT_TEMPLATE_SCOPE_DENIED_CODE;
 import {
-  type AgentRunRecord,
   transitionRunStatus,
   RunTransitionError,
   readAgentRunById,
@@ -141,7 +140,9 @@ export async function runAgentRunTriggerReleaseJob(
   }
   // pmAction === "fire" → fall through to the normal release logic below.
 
-  // Read the run for preflight. Recurring ticks reread it under the claim.
+  // Read the run ONCE, reused by BOTH the fire gate below AND the recurring
+  // clone (avoids a second readAgentRunById round-trip). Null for a scheduled/
+  // immediate run whose row is absent is tolerated by the armed→queued CAS.
   const runForFire = await readAgentRunById(data.runId);
 
   // ---------- Dispatch-freeze pre-check (cinatra#1940 P3, Decision 1) ----------
@@ -229,7 +230,9 @@ export async function runAgentRunTriggerReleaseJob(
     // tick's copy, stopping everything from there on. There is no longer an
     // interval in which a stop commits and a copy is launched anyway.
     //
-    // Validate the organization and mint release authority before waiting.
+    // Everything the claim does not need is hoisted ABOVE it, so the section
+    // held is only the decision and the act: the source-run checks and the
+    // authority mint below take no locks and read nothing a stop can change.
     const sourceRun = runForFire;
     if (!sourceRun) {
       console.warn(
@@ -278,8 +281,6 @@ export async function runAgentRunTriggerReleaseJob(
       await withTriggerClaim(data.runId, async (stillLive) => {
         const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId);
         if (!source) return;
-        // The owner may have left the scope while the tick waited for the claim.
-        const launchScopeAnchor = await recurringLaunchScopeAnchor(source);
         // A RECURRING TICK IS A LAUNCH, not a release (cinatra#2928): each tick is a
         // FRESH copy of the run, so it goes through the coordinator's launch entry
         // like every other way of starting an agent. It stays headless — nobody is
@@ -290,7 +291,9 @@ export async function runAgentRunTriggerReleaseJob(
           producer: "recurring_trigger_tick",
           frame: null,
           authority: releaseAuthority,
-          launchScopeAnchor,
+          // cinatra#6436 - a scheduled copy belongs to the scope its schedule's run was
+          // launched from, so it takes the stored scope as it is.
+          launchScopeAnchor: source.launchScopeAnchor ?? null,
           create: {
             kind: "pre_dispatch",
             input: {
@@ -581,27 +584,6 @@ export async function runAgentRunTriggerReleaseJob(
   // should keep the record of what it was waiting at.
   await clearRunLifecycleMoment(data.runId, releaseAuthority);
   console.log(`[trigger-release] enqueued execution for run ${data.runId}`);
-}
-
-// cinatra#6436 — A schedule can outlive team membership. Check each tick
-// because the anchor opens the team's waivers and extension data.
-async function recurringLaunchScopeAnchor(sourceRun: AgentRunRecord): Promise<unknown> {
-  const raw = sourceRun.launchScopeAnchor;
-  if (raw == null) return null;
-
-  const { assignmentMembershipRefusal, parseLaunchScopeAnchor } = await import("@/lib/assignment-scope");
-  const anchor = parseLaunchScopeAnchor(raw);
-  if (!anchor || anchor.kind === "workspace") return raw;
-
-  const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
-  const actor = await buildActorContextFromRun(sourceRun);
-  const scope = { scopeKind: anchor.kind, scopeId: anchor.id };
-  if (assignmentMembershipRefusal(actor, scope) === null) return raw;
-
-  console.log(
-    `[trigger-release] recurring tick for run ${sourceRun.id} — owner outside ${anchor.kind} scope, dropping anchor`,
-  );
-  return null;
 }
 
 // ---------------------------------------------------------------------------

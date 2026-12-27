@@ -1,8 +1,4 @@
-// red-first-pin: the copy still starts after the owner leaves the team -6436
-// red-first-pin: the copy drops another organization's anchor -6436
-// red-first-pin: the copy drops a project anchor outside the owner's grants -6436
-// red-first-pin: the copy drops another person's anchor -6436
-// red-first-pin: a run without an anchor needs no membership read -6436
+// red-first-pin: a team scope stays on the copy -6436
 
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -13,8 +9,6 @@ const store = vi.hoisted(() => ({
   transitionRunStatus: vi.fn(async () => undefined),
   RunTransitionError: class extends Error {},
 }));
-const buildActor = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/authz/build-actor-context-from-run", () => ({ buildActorContextFromRun: buildActor }));
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => ({
   readRunTriggerByRunId: vi.fn(async () => ({
@@ -62,12 +56,6 @@ const team = { v: 1, kind: "team", id: "team-1" };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  buildActor.mockResolvedValue({
-    principalId: source.runBy,
-    organizationId: source.orgId,
-    teamIds: [team.id],
-    projectGrants: [{ projectId: "project-1", role: "read" }],
-  });
   store.createAgentRunPendingInput.mockResolvedValue({ ...source, id: "copy" });
 });
 
@@ -79,65 +67,19 @@ async function tick(launchScopeAnchor: unknown) {
   return store.createAgentRunPendingInput.mock.calls[0][0].launchScopeAnchor;
 }
 
-it("a team member keeps the team anchor -6436", async () => {
-  expect(await tick(team)).toEqual(team);
-  expect(buildActor).toHaveBeenCalledWith(expect.objectContaining({
-    id: source.id, runBy: source.runBy, orgId: source.orgId,
-  }));
-});
-
-it("the copy still starts after the owner leaves the team -6436", async () => {
-  buildActor.mockResolvedValueOnce({ principalId: source.runBy, organizationId: source.orgId, teamIds: [] });
-  expect(await tick(team)).toBeNull();
-});
-
-it("an organization member keeps the organization anchor -6436", async () => {
-  const anchor = { v: 1, kind: "organization", id: source.orgId };
+// The scope is the schedule's, not the person's: no tick asks where the person is today.
+it.each([
+  ["a team scope", team],
+  ["a team scope of a team the owner is not in", { v: 1, kind: "team", id: "team-2" }],
+  ["an organization scope", { v: 1, kind: "organization", id: source.orgId }],
+  ["a project scope", { v: 1, kind: "project", id: "project-1" }],
+  ["a personal scope", { v: 1, kind: "user", id: source.runBy }],
+  ["a workspace scope", { v: 1, kind: "workspace" }],
+  ["a stored value of another version", { ...team, v: 99 }],
+])("%s stays on the copy -6436", async (_label, anchor) => {
   expect(await tick(anchor)).toEqual(anchor);
 });
 
-it("the copy drops another organization's anchor -6436", async () => {
-  expect(await tick({ v: 1, kind: "organization", id: "org-2" })).toBeNull();
-});
-
-it("a project reader keeps the project anchor -6436", async () => {
-  const anchor = { v: 1, kind: "project", id: "project-1" };
-  expect(await tick(anchor)).toEqual(anchor);
-});
-
-it("the copy drops a project anchor outside the owner's grants -6436", async () => {
-  expect(await tick({ v: 1, kind: "project", id: "project-2" })).toBeNull();
-});
-
-it("a personal run keeps the owner's own anchor -6436", async () => {
-  const anchor = { v: 1, kind: "user", id: source.runBy };
-  expect(await tick(anchor)).toEqual(anchor);
-});
-
-it("the copy drops another person's anchor -6436", async () => {
-  expect(await tick({ v: 1, kind: "user", id: "user-2" })).toBeNull();
-});
-
-it("a workspace run keeps its anchor without reading membership -6436", async () => {
-  const anchor = { v: 1, kind: "workspace" };
-  expect(await tick(anchor)).toEqual(anchor);
-  expect(buildActor).not.toHaveBeenCalled();
-});
-
-it("a run without an anchor needs no membership read -6436", async () => {
+it("a run without a stored scope gives a copy without one -6436", async () => {
   expect(await tick(null)).toBeNull();
-  expect(buildActor).not.toHaveBeenCalled();
-});
-
-it("an unreadable anchor passes through unchanged -6436", async () => {
-  const raw = { ...team, v: 99 };
-  expect(await tick(raw)).toEqual(raw);
-  expect(buildActor).not.toHaveBeenCalled();
-});
-
-it("a failed membership read stops the tick before creation -6436", async () => {
-  const error = new Error("membership unavailable");
-  buildActor.mockRejectedValueOnce(error);
-  await expect(tick(team)).rejects.toBe(error);
-  expect(store.createAgentRunPendingInput).not.toHaveBeenCalled();
 });

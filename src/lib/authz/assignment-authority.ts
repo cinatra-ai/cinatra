@@ -43,12 +43,7 @@
 // pass the wrong flag and widen a write.
 // ---------------------------------------------------------------------------
 import type { ActorContext } from "./actor-context";
-import {
-  assignmentMembershipRefusal,
-  evaluateAssignmentScope,
-  type AssignmentMembershipRefusal,
-  type AssignmentScope,
-} from "@/lib/assignment-scope";
+import { evaluateAssignmentScope, type AssignmentScope } from "@/lib/assignment-scope";
 
 /** How the write was authorized. Recorded on the audit envelope by callers. */
 export type AssignmentAuthorityVia =
@@ -60,9 +55,13 @@ export type AssignmentAuthorityVia =
   | "personal_self";
 
 export type AssignmentAuthorityRefusal =
-  | AssignmentMembershipRefusal
+  | "invalid-scope"
   | "workspace-requires-audited-bypass"
-  | "not-an-organization-admin";
+  | "scope-outside-actor-organization"
+  | "not-an-organization-admin"
+  | "not-a-team-admin"
+  | "not-a-project-admin"
+  | "not-self";
 
 export type AssignmentWriteDecision =
   | { allowed: true; via: AssignmentAuthorityVia }
@@ -153,8 +152,35 @@ export function resolveAssignmentReadAuthority(
   actor: ActorContext,
   scope: LooseScope,
 ): AssignmentReadDecision {
-  const reason = assignmentMembershipRefusal(actor, scope);
-  return reason === null ? { allowed: true } : { allowed: false, reason };
+  const valid = validate(scope);
+  if (!valid) return { allowed: false, reason: "invalid-scope" };
+
+  switch (valid.scopeKind) {
+    case "workspace":
+      return { allowed: true };
+
+    case "organization":
+      return actor.organizationId === valid.scopeId
+        ? { allowed: true }
+        : { allowed: false, reason: "scope-outside-actor-organization" };
+
+    case "team":
+      // Any role on the team, `member` included.
+      return actor.teamIds?.includes(valid.scopeId)
+        ? { allowed: true }
+        : { allowed: false, reason: "not-a-team-admin" };
+
+    case "project":
+      // Any grant on the project, `read` included.
+      return actor.projectGrants?.some((g) => g.projectId === valid.scopeId)
+        ? { allowed: true }
+        : { allowed: false, reason: "not-a-project-admin" };
+
+    case "user":
+      return actor.principalId === valid.scopeId
+        ? { allowed: true }
+        : { allowed: false, reason: "not-self" };
+  }
 }
 
 /**

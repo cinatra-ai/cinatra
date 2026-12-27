@@ -109,44 +109,6 @@ export function evaluateAssignmentScope(input: {
   return { ok: true, scope: { scopeKind, scopeId } };
 }
 
-export type AssignmentMembershipRefusal =
-  | "invalid-scope"
-  | "scope-outside-actor-organization"
-  | "not-a-team-admin"
-  | "not-a-project-admin"
-  | "not-self";
-
-/** Assignment reads and recurring launches require membership at the exact
- * scope. Any team role or project grant counts, including read access. */
-export function assignmentMembershipRefusal(
-  actor: {
-    principalId: string;
-    organizationId?: string;
-    teamIds?: readonly string[];
-    projectGrants?: readonly { projectId: string }[];
-  },
-  scope: { scopeKind: string; scopeId: string },
-): AssignmentMembershipRefusal | null {
-  const verdict = evaluateAssignmentScope(scope);
-  if (!verdict.ok) return "invalid-scope";
-
-  const { scopeKind, scopeId } = verdict.scope;
-  switch (scopeKind) {
-    case "workspace":
-      return null;
-    case "organization":
-      return actor.organizationId === scopeId ? null : "scope-outside-actor-organization";
-    case "team":
-      return actor.teamIds?.includes(scopeId) ? null : "not-a-team-admin";
-    case "project":
-      return actor.projectGrants?.some((g) => g.projectId === scopeId)
-        ? null
-        : "not-a-project-admin";
-    case "user":
-      return actor.principalId === scopeId ? null : "not-self";
-  }
-}
-
 /** The rule, as a precondition. Store writers call this so an invalid tuple
  *  can never reach a statement. */
 export function assertAssignmentScope(input: {
@@ -304,74 +266,4 @@ export function agentRunWriteConsentSchemaQueries(schemaName: string): { text: s
       text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, (CASE WHEN scope_kind = 'workspace' THEN '' ELSE org_id END)) WHERE ended_at IS NULL`,
     },
   ];
-}
-
-/** The persisted shape's version. A reader that does not know a version treats
- *  the row as unanchored rather than guessing at its fields. */
-export const LAUNCH_SCOPE_ANCHOR_VERSION = 1 as const;
-
-/** The five vantages a launch can be made from, coarse to fine. */
-export const LAUNCH_SCOPE_ANCHOR_KINDS = [
-  "workspace",
-  "organization",
-  "team",
-  "project",
-  "user",
-] as const;
-
-export type LaunchScopeAnchorKind = (typeof LAUNCH_SCOPE_ANCHOR_KINDS)[number];
-
-/**
- * The CLOSED persisted union. `id` is required for the four id-bearing kinds
- * and forbidden on the workspace, which is the instance itself and has no id
- * to point at. The user id is the ORIGINATING human.
- */
-export type LaunchScopeAnchorV1 =
-  | { readonly v: 1; readonly kind: "workspace" }
-  | {
-      readonly v: 1;
-      readonly kind: "organization" | "team" | "project" | "user";
-      readonly id: string;
-    };
-
-export function isLaunchScopeAnchorKind(value: unknown): value is LaunchScopeAnchorKind {
-  return (
-    typeof value === "string" &&
-    (LAUNCH_SCOPE_ANCHOR_KINDS as readonly string[]).includes(value)
-  );
-}
-
-/**
- * THE read. Takes the parsed object (a jsonb column) or the JSON text (a
- * caller that read the column as text). ONE argument on purpose: a decoder
- * that could be handed a second column could be asked to repair a row with it.
- */
-export function parseLaunchScopeAnchor(raw: unknown): LaunchScopeAnchorV1 | null {
-  if (raw == null) return null;
-  let value: unknown = raw;
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value) as unknown;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const obj = value as Record<string, unknown>;
-  if (obj.v !== LAUNCH_SCOPE_ANCHOR_VERSION) return null;
-  if (!isLaunchScopeAnchorKind(obj.kind)) return null;
-  if (obj.kind === "workspace") {
-    // THE UNION'S WORKSPACE ARM HAS NO `id` FIELD, so a stored payload that
-    // carries the key at all — `null` included — is one no mint on this build
-    // can have produced. Fail closed: read it as unanchored rather than
-    // canonicalizing an instance under /workspace on a payload we cannot
-    // vouch for.
-    return Object.prototype.hasOwnProperty.call(obj, "id")
-      ? null
-      : { v: LAUNCH_SCOPE_ANCHOR_VERSION, kind: "workspace" };
-  }
-  if (typeof obj.id !== "string") return null;
-  const id = obj.id.trim();
-  if (id.length === 0 || id === WORKSPACE_SCOPE_SENTINEL) return null;
-  return { v: LAUNCH_SCOPE_ANCHOR_VERSION, kind: obj.kind, id };
 }
