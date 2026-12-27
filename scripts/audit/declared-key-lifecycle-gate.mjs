@@ -15,9 +15,9 @@
  *   tests, fixtures and declaration files.
  *   The block: `metadata.cinatra` or `<x>.metadata.cinatra`, with `.`, `?.` or
  *   `["…"]`. The fallback `block ?? {}` also counts as the block.
- *   A `const` initialized with the block counts wherever it is in scope,
- *   but we follow it into an inner function only if that function never
- *   declares the same name anywhere inside it.
+ *   A `const` initialized with the block counts wherever TypeScript's own
+ *   binding says its name means that `const`, also inside a callback or other
+ *   nested function. A nearer declaration of the name hides it, in any form.
  *   Brackets and the casts `as`, `<T>`, `!` and `satisfies` are looked through.
  *   A key named directly at the block:
  *     - `block.key`, `block?.key` and `block["key"]`;
@@ -31,7 +31,6 @@
  *   or `todo` on the call, nor stands in a `describe` marked so.
  *
  * NEXT STAGE. Not read, and no failure.
- *   - a `const` used in an inner function that declares the same name anywhere;
  *   - `block || {}` and a fallback to a non-empty object or a variable;
  *   - the block through an import, a parameter (also one that takes it apart),
  *     the result of a function, a variable that is no `const`, a choice
@@ -116,36 +115,15 @@ function access(n) {
   return null;
 }
 
-const isScopeDeclaration = (n) => ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) ||
-  ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isEnumDeclaration(n);
-
-/** Include nested functions and the binding elements of destructuring patterns. */
-function declaresName(fn, name) {
-  const visit = (n) => {
-    if (n.name && ts.isIdentifier(n.name) && n.name.text === name &&
-        (isScopeDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassExpression(n) ||
-         ts.isModuleDeclaration(n) || ts.isImportClause(n) || ts.isImportSpecifier(n) ||
-         ts.isNamespaceImport(n) || ts.isImportEqualsDeclaration(n))) return true;
-    return ts.forEachChild(n, visit);
+/** The symbol a name means, as TypeScript binds it: a program of this one file, with no library and no import. */
+function symbolsOf(sf) {
+  const host = {
+    getSourceFile: (name) => (name === sf.fileName ? sf : undefined), fileExists: (name) => name === sf.fileName,
+    readFile: () => undefined, writeFile: () => {}, getDefaultLibFileName: () => "lib.d.ts", getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n",
   };
-  return Boolean(visit(fn));
-}
-
-/** The names each scope of a file declares, as a Map from the scope to a Map from the name to its declaration. */
-function scopesOf(sf) {
-  const scopes = new Map();
-  const isScope = (n) => ts.isFunctionLike(n) || ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isCatchClause(n) || ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n);
-  const visit = (n) => {
-    if (n.name && ts.isIdentifier(n.name) && isScopeDeclaration(n)) {
-      let scope = n.parent;
-      while (!isScope(scope)) scope = scope.parent;
-      if (!scopes.has(scope)) scopes.set(scope, new Map());
-      scopes.get(scope).set(n.name.text, n);
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return scopes;
+  let checker;
+  return (id) => (checker ??= ts.createProgram([sf.fileName], { noLib: true, noResolve: true, jsx: ts.JsxEmit.Preserve }, host).getTypeChecker()).getSymbolAtLocation(id);
 }
 
 /** Whether an access is what an assignment or a `delete` changes, or a method that is called. */
@@ -164,16 +142,13 @@ function isNoRead(node) {
 
 /** The keys one TypeScript file names directly at `metadata.cinatra` (the header's scope). */
 export function declaredKeys(rel, text) {
-  const sf = parse(rel, text);
-  const scopes = scopesOf(sf);
-  /** Follow the nearest declaration of a name only if it is a `const`. */
+  // Under a name of its own, so the one-file program finds it whatever the path is.
+  const sf = parse(rel.endsWith("x") ? "/file.tsx" : "/file.ts", text);
+  const symbolOf = symbolsOf(sf);
+  /** Follow a name only if the declaration it means is a `const`. */
   const constOf = (id) => {
-    for (let n = id.parent; n; n = n.parent) {
-      const d = scopes.get(n)?.get(id.text);
-      if (d) return ts.isVariableDeclaration(d) && d.initializer && (d.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? d : null;
-      if (ts.isFunctionLike(n) && declaresName(n, id.text)) return null;
-    }
-    return null;
+    const d = symbolOf(id)?.valueDeclaration;
+    return d && ts.isVariableDeclaration(d) && d.initializer && (d.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? d : null;
   };
   const isBlock = (node, depth = 0) => {
     const n = plain(node);

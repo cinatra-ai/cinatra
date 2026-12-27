@@ -88,6 +88,7 @@ describe("a declared key core reads is on the list", () => {
 
   it.each([
     ["a const in a callback", `function f() { const c = node.metadata.cinatra; return rows.map(() => c.newKey); }`],
+    ["a const beside a block that declares the name", `function f() { const c = node.metadata.cinatra; return rows.map(() => { { let c = other; } return c.newKey; }); }`],
     ["an empty object fallback", `const { newKey } = metadata?.cinatra ?? ({} as Block);`],
   ])("%s fails without the key and passes with it listed", async (_form, text) => {
     const r = await run({ [NEW]: text });
@@ -97,22 +98,35 @@ describe("a declared key core reads is on the list", () => {
     expect((await run({ [NEW]: text, [LIST]: listed })).text).toContain("OK");
   });
 
-  // red-first-pin: a declaration anywhere in a callback hides the outer const
-  it("a declaration anywhere in a callback hides the outer const", async () => {
-    for (const [form, callback] of [
-      ["var inside a condition", `() => { if (ok) { var c = other; } return c.newKey; }`],
-      ["let", `() => { let c = other; return c.newKey; }`],
-      ["const", `() => { const c = other; return c.newKey; }`],
-      ["function", `() => { function c() {} return c.newKey; }`],
-      ["class", `() => { class c {} return c.newKey; }`],
-      ["enum", `() => { enum c { newKey } return c.newKey; }`],
-      ["parameter", `c => c.newKey`],
-      ["catch", `() => { try {} catch (c) { return c.newKey; } }`],
-    ]) {
-      const text = `function f() { const c = node.metadata.cinatra; return rows.map(${callback}); }`;
-      expect((await run({ [NEW]: text })).text, form).toContain("OK");
-    }
-  });
+  const OUTER = `const c = node.metadata.cinatra;`;
+  const passes = async (text) => expect((await run({ [NEW]: text })).text).toContain("OK");
+  const inCallback = (callback) => passes(`function f() { ${OUTER} return rows.map(${callback}); }`);
+
+  // red-first-pin: a const of the same name hides the outer const
+  it("a const of the same name hides the outer const", () => inCallback(`() => { const c = other; return c.newKey; }`));
+  // red-first-pin: a let of the same name hides the outer const
+  it("a let of the same name hides the outer const", () => inCallback(`() => { let c = other; return c.newKey; }`));
+  // red-first-pin: a var inside a condition of the same name hides the outer const
+  it("a var inside a condition of the same name hides the outer const", () => inCallback(`() => { if (ok) { var c = other; } return c.newKey; }`));
+  // red-first-pin: a function declaration of the same name hides the outer const
+  it("a function declaration of the same name hides the outer const", () => inCallback(`() => { function c() {} return c.newKey; }`));
+  // red-first-pin: a named function expression of the same name hides the outer const
+  it("a named function expression of the same name hides the outer const", () => inCallback(`() => use(function c() { return c.newKey; })`));
+  // red-first-pin: a class declaration of the same name hides the outer const
+  it("a class declaration of the same name hides the outer const", () => inCallback(`() => { class c {} return c.newKey; }`));
+  // red-first-pin: a named class expression of the same name hides the outer const
+  it("a named class expression of the same name hides the outer const", () => passes(`function f() { ${OUTER} return class c { static newKey = 1; read() { return c.newKey; } }; }`));
+  // red-first-pin: an enum of the same name hides the outer const
+  it("an enum of the same name hides the outer const", () => inCallback(`() => { enum c { newKey } return c.newKey; }`));
+  // red-first-pin: a parameter of the same name hides the outer const
+  it("a parameter of the same name hides the outer const", () => inCallback(`c => c.newKey`));
+  // red-first-pin: a destructuring of the same name hides the outer const
+  it("a destructuring of the same name hides the outer const", () => inCallback(`() => { const { c } = other; return c.newKey; }`));
+  // red-first-pin: a catch clause of the same name hides the outer const
+  it("a catch clause of the same name hides the outer const", () => inCallback(`() => { try {} catch (c) { return c.newKey; } }`));
+  // red-first-pin: an import of the same name is not the const of another function
+  it("an import of the same name is not the const of another function", () =>
+    passes(`import { c } from "./c";\nfunction f() { ${OUTER} return c.knownKey; }\nfunction g() { return c.newKey; }`));
 
   it("an enum in a block of the same function hides the const", async () => {
     const text = `function f() { const c = node.metadata.cinatra; if (ok) { enum c { newKey } return c.newKey; } }`;
