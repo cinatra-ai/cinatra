@@ -41,6 +41,8 @@ function repo(baseFiles, { withList = true } = {}) {
   return root;
 }
 const ENV = { REQUIRED_ONLY_LIST_BASE: "HEAD" };
+// The paths of LIST_REL and SCRIPT_REL, for a table that is read before the module is loaded.
+const [LIST, SCRIPT] = ["scripts/ci/required-only-root-suite.list.json", "scripts/ci/required-only-root-suite.mjs"];
 
 describe("the list check", () => {
   it("passes a list that holds against the base", async () => {
@@ -91,18 +93,22 @@ describe("the list check", () => {
     expect(r.lines.join("\n")).toMatch(/introducing change/);
   });
 
-  it("fails a base that holds the list and the script but cannot read them", async () => {
+  it.each([
+    ["the list and the script cannot be read", true, [LIST, SCRIPT], LIST],
+    ["the list cannot be read and there is no script", false, [LIST], LIST],
+    ["the script cannot be read", true, [SCRIPT], SCRIPT],
+  ])("fails a base where %s", async (_label, withScript, unreadable, named) => {
     await load();
+    expect([LIST, SCRIPT]).toEqual([LIST_REL, SCRIPT_REL]);
     const root = repo([], { withList: false });
-    write(root, LIST_REL, listDoc([]));
-    write(root, SCRIPT_REL, "// fixture script\n");
+    write(root, LIST, listDoc(["src/a.test.ts"]));
+    if (withScript) write(root, SCRIPT, "// fixture script\n");
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base with the list");
-    write(root, LIST_REL, listDoc(["src/a.test.ts"]));
-    for (const path of [LIST_REL, SCRIPT_REL]) dropContentAtBase(root, path, "HEAD");
+    for (const path of unreadable) dropContentAtBase(root, path, "HEAD");
     const r = runCheck({ root, env: ENV });
     expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toContain(`${LIST_REL} cannot be read on the base "HEAD"`);
+    expect(r.lines.join("\n")).toContain(`${named} cannot be read on the base "HEAD"`);
   });
 
   it("fails a test record that grew when the script on the base cannot be read", async () => {

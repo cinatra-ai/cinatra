@@ -299,6 +299,18 @@ describe("boot-rows-absent-extensions, package names that are not installed (cin
     expect(verdict.lines.join("\n")).toContain(`"cinatra.agent_templates /package_name -> ${LONE} (not installed)": "<repo#N>",`);
   });
 
+  it("a list that cannot be read on the base fails, also without the script", () => {
+    const f = makeFloorRepo({ base: { [mod.LIST_REL]: { findings: {} } }, head: {} });
+    try {
+      dropContentAtBase(f.root, mod.LIST_REL);
+      const r = mod.checkBase({ repoRoot: f.root, env: PULL_REQUEST_RUN, listed: { "cinatra.example /name -> @madeup-vendor/lone": "cinatra#1" } });
+      expect(r.ok).toBe(false);
+      expect(r.lines[0]).toContain(`${mod.LIST_REL} cannot be read on the base "origin/main"`);
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it("a new not-installed finding fails when the script on the base cannot be read", () => {
     const f = makeFloorRepo({ base: { [mod.LIST_REL]: { findings: {} }, [mod.SCRIPT_REL]: "// fixture script\n" }, head: {} });
     try {

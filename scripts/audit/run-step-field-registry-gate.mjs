@@ -232,7 +232,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
 
-import { compareFloorWithBase, isNotOnBase, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, introducesList, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1352,8 +1352,7 @@ export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, 
     };
   }
   if (result.status !== "unreadable" || !result.ref) return result;
-  const introducing = [LIST_REL, GATE_REL].every((path) => isNotOnBase(readFileAtBase(repoRoot, result.ref, path)));
-  if (!introducing) return result;
+  if (!introducesList(repoRoot, result.ref, { list: LIST_REL, script: GATE_REL })) return result;
   return {
     status: "introducing",
     ok: true,

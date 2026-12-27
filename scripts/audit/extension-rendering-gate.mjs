@@ -97,7 +97,7 @@ import {
   representationMatchSpecificity,
   typeNamespace,
 } from "./artifact-review-floor-gate.mjs";
-import { compareFloorWithBase, isNotOnBase, newKeys, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, introducesList, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(__dirname, "..", "..");
@@ -421,8 +421,7 @@ export function checkFloorAgainstBase({ repoRoot = DEFAULT_REPO_ROOT, env = proc
     env,
   });
   if (result.status !== "unreadable" || !result.ref || !refResolves(repoRoot, result.ref)) return result;
-  const introducing = [floorPath, GATE_FILE].every((path) => isNotOnBase(readFileAtBase(repoRoot, result.ref, path)));
-  if (!introducing) return result;
+  if (!introducesList(repoRoot, result.ref, { list: floorPath, script: GATE_FILE })) return result;
   return {
     status: "introducing",
     ok: true,

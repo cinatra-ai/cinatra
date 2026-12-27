@@ -528,6 +528,18 @@ export function isNotOnBase(read) {
   return !read.ok && read.reason.includes("is not on the base");
 }
 
+/**
+ * True when a change brings in the list `list`: the base does not hold it, and
+ * does not hold the gate's own `script` either. With `unnamed`, a script on the
+ * base that does not name the list counts as well: the gate stood there before
+ * the list. A list or a script that cannot be read is never an introduction.
+ */
+export function introducesList(repoRoot, ref, { list, script, unnamed = false }) {
+  if (!isNotOnBase(readFileAtBase(repoRoot, ref, list))) return false;
+  const gate = readFileAtBase(repoRoot, ref, script);
+  return gate.ok ? unnamed && !gate.text.includes(list) : isNotOnBase(gate);
+}
+
 /** True when `value` has the declared shape: "array", "object" or `{ arrayAt: key }`. */
 function hasShape(value, shape) {
   if (shape === "array") return Array.isArray(value);
@@ -701,7 +713,7 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
     let read = readFileAtBase(repoRoot, ref, floorPath);
     if (isNotOnBase(read) && baseFallbackPath && baseFallbackPath !== floorPath) {
       const older = readFileAtBase(repoRoot, ref, baseFallbackPath);
-      if (older.ok) read = older;
+      if (!isNotOnBase(older)) read = older;
     }
     if (!read.ok) return { ...unreadable(read.reason, ref), ...(fetched ? { fetched } : {}) };
     let baseFloor;

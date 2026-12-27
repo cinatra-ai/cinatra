@@ -457,7 +457,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { compareFloorWithBase, isNotOnBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
+import { compareFloorWithBase, introducesList, isNotOnBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
@@ -830,15 +830,12 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
     repoRoot: root,
     env,
   });
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(root, result.ref, suite.list).ok) {
-    const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
-    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(suite.list) : /is not on the base/.test(scriptAtBase.reason);
-    if (introducing) {
-      return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
-    }
+  if (result.status === "unreadable" && result.ref && introducesList(root, result.ref, { list: suite.list, script: SCRIPT_REL, unnamed: true })) {
+    return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
   }
   if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+    if (!scriptAtBase.ok && !isNotOnBase(scriptAtBase)) return { ...result, ok: false, lines: [...result.lines, `${suite.tag} FAIL — ${scriptAtBase.reason}.`] };
     if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
       // Against a base without the rule, every row new against it needs proof,
       // whatever its shape (newRows); a group member that left still fails.
