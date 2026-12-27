@@ -219,4 +219,11 @@ describe("every WayFlow resume sendTask site is wired to the carrier", () => {
       expect(mints.length).toBeGreaterThanOrEqual(sends.length);
     }
   });
+
+  it("the resume after a stop is no such site: it sends no message", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const src = readFileSync(join(__dirname, "..", "orchestrator-actions.ts"), "utf8");
+    expect(src).not.toMatch(/sendTask\(|mintResumeRunTokenMetadata/);
+  });
 });
