@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runCardShowsWaitInConversation } from "../run-surface-status";
 
+// red-first-expect: runCardShowsWaitInConversation) is not a function
 describe("runCardShowsWaitInConversation", () => {
   it("shows every approval pause even before the step records its moment", () => {
     expect(runCardShowsWaitInConversation({ kind: "status", reason: "pending_approval" })).toBe(true);
