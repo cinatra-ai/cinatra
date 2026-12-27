@@ -207,7 +207,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
      URLs in network calls in core's code. It also checks direct `fetch` calls
-     under `scripts/` (`fixed-outside-host-in-script`) and selected install
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
      commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:

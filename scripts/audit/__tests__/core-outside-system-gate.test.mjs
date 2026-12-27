@@ -7,7 +7,7 @@
 // The base guard of the recorded list has its own suite:
 // core-outside-system-gate-base.test.mjs.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -21,6 +21,7 @@ const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ENDPOINT_FILES = "first-party-endpoint-files";
 const SCRIPT_RULE = "fixed-outside-host-in-script";
+const SHELL_RULE = "fixed-outside-host-in-shell-script";
 const INSTALL_RULE = "install-script-text";
 
 /** The line a rule fails with (the counts line names every rule). */
@@ -46,14 +47,14 @@ function tree(files) {
 /** A minimal core tree with its two data files. */
 function coreTree({
   rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3,
-  recordedPaths = [], scripts = {}, tooling = [], recordedScripts = [], installScripts = [],
+  recordedPaths = [], scripts = {}, tooling = [], recordedScripts = [], recordedShell = [], installScripts = [],
 } = {}) {
   const files = {
     "package.json": { name: "core", dependencies: rootDeps, scripts },
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts,
+      "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -199,6 +200,9 @@ https://api.example.com`, true],
   it.each([
     [" /items", true],
     ["http://localhost.", true],
+    ["http://app.localhost.", true],
+    ["http://app.invalid", true],
+    ["http://app.internal/a", false],
     ["http://192.168.1.1.", true],
     ["https://api.example.com", false],
   ])("accepts %j (complete %s)", (text, complete) => {
@@ -334,7 +338,8 @@ describe("host rule: fixed-outside-host-in-call", () => {
       'export const a = () => fetch("/api/items");\nexport const b = () => fetch("http://localhost:3000/x");\n' +
         'export const c = () => fetch("http://127.0.0.1:4873/x");\nexport const d = () => fetch("http://10.1.2.3/x");\n' +
         'export const e = () => fetch("http://192.168.0.9/x");\nexport const f = () => fetch("http://registry:4873/x");\n' +
-        'export const g = () => fetch("http://[::1]:8080/x");\nexport const h = () => fetch("http://0.0.0.0:80/x");\n',
+        'export const g = () => fetch("http://[::1]:8080/x");\nexport const h = () => fetch("http://0.0.0.0:80/x");\n' +
+        'export const i = () => fetch("http://host.docker.internal:3000/x");\n',
     );
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
@@ -521,7 +526,7 @@ describe(SCRIPT_RULE, () => {
     expect(failText(r)).toContain(failed(SCRIPT_RULE));
   });
 
-  it("allows a tooling call only for this rule and requires a live match", () => {
+  it("allows a tooling call and requires a live match", () => {
     const tooling = [entry];
     expect(check(coreTree({ code, tooling })).ok).toBe(true);
     expect(failText(check(coreTree({ tooling })))).toContain("project-tooling-calls");
@@ -537,6 +542,79 @@ describe(SCRIPT_RULE, () => {
       { tooling: [entry, entry] }, { tooling: [{ ...entry, reason: "" }] }, { tooling: [entry], recordedScripts },
       { recordedScripts: null },
     ]) expect(check(coreTree(opts)).counts).toBeNull();
+  });
+});
+
+describe(SHELL_RULE, () => {
+  const file = "scripts/get.sh";
+  const host = "api.example.com";
+  const scan = (source, options) => check(coreTree({ code: { [file]: source }, ...options }));
+
+  const name = "https://api.example.com";
+  // One row for each row of the scope table in core-outside-system-gate.md.
+  it.each([
+    ["any command", `git clone ${name}`, [name]],
+    ["a text", `echo "see ${name} for help"`, [name]],
+    ["a here-document", `cat <<EOF\n${name}\nEOF`, [name], 2],
+    ["a default", "curl ${URL:-https://api.example.com/a}", [name + "/a}"]],
+    ["after a command and #", `echo ok # ${name}`, [name]],
+    ["upper case", "curl HTTP://api.example.com/b", ["HTTP://api.example.com/b"]],
+    ["a user part", "curl https://x:${TOKEN}@api.example.com/a", ["https://x:${TOKEN}@api.example.com/a"]],
+    ["a comma in the password", "curl 'https://x:a,@api.example.com/a'", ["https://x:a,@api.example.com/a"]],
+    ["a letter outside ASCII", "curl https://örtlich.example.com/a", ["https://örtlich.example.com/a"], 1, "xn--rtlich-vxa.example.com"],
+    ["a variable after the host", "curl https://api.example.com/${ID}", ["https://api.example.com/${ID}"]],
+    ["only & differs", `curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`, [name + "/?a=1&b=1", name + "/?a=1&b=2"]],
+    ["a pattern", "case $X in https://*.example.com/*) ;; esac", ["https://*.example.com/*)"], 1, "0.example.com"],
+    ["a list", `X=http://localhost:3000,${name}`, [name]],
+    ["not readable", 'curl "https://api.example.com:port/a"', [name + ":port/a"], 1, null],
+  ])("reports %s", (_row, source, names, line = 1, found = host) => {
+    const r = scan(source);
+    expect(failText(r)).toContain(failed(SHELL_RULE));
+    expect(r.shellFindings).toEqual(names.map(name => ({ file, name, host: found, line })));
+    expect(failText(r)).toContain(found ? `(host ${found})` : "(cannot be read as an address)");
+  });
+
+  it("takes a recorded address for that address only", () => {
+    const r = scan(`curl "${name}/?a=1&b=1"; curl "${name}/?a=1&b=2"`,
+      { recordedShell: [{ file, name: name + "/?a=1&b=1", issue: "cinatra#1" }] });
+    expect(failText(r)).toContain(name + "/?a=1&b=2");
+  });
+
+  it.each([
+    `# ${name}`, ` \t# ${name}`, "curl http://127.0.0.1:${PORT:-3000}/health", "curl http://127.0.0.1& ", "curl http://127.0.0.1&&echo ok",
+    "X=$(curl http://localhost:3000)", 'X="${URL:-http://localhost:8080}"', "curl http://$(hostname -i):3000/", "curl http://${HOST}:3000",
+    "printf 'http://%s:%s/a' a 1", 'echo "http://localhost:3000, then http://<host>:3000"', "echo http://stub.invalid/",
+    "git clone http://host.docker.internal:3000", "curl http://[::1]:80", "echo ${X#https://}", "sed 's|^https://||'", 'case $X in "http://"*) ;; esac',
+    "case $X in http://localhost*|http://127.0.0.1*) ;; esac",
+  ])("accepts %s", source => {
+    const r = scan(source);
+    expect(r.ok, failText(r)).toBe(true);
+  });
+
+  const entry = { file, name, issue: "cinatra#1" };
+  it("counts both lines under one recorded key", () => {
+    const r = scan(`${name}\n${name}`, { recordedShell: [entry] });
+    expect(r.ok).toBe(true);
+    expect(r.shellFindings).toEqual([1, 2].map(line => ({ file, name, host, line })));
+  });
+
+  it("accepts a live tooling allowance and rejects a stale one", () => {
+    const tooling = [{ file, name, reason: "Read example data" }];
+    expect(scan("curl https://api.example.com", { tooling }).ok).toBe(true);
+    expect(failText(scan("", { tooling }))).toContain("project-tooling-calls");
+  });
+
+  it("requires the array and rejects duplicate and gone records", () => {
+    expect(failText(scan("", { recordedShell: null }))).toContain(`"${SHELL_RULE}" must be an array`);
+    expect(failText(scan("", { recordedShell: [entry, entry] }))).toContain("appears twice");
+    expect(failText(scan("", { recordedShell: [entry] }))).toContain(`${SHELL_RULE}: a recorded finding is gone`);
+  });
+
+  it("skips tests, fixtures, mocks and stubs", () => {
+    const paths = ["a.test.sh", "a.spec.sh", ...["__tests__", "__fixtures__", "__mocks__", "__stubs__",
+      "test", "tests", "fixture", "fixtures", "mock", "mocks", "stub", "stubs"].map(dir => dir + "/a.sh")];
+    const code = Object.fromEntries(paths.map(path => ["scripts/" + path, "curl https://api.example.com"]));
+    expect(check(coreTree({ code })).counts.shellFilesRead).toBe(0);
   });
 });
 
@@ -588,10 +666,17 @@ describe(INSTALL_RULE, () => {
     expect(check(coreTree({ code: {}, scripts: {}, recordedScripts: [], installScripts: [] })).ok).toBe(true);
   });
 
-  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.sh", "src/write.ts"])(
+  it("accepts a shell script in starts", () => {
+    const path = "scripts/write.sh";
+    const command = "sh " + path;
+    expect(check(coreTree({ scripts: { postinstall: command }, code: { [path]: "echo ok" },
+      installScripts: [{ ...entry, text: command, starts: [path] }] })).ok).toBe(true);
+  });
+
+  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.txt", "src/write.ts"])(
     "rejects a starts path outside the scan: %s", path => {
       const r = check(coreTree({ scripts, installScripts: [{ ...entry, starts: [file, path] }],
-        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.sh": "", "src/write.ts": "" } }));
+        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.txt": "", "src/write.ts": "" } }));
       expect(failText(r)).toContain(failed(INSTALL_RULE));
       expect(failText(r)).toContain(path);
     },
@@ -631,6 +716,9 @@ describe("the real tree", () => {
       expect(r.counts.pathRecordedEntries).toBe(0);
       expect(r.counts.pathFindings).toBe(0);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
+      const recorded = JSON.parse(readFileSync(join(REPO_ROOT, RECORDED_REL), "utf8"))[SHELL_RULE];
+      const places = list => list.map(({ file, name }) => `${file} ${name}`).sort();
+      expect(places(r.shellFindings)).toEqual(places(recorded));
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },

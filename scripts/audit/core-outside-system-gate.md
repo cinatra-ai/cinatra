@@ -2,13 +2,14 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Five rules apply.
+Six rules apply.
 
 - The dependency rule keeps vendor SDKs out of core.
 - The host rule (`fixed-outside-host-in-call`, stage 3) prevents writing a fixed outside URL
   into a network call.
 - The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
 - The script rule checks direct `fetch` calls for fixed outside URLs (`fixed-outside-host-in-script`).
+- The shell rule checks fixed outside addresses in `.sh` files under `scripts/` (`fixed-outside-host-in-shell-script`).
 - Core install scripts match reviewed text (`install-script-text`).
 
 ## The dependency rule
@@ -24,8 +25,8 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for scripts. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `fixed-outside-host-in-script` holds `{ file, name, issue }`. |
+| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today:
 
@@ -54,7 +55,8 @@ outside URL. The check names no host and holds no list of vendors or words. A UR
 outside when `new URL(text)` without a base parses it with protocol `http:` or
 `https:` and the resulting hostname, after removal of one final dot,
 
-- contains a dot, and
+- contains a dot,
+- has none of the reserved suffixes `.localhost`, `.invalid` or `.internal`, and
 - is not loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) and not a literal private
   IPv4 address (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`).
 
@@ -279,9 +281,39 @@ The recorded call is `fetch(url, …)` in `scripts/vendor-anthropic-skills.mjs`
   imported values, joined strings, repeated bindings, const chains, `using`,
   `await using` and expressions such as
   `fetch(process.env.URL ?? "https://api.example.com")`.
-- Files outside the listed extensions, including `.sh` files.
 
 Everything outside the listed forms is a next stage for the script rule.
+
+## Shell scripts
+
+`fixed-outside-host-in-shell-script` reads every line of the `.sh` files under `scripts/` except a line that starts with `#` after its indentation.
+Every `http://` or `https://` address there that names an outside system is a finding, whatever command or text it stands in.
+The file list is that of the script rule. The reserved endings `.localhost`, `.invalid` and `.internal` are left out for every rule.
+
+An address starts at `http://` or `https://` and ends at the next whitespace, quote or backtick. `new URL()` reads it, with "0" in the place of a variable or a `*`. Text after a shell end sign that does not belong to the address is left out. An address that cannot be read is a finding too, with its own message.
+
+| Read | Example |
+|---|---|
+| An address in any command | `git clone https://api.example.com` |
+| in a text for a person | `echo "see https://api.example.com for help"` |
+| in a here-document | a line with `https://api.example.com` |
+| in a default | `${URL:-https://api.example.com/a}` |
+| after a command and a `#` | `echo ok # https://api.example.com` |
+| with a scheme in upper case | `HTTP://api.example.com/b` |
+| with a user part | `https://x:${TOKEN}@api.example.com/a` |
+| with a comma in the password | `'https://x:a,@api.example.com/a'` |
+| with a letter outside ASCII in the host | `https://örtlich.example.com/a` |
+| with a variable after the host | `https://api.example.com/${ID}` |
+| that differs from another one only after `&` | `"https://api.example.com/?a=1&b=2"` |
+| in a pattern | `https://*.example.com/*)` |
+| in a list | `X=http://localhost:3000,https://api.example.com` |
+| that `new URL()` cannot read | `https://api.example.com:port/a` |
+
+Not read: a comment line, an address put together from parts or with its host in a variable, other schemes, and shell files outside `scripts/`.
+
+The key is the file and the address exactly as written. Four addresses are recorded:
+three downloads in `scripts/wordpress-entrypoint.sh` (cinatra#5374) and a model
+provider in `scripts/ci/works-after/graphiti.sh` (cinatra#5114).
 
 ## Install scripts (`install-script-text`)
 
@@ -301,13 +333,13 @@ A reviewer judges what the command does, gives a one-line reason and lists each
 file under `scripts/` that it starts in `starts`. Use repository-relative paths
 or an empty array if there are none. The check compares strings and takes
 `starts` from the entry. It does not interpret commands. Each listed file must
-exist and fall within the script scan. The script rule checks direct `fetch` calls in
-those files independently. The install rule skips scripts of extension
+exist and fall within either script rule's scope. Both rules check those files
+independently. The install rule skips scripts of extension
 packages and dependencies, and skips `.pnpmfile.cjs`.
 
 ## Base guard
 
-All four recorded lists only shrink against the base branch. A new recorded entry fails.
+All five recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -331,7 +363,8 @@ Special cases:
 - If the base's recorded list has no `fixed-outside-host-in-call` key, this is the change
   that introduces the host rule, and those entries are not compared. The key is required on
   the head, so once on main it cannot be dropped.
-- The same rule applies independently to `fixed-outside-host-in-script`.
+- The same rule applies independently to `fixed-outside-host-in-script` and
+  `fixed-outside-host-in-shell-script`.
 - If the base's recorded list names a lower host rule stage than the head
   (`fixed-outside-host-in-call-stage`; a list without the key is stage 1), this is the
   change that introduces the head's stage: the reader reads more places and its findings
@@ -360,12 +393,12 @@ project tooling calls and install scripts in the pull request that adds them.
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # all five rules, with allowed tooling calls marked
+node scripts/audit/core-outside-system-gate.mjs --census   # all six rules, with allowed tooling calls marked
 ```
 
 Tests:
 
-- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers all five rules on fixture
+- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers all six rules on fixture
   trees, plus one run over the real tree.
 - `scripts/audit/__tests__/core-outside-system-gate-base.test.mjs` covers the base guard in
   git fixtures.
