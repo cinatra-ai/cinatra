@@ -28,11 +28,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
 | `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 2). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
-The recorded dependencies today:
-
-| Package | Manifest | Issue |
-|---|---|---|
-| `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
+The recorded dependencies today: none. A new one is not recorded; it fails.
 
 ## What the dependency rule reads
 

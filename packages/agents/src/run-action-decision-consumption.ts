@@ -72,7 +72,7 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -452,6 +452,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
     return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound, passthroughStep });
+      await lockDecisionArtifacts(tx, decision);
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).
@@ -462,8 +463,14 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       const releasing = perItem || !subject ? [] : rowsReleasingSubject(decision, subject);
       if (!perItem && subject && releasing.length === 0) refuse("action_subject_not_released");
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
-      // A named whole-decision call must still be able to show every row releasing its item.
-      for (const rowInput of releasing) await assertRowDrawn(tx, { orgId, runId, decision, rowInput, runGeneration, fromRevision });
+      if (!subject) {
+        if (!(await decisionRevisionsCurrent(orgId, decision, tx))) refuse("action_bound_item_not_drawn");
+      } else {
+        // A named whole-decision call must still be able to show its item in every row releasing it.
+        for (const rowInput of releasing) {
+          await assertRowDrawn(tx, { orgId, runId, decision, subject, rowInput, runGeneration, fromRevision });
+        }
+      }
       // The decision's own key, and for a per-item call the item's key. Every consumption row of this decision is a row
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
@@ -948,11 +955,11 @@ async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: strin
 
 /** `publishRowItemsShown` for one artifacts row of the released decision, in the call's transaction. */
 async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  decision: PublishDecisionRow; rowInput: string; runGeneration: number; fromRevision: boolean }): Promise<void> {
+  decision: PublishDecisionRow; subject: RunActionSubject; rowInput: string; runGeneration: number; fromRevision: boolean }): Promise<void> {
   const { orgId, runId, decision, rowInput, runGeneration, fromRevision } = input;
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
-    input: rowInput, executor: tx,
+    input: rowInput, executor: tx, item: input.subject,
     // Without pinned text, both the release and the current approval must be the run's own.
     // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
     elsewhere: async () => {
@@ -1007,8 +1014,8 @@ type ItemsUsedReader = Pick<typeof db, "select">;
  *   - `run_decision_step_invalid`: the step id is not a name;
  *   - `run_decision_not_released`: the run's current attempt has no released decision of that step in the run's
  *     organization (a step that is not a publishing step has none).
- * The items are those of every artifacts row the card draws whose items are shown (`publishRowItemsShown`, the card's
- * and the release's one answer), over the decision's kept rows, at most the card's item cap per row.
+ * Read the released card in recorded order, including revisions replaced after use.
+ * The card's item cap applies to each row.
  */
 export async function readRunDecisionItemsUsed(input: { orgId: string; runId: string; stepId: unknown },
   executor: ItemsUsedReader = db): Promise<RunDecisionItemsUsed> {
@@ -1033,9 +1040,8 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   const items: Array<{ artifactId: string; representationRevisionId: string; key: string }> = [];
   const seen = new Set<string>();
   for (const rowInput of drawn) {
-    const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
-      executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
-      // Report the items a pinned-text call could use under the stored release basis.
+    const shown = await publishRowItemsRecorded({ run: { id: runId, orgId }, decision, declared, input: rowInput,
+      executor: executor as Parameters<typeof publishRowItemsRecorded>[0]["executor"],
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
