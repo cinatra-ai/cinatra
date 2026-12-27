@@ -183,6 +183,7 @@ import {
   type ReviewTargetIslandAddresses,
   type ReviewTargetKey,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
 import {
@@ -2658,10 +2659,11 @@ function ReviewTargetIsland({
       <div
         data-conformance-id="review-target-island"
         data-island-load-state="empty"
+        data-slot={inPanel ? undefined : "review-target-frame"}
         className={
           inPanel
             ? "relative overflow-hidden bg-surface-strong"
-            : "relative overflow-hidden rounded-control border border-line bg-surface-strong"
+            : "relative overflow-hidden rounded-2xl border border-line bg-surface-strong"
         }
         style={{ height: ISLAND_MIN_HEIGHT }}
       />
@@ -2672,10 +2674,11 @@ function ReviewTargetIsland({
     <div
       data-conformance-id="review-target-island"
       data-island-load-state={state}
+      data-slot={inPanel ? undefined : "review-target-frame"}
       className={
         inPanel
           ? "relative overflow-hidden bg-surface-strong"
-          : "relative overflow-hidden rounded-control border border-line bg-surface-strong"
+          : "relative overflow-hidden rounded-2xl border border-line bg-surface-strong"
       }
       // An island settled empty keeps the panel's frame and draws nothing in it.
       // The frame stays mounted underneath, so the same row is never loaded twice.
@@ -2962,22 +2965,20 @@ export function ReviewTargetHeader({
   return (
     <div
       data-conformance-id="review-target-header"
+      data-slot="review-target-header"
       className={
         inPanel
-          ? "border-b border-line px-4 py-3"
-          : "rounded-control border border-line bg-surface-strong px-4 py-3"
+          ? "border-b border-line px-3.5 py-2.75"
+          : "rounded-2xl border border-line bg-surface-strong px-3.5 py-2.75"
       }
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-sans text-sm font-bold text-foreground">{header.title}</span>
-        <span
-          data-review-target-type={header.typeLabel}
-          className="inline-flex items-center rounded-full border border-info/30 bg-info/10 px-2 py-0.5 text-xs font-semibold text-info"
-        >
+        <span data-slot="review-target-title" className="font-sans text-sm font-medium text-foreground">{header.title}</span>
+        <Badge variant="secondary" data-review-target-type={header.typeLabel}>
           {header.typeLabel}
-        </span>
+        </Badge>
       </div>
-      <p className="mt-1 font-mono text-badge-xs tracking-tight text-muted-foreground">
+      <p className="mt-1 font-mono text-xs text-muted-foreground">
         {header.objectType ? <span>{header.objectType} · </span> : null}
         {/* THE RENDERER, where the display names itself (cinatra#3092,
             lifecycle-cards §XIII.7): right after the type, as the artifact's
@@ -2992,7 +2993,7 @@ export function ReviewTargetHeader({
           revision {revision.short}
         </span>
         {/* The one fact the drawing highlights on an otherwise muted line. */}
-        <span className="text-mustard-ink"> · pinned</span>
+        <span data-slot="review-target-pinned" className="text-foreground"> · pinned</span>
         {header.facts.length > 0 ? <>{` · ${header.facts.join(" · ")}`}</> : null}
       </p>
     </div>
@@ -3120,11 +3121,12 @@ export function ReviewTargetFrame({
   // draws the header slot again and never moves the island.
   return (
     <div
+      data-slot={only ? "review-target-frame" : undefined}
       data-review-target-frame={only ? "" : undefined}
       data-review-target-pair={paired ? "" : undefined}
       className={
         only
-          ? "overflow-hidden rounded-control border border-line bg-surface-strong"
+          ? "overflow-hidden rounded-2xl border border-line bg-surface-strong"
           : "contents"
       }
     >

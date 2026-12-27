@@ -2523,6 +2523,33 @@
   font-size: 15px;
 }
 
+/* Reviewed items keep the retro frame and blue type pill. */
+[data-theme="retro"] {
+  & [data-slot="review-target-frame"],
+  & [data-slot="review-target-header"].rounded-2xl {
+    border-radius: var(--r-control);
+  }
+  & [data-slot="review-target-header"] { padding: 0.75rem 1rem; }
+  & [data-slot="review-target-title"] { font-weight: var(--font-weight-bold, 700); }
+  & [data-slot="review-target-header"] [data-slot="badge"][data-variant="secondary"] {
+    height: auto;
+    border-radius: 9999px;
+    border-color: color-mix(in oklab, var(--info) 30%, transparent);
+    background-color: color-mix(in oklab, var(--info) 10%, transparent);
+    color: var(--info);
+    font-weight: var(--font-weight-semibold, 600);
+    white-space: normal;
+    flex-shrink: 1;
+    overflow: visible;
+  }
+  & [data-slot="review-target-header"] > p {
+    font-size: var(--badge-text-xs);
+    line-height: inherit;
+    letter-spacing: var(--tracking-tight, -0.025em);
+  }
+  & [data-slot="review-target-pinned"] { color: var(--mustard-ink); }
+}
+
 /* The decision cards: mono kickers and a bold question. */
 :where([data-theme="retro"]) [data-slot="publish-row-label"],
 :where([data-theme="retro"]) [data-slot="decision-note-label"] {

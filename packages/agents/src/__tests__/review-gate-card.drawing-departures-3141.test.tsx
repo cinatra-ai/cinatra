@@ -607,17 +607,16 @@ describe("cinatra#3441 — a one-target gate draws ONE bordered panel: its heade
 
       expect(panels(container)).toHaveLength(1);
       const panel = panels(container)[0] as HTMLElement;
-      // §IV's one frame — "border:1px solid var(--line); border-radius:8px" —
-      // drawn by the panel.
+      // The panel owns the frame.
       expect(panel.classList.contains("border")).toBe(true);
       expect(panel.classList.contains("border-line")).toBe(true);
-      expect(panel.classList.contains("rounded-control")).toBe(true);
+      expect(panel.classList.contains("rounded-2xl")).toBe(true);
       // … and the rest of §IV's container: it clips the work to its rounded
       // corners ("overflow:hidden") and paints the target's surface
       // ("background:var(--surface-strong)"). Every class of the frame is pinned.
       expect(panel.classList.contains("overflow-hidden")).toBe(true);
       expect(panel.classList.contains("bg-surface-strong")).toBe(true);
-      expect(panel.className).toBe("overflow-hidden rounded-control border border-line bg-surface-strong");
+      expect(panel.className).toBe("overflow-hidden rounded-2xl border border-line bg-surface-strong");
 
       const header = panel.querySelector('[data-conformance-id="review-target-header"]') as HTMLElement;
       const island = islandIn(panel)!;
@@ -633,15 +632,14 @@ describe("cinatra#3441 — a one-target gate draws ONE bordered panel: its heade
       expect(header.classList.contains("border-b")).toBe(true);
       expect(header.classList.contains("border-line")).toBe(true);
       expect(header.classList.contains("border")).toBe(false);
-      expect(header.classList.contains("rounded-control")).toBe(false);
-      // … inside the padding the header has always drawn ("padding:11px 14px" in
-      // the drawing, the shipped `px-4 py-3`). Every class of the header is pinned.
-      expect(header.classList.contains("px-4")).toBe(true);
-      expect(header.classList.contains("py-3")).toBe(true);
-      expect(header.className).toBe("border-b border-line px-4 py-3");
+      expect(header.classList.contains("rounded-2xl")).toBe(false);
+      // 11px vertically, 14px horizontally.
+      expect(header.classList.contains("px-3.5")).toBe(true);
+      expect(header.classList.contains("py-2.75")).toBe(true);
+      expect(header.className).toBe("border-b border-line px-3.5 py-2.75");
       // … and the island draws no border and no rounding of its own.
       expect(island.classList.contains("border")).toBe(false);
-      expect(island.classList.contains("rounded-control")).toBe(false);
+      expect(island.classList.contains("rounded-2xl")).toBe(false);
       // It keeps what it needs inside the panel: the box its skeleton and its
       // recovery panel are laid over, the clip, and the target's surface.
       expect(island.className).toBe("relative overflow-hidden bg-surface-strong");
@@ -686,7 +684,7 @@ describe("cinatra#3441 — a one-target gate draws ONE bordered panel: its heade
     await waitFor(() => expect(islandIn(container)).not.toBeNull());
     expect(panels(container)).toHaveLength(0);
     expect(islandIn(container)!.classList.contains("border")).toBe(true);
-    expect(islandIn(container)!.classList.contains("rounded-control")).toBe(true);
+    expect(islandIn(container)!.classList.contains("rounded-2xl")).toBe(true);
   });
 
   it("a pending gate opened before one review per artifact that pins several draws this ONE panel per pinned target (cinatra#4129)", async () => {
@@ -702,12 +700,12 @@ describe("cinatra#3441 — a one-target gate draws ONE bordered panel: its heade
       // pinned order: the frame, then the header, then that target's island.
       expect(panel.getAttribute("data-review-target-pair")).toBe("");
       expect(pairRevision(panel)).toBe([HEADER_ONE.revisionId, HEADER_TWO.revisionId][i]);
-      expect(panel.className).toBe("overflow-hidden rounded-control border border-line bg-surface-strong");
+      expect(panel.className).toBe("overflow-hidden rounded-2xl border border-line bg-surface-strong");
       expect(panel.children).toHaveLength(2);
       const [header, island] = [...panel.children] as HTMLElement[];
       expect(header!.getAttribute("data-conformance-id")).toBe("review-target-header");
       expect(header!.textContent).toContain([HEADER_ONE.title, HEADER_TWO.title][i]);
-      expect(header!.className).toBe("border-b border-line px-4 py-3");
+      expect(header!.className).toBe("border-b border-line px-3.5 py-2.75");
       expect(island!.getAttribute("data-conformance-id")).toBe("review-target-island");
       expect(island!.className).toBe("relative overflow-hidden bg-surface-strong");
     });
@@ -772,7 +770,7 @@ describe("cinatra#3441 — the island keeps its element when the header count cr
       // column exactly as they did, each in its own frame.
       expect(holder.className).toBe("contents");
       expect(island.className).toBe(
-        "relative overflow-hidden rounded-control border border-line bg-surface-strong",
+        "relative overflow-hidden rounded-2xl border border-line bg-surface-strong",
       );
       expect(holder.querySelectorAll('[data-conformance-id="review-target-header"]')).toHaveLength(
         targetHeaders ? targetHeaders.length : 0,
@@ -1015,7 +1013,7 @@ describe("cinatra#4129 — a pending gate that pins several targets draws each h
     const panelList = container.querySelectorAll("[data-review-target-frame]");
     expect(panelList).toHaveLength(1);
     const panel = panelList[0] as HTMLElement;
-    expect(panel.className).toBe("overflow-hidden rounded-control border border-line bg-surface-strong");
+    expect(panel.className).toBe("overflow-hidden rounded-2xl border border-line bg-surface-strong");
     expect([...panel.children].map((child) => child.getAttribute("data-conformance-id"))).toEqual([
       "review-target-header",
       "review-target-island",
