@@ -2375,8 +2375,13 @@ async function handleAgentBuilderImport(
     // Delegate to importAgentTemplate with redirect: false (MCP handlers must not trigger Next.js redirects) and requireRuntimeMount: false
     // (cinatra#3493: this primitive RESTORES a draft and neither registers nor publishes anything, so it keeps its previous contract on an
     // instance with no agent runtime configured, while the screen’s supplied-install road requires the mount). The upsert-by-packageName path is handled inside importAgentTemplate.
+    // Because it writes no runtime files, it refuses an installed package (cinatra#7738).
     const { importAgentTemplate } = await import("../import-export-actions");
-    const result = await importAgentTemplate(zipBase64, name ?? undefined, { redirect: false, requireRuntimeMount: false });
+    const result = await importAgentTemplate(zipBase64, name ?? undefined, {
+      redirect: false,
+      requireRuntimeMount: false,
+      refuseInstalledPackage: true,
+    });
 
     return {
       templateId: result.templateId,

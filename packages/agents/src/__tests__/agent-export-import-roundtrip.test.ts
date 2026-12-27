@@ -122,6 +122,11 @@ vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => ({ user: { id: "admin-1" } })),
 }));
 
+// agent_import asks whether the package is installed (cinatra#7738); none is.
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+}));
+
 // Post-import permission seeding (dynamically imported, best-effort).
 vi.mock("@cinatra-ai/extensions/permissions-actions", () => ({
   setExtensionInstaller: vi.fn(async () => ({ ok: true })),

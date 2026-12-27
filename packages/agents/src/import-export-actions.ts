@@ -287,6 +287,8 @@ export async function importAgentTemplate(
      *  primitive) passes false and keeps its previous contract — nothing on
      *  that road claims the agent is installed and published. */
     requireRuntimeMount?: boolean;
+    /** cinatra#7738 — see `importAgentTemplateCore`. */
+    refuseInstalledPackage?: boolean;
   },
 ): Promise<{ templateId: string; upserted: boolean; warnings: string[] }> {
   const session = await requireAdminSession();
