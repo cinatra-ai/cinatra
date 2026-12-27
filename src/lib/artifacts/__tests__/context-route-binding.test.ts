@@ -15,6 +15,7 @@ function orchestratorOas(): Record<string, unknown> {
         id: "child-a-subflow",
         start_node: "a-start",
         $referenced_components: {
+          "child-a__context-slotA-subflow": { component_type: "Flow" },
           "child-a__context_slotA": {
             component_type: "FlowNode",
             id: "child-a__context_slotA",
@@ -30,6 +31,7 @@ function orchestratorOas(): Record<string, unknown> {
         id: "child-b-subflow",
         start_node: "b-start",
         $referenced_components: {
+          "child-b__context-slotB-subflow": { component_type: "Flow" },
           "child-b__context_slotB": {
             component_type: "FlowNode",
             id: "child-b__context_slotB",

@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifact-binding";
+import { componentRefId, readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifact-binding";
 
 // ---------------------------------------------------------------------------
 // #907 — per-node context-callback attestation (pure logic).
@@ -197,27 +197,48 @@ export function verifyContextAttestationSignatureV2(input: {
 
 export { readContextMarkers };
 
+type Component = Record<string, unknown>;
+
+function isComponent(value: unknown): value is Component {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function visitFlowComponents(
-  flow: Record<string, unknown>,
-  visit: (component: Record<string, unknown>, enclosingId: string | null) => void,
-): Map<string, number> {
-  const definitions = new Map<string, number>();
-  function walk(value: unknown, enclosingId: string | null) {
+  flow: Component,
+  visit: (component: Component, enclosingFlow: Component | null) => void,
+): void {
+  function walk(value: unknown, enclosingFlow: Component | null) {
     if (Array.isArray(value)) {
-      for (const item of value) walk(item, enclosingId);
+      for (const item of value) walk(item, enclosingFlow);
       return;
     }
-    if (!value || typeof value !== "object") return;
-    const node = value as Record<string, unknown>;
-    visit(node, enclosingId);
-    if (node.component_type === "Flow") {
-      enclosingId = typeof node.id === "string" ? node.id : null;
-      if (enclosingId) definitions.set(enclosingId, (definitions.get(enclosingId) ?? 0) + 1);
-    }
-    for (const child of Object.values(node)) walk(child, enclosingId);
+    if (!isComponent(value)) return;
+    visit(value, enclosingFlow);
+    const parent = value.component_type === "Flow" ? value : enclosingFlow;
+    for (const child of Object.values(value)) walk(child, parent);
   }
   walk(flow, null);
-  return definitions;
+}
+
+/** Reads which flow a `subflow` value starts, as the loader does: the one flow
+ *  under the key a reference names, or the flow written in place. A flow's own
+ *  `id` does not count: the runtime never compares it with the key. */
+export function subflowReader(oas: Component): (value: unknown) => Component | null {
+  const flows = new Map<string, Component | null>();
+  visitFlowComponents(oas, ({ $referenced_components: refs }) => {
+    if (!isComponent(refs)) return;
+    for (const [key, target] of Object.entries(refs)) {
+      if (!isComponent(target) || target.component_type !== "Flow") continue;
+      flows.set(key, flows.has(key) ? null : target);
+    }
+  });
+
+  return (value) => {
+    const key = componentRefId(value);
+    if (key !== null) return flows.get(key) ?? null;
+    return isComponent(value) && value.component_type === "Flow" && !("$component_ref" in value)
+      ? value : null;
+  };
 }
 
 function contextKindForUrl(url: unknown): ContextNodeKind | null {
@@ -238,26 +259,28 @@ export function resolveContextNodeProvenance(
 ): ContextNodeProvenance | null {
   if (!nodeId) return null;
 
-  const slotsByFlow = new Map<string, Set<string>>();
-  const matches: { defId: string | null; kind: ContextNodeKind | null }[] = [];
-  const definitions = visitFlowComponents(oas, (rec, enclosingDefinitionId) => {
-    const marker = readContextMarker(rec);
-    if (rec.component_type === "FlowNode" && marker?.flowId) {
-      const slots = slotsByFlow.get(marker.flowId) ?? new Set();
-      slotsByFlow.set(marker.flowId, slots.add(marker.slotId));
+  const readSubflow = subflowReader(oas);
+  const slotsByFlow = new Map<Component, Set<string>>();
+  const matches: { flow: Component | null; kind: ContextNodeKind | null }[] = [];
+  visitFlowComponents(oas, (rec, flow) => {
+    const marker = rec.component_type === "FlowNode" ? readContextMarker(rec) : null;
+    const target = marker && readSubflow(rec.subflow);
+    if (marker && target) {
+      const slots = slotsByFlow.get(target) ?? new Set<string>();
+      slotsByFlow.set(target, slots.add(marker.slotId));
     }
     if (rec.id === nodeId) {
       matches.push({
-        defId: enclosingDefinitionId,
+        flow,
         kind: rec.component_type === "ApiNode" ? contextKindForUrl(rec.url) : null,
       });
     }
   });
 
   if (matches.length !== 1) return null;
-  const { defId, kind } = matches[0];
-  if (!defId || !kind || definitions.get(defId) !== 1) return null;
-  const slots = slotsByFlow.get(defId);
+  const { flow, kind } = matches[0];
+  if (!flow || !kind) return null;
+  const slots = slotsByFlow.get(flow);
   return slots?.size === 1 ? { slotId: [...slots][0], kind } : null;
 }
 

@@ -224,6 +224,70 @@ describe("composed context routes", () => {
     expect((await loadTrustedSlot(res.trustedSlotPackageName, "detail")).slotId).toBe("detail");
   });
 
+  type Component = Record<string, unknown>;
+  type Flow = { nodes: Component[]; $referenced_components: Record<string, Component> };
+  const key = "context-detail-subflow";
+
+  function mountedFlow() {
+    const flow = structuredClone(fixture.stored) as Flow;
+    const root = flow.$referenced_components;
+    const child = root.left as Flow;
+    const refs = child.$referenced_components;
+    return { flow, root, child, refs, marker: refs.context_detail };
+  }
+
+  type Edit = (parts: ReturnType<typeof mountedFlow>) => void;
+  const forms: Record<string, Edit> = {
+    "the context flow in place": ({ marker, refs }) => {
+      marker.subflow = refs[key];
+      delete refs[key];
+    },
+    "the context flow under another key": ({ marker, refs }) => {
+      refs.renamed = refs[key];
+      delete refs[key];
+      marker.subflow = { $component_ref: "renamed" };
+    },
+    "the context flow without an id": ({ refs }) => {
+      delete refs[key].id;
+    },
+    "the embedded agent's flow in place": ({ root, child }) => {
+      root["run-left"].subflow = child;
+      delete root.left;
+    },
+    "a bare id": ({ marker }) => {
+      marker.subflow = key;
+    },
+    "the marked step in place in nodes": ({ child, marker, refs }) => {
+      child.nodes = child.nodes.map((node) => node.$component_ref === marker.id ? marker : node);
+      delete refs.context_detail;
+    },
+  };
+
+  type Kind = "resolve" | "finalize";
+  const cases = Object.keys(forms).flatMap((form) =>
+    (["resolve", "finalize"] as const).map((kind): [Kind, string] => [kind, form]),
+  );
+
+  it.each(cases)("accepts %s with %s", async (kind, form) => {
+    const parts = mountedFlow();
+    forms[form](parts);
+    readRunStepToolPolicy.mockResolvedValue({ source: JSON.stringify(parts.flow) });
+    expect(await call(kind).catch((e: unknown) => e)).toMatchObject({ trustedSlotPackageName: CHILD_PKG });
+  });
+
+  // red-first-pin: refuses two flows under the same key or an inline object that is not a flow
+  it("refuses two flows under the same key or an inline object that is not a flow", async () => {
+    const duplicate = mountedFlow();
+    duplicate.root[key] = { component_type: "Flow" };
+    const inline = mountedFlow();
+    inline.marker.subflow = { component_type: "FlowNode" };
+
+    for (const { flow } of [duplicate, inline]) {
+      readRunStepToolPolicy.mockResolvedValue({ source: JSON.stringify(flow) });
+      expect(await call().catch((e: unknown) => e)).toMatchObject({ status: 403, code: "attestation_node_unrecognized" });
+    }
+  });
+
   it("#1151 uses the stored step even when the installed marker has drifted", async () => {
     const stale = structuredClone(fixture.stored);
     stale.$referenced_components.left.$referenced_components.context_detail.subflow.$component_ref = "missing";

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { visitFlowComponents } from "./context-attestation";
-import { componentRefId, readContextMarker } from "@cinatra-ai/agents/artifact-binding";
+import { subflowReader, visitFlowComponents } from "./context-attestation";
+import { readContextMarker } from "@cinatra-ai/agents/artifact-binding";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import type { ResolvedContextRef } from "./context-resolver";
 
@@ -374,23 +374,23 @@ export function findBoundChildPackageForSlot(
   oas: Record<string, unknown>,
   slotId: string,
 ): string | null {
-  const marked = new Set<string | null>();
-  const packageByDefinitionId = new Map<string, Set<string>>();
-  const definitions = visitFlowComponents(oas, (node, enclosingId) => {
+  const readSubflow = subflowReader(oas);
+  const marked = new Set<Record<string, unknown> | null>();
+  const packages = new Map<Record<string, unknown>, Set<string>>();
+  visitFlowComponents(oas, (node, enclosingFlow) => {
     if (node.component_type !== "FlowNode") return;
-    const marker = readContextMarker(node);
-    if (marker?.slotId === slotId) marked.add(marker.flowId ? enclosingId : null);
+    const target = readSubflow(node.subflow);
+    if (readContextMarker(node)?.slotId === slotId) marked.add(target ? enclosingFlow : null);
 
-    const ref = componentRefId(node.subflow);
     const pkg = metadataCinatra(node)?.packageName;
-    if (ref && typeof pkg === "string") {
-      const owners = packageByDefinitionId.get(ref) ?? new Set();
-      packageByDefinitionId.set(ref, owners.add(pkg));
+    if (target && typeof pkg === "string") {
+      const owners = packages.get(target) ?? new Set<string>();
+      packages.set(target, owners.add(pkg));
     }
   });
 
-  const [id] = marked;
-  if (marked.size !== 1 || !id || definitions.get(id) !== 1) return null;
-  const owners = packageByDefinitionId.get(id);
+  const [flow] = marked;
+  if (marked.size !== 1 || !flow) return null;
+  const owners = packages.get(flow);
   return owners?.size === 1 ? [...owners][0] : null;
 }

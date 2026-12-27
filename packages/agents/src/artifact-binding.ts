@@ -913,8 +913,6 @@ export type ContextMarkerFamily = "author-placed" | "loader-injected";
 export type ContextMarker = {
   slotId: string;
   family: ContextMarkerFamily;
-  /** The id of the flow the marker wraps (its `subflow` reference, in either form), or null. */
-  flowId: string | null;
   /** The marker node itself (the same object as in the document). */
   node: Record<string, unknown>;
 };
@@ -990,7 +988,6 @@ export function readContextMarker(value: unknown): ContextMarker | null {
     return {
       slotId: purpose.slice(prefix.length),
       family,
-      flowId: componentRefId(value["subflow"]),
       node: value,
     };
   }
