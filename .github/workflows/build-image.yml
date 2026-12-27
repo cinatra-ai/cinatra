@@ -126,8 +126,10 @@ jobs:
   # ---------------------------------------------------------------------------
   # detect — classify the complete PR inventory before paying for builds.
   # Unknown/shared inputs retain every gate. Drafts keep type/unit feedback;
-  # expensive runtime jobs remain deferred until ready_for_review. Push, queue
-  # and manual events always retain the full check set.
+  # expensive runtime jobs remain deferred until ready_for_review. Queue and
+  # manual events retain the full check set. A push to main with a successful
+  # queue run for this exact SHA, compared with the same base, switches the skip
+  # outputs on; the image and its boot check still run before publishing.
   detect:
     name: Detect CI impact (build-image)
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
@@ -135,7 +137,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
+      tested_in_group: ${{ steps.impact.outputs.tested_in_group }}
+      group_run: ${{ steps.impact.outputs.group_run }}
+      skip_image: ${{ steps.impact.outputs.skip_image }}
       skip: ${{ steps.impact.outputs.skip }}
       skip_unit: ${{ steps.impact.outputs.skip_unit }}
       skip_feedback: ${{ steps.impact.outputs.skip_feedback }}
@@ -158,6 +164,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_PR_DRAFT: ${{ github.event.pull_request.draft }}
+          CI_PUSH_BEFORE: ${{ github.event.before }}
         run: node scripts/ci/ci-impact.mjs
 
   # ---------------------------------------------------------------------------
@@ -504,7 +511,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip == 'true' }}
-        run: echo "Docs-only or draft PR — reporting RBAC authz unit tests as a green stub (the real suite runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting RBAC authz unit tests as a green stub (the real suite runs on code/mixed PRs)."
 
       - id: checkout
         if: ${{ needs.detect.outputs.skip != 'true' }}
@@ -717,9 +724,9 @@ jobs:
         id: base
         # PRs → origin/<pr.base.ref>. Pushes → previous-tip (github.event.before)
         # so a push to main still diffs only what the push changed. Same shape as
-        # the ratchet gates' base resolution; falls back to HEAD (self-compare,
-        # empty diff) when the ref cannot resolve rather than failing closed on
-        # infrastructure.
+        # the ratchet gates' base resolution; outside a merge group it falls
+        # back to HEAD (self-compare, empty diff) when the ref cannot resolve
+        # rather than failing closed on infrastructure.
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
@@ -733,7 +740,16 @@ jobs:
           else
             base="origin/main"
           fi
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          # A push to main reuses a green queue run, so that run must really have
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
+              exit 1
+            fi
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the schema-migration gate."
@@ -2019,9 +2035,18 @@ jobs:
           else
             base="origin/main"
           fi
+          # A push to main reuses a green queue run, so that run must really have
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
+              exit 1
+            fi
           # Validate the base resolves to a commit. When `github.event.before`
           # points at a commit not present in the fetched history, the diff base
-          # has no shared anchor.
+          # has no shared anchor. (Never in a merge group.)
           # Fall back to HEAD (this commit) so every ratchet gate self-compares: the
           # baseline-growth guards see no growth (HEAD vs HEAD is an empty diff) and the
           # touch-ratchet gates see no added lines — both pass their absolute baseline
@@ -2030,7 +2055,7 @@ jobs:
           # silently re-resolve origin/main, diffing the whole tree against pre-existing
           # legacy references and failing. If HEAD itself cannot resolve (should never
           # happen in a real checkout), hard-fail rather than silently drop the guards.
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the ratchet gates; failing the build rather than dropping the guards."
@@ -3527,7 +3552,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
-        run: echo "Docs-only or draft PR — reporting RBAC browser e2e as a green stub (the real suite runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting RBAC browser e2e as a green stub (the real suite runs on code/mixed PRs)."
 
       # Carries the same skip guard every real step below does: on a
       # docs-only run the service images are the empty string, no container
@@ -3935,7 +3960,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
-        run: echo "Docs-only or draft PR — reporting the chat-HITL held-turn e2e as a green stub (the real flow runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting the chat-HITL held-turn e2e as a green stub (the real flow runs on code/mixed PRs)."
 
       # Carries the same skip guard every real step below does: on a
       # docs-only run the service images are the empty string, no container
@@ -4487,7 +4512,7 @@ jobs:
     # unit job still blocks every image publish including `latest`; the only
     # new cost is a discarded image build on a push whose unit tier fails.
     needs: [detect]
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_runtime != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}
     # HOSTED, not the E2E class: the prod-boot e2e step below RUNS the image this
     # job builds a step earlier. The build step already asks for `load: true`,
     # and on the self-hosted pool's docker-container buildx driver the image
@@ -4812,7 +4837,9 @@ jobs:
     # Same publish allowlist as the prior in-`build` Push step, EXCLUDING v*
     # tags (handled by the gated release job). A non-tag push to main, a
     # non-v* tag push, or a manual workflow_dispatch publishes here, ungated.
-    if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
+    # Override implicit success() across skipped ancestors. The build gate
+    # still has to accept every prerequisite before we can publish.
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
     # No publish is ever replaced or cancelled. On main the group is per commit
