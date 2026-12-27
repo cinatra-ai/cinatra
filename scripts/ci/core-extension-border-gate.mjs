@@ -5680,6 +5680,8 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   return out;
 }
 
+/** `specifiers` holds every file this rule reads. It is the one list for both sides: an imported file
+ *  outside it is not judged. Only the folder of a core package counts for every import of the package. */
 function vendorModuleImports({ specifiers, resolveImport, definedNames, packageFolders, combined, baselineKeys, appPairs }) {
   const paths = new Map(definedNames.map((part) => [part.file, part]));
   for (const { file } of packageFolders) paths.set(file, { kind: "package folder", name: posix.basename(file) });
@@ -5694,7 +5696,8 @@ function vendorModuleImports({ specifiers, resolveImport, definedNames, packageF
         seen.add(imported);
         // Keep the nearest match unless a recorded key occurs farther up the path.
         let best;
-        for (let d = imported; d && d !== "." && d !== "/"; d = posix.dirname(d)) {
+        const packageFolder = imported.startsWith("packages/") ? imported.split("/", 2).join("/") : ".";
+        for (let d = specifiers.has(imported) ? imported : packageFolder; d !== "."; d = posix.dirname(d)) {
           const part = paths.get(d);
           if (!part) continue;
           if (!matches.has(d)) matches.set(d, positionMatches(part.name, combined));

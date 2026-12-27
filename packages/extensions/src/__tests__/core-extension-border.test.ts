@@ -9125,15 +9125,47 @@ describe("core/extension border — four more vendor name positions", () => {
     expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source.replace("./quill-sync", "./local") })).toEqual([]);
   });
 
-  it("skips declaration files but reads type imports in .mts", () => {
-    const source = 'import type { X } from "./quill-sync"';
+  const tools = {
+    "packages/sable-tools/package.json": JSON.stringify({ name: "@example-org/tools" }),
+    "packages/sable-tools/src/index.ts": "export {}",
+  };
+  const asImporter = (path: string) => scan(IMPORT, { ...tools, [path]: 'import "@example-org/tools"' });
+  const asTarget = (path: string) => scan(IMPORT, {
+    [path]: "export {}", "src/lib/run.ts": `import "../${path.slice("src/".length)}"`,
+  });
+
+  it.each([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"])("reads a %s file as importer and as target", (extension) => {
+    const path = `src/lib/quill${extension}`;
+    expect(asImporter(path)).toEqual([`${path}::imports packages/sable-tools (package folder sable-tools carries sable)`]);
+    expect(asTarget(path)).toEqual([`src/lib/run.ts::imports ${path} (file quill carries quill)`]);
+  });
+
+  // Each exclusion of the scope, once per side.
+  it.each([
+    ...[
+      "node_modules", ".git", ".next", ".turbo", "dist", "build", "coverage", "tests", "__tests__",
+      "__stubs__", "__mocks__", "__fixtures__", "__snapshots__",
+    ].map((folder) => `src/lib/${folder}/quill/run.ts`),
+    "src/app/design-fixtures/quill/run.ts",
+    "src/lib/generated/quill.ts", "src/lib/authz/__generated__/quill.ts", "src/lib/object-history/__generated__/quill.ts",
+    "src/lib/quill.test.ts", "src/lib/quill.spec.ts", "src/lib/quill.fixture.ts", "src/lib/quill.stories.tsx",
+    "src/lib/vitest.quill.ts", "src/lib/vite.config.quill.ts",
+    "src/lib/quill.d.ts", "src/lib/quill.d.mts", "src/lib/quill.d.cts",
+    "src/lib/quill.svg", "src/lib/quill.css", "src/lib/quill.json",
+  ])("reads %s neither as importer nor as target", (path) => {
+    expect(asImporter(path)).toEqual([]);
+    expect(asTarget(path)).toEqual([]);
+  });
+
+  it.each([
+    ["./src/quill.d.mts", "./src/local.mjs", []],
+    ["./src/local.d.mts", "./src/quill.mjs", ["src/lib/run.ts::imports packages/local/src/quill.mjs (file quill carries quill)"]],
+  ])("judges only the code behind an export with types %s and default %s", (types, main, found) => {
     expect(scan(IMPORT, {
-      ...modules,
-      "src/lib/types.d.ts": source,
-      "src/lib/types.d.mts": source,
-      "src/lib/types.d.cts": source,
-      "src/lib/types.mts": source,
-    })).toEqual(["src/lib/types.mts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
+      "packages/local/package.json": JSON.stringify({ name: "@example-org/local", exports: { ".": { types, default: main } } }),
+      [`packages/local/${types.slice(2)}`]: "export {}", [`packages/local/${main.slice(2)}`]: "export {}",
+      "src/lib/run.ts": 'import "@example-org/local"',
+    })).toEqual(found);
   });
 
   it.each([
@@ -9156,20 +9188,6 @@ describe("core/extension border — four more vendor name positions", () => {
     expect(findings.filter((f) => f.detail.startsWith("imports ")).map((f) => [f.file, f.rule]).sort()).toEqual([
       ["src/app/page.tsx", "core-page-imports-vendor-named-module"],
       ["src/app/run.ts", "core-app-file-imports-vendor-named-module"],
-    ]);
-  });
-
-  it("does not read files under a folder the walk skips, as importer or as target", () => {
-    const run = (dir: string) => scan(IMPORT, {
-      ...modules,
-      [`src/lib/${dir}/run.ts`]: 'import "../quill-sync"',
-      "src/lib/run.ts": `import "./${dir}/quill/page"`,
-      [`src/lib/${dir}/quill/page.ts`]: "export {}",
-    });
-    expect(run("build")).toEqual([]);
-    expect(run("local")).toEqual([
-      "src/lib/local/run.ts::imports src/lib/quill-sync.ts (file quill-sync carries quill)",
-      "src/lib/run.ts::imports src/lib/local/quill/page.ts (folder quill carries quill)",
     ]);
   });
 

@@ -1771,11 +1771,12 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 
 ### `vendor-named-module-import` (cinatra#7326)
 
-This rule reads product code in `src/` and `packages/<name>/src/`, including `src/app`.
-Nothing inside a folder the walk skips (such as `build`, `dist`, `tests` or the design fixtures)
-is read: not the imports of its files and not the names of its files and folders. A name on the
-imported path above such a folder still counts. Declaration files (`.d.ts`, `.d.mts`,
-`.d.cts`) are skipped.
+This rule has one list of files: the product code in `src/` and `packages/<name>/src/`,
+including `src/app`. It reads the imports of these files, and an imported file is judged only
+when it is on the list too. Not on it are files in a folder the walk skips (such as `build`,
+`dist`, `tests`, the generated maps or the design fixtures), test and tooling files, declaration
+files (`.d.ts`, `.d.mts`, `.d.cts`) and files that are no code. The folder of a core package
+counts for every import of the package.
 
 It uses the import reading of the app rules, with a written-out address only: `import … from`,
 `import type`, an import without names, `import x = require("…")`, `export … from`, `export type …
@@ -1790,7 +1791,7 @@ core package folder for the same whole word parts as above. It skips names on th
 importer’s own path. A recorded match anywhere on the path wins, then the part nearest
 the file, then the longest name, then plain string order.
 
-The next stage covers files under those folders, `require()` calls, `createRequire` and every other form of the module
+The next stage covers files outside the list, an address in brackets, `require()` calls, `createRequire` and every other form of the module
 loader, `declare module`, `import.meta.resolve`, `new URL`, computed paths, triple-slash
 references, JSDoc imports, imports past the first step, and raw SQL table names.
 
