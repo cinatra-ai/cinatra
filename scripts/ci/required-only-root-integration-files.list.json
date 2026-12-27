@@ -79,7 +79,7 @@
     "src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts": {
       "workflow": "build-image.yml",
       "job": "extension-lifecycle-db-tests",
-      "step": "Lifecycle DB tests (demotion migration + fresh-prod seeding)"
+      "step": "Lifecycle DB tests (demotion ledger entry + fresh-prod seeding)"
     },
     "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts": {
       "workflow": "build-image.yml",

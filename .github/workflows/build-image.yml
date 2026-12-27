@@ -787,7 +787,7 @@ jobs:
         # `public.user` (Better-Auth-owned) — same pattern as the e2e jobs.
         run: node scripts/apply-public-schema.mjs
 
-      - name: Lifecycle DB tests (demotion migration + fresh-prod seeding)
+      - name: Lifecycle DB tests (demotion ledger entry + fresh-prod seeding)
         env:
           CINATRA_DB_INTEGRATION_TESTS: '1'
         run: pnpm exec vitest run src/lib/__tests__/integration/demote-optional-extension-anchors.integration.test.ts
