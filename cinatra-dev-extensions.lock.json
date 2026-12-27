@@ -190,7 +190,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "677ce0a66daa99853fc067fc485e015f1a831968"
+      "resolvedSha": "647569ffe4a4fbe2dea55b41b0f2c7025757b639"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
