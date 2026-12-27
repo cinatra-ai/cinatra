@@ -89,7 +89,6 @@ test.each([
   ["workflow_dispatch", record + "\n", false],
   [undefined, record + "\n", false],
 ])("event %s with baseline diff %j enforces stale entries: %s", (event, output, enforced) => {
-  // red-first-expect: changesRecord) is not a function
   const commands = [];
   expect(changesRecord(event, (args) => {
     commands.push(args);
@@ -271,6 +270,7 @@ const testOnlyRecord = "scripts/audit/unused-code-ratchet.test-only.baseline.jso
 const none = report();
 
 test("a finding of the production run alone is left to the second record", () => {
+  // red-first-expect: testOnly) is not a function
   expect([...testOnly(current, none, list())]).toEqual([JSON.stringify(entry)]);
 });
 
