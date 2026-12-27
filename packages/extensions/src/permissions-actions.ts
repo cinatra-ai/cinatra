@@ -261,6 +261,20 @@ async function assertAgentRunPolicyContainedByTemplate(
   return policyContainedBy(policy, parentPolicy, lookups);
 }
 
+function accessWriteFailed(
+  action: string,
+  kind: ExtensionKind,
+  id: string,
+  cause: unknown,
+): ExtensionPermissionsResult {
+  if (kind !== "agent_run" && kind !== "agent_template") throw cause;
+  console.error(
+    "[extensions/permissions-actions] %s failed for kind=%s id=%s",
+    action, kind, id, cause instanceof Error ? cause.message : String(cause),
+  );
+  return { ok: false, error: "access_not_saved" };
+}
+
 function revalidateForKind(kind: ExtensionKind): void {
   for (const path of KIND_REVALIDATE_PATHS[kind] ?? []) {
     try {
@@ -459,9 +473,7 @@ export async function saveExtensionAccessPolicy(
     try {
       await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
     } catch (err) {
-      if (kind !== "agent_template") throw err;
-      console.warn("[extensions/permissions-actions] Could not save agent access", resourceId);
-      return { ok: false, error: "access_not_saved" };
+      return accessWriteFailed("saveExtensionAccessPolicy", kind, resourceId, err);
     }
   }
 
@@ -735,7 +747,11 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  try {
+    await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  } catch (err) {
+    return accessWriteFailed("addExtensionCoOwner", kind, resourceId, err);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -772,7 +788,11 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  try {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  } catch (err) {
+    return accessWriteFailed("removeExtensionCoOwner", kind, resourceId, err);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

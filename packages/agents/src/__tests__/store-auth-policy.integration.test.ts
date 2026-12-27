@@ -23,14 +23,12 @@
  *     no-actor → backward-compatible split is verified at the function level.
  *     Read paths that need DB are skipped without it; the enforce-throws-before-DB
  *     paths are verified through deterministic mocks.
- *
- *   Group 3 (Test 17): updateAgentRunAuthPolicy round-trip via the public
- *     reader.
  */
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
+import { postgresSchema } from "@/lib/postgres-config";
 import * as authz from "@/lib/authz";
 
 import type { AgentAuthPolicy } from "../auth-policy";
@@ -362,8 +360,8 @@ describe.skipIf(!hasDb)("agentAuthPolicy round-trip via public store APIs", () =
 });
 
 describe.skipIf(!hasDb)("authPolicy round-trip on agent_runs via public store APIs", () => {
-  it("Test 7: updateAgentRunAuthPolicy(id, VALID_POLICY) → readAgentRunById returns the policy", async () => {
-    const { createAgentTemplate, createAgentRun, updateAgentRunAuthPolicy, readAgentRunById } =
+  it("Test 7: writeAgentRunAccessPolicy(id, VALID_POLICY, postgresSchema) → readAgentRunById returns the policy", async () => {
+    const { createAgentTemplate, createAgentRun, writeAgentRunAccessPolicy, readAgentRunById } =
       await import("../store");
     const templateId = `t_${randomUUID()}`;
     await createAgentTemplate({
@@ -376,7 +374,7 @@ describe.skipIf(!hasDb)("authPolicy round-trip on agent_runs via public store AP
     });
     const runId = `r_${randomUUID()}`;
     await createAgentRun({ id: runId, templateId, inputParams: {}, orgId: TEST_ORG_ID }, AUTH);
-    await updateAgentRunAuthPolicy(runId, VALID_POLICY);
+    await writeAgentRunAccessPolicy(runId, VALID_POLICY, postgresSchema);
     const read = await readAgentRunById(runId);
     expect(read).not.toBeNull();
     expect(read!.authPolicy).toEqual(VALID_POLICY);
@@ -571,40 +569,3 @@ describe("readAgentRunsByTemplate — enforcement opt-in", () => {
     },
   );
 });
-
-// ---------------------------------------------------------------------------
-// Group 3 — Test 17: updateAgentRunAuthPolicy round-trip.
-// ---------------------------------------------------------------------------
-
-describe.skipIf(!hasDb)(
-  "updateAgentRunAuthPolicy — round-trip via readAgentRunById",
-  () => {
-    it("Test 17: write then read returns same policy; clear (null) zeroes the column", async () => {
-      const {
-        createAgentTemplate,
-        createAgentRun,
-        updateAgentRunAuthPolicy,
-        readAgentRunById,
-      } = await import("../store");
-      const templateId = `t_${randomUUID()}`;
-      await createAgentTemplate({
-        id: templateId,
-        name: "auth-policy-uarap-17",
-        sourceNl: "x",
-        compiledPlan: [],
-        inputSchema: {},
-        approvalPolicy: { steps: [] },
-      });
-      const runId = `r_${randomUUID()}`;
-      await createAgentRun({ id: runId, templateId, inputParams: {}, orgId: TEST_ORG_ID }, AUTH);
-
-      await updateAgentRunAuthPolicy(runId, VALID_POLICY);
-      let read = await readAgentRunById(runId);
-      expect(read!.authPolicy).toEqual(VALID_POLICY);
-
-      await updateAgentRunAuthPolicy(runId, null);
-      read = await readAgentRunById(runId);
-      expect(read!.authPolicy).toBeNull();
-    });
-  },
-);

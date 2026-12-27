@@ -196,6 +196,7 @@ export type ExtensionKindHooks = {
    * payload column so matching/visibility readers continue to work until
    * those callers migrate to the canonical accessPolicy.
    *
+   * Run edits update both tables in the store and need no projection.
    * These projections are best-effort. Callers log failures after commit.
    */
   afterPolicyWrite?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
@@ -204,7 +205,7 @@ export type ExtensionKindHooks = {
    * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
    * co-owner insert / delete. Mirrors the change into the kind's legacy
    * co-owner table so existing readers that still query the legacy table per
-   * kind stay in sync.
+   * kind stay in sync. Runs update both lists in the store.
    *
    * Must not throw — the polymorphic write has already succeeded; failures
    * here are logged via console.warn. Edit-flow actions
@@ -227,7 +228,7 @@ export type ExtensionKindHooks = {
   /**
    * Compatibility dual-write hook for the installer pointer. Mirrors into
    * the kind's legacy installer location (e.g.
-   * skill_packages.payload->'installedByUserId', agent_runs.run_by).
+   * skill_packages.payload->'installedByUserId').
    */
   afterInstallerSet?: (
     resourceId: string,
@@ -248,8 +249,7 @@ export type ExtensionKindHooks = {
 // ---------------------------------------------------------------------------
 
 async function agentRunHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentRunById, updateAgentRunAuthPolicy } = await import("@cinatra-ai/agents/store");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
+  const { readAgentRunById } = await import("@cinatra-ai/agents/store");
   return {
     resourceExists: async (id) => {
       const run = await readAgentRunById(id);
@@ -268,30 +268,6 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
         return "sharing_disabled";
       }
       return null;
-    },
-    // Dual-write so the legacy run-side readers (orchestrator-screens,
-    // store enforce-access, MCP handlers — many callers) keep working
-    // until they migrate to the polymorphic table.
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentRunAuthPolicy(id, policy);
-    },
-    // Snapshot-sync from canonical instead of mirroring per event.
-    // This eliminates the add/remove reorder race.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
     },
     selfRemoveRedirect: "/agents",
   };

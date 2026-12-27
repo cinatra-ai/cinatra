@@ -100,6 +100,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
       }),
     },
     db: {
+      transaction<R>(work: (tx: unknown) => Promise<R>) { return work(this); },
+      execute: async () => ({ rows: [], rowCount: 1 }),
       select: () => ({ from: (t: unknown) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))) }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
     },

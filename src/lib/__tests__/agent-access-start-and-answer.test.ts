@@ -160,9 +160,10 @@ vi.mock("../../../packages/agents/src/db", async () => {
     update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
     execute: async (statement: unknown) => {
       const { sql, params } = queryOf(statement);
-      // The template upsert binds the id and policy, with the kind in the SQL.
-      if (/^\s*INSERT INTO .*\.extension_access_policy\b/.test(sql) && /VALUES\s*\('agent_template',/.test(sql)) {
-        canonicalWrites.push({ kind: "agent_template", id: String(params[0]), policy: JSON.parse(String(params[1])) });
+      // The template or run upsert binds the id and policy, with the kind in the SQL.
+      const kind = /VALUES\s*\('(agent_template|agent_run)',/.exec(sql)?.[1];
+      if (kind && /^\s*INSERT INTO .*\.extension_access_policy\b/.test(sql)) {
+        canonicalWrites.push({ kind, id: String(params[0]), policy: JSON.parse(String(params[1])) });
         return { rows: [], rowCount: 1 };
       }
       // The guard of a write locks the organization and reads whether it is archived.

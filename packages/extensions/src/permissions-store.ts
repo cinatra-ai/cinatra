@@ -9,6 +9,7 @@ import "server-only";
 //
 // Agent template saves and installs delegate to the agent store so the
 // template column and the permissions row share a transaction.
+// Run policy and co-owner edits also write both tables in one transaction.
 // ---------------------------------------------------------------------------
 
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
@@ -194,6 +195,10 @@ export async function writeExtensionAccessPolicy(
     const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
     return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId);
   }
+  if (resourceKind === "agent_run") {
+    const { writeAgentRunAccessPolicy } = await import("@cinatra-ai/agents/store");
+    return writeAgentRunAccessPolicy(resourceId, policy, postgresSchema);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   // ON CONFLICT DO UPDATE so save-flow is upsert. installed_by_user_id is
@@ -342,6 +347,10 @@ export async function addExtensionCoOwner(
   userId: string,
   grantedBy: string,
 ): Promise<void> {
+  if (resourceKind === "agent_run") {
+    const { addAgentRunCoOwner } = await import("@cinatra-ai/agents/store");
+    return addAgentRunCoOwner(resourceId, userId, grantedBy, postgresSchema);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   runPostgresQueriesSync({
@@ -363,6 +372,10 @@ export async function removeExtensionCoOwner(
   resourceId: string,
   userId: string,
 ): Promise<void> {
+  if (resourceKind === "agent_run") {
+    const { removeAgentRunCoOwner } = await import("@cinatra-ai/agents/store");
+    return removeAgentRunCoOwner(resourceId, userId, postgresSchema);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   runPostgresQueriesSync({
@@ -401,8 +414,8 @@ export async function removeExtensionCoOwner(
 export async function syncLegacyCoOwnersFromCanonical(args: {
   resourceKind: ExtensionKind;
   resourceId: string;
-  legacyTable: "run_co_owners" | "skill_co_owners" | "skill_package_co_owners";
-  legacyIdColumn: "run_id" | "skill_id" | "package_id";
+  legacyTable: "skill_co_owners" | "skill_package_co_owners";
+  legacyIdColumn: "skill_id" | "package_id";
 }): Promise<void> {
   const { resourceKind, resourceId, legacyTable, legacyIdColumn } = args;
   const connectionString = getPostgresConnectionString();

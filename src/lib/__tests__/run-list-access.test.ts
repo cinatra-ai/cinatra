@@ -122,6 +122,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
     // The oldest organization of the instance, for a road that asks for a default one.
     agentBuilderPool: { query: async () => ({ rows: [{ id: ORG }] }) },
     db: {
+      transaction<R>(work: (tx: unknown) => Promise<R>) { return work(this); },
+      execute: async () => ({ rows: [], rowCount: 1 }),
       select: () => ({ from: (t: unknown) => ({
         where: (w: unknown) => answer(() => {
           const rows = matching(t, w).map((r) => ({ ...r }));

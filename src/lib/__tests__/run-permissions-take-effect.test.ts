@@ -81,6 +81,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
   const agentAccess = (r: Row) => tables.agent_templates!.find((agent) => agent.id === r.templateId)?.agentAuthPolicy ?? null;
   return {
     db: {
+      transaction<R>(work: (tx: unknown) => Promise<R>) { return work(this); },
+      execute: async () => ({ rows: [], rowCount: 1 }),
       select: () => ({ from: (t: unknown) => ({
         where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))),
         leftJoin: () => ({
