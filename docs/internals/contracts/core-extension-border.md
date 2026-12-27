@@ -808,9 +808,9 @@ For the host and wired signatures selected above, this rule asks the TypeScript
 checker for the direct properties of each ordinary parameter. One union
 alternative must contain both a plain `string` and an untyped value (`any`,
 `unknown`, or an unconstrained type parameter declared by the signature).
-The checker's program holds the SDK's source files, every declaration file (`.d.ts`,
-`.d.mts`, `.d.cts`) that `tsconfig.json` lists, and every other file of that list with
-`declare module` or `declare global`.
+The checker's program holds the SDK's source files and every declaration file (`.d.ts`,
+`.d.mts`, `.d.cts`) that `tsconfig.json` lists. A member or a type that another file outside
+the SDK adds with `declare module` or `declare global` is not seen.
 The checker follows constraints for object parameters, ignores `null` and
 `undefined`, and compares type parameters by identity. An unresolved type
 fails the check.

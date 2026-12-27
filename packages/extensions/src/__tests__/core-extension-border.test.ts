@@ -2512,6 +2512,8 @@ describe("host service members with a free name", () => {
       { "ink.d.ts": `interface InkArg ${fields}` }],
     ["member a declaration file adds to a returned interface", `import type { Ink } from "./ink"; ${host(open)}`, `${open} => Ink: ${run}`,
       { "ink.ts": "export interface Ink { note(): void }", "added.d.ts": `export {}; declare module "./ink" { interface Ink { ${method} } }` }, "added.d.ts"],
+    ["member that a module outside the SDK adds", `import type { Ink } from "./ink"; ${host(open)}`, undefined,
+      { "ink.ts": "export interface Ink { note(): void }", "../../app/add.ts": `export {}; declare module "../sdk-extensions/src/ink" { interface Ink { ${method} } }` }],
     ["default argument with the same parameter name", `${generic} ${host("run<T>(arg: R): T")}`],
     ["nested property", host(`run(arg: { inner: ${fields} }): void`)],
     ["split union", host("run(arg: { name: string } | { input: unknown }): void")],
