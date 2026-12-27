@@ -773,10 +773,9 @@ export type {
 
 // Structured per-connector contribution surfaces (cinatra#151 Stage 4): the
 // packages/agents consumers resolve these capability ids instead of
-// value-importing crm/gmail/google-calendar connector packages by name. The
+// value-importing Gmail and Google Calendar connector packages by name. The
 // capability-id CONSTANTS are host-only (`@cinatra-ai/sdk-extensions/internal`);
-// only the provider/reader TYPES are public.
-export type { CrmListReader } from "./crm-list-reader-contract";
+// only the provider types and their data types are public.
 export type {
   EmailSenderIdentity,
   EmailSenderIdentitiesProvider,

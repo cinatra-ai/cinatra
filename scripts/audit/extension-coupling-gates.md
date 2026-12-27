@@ -2907,7 +2907,7 @@ SANCTIONED inversion-of-control paths, each with its own guard:
   regime-aware emission (system-only universe ⇒ zero guarded loaders).
 - **The capability registry**: connectors/agents self-register surfaces from
   their `serverEntry` `register(ctx)` (nango-system, llm-provider-surface,
-  crm-list-reader, email-sender-identities, appointment-schedules, transport
+  email-sender-identities, appointment-schedules, transport
   deps, …); the host publishes per-concern `@cinatra-ai/host:*` services
   (`register-host-connector-services.ts` — names NO extension package) and
   resolves extension surfaces at call time with established fail-loud or

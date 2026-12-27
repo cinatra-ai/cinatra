@@ -19,7 +19,7 @@
 // proves the same fence by import-reachability.
 //
 // Caught (any VALUE export of one of these identifiers from index.ts):
-//   - the named 23 fenced constants (HOST_CONNECTOR_SERVICE_CAPABILITIES,
+//   - the named fenced constants (HOST_CONNECTOR_SERVICE_CAPABILITIES,
 //     NANGO_SYSTEM_CAPABILITY, …), AND
 //   - ANY future identifier matching /_CAPABILITY$/ /_CAPABILITY_ID$/ —
 //     fail-closed so a new host capability id can't silently leak.
@@ -59,7 +59,6 @@ export const FENCED_CONSTANTS = Object.freeze([
   "EMAIL_SYSTEM_CAPABILITY",
   "LLM_PROVIDER_SURFACE_CAPABILITY",
   "CHAT_USER_CONTEXT_CAPABILITY_ID",
-  "CRM_LIST_READER_CAPABILITY_ID",
   "EMAIL_SENDER_IDENTITIES_CAPABILITY_ID",
   "APPOINTMENT_SCHEDULES_CAPABILITY_ID",
   "NANGO_SYSTEM_CAPABILITY",
@@ -69,7 +68,7 @@ export const FENCED_CONSTANTS = Object.freeze([
 ]);
 
 // A capability-id constant follows one of these shapes — fail-closed for any
-// FUTURE id, not just the named 23.
+// FUTURE id, including any missing from the list above.
 const CAPABILITY_IDENT_RE =
   /(?:_CAPABILITY|_CAPABILITY_ID)$|^HOST_CONNECTOR_SERVICE_CAPABILITIES$/;
 
@@ -81,7 +80,6 @@ const CAPABILITY_IDENT_RE =
 export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
   "host-connector-services-contract",
   "chat-user-context-contract",
-  "crm-list-reader-contract",
   "email-sender-identities-contract",
   "appointment-schedules-contract",
   "nango-system-contract",
