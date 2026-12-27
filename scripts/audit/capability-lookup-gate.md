@@ -17,14 +17,14 @@ fixtures, mocks, test-support and e2e code.
 
 ## What counts as a lookup
 
-An id counts as looked up in one place only: as the first argument of a lookup.
-The lookups are the `resolve*` functions that
-`src/lib/extension-capabilities-registry.ts` exports and the `resolve*` members of
-`HostCapabilitiesPort`. Their names are read from those two files. The id is
-written there as a text or as the imported constant itself. One form of passing
-it on also counts: a function in the same file whose own parameter is handed
-unchanged and directly to a lookup, one step only. Every other mention counts
-for nothing.
+An id counts as looked up in one place only: written as the argument of a lookup,
+as a text or as the imported constant itself. The lookups are the `resolve*`
+functions that `src/lib/extension-capabilities-registry.ts` exports and the
+`resolve*` members of `HostCapabilitiesPort`; their names are read from those two
+files, and the id is their first argument. A wrapper is a function that hands an
+id on to a lookup. The check does not read functions to find wrappers: each one
+is recorded by name in the list, with the argument that carries the id. Every
+other mention counts for nothing.
 
 | Form, as written | Counts |
 |---|---|
@@ -39,11 +39,10 @@ for nothing.
 | A constant or group member through a namespace import | yes |
 | A type assertion on the argument | yes |
 | Parentheses around the argument | yes |
-| A function declared in the same file hands its own parameter, unchanged and directly, to a lookup; the call of that function | yes |
-| The same with a function held in a `const` | yes |
-| Two such steps | no |
-| A changed value handed to the lookup | no |
-| A parameter that the function assigns anew | no |
+| A call of a recorded wrapper, at the recorded argument | yes |
+| A function that hands the id on and is not recorded | no |
+| Another argument of a recorded wrapper | no |
+| A recorded wrapper's name called as a member | no |
 | A local constant that holds the id | no |
 | A choice as the argument | no |
 | Two texts added as the argument | no |
@@ -62,12 +61,13 @@ for nothing.
 An id that is looked up another way, or not at all, needs an entry in
 `capability-lookup-gate.recorded.json` with a numeric Cinatra issue and its
 reason. Remove the entry when a counted lookup appears or the SDK drops the id.
-The list can only shrink against a same-stage base: a new id needs a counted
-form. An earlier stage or a base with neither gate nor list starts comparison
+A wrapper entry goes when no call of it carries an id. Both lists can only shrink
+against a same-stage base: a new id needs a counted form, and a new wrapper or a
+changed argument is refused. An earlier stage or a base with neither gate nor list starts comparison
 anew. A later stage fails.
 
-Stated limits: the check reads one file at a time and follows names as written.
-A lookup handed on by another file, a local name that shadows a function or an
+Stated limits: the check follows names as written and does not read what a
+recorded wrapper does. A function of the same name, a local name that shadows an
 import, and a lookup that never runs are not told apart. Unused SDK exports
 belong to a separate stage.
 

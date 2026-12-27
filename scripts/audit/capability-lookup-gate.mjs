@@ -89,8 +89,9 @@ export function lookupNames(registry, port) {
   return new Set([...own, ...ported]);
 }
 
-/** The ids a source looks up. A mention counts only as the first argument of a lookup, or of a passing function. */
-export function lookups(source, constants, names) {
+/** The ids a source looks up. A mention counts only as the first argument of a lookup, or as the argument
+ *  that carries the id in a call of a recorded wrapper. `wrappers` maps its name to that argument, from 1. */
+export function lookups(source, constants, names, wrappers = new Map(), used = new Set()) {
   const ids = new Set(constants.values());
   const imported = new Map();
   const namespaces = new Set();
@@ -122,56 +123,23 @@ export function lookups(source, constants, names) {
     const name = member(node);
     return name === undefined ? undefined : constants.get(`${importedName(unwrap(node.expression))}.${name}`);
   };
-  const isLookup = (call) => {
-    const callee = unwrap(call.expression);
-    return names.has(ts.isIdentifier(callee) ? imported.get(callee.text) : member(callee));
-  };
-  const calls = [];
-  const collect = (node) => {
-    if (ts.isCallExpression(node)) calls.push(node);
-    ts.forEachChild(node, collect);
-  };
-  collect(source);
-
-  // A function of this file that hands its own parameter, unchanged, straight to a lookup.
-  const passing = [];
-  for (const call of calls.filter(isLookup)) {
-    const argument = call.arguments[0] && unwrap(call.arguments[0]);
-    if (!argument || !ts.isIdentifier(argument)) continue;
-    const position = (fn) => fn.parameters.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === argument.text);
-    let fn = call.parent;
-    while (fn && !(ts.isFunctionLike(fn) && position(fn) >= 0)) fn = fn.parent;
-    if (!fn || changed(fn, argument.text)) continue;
-    const declaration = ts.isFunctionDeclaration(fn) ? fn
-      : ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name) ? fn.parent : undefined;
-    if (!declaration?.name) continue;
-    const scope = ts.isFunctionDeclaration(declaration) ? declaration.parent : declaration.parent.parent.parent;
-    passing.push({ name: declaration.name.text, index: position(fn), scope });
-  }
-  const within = (node, scope) => node === scope || (Boolean(node.parent) && within(node.parent, scope));
-
   const found = new Set();
-  for (const call of calls) {
-    if (isLookup(call)) found.add(id(call.arguments[0]));
-    const callee = unwrap(call.expression);
-    if (!ts.isIdentifier(callee)) continue;
-    for (const fn of passing) {
-      if (fn.name === callee.text && within(call, fn.scope)) found.add(id(call.arguments[fn.index]));
+  const visit = (node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      if (names.has(ts.isIdentifier(callee) ? imported.get(callee.text) : member(callee))) found.add(id(node.arguments[0]));
+      const argument = ts.isIdentifier(callee) ? wrappers.get(callee.text) : undefined;
+      const passed = argument === undefined ? undefined : id(node.arguments[argument - 1]);
+      if (passed) {
+        found.add(passed);
+        used.add(callee.text);
+      }
     }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
   found.delete(undefined);
   return found;
-}
-
-/** The function assigns the name anew, or declares it a second time. */
-function changed(fn, name) {
-  const is = (node) => Boolean(node) && ts.isIdentifier(node) && node.text === name;
-  const visit = (node) =>
-    (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && is(node.left)) ||
-    (ts.isVariableDeclaration(node) && is(node.name)) ||
-    Boolean(ts.forEachChild(node, visit));
-  return Boolean(fn.body && visit(fn.body));
 }
 
 // One batch per pack. Git reports blob lengths in bytes.
@@ -193,7 +161,7 @@ function* packSources(root, name, sha) {
   }
 }
 
-function scan(root) {
+function scan(root, wrappers) {
   // Without the repository root the walk keeps core's generated folders: they are product code.
   const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir)))
     .map((path) => relative(root, path).split(sep).join("/")).filter(product);
@@ -201,8 +169,9 @@ function scan(root) {
   const ids = new Set(constants.values());
   const names = lookupNames(read(root, REGISTRY), read(root, PORT));
   const used = new Set();
+  const called = new Set();
   const collect = (file, text) => {
-    for (const id of lookups(parse(file, text), constants, names)) used.add(id);
+    for (const id of lookups(parse(file, text), constants, names, wrappers, called)) used.add(id);
   };
   for (const file of files) if (!file.startsWith(SDK)) collect(file, read(root, file));
   const required = new Set(JSON.parse(read(root, "cinatra-required-extensions.lock.json")).packages.map((p) => p.packageName));
@@ -214,11 +183,11 @@ function scan(root) {
     }
     for (const [file, text] of packSources(root, name, sha)) collect(file, text);
   }
-  return { ids, used, notRead };
+  return { ids, used, called, notRead };
 }
 
 function recorded(text, base = false) {
-  const { stage, entries } = JSON.parse(text);
+  const { stage, entries, wrappers } = JSON.parse(text);
   if (base && Number.isSafeInteger(stage) && stage >= 0 && stage < STAGE) return { stage };
   if (stage !== STAGE || !Array.isArray(entries)) throw new Error(`${LIST} needs stage ${STAGE} and entries`);
   const ids = new Set();
@@ -228,7 +197,15 @@ function recorded(text, base = false) {
     if (!base && (typeof reason !== "string" || !reason.trim())) throw new Error(`${id} needs a reason`);
     ids.add(id);
   }
-  return { stage, ids };
+  if (!Array.isArray(wrappers)) throw new Error(`${LIST} needs wrappers`);
+  const byName = new Map();
+  for (const { name, argument, reason } of wrappers) {
+    if (typeof name !== "string" || !name.trim() || byName.has(name)) throw new Error(`Invalid or duplicate wrapper: ${name}`);
+    if (!Number.isSafeInteger(argument) || argument < 1) throw new Error(`Wrapper ${name} needs the argument that carries the id`);
+    if (!base && (typeof reason !== "string" || !reason.trim())) throw new Error(`Wrapper ${name} needs a reason`);
+    byName.set(name, argument);
+  }
+  return { stage, ids, wrappers: byName };
 }
 
 export function runCheck({ repoRoot = ROOT, env = process.env } = {}) {
@@ -238,13 +215,16 @@ export function runCheck({ repoRoot = ROOT, env = process.env } = {}) {
     const guard = compareFloorWithBase({
       gate: "capability-lookup", envVar: "CAPABILITY_LOOKUP_BASE", repoRoot, env,
       floorPath: LIST, headFloor: head, parse: (text) => recorded(text, true),
-      grown: (base) => base.stage === STAGE ? [...head.ids].filter((id) => !base.ids.has(id)) : [],
+      grown: (base) => base.stage !== STAGE ? [] : [
+        ...[...head.ids].filter((id) => !base.ids.has(id)),
+        ...[...head.wrappers].filter(([name, at]) => base.wrappers.get(name) !== at).map(([name, at]) => `wrapper ${name} argument ${at}`),
+      ],
     });
     const first = guard.status === "unreadable" && guard.ref &&
       [GATE, LIST].every((file) => readBaseFloor(repoRoot, guard.ref, file, "object").absent === true);
     lines.push(...(first ? ["Introducing the capability lookup gate and list"] : guard.lines));
 
-    const { ids, used, notRead } = scan(repoRoot);
+    const { ids, used, called, notRead } = scan(repoRoot, head.wrappers);
     if (notRead.length) lines.push(`Lookup coverage incomplete. Development packs not read: ${notRead.join(", ")}`);
     const problems = [];
     for (const id of head.ids) {
@@ -252,6 +232,7 @@ export function runCheck({ repoRoot = ROOT, env = process.env } = {}) {
     }
     if (!notRead.length) {
       for (const id of ids) if (!used.has(id) && !head.ids.has(id)) problems.push(`No lookup for ${id}`);
+      for (const name of head.wrappers.keys()) if (!called.has(name)) problems.push(`Remove wrapper ${name} from ${LIST} (no call carries an id)`);
     }
     lines.push(...problems, `${ids.size} SDK ids, ${used.size} with lookups, ${head.ids.size} recorded`);
     return { ok: Boolean(first || guard.ok) && !problems.length, lines, notRead };

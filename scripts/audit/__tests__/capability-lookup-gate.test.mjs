@@ -49,9 +49,9 @@ describe("what counts as a lookup", () => {
   const names = lookupNames(registry, port);
   const imports = 'import { SAMPLE_CAPABILITY_ID, SAMPLE_CAPABILITY_ID as id, SAMPLE_CAPABILITIES, SAMPLE_CAPABILITIES as group } from "@cinatra-ai/sdk-extensions";\n' +
     'import * as sdk from "@cinatra-ai/sdk-extensions";\nimport { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";\n';
-  const found = (code) => [...lookups(ts.createSourceFile("example.ts", imports + code, ts.ScriptTarget.Latest, true), constants, names)];
+  const found = (code) => [...lookups(ts.createSourceFile("example.ts", imports + code, ts.ScriptTarget.Latest, true), constants, names,
+    new Map([["hostService", 2]]))];
   const get = "ctx.capabilities.resolveProviders";
-  const one = (value) => `function find(ctx, key) { return ${get}(${value}); }\n`;
 
   // One test for each row of the table in capability-lookup-gate.md, each with a wrong version of the form.
   it.each([
@@ -66,17 +66,16 @@ describe("what counts as a lookup", () => {
     ["a namespace import", `${get}(sdk.SAMPLE_CAPABILITIES.item)`, `${get}(other.SAMPLE_CAPABILITIES.item)`, "item-id"],
     ["a type assertion on the argument", `${get}(SAMPLE_CAPABILITY_ID as string)`, `${get}(String(SAMPLE_CAPABILITY_ID))`],
     ["parentheses around the argument", `${get}((SAMPLE_CAPABILITY_ID))`, `${get}((other, SAMPLE_CAPABILITY_ID))`],
-    ["a function of the same file", `${one("key")}find(ctx, id)`, `${one("ctx")}find(ctx, id)`],
-    ["a function held in a const", `const find = (key) => ${get}(key); find(id)`, "const find = (key) => other(key); find(id)"],
+    ["a call of a recorded wrapper", "hostService(ctx, id)", "otherService(ctx, id)"],
   ])("counts %s", (_, code, wrong, expected = "sample-id") => {
     expect(found(code)).toEqual([expected]);
     expect(found(wrong)).toEqual([]);
   });
 
   it.each([
-    ["two passing steps", `${one("key")}function outer(ctx, key) { return find(ctx, key); }\nouter(ctx, id)`, `${one("key")}find(ctx, id)`],
-    ["a changed value", `${one("key.trim()")}find(ctx, id)`, `${one("key")}find(ctx, id)`],
-    ["a parameter assigned anew", `function find(ctx, key) { key = key + "x"; return ${get}(key); }\nfind(ctx, id)`, `${one("key")}find(ctx, id)`],
+    ["a function that is not recorded", `function find(ctx, key) { return ${get}(key); }\nfind(ctx, id)`, "hostService(ctx, id)"],
+    ["another argument of a recorded wrapper", "hostService(id, ctx)", "hostService(ctx, id)"],
+    ["a recorded wrapper called as a member", "own.hostService(ctx, id)", "hostService(ctx, id)"],
     ["a local constant", `const CAPABILITY = "sample-id"; ${get}(CAPABILITY)`, `${get}("sample-id")`],
     ["a choice as the argument", `${get}(flag ? "sample-id" : "item-id")`, `${get}("sample-id")`],
     ["two texts added", `${get}("sample-" + "id")`, `${get}("sample-id")`],
@@ -99,7 +98,7 @@ const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
 const GATE = "scripts/audit/capability-lookup-gate.mjs";
 const PACK = "@example/pack";
 const entry = { id: "sample-id", issue: "cinatra#1", reason: "Nothing looks it up." };
-const list = (entries = [], stage = 1) => ({ stage, entries });
+const list = (entries = [], stage = 1, wrappers = []) => ({ stage, entries, wrappers });
 const lookup = 'ctx.capabilities.resolveProviders("sample-id")';
 
 function check({ base = { [LIST]: list([entry]) }, head = list(), core = "", pack = "", missing, dev = false, extra = {} } = {}) {
@@ -185,6 +184,29 @@ describe("pinned code and recorded ids", () => {
     refuses({ head: list([entry, entry]) }, "duplicate");
     refuses({ head: list([{ ...entry, issue: "cinatra#TBD" }]) }, "cinatra#<digits>");
     refuses({ head: list([{ ...entry, reason: " " }]) }, "needs a reason");
+  });
+
+  it("counts a recorded wrapper in a pack and drops it when no call carries an id", () => {
+    const wrapper = { name: "hostService", argument: 2, reason: "It looks the id up." };
+    const head = list([], 1, [wrapper]);
+    expect(check({ base: { [LIST]: head }, head, pack: 'hostService(ctx, "sample-id")' }).ok).toBe(true);
+    refuses({ base: { [LIST]: head }, head, core: lookup }, "Remove wrapper hostService");
+  });
+
+  it("refuses a new wrapper and a changed argument against the base", () => {
+    const wrapper = { name: "hostService", argument: 2, reason: "It looks the id up." };
+    const code = 'hostService(ctx, "sample-id")';
+    refuses({ base: { [LIST]: list() }, head: list([], 1, [wrapper]), core: code }, "wrapper hostService argument 2");
+    refuses({ base: { [LIST]: list([], 1, [{ ...wrapper, argument: 1 }]) }, head: list([], 1, [wrapper]), core: code },
+      "wrapper hostService argument 2");
+  });
+
+  it.each([
+    ["no argument", { name: "a", reason: "r" }, "needs the argument"],
+    ["no reason", { name: "a", argument: 1 }, "needs a reason"],
+    ["no name", { argument: 1, reason: "r" }, "Invalid or duplicate wrapper"],
+  ])("refuses a wrapper with %s", (_, wrapper, reason) => {
+    refuses({ head: list([], 1, [wrapper]), core: lookup }, reason);
   });
 
   it("admits introduction only when both files are absent", () => {
