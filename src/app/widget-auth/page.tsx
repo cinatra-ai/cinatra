@@ -19,6 +19,7 @@ import {
   widgetScreenNonceMatches,
 } from "@/lib/widget-lifecycle-scope";
 import { emitWidgetAuthAudit } from "@/lib/widget-auth-audit";
+import { resolveWidgetStreamAgent } from "@/lib/widget-stream-agents.server";
 import { Main } from "@/components/layout/main";
 import { BrandMark } from "@/components/brand-mark";
 import { WidgetAuthLogin } from "@/components/widget-auth/widget-auth-login";
@@ -139,9 +140,13 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
   if (!txn) {
     emitWidgetAuthAudit("page_invalid_txn", {});
     return (
-      <ErrorCard message="This sign-in request is invalid or has expired. Open the assistant login again from your site." />
+      <ErrorCard message="This sign-in request is invalid or has expired. Open the assistant login again in the application you came from." />
     );
   }
+
+  // The name comes from the declaration of the connector, never from the request.
+  const application =
+    resolveWidgetStreamAgent(txn.agentSlug)?.label ?? "the application you came from";
 
   // THE ARRIVAL'S OWN NONCE (cinatra#2631, codex rework round 7, finding 1).
   //
@@ -240,7 +245,7 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
             : "stale_signin_screen",
       });
       return (
-        <ErrorCard message="Cinatra was updated while this window was open. Close this window and open the assistant login again from your site." />
+        <ErrorCard message={`Cinatra was updated while this window was open. Close this window and open the assistant login again in ${application}.`} />
       );
     }
     emitWidgetAuthAudit("page_viewed", {
@@ -275,7 +280,7 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
       reason: "not_org_member",
     });
     return (
-      <ErrorCard message="Open Cinatra and select an organization you are a member of. Then open the assistant login again from your site." />
+      <ErrorCard message={`Open Cinatra and select an organization you are a member of. Then open the assistant login again in ${application}.`} />
     );
   }
 
@@ -348,7 +353,7 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
       reason: arrivalHoldsRecord ? "stale_signin_screen" : "screen_nonce_mismatch",
     });
     return (
-      <ErrorCard message="Cinatra was updated while this window was open. Close this window and open the assistant login again from your site." />
+      <ErrorCard message={`Cinatra was updated while this window was open. Close this window and open the assistant login again in ${application}.`} />
     );
   }
 
@@ -367,7 +372,7 @@ export default async function WidgetAuthPage({ searchParams }: Props) {
 
   return (
     <Shell>
-      <WidgetAuthGrant txnId={txn.txnId} nonce={presentedNonce} />
+      <WidgetAuthGrant txnId={txn.txnId} nonce={presentedNonce} application={application} />
     </Shell>
   );
 }

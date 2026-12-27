@@ -1013,7 +1013,7 @@ export function EmbedAssistantClient(props: EmbedAssistantClientProps) {
       )}
       {phase.kind === "gated" && (
         <div className="p-4 text-sm text-muted-foreground" data-embed-state="gated">
-          This assistant is not available on this site yet.
+          This assistant is not available here yet.
         </div>
       )}
       {phase.kind === "error" && (

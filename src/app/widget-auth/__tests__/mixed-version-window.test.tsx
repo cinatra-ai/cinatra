@@ -288,7 +288,7 @@ describe("an OLD node rendered the signed-out page — nothing is granted", () =
 
   it("refuses to hand the return step a transaction nobody accounted for", async () => {
     expect(await shows("<WidgetAuthGrant>")).toBe(false);
-    expect(await shows("Cinatra was updated while this window was open")).toBe(true);
+    expect(await shows("Cinatra was updated while this window was open. Close this window and open the assistant login again in WordPress.")).toBe(true);
   });
 
   it("does NOT stamp the no-screen sentinel — a screen DID render, elsewhere", async () => {
@@ -370,7 +370,7 @@ describe("a session that ALREADY EXISTED — the sentinel is written, and earned
   it("shows the organization selector instructions without an active organization", async () => {
     liveTransaction(WIDGET_SIGNIN_SCREEN_UNCLASSIFIED);
     getAuthSession.mockResolvedValue({ user: SESSION.user, session: { id: "sess-1" } });
-    expect(await shows("Open Cinatra and select an organization you are a member of. Then open the assistant login again from your site.")).toBe(true);
+    expect(await shows("Open Cinatra and select an organization you are a member of. Then open the assistant login again in WordPress.")).toBe(true);
     expect(recordDisplayedScopesForTransaction).not.toHaveBeenCalled();
   });
 

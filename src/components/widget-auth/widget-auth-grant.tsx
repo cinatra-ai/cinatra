@@ -40,8 +40,6 @@ import type { WidgetAuthGrantResult } from "@/app/widget-auth/actions";
 // screen for the whole return — never a second thing to read.
 
 const FAILURE_MESSAGES: Record<string, string> = {
-  not_org_member:
-    "Open Cinatra and select an organization you are a member of. Then open the assistant login again from your site.",
   transaction_expired:
     "This sign-in request expired. Close this window and open the assistant login again.",
   not_authenticated: "Your session ended. Please sign in again.",
@@ -57,7 +55,16 @@ const FAILURE_MESSAGES: Record<string, string> = {
 // cause a refusal. It is a request argument rather than page state because the
 // action re-checks it against the stored hash on the server.
 
-export function WidgetAuthGrant({ txnId, nonce }: { txnId: string; nonce: string }) {
+export function WidgetAuthGrant({
+  txnId,
+  nonce,
+  application,
+}: {
+  txnId: string;
+  nonce: string;
+  /** The application that shows the chat window, as the page names it. */
+  application: string;
+}) {
   const [state, setState] = useState<
     { txnId: string; result: WidgetAuthGrantResult } | null
   >(null);
@@ -115,7 +122,9 @@ export function WidgetAuthGrant({ txnId, nonce }: { txnId: string; nonce: string
   if (outcome) {
     return (
       <FieldError>
-        {FAILURE_MESSAGES[outcome.reason] ?? "Could not complete sign-in."}
+        {outcome.reason === "not_org_member"
+          ? `Open Cinatra and select an organization you are a member of. Then open the assistant login again in ${application}.`
+          : (FAILURE_MESSAGES[outcome.reason] ?? "Could not complete sign-in.")}
       </FieldError>
     );
   }

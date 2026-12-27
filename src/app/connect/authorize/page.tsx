@@ -73,23 +73,23 @@ export default async function ConnectAuthorizePage({ searchParams }: Props) {
   if (!validation.ok) {
     return (
       <UnauthorizedState
-        message="This connection request is invalid or malformed. Return to your site's settings and click Connect again."
+        message="This connection request is invalid. Open the settings of the application you came from and click Connect again."
       />
     );
   }
   const params = validation.params;
+  const clientLabel = CLIENT_LABELS[params.client] ?? params.client;
 
   if (!(await mayApproveWebsiteConnection(String(session.user.id)))) {
     return (
       <UnauthorizedState
-        message="Only an administrator of the workspace can connect a website to this Cinatra. Ask one to complete the connection."
+        message={`Only a workspace administrator can connect ${clientLabel} to this Cinatra instance. Ask an administrator to complete the connection.`}
       />
     );
   }
 
   const sessionId = String(session.session?.id ?? "");
   const consentCsrf = issueConsentCsrfToken({ sessionId, requestId: params.requestId });
-  const clientLabel = CLIENT_LABELS[params.client] ?? params.client;
 
   emitConnectAudit("authorize_viewed", {
     actor: String(session.user.id),
@@ -112,8 +112,8 @@ export default async function ConnectAuthorizePage({ searchParams }: Props) {
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
                 <p>
-                  Only approve if you just clicked Connect on your own site.
-                  Approving sends this site a credential for this Cinatra
+                  Only approve if you just clicked Connect in your own {clientLabel}.
+                  Approving sends {clientLabel} a credential for this Cinatra
                   instance.
                 </p>
               </div>

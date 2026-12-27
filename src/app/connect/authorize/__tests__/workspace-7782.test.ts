@@ -46,8 +46,8 @@ const request = {
   code_challenge: "x".repeat(43),
   code_challenge_method: "S256",
 };
-const refusal = "Only an administrator of the workspace can connect a website to this Cinatra. Ask one to complete the connection.";
-const page = () => Page({ searchParams: Promise.resolve(request) });
+const refusal = "Only a workspace administrator can connect WordPress to this Cinatra instance. Ask an administrator to complete the connection.";
+const page = (over: Partial<typeof request> = {}) => Page({ searchParams: Promise.resolve({ ...request, ...over }) });
 const install = () => mintInstallCode({
   adminUserId: session.user.id, client: "wordpress", widgetOrigin: request.widget_origin,
 });
@@ -85,6 +85,22 @@ it.each(["member", "org_admin", "org_owner"])("refuses %s even with valid consen
   expect(await install()).toEqual({ ok: false, reason: "not_authorized" });
   expect(insert).not.toHaveBeenCalled();
   expect(audit).toHaveBeenCalledWith("authorize_denied", expect.objectContaining({ actor: session.user.id }));
+});
+
+it("names no application while the request is not checked", async () => {
+  expect((await page({ client: "unknown" })).props.message).toBe(
+    "This connection request is invalid. Open the settings of the application you came from and click Connect again.",
+  );
+});
+
+it("names the application in the warning before Approve", async () => {
+  storedAdmin.mockResolvedValue(true);
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join("")
+    : typeof node === "string" ? node
+    : text((node as { props?: { children?: unknown } } | null)?.props?.children ?? "");
+  expect(text(await page()).replace(/\s+/g, " ")).toContain(
+    "Only approve if you just clicked Connect in your own WordPress. Approving sends WordPress a credential for this Cinatra instance.",
+  );
 });
 
 it("allows a stored workspace administrator even before the session refreshes", async () => {
