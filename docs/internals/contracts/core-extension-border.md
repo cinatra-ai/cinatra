@@ -1789,9 +1789,9 @@ either format produces a finding, including a duplicate service key in one YAML 
 
 The rule covers the root `Dockerfile` and `Makefile` and, at any depth under `docker/`,
 `Dockerfile` and `Dockerfile.<name>` with a nonempty name (including `Dockerfile.template`).
-It skips filenames ending in `.dockerignore`, `.bak`, `.backup`, `.orig`, `.rej`, `.old`,
-`.tmp`, `.swp` or `~`. In each covered file, the applicable rule reads each line except those whose
-first nonblank character is `#`. This includes host names in download addresses.
+It skips filenames ending in `.Dockerfile`, `.dockerignore`, `.bak`, `.backup`, `.orig`,
+`.rej`, `.old`, `.tmp`, `.swp` or `~`. In each covered file, the applicable rule reads each line
+except those whose first nonblank character is `#`. This includes host names in download addresses.
 Each line is a place. A name counts once per line. Its first matching line gets
 `<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
 ` (occurrence 3)` and so on.

@@ -9189,7 +9189,20 @@ describe("vendor names in stack files", () => {
     expect(scan(file, accepted)).toEqual([]);
   });
 
-  it.each(["Dockerfile.dockerignore", "Dockerfile.dev.bak"])("skips %s under docker/", (name) => {
+  it.each([
+    "Dockerfile.dev.Dockerfile",
+    "api.Dockerfile",
+    "Dockerfile.",
+    "Dockerfile.dockerignore",
+    "Dockerfile.dev.bak",
+    "Dockerfile.dev.backup",
+    "Dockerfile.dev.orig",
+    "Dockerfile.dev.rej",
+    "Dockerfile.dev.old",
+    "Dockerfile.dev.tmp",
+    "Dockerfile.dev.swp",
+    "Dockerfile.dev~",
+  ])("skips %s under docker/", (name) => {
     expect(scan(`docker/build/${name}`, "RUN quill")).toEqual([]);
   });
 

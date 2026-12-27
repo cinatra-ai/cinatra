@@ -5666,7 +5666,7 @@ function isStackBuildFile(file) {
   if (!file.startsWith("docker/")) return file === "Dockerfile" || file === "Makefile";
   const name = file.split("/").at(-1);
   return /^Dockerfile(?:\..+)?$/.test(name) &&
-    !/(?:\.(?:dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
+    !/(?:\.(?:Dockerfile|dockerignore|bak|backup|orig|rej|old|tmp|swp)|~)$/.test(name);
 }
 
 function stackItemIdentity(item) {
