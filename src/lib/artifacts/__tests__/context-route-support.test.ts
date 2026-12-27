@@ -103,7 +103,7 @@ describe("computeRouteSelectedRefs", () => {
 describe("computeSelectionKey", () => {
   const base = {
     parentRunId: "run-1",
-    parentPackageName: "@cinatra-ai/email-outreach-agent",
+    parentPackageName: "@example/outreach-agent",
     slotId: "offeringContext",
     selectionMode: "interactive" as const,
   };
@@ -216,7 +216,7 @@ describe("buildSelectionRows", () => {
     const inter = buildSelectionRows({
       orgId: "org-1",
       parentRunId: "run-1",
-      parentPackageName: "@cinatra-ai/email-outreach-agent",
+      parentPackageName: "@example/outreach-agent",
       slotId: "offeringContext",
       selectionMode: "interactive",
       trusted,
@@ -227,7 +227,7 @@ describe("buildSelectionRows", () => {
     const auto = buildSelectionRows({
       orgId: "org-1",
       parentRunId: "run-1",
-      parentPackageName: "@cinatra-ai/email-outreach-agent",
+      parentPackageName: "@example/outreach-agent",
       slotId: "offeringContext",
       selectionMode: "autonomous",
       trusted,

@@ -28,6 +28,8 @@ const h = vi.hoisted(() => ({
   tables: new Map<unknown, Record<string, unknown>[]>(),
   /** The revision rows (`representation`) the run-made proof reads: the ids of the revisions this run made. */
   made: [] as Array<{ id: string; artifactId: string }>,
+  current: [] as Array<{ currentId: string; artifactId: string }>,
+  unavailable: false,
 }));
 
 /** The in-memory reader and writer: the guarded transaction, and the reader the later-step item list is handed. */
@@ -36,6 +38,8 @@ function makeTx() {
     try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
   };
   return {
+    // The artifact locks of the consumption.
+    execute: async () => ({ rows: [] }),
     select: (columns?: Record<string, unknown>) => ({
       from: (table: unknown) => {
         const chain = {
@@ -44,6 +48,10 @@ function makeTx() {
           limit: () => chain,
           for: () => chain,
           then: (resolve: (v: unknown) => unknown) => {
+            if (isRevisionTable(table) && columns?.currentId) {
+              if (h.unavailable) throw Error("revision read unavailable");
+              return resolve(h.current);
+            }
             if (isRevisionTable(table)) return resolve(h.made.map((r) => ({ ...r })));
             const rows = (h.tables.get(table) ?? []).map((r) => ({ ...r }));
             return resolve(columns ? rows.map((r) => Object.fromEntries(Object.keys(columns).map((k) => [k, r[k]]))) : rows);
@@ -157,6 +165,8 @@ beforeEach(() => {
   ]);
   // This run made none of the items; a person approved each in an earlier run of the organization.
   h.made = [];
+  h.current = [ITEM1, ITEM2].map(t => ({ currentId: t.representationRevisionId, artifactId: t.artifactId }));
+  h.unavailable = false;
   seam.own = [];
   seam.fails = false;
   seam.items = [approve(ITEM1), approve(ITEM2)];
@@ -165,6 +175,21 @@ beforeEach(() => {
 });
 
 describe("cinatra#5649 — the call under a card released on earlier reviews", () => {
+  it("refuses a replaced list item after fill and still sends its sibling", async () => {
+    expect(await readBound({ contentFromRevision: true })).toMatchObject({ heading: "A plain heading" });
+    h.current = h.current.slice(0, 1);
+    expect(await codeOf(send())).toBe("action_bound_item_not_drawn");
+    expect(await readBound({ contentFromRevision: true })).toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toHaveLength(0);
+    expect(await codeOf(send({ subject: ITEM1 }))).toBeNull();
+  });
+
+  it("consumes nothing when current revisions cannot be read", async () => {
+    h.unavailable = true;
+    expect(await codeOf(send())).toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toHaveLength(0);
+  });
+
   it("sends each item once when its text is read from the item's pinned revision", async () => {
     expect(await codeOf(send({ subject: ITEM1 }))).toBeNull();
     expect(await codeOf(send())).toBeNull();

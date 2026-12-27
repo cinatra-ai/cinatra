@@ -45,7 +45,7 @@ vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
 const { POST: FINALIZE } = await import("@/app/api/context-finalize/route");
 
 const SLOT_ID = "draftContext";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 /** A finalize body; `field` is spread as given, so a case can send "", 42 or nothing. */
 function finalizeRequest(field: Record<string, unknown>): Request {

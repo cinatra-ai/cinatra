@@ -135,11 +135,11 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     initialStatus: "pending_approval",
     initialError: null,
     agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+    agentPackageName: "@example/draft-writer-agent",
     inputParams: {},
     // No renderer gate in the policy — this is the step-less branch.
     stepperSteps: [],
-    agentId: "cinatra-ai/blog-draft-writer-agent",
+    agentId: "example/draft-writer-agent",
     lgThreadId: null,
     templateId: "tmpl-3068",
     templateName: "Blog draft writer",

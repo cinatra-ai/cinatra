@@ -101,7 +101,7 @@ describe("scope-strip regex semantics (mirror of agentPackageNameToPath)", () =>
 
   it.each([
     ["@cinatra-ai/author-agent", "cinatra-ai/author-agent"],
-    ["@cinatra-ai/blog-draft-writer-agent", "cinatra-ai/blog-draft-writer-agent"],
+    ["@example/draft-writer-agent", "example/draft-writer-agent"],
     ["@marcushorndt-local/page-summarizer-agent", "marcushorndt-local/page-summarizer-agent"],
     ["@cinatra/system-scrape", "cinatra/system-scrape"],
     // nested path: only the leading @scope/ marker is removed
