@@ -1,7 +1,7 @@
 {
   "stage": 1,
   "wrappers": [
-    {"name": "hostService", "argument": 2, "reason": "The connectors' own function: it hands its second argument to the port's lookup."}
+    {"name": "hostService", "argument": 2, "reason": "Most connectors have a function of this name that hands its second argument to the port's lookup."}
   ],
   "entries": [
     {"id": "@cinatra-ai/host:mcp-self-client", "issue": "cinatra#7826", "reason": "Nothing looks it up."},

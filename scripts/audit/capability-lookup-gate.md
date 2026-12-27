@@ -43,7 +43,7 @@ other mention counts for nothing.
 | `GROUP.member` of an imported group | yes |
 | `GROUP["member"]` of an imported group | yes |
 | A constant or group member through a namespace import | yes |
-| A type assertion on the argument | yes |
+| A type assertion or `satisfies` on the argument | yes |
 | Parentheses around the argument | yes |
 | A call of a recorded wrapper, at the recorded argument | yes |
 | A function that hands the id on and is not recorded | no |
@@ -58,6 +58,7 @@ other mention counts for nothing.
 | The argument of a registration | no |
 | A comparison | no |
 | A list | no |
+| A lookup taken out of the port by destructuring | no |
 | A lookup function taken by name from an awaited `import(...)` (next stage) | no |
 | The name of a default import | no |
 | An object key | no |
@@ -79,6 +80,10 @@ recorded wrapper does. It does not read which module a name is imported from: a
 function or member of the same name elsewhere, a local name that shadows an
 import, and a lookup that never runs are not told apart. Unused SDK exports
 belong to a separate stage.
+
+A recorded wrapper has one argument position for all functions of its name.
+`hostService` in `wordpress-client.ts` of the WordPress connector takes the id
+first, so its calls do not count; other lookups cover the ids they name.
 
 Next stage: a lookup function taken from an awaited `import(...)`. One place
 uses it, `src/lib/connection-use-gate.ts`, and the id it looks up

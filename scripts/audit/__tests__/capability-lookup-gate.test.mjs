@@ -27,7 +27,7 @@ describe("SDK constants", () => {
   });
 });
 
-const registry = "export function resolveCapabilityProviders() {}\nexport function registerCapabilityProvider() {}";
+const registry = "function resolveOther() {}\nexport function resolveCapabilityProviders() {}\nexport function registerCapabilityProvider() {}";
 const port = `export type HostCapabilitiesPort = {
   registerProvider(id: string): void;
   resolveProviders(id: string): unknown[];
@@ -54,26 +54,29 @@ describe("what counts as a lookup", () => {
     new Map([["hostService", 2]]))];
   const get = "ctx.capabilities.resolveProviders";
 
-  // One test for each row of the table in capability-lookup-gate.md. The two versions differ only in the point the row names.
+  // One test for each row of the table in capability-lookup-gate.md. Here the second version is a near miss that must not count.
   it.each([
     ["a text in a lookup called with a dot", `${get}("sample-id")`, 'ctx.capabilities.registerProvider("sample-id")'],
     ["a lookup member named by a text in brackets", 'ctx.capabilities["resolveProviders"]("sample-id")', 'ctx.capabilities[resolveProviders]("sample-id")'],
     ["the lookup of the chosen provider", 'ctx.capabilities.resolveChosenProvider?.("sample-id")', 'ctx.capabilities.chosenProvider?.("sample-id")'],
-    ["an imported lookup function called by its name", 'resolveCapabilityProviders("sample-id")', 'resolveProviders("sample-id")'],
+    ["an imported lookup function called by its name", 'import { resolveCapabilityProviders } from "./registry"; resolveCapabilityProviders("sample-id")',
+      'function resolveCapabilityProviders() {} resolveCapabilityProviders("sample-id")', "sample-id", ""],
     ["the imported constant", `const copy = SAMPLE_CAPABILITY_ID; ${get}(SAMPLE_CAPABILITY_ID)`, `const copy = SAMPLE_CAPABILITY_ID; ${get}(copy)`],
     ["the imported constant under an alias", `const copy = id; ${get}(id)`, `const copy = id; ${get}(copy)`],
     ["GROUP.member", `const { item } = group; ${get}(group.item)`, `const { item } = group; ${get}(item)`, "item-id"],
     ['GROUP["member"]', `${get}(SAMPLE_CAPABILITIES["item"])`, `${get}(SAMPLE_CAPABILITIES[item])`, "item-id"],
     ["a namespace import", `${get}(sdk.SAMPLE_CAPABILITIES.item)`, `${get}(other.SAMPLE_CAPABILITIES.item)`, "item-id"],
     ["a type assertion on the argument", `${get}(SAMPLE_CAPABILITY_ID as string)`, `${get}(String(SAMPLE_CAPABILITY_ID) as string)`],
+    ["`satisfies` on the argument", `${get}(SAMPLE_CAPABILITY_ID satisfies string)`, `${get}(String(SAMPLE_CAPABILITY_ID) satisfies string)`],
     ["parentheses around the argument", `${get}((SAMPLE_CAPABILITY_ID))`, `${get}((other, SAMPLE_CAPABILITY_ID))`],
     ["a call of a recorded wrapper", "hostService(ctx, id)", "otherService(ctx, id)"],
-  ])("counts %s", (_, code, wrong, expected = "sample-id") => {
-    expect(found(code)).toEqual([expected]);
-    expect(found(wrong)).toEqual([]);
+  ])("counts %s", (_, code, wrong, expected = "sample-id", head = imports) => {
+    expect(found(code, head)).toEqual([expected]);
+    expect(found(wrong, head)).toEqual([]);
   });
 
   const passing = `function find(ctx, key) { return ${get}(key); }\n`;
+  // Here the second version counts, and it differs only in the point the row names.
   it.each([
     ["a function that is not recorded", `${passing}find(ctx, id)`, `${passing}hostService(ctx, id)`],
     ["another argument of a recorded wrapper", "hostService(id, ctx)", "hostService(ctx, id)"],
@@ -86,6 +89,8 @@ describe("what counts as a lookup", () => {
     ["the argument of a registration", "registerCapabilityProvider(id, {})", "resolveCapabilityProviders(id, {})"],
     ["a comparison", `${get}(id === key)`, `${get}(id)`],
     ["a list", `${get}(["sample-id"])`, `${get}("sample-id")`],
+    ["a lookup taken out of the port by destructuring", 'const { resolveProviders } = ctx.capabilities; resolveProviders("sample-id")',
+      'const { resolveProviders } = ctx.capabilities; ctx.capabilities.resolveProviders("sample-id")'],
     ["an object key", `${get}({ "sample-id": 1 })`, `${get}("sample-id")`],
     ["a type position", `${get}<"sample-id">(key)`, `${get}<"sample-id">("sample-id")`],
     ["a comment", `// ${get}("sample-id")`, `${get}("sample-id")`],
@@ -206,7 +211,7 @@ describe("pinned code and recorded ids", () => {
 
   it("reads a page file of a pack like any other file of it, so not in a fixtures or test folder", () => {
     expect(check({ pack: lookup, packFile: "src/app/access/page.tsx" }).ok).toBe(true);
-    for (const folder of ["fixtures", "test"]) {
+    for (const folder of ["fixtures", "test", "design-fixtures"]) {
       refuses({ pack: lookup, packFile: `src/app/${folder}/page.tsx` }, "No lookup for sample-id");
     }
   });
