@@ -695,9 +695,9 @@ export async function setRunTriggerForActor(
   }
   const tz = args.timezone ?? "UTC";
 
-  const scheduledAt = args.scheduledAt
-    ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz))
-    : null;
+  const scheduledAt = args.scheduledAt == null || args.scheduledAt === ""
+    ? null
+    : new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz));
   if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
     return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
   }

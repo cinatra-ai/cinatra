@@ -5,6 +5,7 @@ import { triggerConfigSetSchema } from "../../../trigger/src/mcp/schemas";
 import { handleAgentRunTriggerGet, handleAgentRunTriggerSet } from "../mcp/handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 import { proposeTriggerSchedule } from "../trigger-schedule-propose";
+import { installIntentFor } from "../trigger-schedule-proposal-service";
 import { setRunTriggerForActor } from "../trigger-service";
 import { createOrUpdateRunTrigger, readRunTriggerByRunId, type TriggerRecord } from "../trigger-store";
 
@@ -162,7 +163,53 @@ function schedule(scheduledAt: string, timezone = berlin) {
 
 const invalid = { ok: false, error: "scheduledAt is not a valid ISO datetime" };
 
+describe("a time of another kind", () => {
+  const KINDS = {
+    number: 12345, zero: 0, null: null, missing: undefined, "empty text": "",
+    object: { at: "2026-07-14T09:30" }, list: ["2026-07-14T09:30"],
+  };
+  type Kind = keyof typeof KINDS;
+  /** What a road answers for each kind; a throw is an answer too. */
+  async function answers(road: (value: never) => unknown) {
+    const said: Partial<Record<Kind, unknown>> = {};
+    for (const kind of Object.keys(KINDS) as Kind[]) {
+      try {
+        said[kind] = await road(KINDS[kind] as never);
+      } catch (error) {
+        said[kind] = `threw ${(error as Error).name}`;
+      }
+    }
+    return said;
+  }
+  const all = (answer: unknown) => Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, answer]));
+
+  it("the setter refuses it and stores nothing -7564", async () => {
+    const required = { ok: false, error: "scheduledAt is required for scheduled triggers" };
+    expect(await answers((value) => schedule(value))).toEqual({
+      ...all(invalid), null: required, missing: required, "empty text": required,
+    });
+    expect(memory.row).toBeNull();
+    expect(memory.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a proposal refuses it -7564", async () => {
+    expect(await answers((runAt) => proposeTriggerSchedule({
+      templateId: "template", orgId: "org", userId: actor.userId,
+      schedule: { kind: "scheduled", runAt, timezone: berlin },
+    }))).toEqual(all({ ok: false, reason: "past_time" }));
+  });
+
+  it("the install of a proposal makes no schedule of it -7564", async () => {
+    expect(await answers((runAt) => installIntentFor({ kind: "scheduled", runAt, timezone: berlin }))).toEqual(all(null));
+  });
+});
+
 describe("one-off service", () => {
+  it("a wall clock keeps its half second -7564", async () => {
+    expect(await schedule("2026-07-14T09:30:00.500")).toMatchObject({ ok: true });
+    await expectScheduled("2026-07-14T07:30:00.500Z");
+  });
+
   // red-first-pin: one-off service '2028-02-30T09:30:00Z' is not in the calendar -7564
   // red-first-pin: one-off service '2028-02-30T09:30:00.000Z' is not in the calendar -7564
   it.each([

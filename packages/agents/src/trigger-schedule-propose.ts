@@ -138,9 +138,10 @@ async function mintProposal(
   // pressed.
   if (input.schedule.kind === "scheduled") {
     const { runAt, timezone } = input.schedule;
-    if (runAt.endsWith("Z")) return { ok: false, reason: "past_time" };
     const ms = naiveDatetimeToUtcMs(runAt, timezone);
-    if (Number.isNaN(ms) || ms <= Date.now()) return { ok: false, reason: "past_time" };
+    if (Number.isNaN(ms) || runAt.endsWith("Z") || ms <= Date.now()) {
+      return { ok: false, reason: "past_time" };
+    }
   }
 
   const minted = mintTriggerScheduleProposalToken(
@@ -350,7 +351,9 @@ export async function reproposeExpiredSchedule(
  * means, which is the one thing §VI's "confirm what you see" cannot survive.
  * Closing it is its own issue.
  */
-export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
+export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
+  // A server action passes on whatever the request holds.
+  if (typeof naive !== "string") return NaN;
   const padded = naive.length === 16 ? `${naive}:00` : naive;
   const namesInstant = naive.endsWith("Z");
   const asUtcMs = new Date(namesInstant ? naive : `${padded}Z`).getTime();
@@ -382,6 +385,7 @@ export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
     `${get("year")}-${get("month")}-${get("day")}T${tzHour}:${get("minute")}:${get("second")}Z`,
   ).getTime();
   if (Number.isNaN(inTzMs)) return NaN;
-  return asUtcMs + (asUtcMs - inTzMs);
+  // The parts hold whole seconds, so the offset is taken from the whole second.
+  return asUtcMs + (Math.floor(asUtcMs / 1000) * 1000 - inTzMs);
 }
 
