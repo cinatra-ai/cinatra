@@ -77,42 +77,35 @@ const TOKEN_TTL_SECONDS = 30 * 60;
 /**
  * The MINT CLOCK is quantized (cinatra#2771 lever 2).
  *
- * THE PROBLEM. This token is not only an Authorization header — it is a VALUE
- * INSIDE THE REQUEST PREFIX. The chat turn hands the provider one hosted MCP
- * reference, that reference carries `headers.Authorization`, and it is the
- * FIRST entry of the turn's tool array. Providers cache the longest matching
- * request prefix, so a token whose bytes change re-bills every byte after it —
- * which, for the first tool, is the whole tool catalog. With a second-resolution
- * `iat`/`exp` the bytes changed on essentially every turn, so a ~24k-token
- * prefix was billed cold each time no matter how close together the turns were.
+ * WHERE IT STILL HOLDS. Two tokens of one person are byte-identical when both are
+ * made in the same 5 minutes AND neither names a run. That is the box under a run
+ * (`src/lib/lifecycle/run-window-turn.ts`). The token of a chat answer names its
+ * run since cinatra#7964: it is the same for all steps of that answer, and
+ * different for the next answer.
  *
- * THE FIX. Floor `iat` to a bucket. Every turn that starts inside one bucket
- * mints a BYTE-IDENTICAL token, so the prefix is reusable; a turn in the next
- * bucket mints a new one. The bucket is 5 minutes, matching the provider cache
- * window this is meant to land inside.
+ * WHY IT MATTERS. This token is not only an Authorization header. It is a VALUE
+ * INSIDE THE REQUEST. The turn hands the provider one hosted MCP reference, that
+ * reference carries the token, and it is the FIRST entry of the turn's tool array.
+ * A provider caches the longest matching prefix of a request. If the bytes of the
+ * token count for that prefix, a new token bills every byte after it again: about
+ * 24k tokens of tool catalog and system text (cinatra#2771).
+ *
+ * DO THEY COUNT? AT OPENAI THEY DID NOT. Both builds that cinatra#2847 compared
+ * made a new token every second, and still 9,600 of 9,893 input tokens came from
+ * the cache. FOR ANTHROPIC IT IS OPEN: the adapter sends the token beside the tools,
+ * as `authorization_token` in `mcp_servers`. The documentation says that a changed
+ * tool definition makes the cached prefix invalid; it does not say whether this
+ * field belongs to it, and nobody has measured it.
  *
  * WHY THIS DOES NOT WIDEN ANYTHING. `exp` is derived from the SAME floored
  * value, so the token's lifetime is exactly `TOKEN_TTL_SECONDS` as before and
- * its wall-clock expiry is never LATER than an unquantized mint's would be —
+ * its wall-clock expiry is never LATER than an unquantized mint's would be:
  * at worst it is one bucket EARLIER. Worst-case remaining validity at mint is
  * therefore 25 minutes, still an order of magnitude beyond the 120 s turn
  * ceiling. Nothing about the claims, the signature, or the verifier changes.
  *
- * WHAT IT DOES NOT DO, STATED PLAINLY. Quantization is not a guarantee, it is a
- * bound. Two turns 2 s apart that straddle a bucket boundary still get different
- * bytes, so at most ONE turn per bucket can miss on this account instead of
- * essentially every turn. Any quantization has that boundary — a longer bucket
- * moves it, it does not remove it — and removing it entirely would mean taking
- * the rotating credential out of the cache-sensitive part of the request, which
- * is a provider-transport question, not a mint-clock one. The honest claim is
- * therefore: a large reduction in avoidable misses, not "caching is now on".
- *
- * SINCE cinatra#7964 THE TOKEN OF AN ANSWER NAMES ITS RUN, so each answer has its
- * own bytes; only tokens without a run still repeat. The one measurement there is
- * (cinatra#2847) says that this costs nothing at OpenAI: both builds it compared
- * made a new token every second, and 9,600 of 9,893 input tokens were still read
- * from the cache. The Anthropic adapter sends the token beside the tools, in
- * `mcp_servers`; no measurement exists there.
+ * IT IS A BOUND, NOT A GUARANTEE. Two turns 2 s apart that straddle a bucket
+ * boundary still get different bytes, whatever the length of the bucket.
  */
 const TOKEN_ISSUE_BUCKET_SECONDS = 5 * 60;
 const AUTH_BASE_PATH = "/api/auth";
@@ -186,9 +179,8 @@ export function issueChatMcpActorToken(
   input: ChatMcpActor,
   options: ChatMcpActorTokenOptions = {},
 ): string {
-  // Quantized, not raw: see TOKEN_ISSUE_BUCKET_SECONDS. Two turns inside one
-  // bucket produce the same bytes, so the provider can reuse the prefix that
-  // carries this header.
+  // Quantized, not raw: see TOKEN_ISSUE_BUCKET_SECONDS, also for the tokens that
+  // are still equal.
   const issuedAt = chatMcpActorTokenIssuedAt(Date.now());
   const audience = options.audience ?? issueAudience();
   const header = { alg: "HS256", typ: "JWT" };
