@@ -79,6 +79,7 @@ const ACTOR_CTX = {
 const OWN_RUN = { id: RUN_ID, templateId: "tmpl-blog", runBy: "user-widget", orgId: "org-widget", authPolicy: null, status: "pending_approval" };
 const TEMPLATE = { id: "tmpl-blog", name: "Blog agent", publishRows: { post: [{ label: "Title", input: "title" }] } };
 const PARKED = { id: "d1", runId: RUN_ID, nodeId: "post", status: "parked", surfacedValues: { title: "Spring launch" },
+  declaredRows: TEMPLATE.publishRows.post,
   decidedBy: null, decisionNote: null };
 const PENDING = {
   state: "pending",
@@ -250,6 +251,7 @@ describe("the artifacts row's widget address", () => {
   };
   const ARTIFACTS_PARKED = {
     ...PARKED,
+    declaredRows: ARTIFACTS_TEMPLATE.publishRows.post,
     surfacedValues: { title: "Spring launch", reviewTargets: [{ artifactId: "art-1", representationRevisionId: "rev-1" }] },
   };
   type ArtifactsRow = { kind: "artifacts"; label: string; ref: string | null; islandSrc: string | null };

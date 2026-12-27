@@ -46,7 +46,7 @@ const wrote = (over: Partial<RunMadeArtifactRow> = {}): RunMadeArtifactRow => ({
   artifactId: "art_1",
   title: "Why migrations are the hardest part",
   href: "/artifacts/art_1",
-  extension: "@cinatra-ai/blog-post-artifact:post",
+  extension: "@example/field-note-artifact:post",
   typeLabel: "Blog post",
   revision: 1,
   mime: "text/markdown",
@@ -82,7 +82,7 @@ describe("§I.2 — every row carries the four things the drawing names", () => 
     );
     expect(row.querySelector("[data-run-made-row-type]")?.textContent).toBe("Blog post");
     const meta = row.querySelector("[data-run-made-row-revision]")?.textContent ?? "";
-    expect(meta).toContain("@cinatra-ai/blog-post-artifact:post");
+    expect(meta).toContain("@example/field-note-artifact:post");
     expect(meta).toContain("revision 1");
     expect(meta).toContain("text/markdown");
     const open = row.querySelector("[data-run-made-open]") as HTMLAnchorElement | null;

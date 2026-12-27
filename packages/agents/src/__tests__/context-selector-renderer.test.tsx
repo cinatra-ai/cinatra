@@ -29,7 +29,7 @@ const CANDIDATE_USER: ContextSelectorCandidate = {
   artifactId: "art-user",
   representationRevisionId: "rep-user",
   semanticAssertionId: "sa-user",
-  extension: "@cinatra-ai/marketing-icp-artifact",
+  extension: "@example/buyer-profile-artifact",
   sourceScope: "user",
   ownerId: "user-1",
   displayName: "My ICP",
@@ -39,7 +39,7 @@ const CANDIDATE_ORG: ContextSelectorCandidate = {
   artifactId: "art-org",
   representationRevisionId: "rep-org",
   semanticAssertionId: "sa-org",
-  extension: "@cinatra-ai/marketing-icp-artifact",
+  extension: "@example/buyer-profile-artifact",
   sourceScope: "organization",
   ownerId: "org-a",
   displayName: "Default ICP",
@@ -49,7 +49,7 @@ const CANDIDATE_PROJECT: ContextSelectorCandidate = {
   artifactId: "art-proj",
   representationRevisionId: "rep-proj",
   semanticAssertionId: "sa-proj",
-  extension: "@cinatra-ai/marketing-icp-artifact",
+  extension: "@example/buyer-profile-artifact",
   sourceScope: "project",
   ownerId: "user-1",
   displayName: "Project ICP",
@@ -133,7 +133,7 @@ describe("ContextSelectorRenderer — accumulate mode (multi-pick)", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -160,7 +160,7 @@ describe("ContextSelectorRenderer — accumulate mode (multi-pick)", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -188,7 +188,7 @@ describe("ContextSelectorRenderer — accumulate mode (multi-pick)", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -216,7 +216,7 @@ describe("ContextSelectorRenderer — accumulate mode (multi-pick)", () => {
             selectionMode: "interactive",
             maxItems: 2,
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -252,7 +252,7 @@ describe("ContextSelectorRenderer — override mode (single-pick)", () => {
             resolutionMode: "override",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -281,7 +281,7 @@ describe("ContextSelectorRenderer — override mode (single-pick)", () => {
             resolutionMode: "override",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -308,7 +308,7 @@ describe("ContextSelectorRenderer — readableOnly badge", () => {
             selectionMode: "interactive",
             readableOnly: true,
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -335,7 +335,7 @@ describe("ContextSelectorRenderer — payload and validation invariants", () => 
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -381,7 +381,7 @@ describe("ContextSelectorRenderer — payload and validation invariants", () => 
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -418,7 +418,7 @@ describe("ContextSelectorRenderer — payload and validation invariants", () => 
             selectionMode: "interactive",
             minItems: 1,
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -444,7 +444,7 @@ describe("ContextSelectorRenderer — payload and validation invariants", () => 
             selectionMode: "interactive",
             maxItems: 2,
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -475,7 +475,7 @@ describe("ContextSelectorRenderer — payload and validation invariants", () => 
             selectionMode: "interactive",
             minItems: 1,
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -502,7 +502,7 @@ describe("ContextSelectorRenderer — clear selection", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -539,7 +539,7 @@ describe("ContextSelectorRenderer — disabled state", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -571,7 +571,7 @@ describe("ContextSelectorRenderer — humanized title (cinatra#2411)", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
@@ -596,7 +596,7 @@ describe("ContextSelectorRenderer — humanized title (cinatra#2411)", () => {
             resolutionMode: "accumulate",
             selectionMode: "interactive",
             acceptedArtifactExtensions: [
-              "@cinatra-ai/marketing-icp-artifact",
+              "@example/buyer-profile-artifact",
             ],
           },
         }}
