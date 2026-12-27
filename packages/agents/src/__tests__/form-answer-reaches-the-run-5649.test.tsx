@@ -115,8 +115,11 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 // The session read of the action is stood in for; the approve core is the real one.
+// The values of every approval the screens sent, as they reach the server action.
+const approvedValues = vi.hoisted(() => [] as unknown[]);
 vi.mock("../actions", () => ({
   approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?]) => {
+    approvedValues.push(args[1]);
     const { approveReviewTaskInternal } = await import("../review-task-actions");
     await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3]);
   },
@@ -507,13 +510,16 @@ it("conversation card: Continue waits for the paused question's minimum length a
   expect(sentText()).toBe("abcde");
 });
 
-it("stepper: the declared fields are what the run resumes with, also where the values travel as a note too", async () => {
+it("stepper: the declared fields are what the run resumes with, and no note is built from the step's name", async () => {
+  approvedValues.length = 0;
   ask(FINAL_LIST, { type: "object", properties: { listName: text, note: text }, required: ["listName"] });
   SURFACES.find(([name]) => name === "stepper")![1]();
   await waitFor(() => expect(document.body.textContent).toContain("Name it"));
   fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Name it")!);
   await pressContinue();
   expect(sentText()).toBe(JSON.stringify({ listName: "Spring" }));
+  expect(approvedValues).toHaveLength(1);
+  expect(approvedValues[0]).not.toHaveProperty("approvalNote");
 });
 
 // cinatra#5291: a step that declares its choice sends the picked ids as they are,
@@ -718,7 +724,6 @@ describe("the server never turns a missing answer into an approval", () => {
   });
 
   // The call names no renderer: the code before cinatra#5291 read one for the list step.
-  // red-first-expect: Cannot read properties of undefined (reading 'endsWith')
   it("files join the answer, and never the approval marker in its place", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,
