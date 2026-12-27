@@ -146,19 +146,13 @@ import {
   readMediaInputStatement,
   streamFetchWithSizeCap,
 } from "./_llm-dispatch";
+import { splitToolboxIds } from "./_toolboxes";
 import {
   BridgeUrlError,
   isUrlHostListed,
   validateExternalUrl,
 } from "./_url-validation";
 import { safeFetch } from "./_safe-fetch";
-
-// Built-in provider tool names travel in the same `toolbox_ids` list as
-// MCP toolbox IDs. The bridge route partitions on this set: members route
-// to `extraTools` as provider-native tools; non-members route to
-// `declaredToolboxIds` (resolved by resolveMcpToolsForDeclaredIds against
-// "cinatra-mcp" + external registry).
-const BUILT_IN_BRIDGE_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 
 // ---------------------------------------------------------------------------
 // Unified LLM Bridge
@@ -2306,26 +2300,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
     let result;
     try {
-      // Partition the caller's `toolbox_ids` into MCP IDs vs built-in
-      // provider tool names.
-      // `resolveMcpToolsForDeclaredIds` (registry.ts) only handles
-      // `"cinatra-mcp"` + external MCP server ids, so a built-in like
-      // `"web_search"` would silently fall through. Built-in names are
-      // mapped to provider tools and routed via `extraTools` instead.
-      const allDeclaredToolboxIds = body.toolbox_ids ?? ["cinatra-mcp"];
-      const builtInToolNames = allDeclaredToolboxIds.filter((id) =>
-        BUILT_IN_BRIDGE_TOOLS.has(id),
-      );
-      const mcpToolboxIds = allDeclaredToolboxIds.filter(
-        (id) => !BUILT_IN_BRIDGE_TOOLS.has(id),
-      );
-      for (const name of builtInToolNames) {
-        if (name === "web_search") {
-          // Provider-native web_search tool; OpenAI emits { type: "web_search" }.
-          extraTools.push({ type: "web_search" });
-        }
-        // No-op for unknown built-ins — defensive guard for future additions.
-      }
+      // The caller's `toolbox_ids`: MCP ids go to `resolveMcpToolsForDeclaredIds`,
+      // built-in names travel as provider tools in `extraTools`.
+      const { mcpToolboxIds, builtInTools } = splitToolboxIds(body.toolbox_ids);
+      extraTools.push(...builtInTools);
       // Parse the WayFlow text-only user envelope (`{text, attachments}`)
       // and merge with top-level body.attachments; build the resolver ports
       // scoped to run.orgId (NEVER the bridge-token actor's org, because

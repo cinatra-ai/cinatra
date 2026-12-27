@@ -1734,7 +1734,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         const step = { ...make("consumer"), data: toolboxes ? { toolbox_ids: toolboxes } : {} };
         const policy = await modelPolicy(JSON.stringify(flowOf([step], [NOTES_SLOT])), "consumer", madeUpServed);
         expect(policy.kind).toBe(make === consumerStep ? "undeclared" : "declared");
-        const { declaredToolboxIds, extraTools } = toolboxesOf(step);
+        const { declaredToolboxIds, extraTools } = await toolboxesOf(step);
         for (const { provider } of WAYS) {
           captured = undefined;
           const injectedSkills = await injectedSetPromise();
@@ -1769,14 +1769,12 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
   }, 60_000);
 });
 
-/** The toolboxes of a model step, split as the model bridge splits them (src/app/api/llm-bridge/route.ts). */
-function toolboxesOf(node: Json): { ids: string[]; declaredToolboxIds: string[]; extraTools: LlmTool[] } {
-  const ids: string[] = isObject(node.data) && Array.isArray(node.data.toolbox_ids) ? node.data.toolbox_ids : ["cinatra-mcp"];
-  return {
-    ids,
-    declaredToolboxIds: ids.filter((id) => id !== "web_search"),
-    extraTools: ids.includes("web_search") ? [{ type: "web_search" }] : [],
-  };
+/** The toolboxes a model step names, and what the model bridge sends for them, read through the bridge's own function. */
+async function toolboxesOf(node: Json): Promise<{ ids: string[]; declaredToolboxIds: string[]; extraTools: LlmTool[] }> {
+  const { splitToolboxIds } = await import("@/app/api/llm-bridge/_toolboxes");
+  const named: string[] | undefined = isObject(node.data) && Array.isArray(node.data.toolbox_ids) ? node.data.toolbox_ids : undefined;
+  const { mcpToolboxIds, builtInTools } = splitToolboxIds(named);
+  return { ids: named ?? mcpToolboxIds, declaredToolboxIds: mcpToolboxIds, extraTools: builtInTools };
 }
 
 // --- the pinned fleet -------------------------------------------------------
@@ -1924,7 +1922,7 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
           continue;
         }
         if (policy.kind !== "declared") continue;
-        const { ids, declaredToolboxIds, extraTools: builtins } = toolboxesOf(node as Json);
+        const { ids, declaredToolboxIds, extraTools: builtins } = await toolboxesOf(node as Json);
         const listed = (node.metadata as { cinatra?: { tools?: unknown } } | undefined)?.cinatra?.tools;
         const needsSearch = ids.includes("web_search") || (Array.isArray(listed) && listed.includes("web_search"));
         for (const id of declaredToolboxIds) {
@@ -1980,6 +1978,12 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
       `${MADE_UP}: ${FLOW_REL} made-up-step: unexpected toolbox records`,
       `${MADE_UP}: ${FLOW_REL} made-up-step: unexpected toolbox archive`,
     ]);
+  });
+
+  it("(a) a model step inside an optional step that names a toolbox twice keeps it", async () => {
+    const step = { ...modelStep("made-up-step"), data: { toolbox_ids: ["web_search", "cinatra-mcp", "web_search", "cinatra-mcp"] } };
+    const agent = { name: MADE_UP, flow: flowOf([asOptionalStep(step)]), served: madeUpServed };
+    expect(await optionalOfferFindings([agent])).toEqual([]);
   });
 
   it("(a) a model step inside an optional step of a pinned agent gets only Cinatra's reads and built-ins", async () => {
