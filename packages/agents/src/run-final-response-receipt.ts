@@ -121,7 +121,7 @@ export async function recordRunFinalResponseInTx(tx: GuardedRunTx, runId: string
   } catch (err) {
     // The database's own reason: the query error around it holds the answer's text.
     const cause = (err as { cause?: unknown } | null)?.cause ?? err;
-    console.warn(`[run-final-response-receipt] run=${runId} could not store the answer:`, cause instanceof Error ? cause.message : "unknown error");
+    console.warn("[run-final-response-receipt] run=%s could not store the answer: %s", runId, cause instanceof Error ? cause.message : "unknown error");
   }
 }
 
