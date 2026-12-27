@@ -647,27 +647,9 @@
       "reason": "The one-shot backfill selects the dashboard twin rows by the dashboard pack's type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     },
     {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
-      "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
       "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-shaped-core-domain",
-      "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
-      "files": {
-        "packages/agents/src/campaign-recipients-review-renderer.tsx": 669
-      }
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -1805,11 +1787,6 @@
       "rule": "settings-id-key-in-core",
       "key": "src/lib/connector-config-secret-fields.ts::google_oauth vs SECRET_CONFIG_FIELDS (object key)",
       "reason": "The list of secret settings fields is keyed by the settings id of one connector. It stood in core when this rule landed (cinatra#7395). The declaration of the extension replaces it."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
       "rule": "unbounded-host-service-member",
