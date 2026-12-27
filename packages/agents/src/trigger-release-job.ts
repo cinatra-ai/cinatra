@@ -63,7 +63,7 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 // Behavior:
 //   triggerType "scheduled" / "immediate":
 //     Check access before the first release of an independent run. A refusal
-//     fails the waiting run under the claim. An unavailable check throws.
+//     leaves the gate closed. An unavailable check throws.
 //     Open the gate and enqueue armed or already queued runs. A setup form
 //     still awaiting input can use the released gate when setup finishes.
 //
@@ -141,8 +141,7 @@ export async function runAgentRunTriggerReleaseJob(
   }
   // pmAction === "fire" → fall through to the normal release logic below.
 
-  // Share the preflight snapshot. Recurring setup and a one-off refusal
-  // re-read the run under the claim before acting on its status.
+  // Recurring setup also reads the run under the claim before copying it.
   const runForFire = await readAgentRunById(data.runId);
 
   // ---------- Dispatch-freeze pre-check (cinatra#1940 P3, Decision 1) ----------
@@ -372,6 +371,9 @@ export async function runAgentRunTriggerReleaseJob(
         );
       });
     } catch (err) {
+      // The start check already audited this refusal before creating a copy.
+      // Complete this tick so a retry cannot start it after access changes.
+      if (isScopeDenial(err) && err.reason === "not_in_access_setting") return;
       if (err instanceof TriggerClaimUnavailableError) {
         // Somebody else is deciding about this schedule right now. SKIPPING is
         // the safe answer for a tick: nothing is written, the scheduler stays,
@@ -444,26 +446,9 @@ export async function runAgentRunTriggerReleaseJob(
             userId: runForFire.runBy,
           });
         } catch (err) {
-          // Unavailable memberships propagate to BullMQ before any gate or run write.
           if (!isScopeDenial(err)) throw err;
-          const current = await readAgentRunById(data.runId);
-          if (!current) return false;
-          const { status } = current;
-          if (status !== "armed" && status !== "queued" && !(status === "pending_approval" && runSetupIsOpen(current))) {
-            return false;
-          }
-          try {
-            await transitionRunStatus(
-              data.runId,
-              status,
-              "failed",
-              { error: "The agent’s access settings do not allow this start." },
-              mintTriggerReleaseAuthority(current.orgId),
-              { unreleasedTrigger: live },
-            );
-          } catch (failure) {
-            if (!(failure instanceof RunTransitionError && failure.code === "stale_from_status")) throw failure;
-          }
+          // The start check recorded the refusal. Setup can alternate between
+          // queued and pending_approval outside this claim. Leave the gate closed.
           return false;
         }
       }

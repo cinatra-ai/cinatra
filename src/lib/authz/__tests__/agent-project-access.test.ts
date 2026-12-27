@@ -75,13 +75,8 @@ describe("resolveAgentProjectAccess", () => {
     expect(d).toEqual({ granted: false });
   });
 
-  // NOTE: fail-closed-on-throw (legacy schema with no bindings table) is
-  // verified by code inspection — the helper wraps the query in try/catch and
-  // returns { granted: false }. A unit assertion for it is omitted because
-  // vitest's shared-mock + unhandled-rejection detector produces a false
-  // positive when the shared executeMock is switched to a throwing impl after
-  // prior resolved-value tests. The "no bindings" (empty rows) test above
-  // covers the equivalent deny path.
+  // agent-start-access-schedule-fire-7093.integration.test.ts covers a missing
+  // bindings table for both visibility and start checks on Postgres.
 });
 
 describe("an idle connection error on the agent project access pool (cinatra#4151)", () => {

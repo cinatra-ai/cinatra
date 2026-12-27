@@ -8,8 +8,6 @@ const state = vi.hoisted(() => ({
   visibility: "team:blue",
   midRun: false,
   setupQueued: false,
-  replaceOnExit: false,
-  failedSchedule: null as string | null,
   trigger: {
     runId: "run", triggerType: "scheduled", enabled: true, stoppedAt: null,
     jobSchedulerId: "trigger-release-run", updatedAt: new Date(),
@@ -21,7 +19,7 @@ const doubles = vi.hoisted(() => ({
   audit: vi.fn(),
   preflight: vi.fn(async () => ({ kind: "no-link" })),
   create: vi.fn(async () => ({ id: "copy", status: "pending_input", orgId: "org" })),
-  fail: vi.fn(async () => { state.failedSchedule = state.trigger.jobSchedulerId; }),
+  fail: vi.fn(),
   gate: vi.fn(),
   stamp: vi.fn(),
   enqueue: vi.fn(),
@@ -65,15 +63,7 @@ vi.mock("../trigger-store", () => ({
   markTriggerFiredInDb: doubles.stamp,
 }));
 vi.mock("../trigger-claim", () => ({
-  withTriggerClaim: async (_id: string, body: (live: unknown) => Promise<unknown>) => {
-    try {
-      return await body({ ...state.trigger });
-    } finally {
-      // A waiting save takes the claim at the earliest possible instant.
-      // The service refuses a replacement once the run has failed.
-      if (state.replaceOnExit && !state.failedSchedule) state.trigger.jobSchedulerId = "trigger-release-run-new";
-    }
-  },
+  withTriggerClaim: async (_id: string, body: (live: unknown) => Promise<unknown>) => body({ ...state.trigger }),
   TriggerClaimUnavailableError: class extends Error {},
 }));
 vi.mock("../trigger-gate", () => ({ markTriggerReleased: doubles.gate }));
@@ -102,7 +92,7 @@ beforeEach(() => {
   doubles.grants.mockReset().mockResolvedValue({ teamIds: ["blue"], projectGrants: [] });
   Object.assign(state, {
     midRun: false, setupQueued: false,
-    status: "armed", child: false, visibility: "team:blue", replaceOnExit: false, failedSchedule: null,
+    status: "armed", child: false, visibility: "team:blue",
   });
   Object.assign(state.trigger, {
     triggerType: "scheduled", jobSchedulerId: "trigger-release-run", releasedAt: null, lastFiredAt: null,
@@ -147,8 +137,8 @@ describe("one-off access at fire time", () => {
         expect(doubles.grants).toHaveBeenCalledTimes(retry ? 0 : value === "unreadable" ? 2 : 1);
         if (!retry && value === "no") {
           noStart();
-          expect(doubles.fail).toHaveBeenCalledWith("run", state.status, "failed", expect.anything(), {},
-            { unreleasedTrigger: state.trigger });
+          expect(doubles.fail).not.toHaveBeenCalled();
+          expect(doubles.audit).toHaveBeenCalledWith(expect.objectContaining({ decision: "denied", resourceType: "agent_run" }));
         } else {
           expect(doubles.fail).not.toHaveBeenCalled();
           expect(doubles.gate).toHaveBeenCalledWith("run");
@@ -172,14 +162,6 @@ describe("one-off access at fire time", () => {
       expect(doubles.enqueue).not.toHaveBeenCalled();
     });
   }
-
-  it("a save waiting at refusal cannot install its replacement before the failure", async () => {
-    state.replaceOnExit = true;
-    answer("no");
-    await fire();
-    expect(state.failedSchedule).toBe("trigger-release-run");
-    noStart();
-  });
 
   it("leaves a replacement installed during preflight alone", async () => {
     doubles.preflight.mockImplementationOnce(async () => {
@@ -221,7 +203,8 @@ describe("recurring access at fire time", () => {
           expect(doubles.grants).not.toHaveBeenCalled();
           noStart();
         } else if (value === "no") {
-          await expect(fire()).rejects.toMatchObject({ code: "AGENT_TEMPLATE_SCOPE_DENIED" });
+          await fire();
+          expect(doubles.audit).toHaveBeenCalledWith(expect.objectContaining({ decision: "denied", resourceType: "agent_run" }));
           noStart();
         } else {
           if (value === "unreadable") {

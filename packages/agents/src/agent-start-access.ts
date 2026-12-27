@@ -84,17 +84,16 @@ async function readAgentTemplateTrustedUserIds(template: StartTemplate): Promise
 /**
  * ADDITIVE project-scoped access: a write role on a project the agent is bound
  * to (project_agent_template_bindings) lets a person start it. It never takes
- * access away. A failed read grants nothing.
+ * access away. Propagate read errors so a start can be retried.
  */
 async function reachThroughProject(templateId: string, grants: Grants): Promise<ProjectReach | null> {
   if (grants.length === 0) return null;
-  try {
-    const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
-    const reach = await resolveAgentProjectAccess(templateId, { projectGrants: grants }, { minRole: "write" });
-    return reach.granted ? { projectId: reach.viaProjectId, role: reach.role } : null;
-  } catch {
-    return null;
-  }
+  const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
+  const reach = await resolveAgentProjectAccess(templateId, { projectGrants: grants }, {
+    minRole: "write",
+    throwOnReadError: true,
+  });
+  return reach.granted ? { projectId: reach.viaProjectId, role: reach.role } : null;
 }
 
 /** Does the credential itself carry this permission? One without scopes is not limited by them. */

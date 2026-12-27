@@ -493,6 +493,8 @@ export default defineConfig({
       // semantics: an unmirrored specifier does not reliably fail, it may
       // resolve through tsconfig paths to a different real module.
       "packages/mcp-server/src/**/__tests__/**/*.test.ts",
+      // Also gated by agents-integration-db. The DB exclusion below applies here.
+      "packages/agents/src/__tests__/agent-start-access-schedule-fire-7093.integration.test.ts",
       // chat-hitl S9k held-turn suite (cinatra#2824) — the PURE decision rules its
       // setup and its teardown both obey: the one `admin` predicate, the
       // membership identity `(organizationId, userId)`, the per-run snapshot
