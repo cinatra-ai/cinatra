@@ -28,11 +28,10 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   readTeamsForUser,
   readProjectGrantsForUser,
-  type ProjectGrant,
 } from "@/lib/better-auth-db";
 import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerPlatformRole } from "./frame-role-hints";
+import { ownRolesCountIn, resolveCallerPlatformRole, resolveStartProbeRoleHints } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -543,73 +542,45 @@ function skillResourceToCeilingFacets(
 }
 
 /**
- * Async adapter: resolves teamIds and projectIds from the DB, then delegates
- * to buildActorContextFromPrimitive.
+ * Async adapter: resolves the caller's teams, team roles, project grants and
+ * organization role in `orgId`, then delegates to buildActorContextFromPrimitive.
+ *
+ * A person's own call takes them from the one place the pages use
+ * (`resolveActorGrantsForUserInOrg`). A failed read gives no role and no
+ * membership. A call from a run, from another agent or with a bounded token
+ * gets the memberships without team roles.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
  * team:/project: visibility branch will deny legitimate members.
  * Callers must always resolve orgId from session first.
- *
- * NOTE: readTeamsForUser returns { id, name }[] — we map .id, NOT .teamId.
  */
 export async function actorContextFromMcpRequest(
   actor: PrimitiveActorContext,
   orgId?: string | null,
 ): Promise<ActorContext> {
-  let teamIds: string[] | undefined;
-  let projectGrants: ProjectGrant[] | undefined;
+  const { userId } = actor;
+  const requestCtx = mcpRequestContextStorage.getStore();
+  let standing: ActorRoleHints = {};
 
-  if (actor.userId && orgId) {
-    const teams = await readTeamsForUser(actor.userId, orgId);
-    teamIds = teams.map((t) => t.id);
-    // Route through the canonical resolver
-    // (owned ∪ accessed, role-by-authority, active-org-anchored). teamRoles
-    // is unavailable from public."teamMember" (no role column; verified
-    // better-auth-db.ts:93) — missing teamRoles degrades a team-owned
-    // implicit grant to {read, team} which is safe (never over-grants) and
-    // preserves the binary projectIds back-compat.
-    projectGrants = await readProjectGrantsForUser(actor.userId, orgId, {
-      teamIds,
-    });
+  if (userId && orgId) {
+    if (ownRolesCountIn(orgId, actor)) {
+      standing = await resolveStartProbeRoleHints(actor, orgId);
+    } else {
+      const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+      standing = { teamIds, projectGrants: await readProjectGrantsForUser(userId, orgId, { teamIds }) };
+      // The role the transport resolved counts only for its own person and
+      // organization; `orgId` is sometimes the organization of the resource.
+      if (requestCtx?.orgRole && requestCtx.orgId === orgId && requestCtx.userId === userId) {
+        standing.orgRole = requestCtx.orgRole;
+      }
+    }
   }
 
   // The caller's own platform role: without it the kernel's `platform_admin`
   // check inside requireResourceAccess never passes for an administrator.
   const platformRole = await resolveCallerPlatformRole(actor);
-
-  // Use the orgRole carried natively on the MCP request context (resolved
-  // once at transport context-build time) instead of re-resolving the
-  // membership row per gate. ORG-MATCH GUARD (fail closed): the carried role
-  // is only meaningful for the transport's own (userId, orgId) identity
-  // pair, but this adapter's `orgId` param is sometimes the RESOURCE's org
-  // (e.g. template.orgId at handlers.ts agent_template delete) — attaching a
-  // role resolved for a different org would mis-scope authority across
-  // orgs. Additionally require the store userId to match the envelope's
-  // actor.userId so a forwarded envelope for another principal never
-  // inherits the transport caller's role. On any mismatch the hint stays
-  // undefined and the kernel/gates keep their existing on-demand
-  // `resolveOrgRoleForUser` fallback behavior (never widens).
-  let orgRole: "org_owner" | "org_admin" | "member" | undefined;
-  const requestCtx = mcpRequestContextStorage.getStore();
-  if (
-    requestCtx?.orgRole &&
-    orgId != null &&
-    requestCtx.orgId === orgId &&
-    actor.userId != null &&
-    requestCtx.userId === actor.userId
-  ) {
-    orgRole = requestCtx.orgRole;
-  }
-
-  // Pass projectGrants (canonical axis); projectIds is derived inside
-  // buildActorContextFromPrimitive (single derivation).
-  const built = buildActorContextFromPrimitive(actor, orgId, {
-    teamIds,
-    projectGrants,
-    platformRole,
-    orgRole,
-  });
+  const built = buildActorContextFromPrimitive(actor, orgId, { ...standing, platformRole });
 
   // Thread the agent-run OBO scope-ceiling from the transport request frame onto
   // the kernel actor so `requireResourceAccess` can confine delegated skill reads
