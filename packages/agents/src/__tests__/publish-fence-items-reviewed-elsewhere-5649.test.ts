@@ -368,7 +368,6 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     fake.readable.clear();
     // red-first-expect: a revoked run-made item blocks the next call
     expect(await allowed(), "a revoked run-made item blocks the next call").toBe(false);
-    // red-first-expect: the refused call takes no claim
     expect(decisions.claimPublishCall, "the refused call takes no claim").toHaveBeenCalledTimes(1);
   });
 

@@ -862,7 +862,7 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
     expectNothingReleased();
   });
 
-  it("a decision written with no generation is the current attempt's, and is approved under the run's own generation", async () => {
+  it("a decision written with no generation belongs to no attempt, and is not released", async () => {
     storeMock.readAgentRunById.mockResolvedValue(run({ resetGeneration: 1 }));
     decisions.readOpenDecisionForRun.mockResolvedValue(decision({ runGeneration: null }));
     decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
@@ -870,7 +870,6 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
     // red-first-expect: Allow refuses a missing generation
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR }), "Allow refuses a missing generation").toEqual({ ok: false, code: "publish_review_not_approved" });
-    // red-first-expect: no release without a generation
     expect(decisions.decide, "no release without a generation").not.toHaveBeenCalled();
   });
 
