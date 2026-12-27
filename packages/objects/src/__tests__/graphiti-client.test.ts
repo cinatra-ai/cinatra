@@ -290,11 +290,15 @@ describe("graphiti-client (MCP)", () => {
       expect(mockClose).toHaveBeenCalledOnce();
     });
 
-    it("deleteEpisode and clearGraph resolve void on the acknowledgement", async () => {
+    it("deleteEpisode and clearGraph need the acknowledgement", async () => {
       mockCallTool.mockResolvedValue(mcpText({ message: "ok" }));
       const { deleteEpisode, clearGraph } = await import("../graphiti-client");
       await expect(deleteEpisode({ uuid: "ep-1" })).resolves.toBeUndefined();
       await expect(clearGraph({ group_ids: ["cinatra-default"] })).resolves.toBeUndefined();
+
+      mockCallTool.mockResolvedValue(mcpText({ anything: true }));
+      await expect(deleteEpisode({ uuid: "ep-1" })).rejects.toThrow("Graphiti delete_episode: not acknowledged");
+      await expect(clearGraph({ group_ids: ["cinatra-default"] })).rejects.toThrow("Graphiti clear_graph: not acknowledged");
     });
   });
 });
