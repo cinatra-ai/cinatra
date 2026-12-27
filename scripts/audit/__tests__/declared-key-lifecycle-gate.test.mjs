@@ -91,7 +91,7 @@ describe("a declared key core reads is on the list", () => {
     ["an empty object fallback", `const { newKey } = metadata?.cinatra ?? ({} as Block);`],
   ])("%s fails without the key and passes with it listed", async (_form, text) => {
     const r = await run({ [NEW]: text });
-    expect(r.ok).toBe(false);
+    expect(r.ok, "declared-key-lifecycle-gate reads this form").toBe(false);
     expect(r.text).toContain(`+ newKey, read in ${NEW}`);
     const listed = list({ knownKey: { crosses: [proof()] }, newKey: { crossesNone: "none" } });
     expect((await run({ [NEW]: text, [LIST]: listed })).text).toContain("OK");
