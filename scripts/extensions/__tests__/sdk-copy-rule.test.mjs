@@ -48,7 +48,9 @@ function gate(files) {
   return result.blocking;
 }
 
-describe.each([["file list", listed], ["repository check", gate]])("%s", (_, check) => {
+const CHECKS = [["file list", listed], ["repository check", gate]];
+
+describe.each(CHECKS)("%s", (_, check) => {
   it.each(PROVIDED)("reports %s in dependencies", (name) => {
     const found = check(packageOf({ dependencies: { "made-up-library": "^1.0.0", [name]: "^2.0.0" } }));
     expect(ofRule(found)).toEqual([{ file: "package.json", item: name }]);
@@ -60,15 +62,23 @@ describe.each([["file list", listed], ["repository check", gate]])("%s", (_, che
       expect(ofRule(check(packageOf({ dependencies: { [SDK]: "*" } }, {}, kind))), kind).toEqual([{ file: "package.json", item: SDK }]);
     }
   }, TIMEOUT);
+});
 
+describe("a manifest without a copy, in the file list and in the repository check", () => {
   // red-first-pin: the SDK as a peer or development dependency is no finding
   it("the SDK as a peer or development dependency is no finding", () => {
-    for (const field of ["peerDependencies", "devDependencies"]) expect(ofRule(check(packageOf({ [field]: { [SDK]: "^2.0.0" } }))), field).toEqual([]);
+    for (const [where, check] of CHECKS) {
+      for (const field of ["peerDependencies", "devDependencies"]) {
+        expect(ofRule(check(packageOf({ [field]: { [SDK]: "^2.0.0" } }))), `${where} ${field}`).toEqual([]);
+      }
+    }
   }, TIMEOUT);
 
   // red-first-pin: another library and a longer name are no finding
   it("another library and a longer name are no finding", () => {
-    expect(ofRule(check(packageOf({ dependencies: { "made-up-library": "^1.0.0", [`${SDK}-extra`]: "^1.0.0" } })))).toEqual([]);
+    for (const [where, check] of CHECKS) {
+      expect(ofRule(check(packageOf({ dependencies: { "made-up-library": "^1.0.0", [`${SDK}-extra`]: "^1.0.0" } }))), where).toEqual([]);
+    }
   }, TIMEOUT);
 });
 
