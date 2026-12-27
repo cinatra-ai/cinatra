@@ -296,6 +296,7 @@ describe("graphiti-client (MCP)", () => {
       await expect(deleteEpisode({ uuid: "ep-1" })).resolves.toBeUndefined();
       await expect(clearGraph({ group_ids: ["cinatra-default"] })).resolves.toBeUndefined();
 
+      // red-first-expect: promise resolved
       mockCallTool.mockResolvedValue(mcpText({ anything: true }));
       await expect(deleteEpisode({ uuid: "ep-1" })).rejects.toThrow("Graphiti delete_episode: not acknowledged");
       await expect(clearGraph({ group_ids: ["cinatra-default"] })).rejects.toThrow("Graphiti clear_graph: not acknowledged");
