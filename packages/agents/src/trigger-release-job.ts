@@ -34,6 +34,7 @@ import {
   readAgentRunById,
   readAgentTemplateById,
 } from "./store";
+import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import { runSetupIsOpen } from "./run-waits-for-schedule";
 import { firstScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
 import {
@@ -184,6 +185,13 @@ export async function runAgentRunTriggerReleaseJob(
       return;
     }
   }
+
+  // ---------- Install gate (cinatra#7648) ----------
+  // The question the Run button and `agent_run` ask, asked again at the set
+  // time: a disabled or uninstalled agent starts nothing. As in the gate below,
+  // the run stays as it is: a recurring schedule asks again at its next time, a
+  // one-off takes a new time.
+  if (runForFire && (await agentCannotRunAtItsTime(runForFire))) return;
 
   // ---------- Configuration-needs FIRE gate (cinatra #1057 ruling (b)) ----------
   // A scheduled/recurring trigger must NOT fire an agent whose REQUIRED
@@ -677,33 +685,11 @@ async function agentRunConfigBlockForTrigger(run: {
     if (!block) return null;
 
     // Decision record: the fire was refused because required connections are
-    // unconfigured. Best-effort — never let an audit-write failure change the
-    // fire decision.
-    try {
-      const { logAuditEvent, POLICY_VERSION } = await import("@/lib/authz");
-      void logAuditEvent({
-        actorPrincipalId: run.runBy ?? undefined,
-        actorPrincipalType: "system",
-        authSource: "scheduler",
-        resourceType: "agent_run",
-        resourceId: run.id,
-        operation: "create",
-        decision: "denied",
-        policyVersion: POLICY_VERSION,
-        runId: run.id,
-        organizationId: run.orgId ?? undefined,
-        metadata: {
-          via: "trigger-fire",
-          reason: block.code,
-          connectors: block.unconfiguredConnectors.map((c) => c.packageName),
-        },
-      });
-    } catch (auditErr) {
-      console.warn(
-        `[trigger-release] config-needs fire-gate audit write failed for run ${run.id} (continuing):`,
-        auditErr instanceof Error ? auditErr.message : auditErr,
-      );
-    }
+    // unconfigured.
+    await auditRefusedFire(run, {
+      reason: block.code,
+      connectors: block.unconfiguredConnectors.map((c) => c.packageName),
+    });
     return { unconfiguredConnectors: block.unconfiguredConnectors };
   } catch (err) {
     console.warn(
@@ -711,6 +697,60 @@ async function agentRunConfigBlockForTrigger(run: {
       err instanceof Error ? err.message : err,
     );
     return null;
+  }
+}
+
+/**
+ * Does the shared install gate refuse this run's agent now (cinatra#7648)?
+ * A status that cannot be read refuses nothing, as at the Run button.
+ */
+async function agentCannotRunAtItsTime(run: RefusedRun & { templateId: string }): Promise<boolean> {
+  try {
+    const template = await readAgentTemplateById(run.templateId);
+    if (!template) return false;
+    const refusal = await assertAgentPackageRunnable(
+      template.packageName,
+      template.packageName ?? template.name,
+      { packageVersion: template.packageVersion ?? null },
+    );
+    if (!refusal) return false;
+    console.warn(`[trigger-release] run ${run.id} NOT fired — ${refusal.error} (left as it is; audited)`);
+    await auditRefusedFire(run, { reason: "agent-not-runnable", package: template.packageName });
+    return true;
+  } catch (err) {
+    console.warn(
+      `[trigger-release] install gate errored for run ${run.id} — firing anyway (fail-open):`,
+      err instanceof Error ? err.message : err,
+    );
+    return false;
+  }
+}
+
+type RefusedRun = { id: string; runBy: string | null; orgId?: string | null };
+
+/** The audit record of a start a gate refused. A failure to write it never
+ *  changes the refusal. */
+async function auditRefusedFire(run: RefusedRun, why: Record<string, unknown>): Promise<void> {
+  try {
+    const { logAuditEvent, POLICY_VERSION } = await import("@/lib/authz");
+    void logAuditEvent({
+      actorPrincipalId: run.runBy ?? undefined,
+      actorPrincipalType: "system",
+      authSource: "scheduler",
+      resourceType: "agent_run",
+      resourceId: run.id,
+      operation: "create",
+      decision: "denied",
+      policyVersion: POLICY_VERSION,
+      runId: run.id,
+      organizationId: run.orgId ?? undefined,
+      metadata: { via: "trigger-fire", ...why },
+    });
+  } catch (auditErr) {
+    console.warn(
+      `[trigger-release] audit of a refused fire failed for run ${run.id} (continuing):`,
+      auditErr instanceof Error ? auditErr.message : auditErr,
+    );
   }
 }
 

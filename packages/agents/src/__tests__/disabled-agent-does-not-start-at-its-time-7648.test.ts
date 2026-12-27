@@ -1,0 +1,218 @@
+/**
+ * A DISABLED OR UNINSTALLED AGENT DOES NOT START AT ITS TIME (cinatra#7648).
+ *
+ * The Run button and `agent_run` ask whether the agent may run. The job that
+ * starts a run at its set time did not ask, so a schedule went on starting an
+ * agent that somebody had taken away.
+ *
+ * REAL CODE: the save of a schedule, its registration in the queue, the release
+ * job and the install gate. DOUBLES: the stores, the install records, the queue
+ * and the trigger claim, in memory.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const RUN = "run-7648";
+const AGENT = "@example/made-up-agent";
+const NEEDED = "@example/made-up-connector";
+
+const state = vi.hoisted(() => ({
+  run: {} as Record<string, unknown>,
+  trigger: null as null | Record<string, unknown>,
+  jobs: [] as Array<{ id: string; dueAt: number }>,
+  schedulers: new Set<string>(),
+  starts: [] as string[],
+  copies: 0,
+  installed: new Map<string, "active" | "archived">(),
+  statusFails: false,
+  audits: [] as Array<Record<string, unknown>>,
+}));
+
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readEffectiveStatusByPackageNames: async () => {
+    if (state.statusFails) throw new Error("the install records cannot be read (test)");
+    return new Map(state.installed);
+  },
+}));
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_MANIFEST: {
+    "@example/made-up-agent": {
+      packageName: "@example/made-up-agent", kind: "agent", version: "1.0.0", resolution: "guardedOptional",
+      dependencies: [{ packageName: "@example/made-up-connector", kind: "connector", requirement: "required", edgeType: "runtime" }],
+    },
+    "@example/made-up-connector": {
+      packageName: "@example/made-up-connector", kind: "connector", version: "1.0.0", resolution: "guardedOptional", dependencies: [],
+    },
+  },
+}));
+vi.mock("../store", async () => {
+  const { RunTransitionError } = await import("../run-status");
+  return {
+    RunTransitionError,
+    readAgentRunById: async () => ({ ...state.run }),
+    readAgentTemplateById: async () => ({
+      id: "template-1", orgId: "org-1", name: "Made-up agent", packageName: "@example/made-up-agent", packageVersion: "1.0.0", triggerMode: "full", gatedSteps: [],
+    }),
+    transitionRunStatus: async (runId: string, _from: string, to: string) => {
+      if (runId === state.run.id) state.run.status = to;
+    },
+    recordRunLifecycleMoment: async () => undefined,
+    createAgentRunPendingInput: async (input: object) => ({ ...input, id: `copy-${++state.copies}`, status: "pending_input" }),
+  };
+});
+vi.mock("../trigger-store", () => ({
+  readRunTriggerByRunId: async () => (state.trigger ? { ...state.trigger } : null),
+  createOrUpdateRunTrigger: async (input: { runId: string }) => {
+    if (input.runId !== state.run.id) return;
+    state.trigger = { releasedAt: null, stoppedAt: null, lastFiredAt: null, scheduledAt: null, cronExpression: null, ...state.trigger, ...input, updatedAt: new Date() };
+  },
+  deleteRunTriggerByRunId: async () => void (state.trigger = null),
+  markTriggerReleasedInDb: async (runId: string) => {
+    if (runId === state.run.id) Object.assign(state.trigger!, { releasedAt: new Date(), updatedAt: new Date() });
+  },
+  markTriggerFiredInDb: async () => undefined,
+  stopRunTriggerInDb: async () => undefined,
+}));
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (_runId: string, body: (live: unknown) => Promise<unknown>) => body(state.trigger ? { ...state.trigger } : null),
+}));
+vi.mock("@/lib/background-jobs", () => ({
+  BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release" },
+  enqueueBackgroundJob: async (_name: string, _data: unknown, options: { delay?: number; jobId: string }) =>
+    void state.jobs.push({ id: options.jobId, dueAt: Date.now() + (options.delay ?? 0) }),
+  ensureBackgroundJobRuntime: async () => ({
+    queue: {
+      upsertJobScheduler: async (id: string) => void state.schedulers.add(id),
+      removeJobScheduler: async (id: string) => state.schedulers.delete(id),
+      getJob: async () => null,
+    },
+  }),
+  getRedisConnection: async () => ({ set: async () => undefined, del: async () => undefined, exists: async () => 0 }),
+}));
+vi.mock("@/lib/agent-run-enqueue", () => ({
+  enqueueAgentRun: async ({ runId }: { runId: string }) => void state.starts.push(runId === state.run.id ? "the run" : "a copy"),
+  enqueueDepsForTemplate: () => ({}),
+}));
+vi.mock("@/lib/pm-integration-providers", () => ({
+  readRunTriggerPmState: async () => ({ kind: "no-provider" }),
+  syncRunTriggerPmTask: async () => undefined,
+  deleteRunTriggerPmTask: async () => undefined,
+}));
+vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
+vi.mock("@/lib/authz", async (orig) => ({
+  ...(await orig<typeof import("@/lib/authz")>()),
+  logAuditEvent: async (event: Record<string, unknown>) => void state.audits.push(event),
+}));
+vi.mock("@/lib/org-write/authority", async (orig) => ({
+  ...(await orig<typeof import("@/lib/org-write/authority")>()),
+  verifySessionAuthority: async () => ({}),
+}));
+vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({ mintTriggerReleaseAuthority: () => ({}) }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: async () => false }));
+vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: false }) }));
+
+import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
+import { setRunTriggerForActor } from "../trigger-service";
+
+type Change = Omit<Parameters<typeof setRunTriggerForActor>[1], "runId">;
+const save = (change: Change) => setRunTriggerForActor({ userId: "user-1", source: "ui" }, { runId: RUN, ...change });
+const daily: Change = { triggerType: "recurring", cronExpression: "0 10 * * *", timezone: "UTC" };
+const once = (time: string): Change => ({ triggerType: "scheduled", scheduledAt: time, timezone: "UTC" });
+
+/** The queue delivers the start of the daily schedule on this day. */
+async function theDailyTimeComes(day: string): Promise<void> {
+  const at = Date.parse(`${day}T10:00:00.000Z`);
+  vi.setSystemTime(at);
+  expect(state.schedulers.size).toBe(1);
+  await runAgentRunTriggerReleaseJob({ runId: RUN }, `repeat:${[...state.schedulers][0]}:${at}`);
+}
+/** The queue delivers the one job that waits for a set time. */
+async function theSetTimeComes(): Promise<void> {
+  expect(state.jobs).toHaveLength(1);
+  const job = state.jobs.pop()!;
+  vi.setSystemTime(job.dueAt);
+  await runAgentRunTriggerReleaseJob({ runId: RUN }, job.id);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-12T08:00:00.000Z") });
+  for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
+  Object.assign(state, {
+    run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", startedAt: null, runBy: "user-1", orgId: "org-1", inputParams: {} },
+    trigger: null, jobs: [], schedulers: new Set(), starts: [], copies: 0, statusFails: false, audits: [],
+    installed: new Map([[AGENT, "active"], [NEEDED, "active"]]),
+  });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const TAKEN_AWAY: Array<[string, () => void]> = [
+  ["disabled or uninstalled", () => void state.installed.set(AGENT, "archived")],
+  ["not installed", () => void state.installed.delete(AGENT)],
+  ["without an extension it needs", () => void state.installed.set(NEEDED, "archived")],
+];
+
+describe.each(TAKEN_AWAY)("the agent is %s when the time comes", (_what, takeAway) => {
+  it("a repeated schedule starts no copy, and starts one again once the agent can run -7648", async () => {
+    expect(await save(daily)).toMatchObject({ ok: true });
+    takeAway();
+    await theDailyTimeComes("2027-01-12");
+    expect([state.starts, state.copies]).toEqual([[], 0]);
+    expect(state.audits).toEqual([
+      expect.objectContaining({ decision: "denied", runId: RUN, metadata: expect.objectContaining({ reason: "agent-not-runnable" }) }),
+    ]);
+
+    state.installed.set(AGENT, "active").set(NEEDED, "active");
+    await theDailyTimeComes("2027-01-13");
+    expect(state.starts).toEqual(["a copy"]);
+  });
+
+  it("a one-off does not start, keeps waiting, and takes a new time -7648", async () => {
+    expect(await save(once("2027-01-12T10:00"))).toMatchObject({ ok: true });
+    takeAway();
+    await theSetTimeComes();
+    expect([state.starts, state.run.status, state.trigger!.releasedAt]).toEqual([[], "armed", null]);
+
+    state.installed.set(AGENT, "active").set(NEEDED, "active");
+    expect(await save(once("2027-01-12T12:00"))).toMatchObject({ ok: true });
+    await theSetTimeComes();
+    expect([state.starts, state.run.status]).toEqual([["the run"], "queued"]);
+  });
+});
+
+/** Both kinds of schedule start. */
+async function bothStart(): Promise<void> {
+  expect(await save(daily)).toMatchObject({ ok: true });
+  await theDailyTimeComes("2027-01-12");
+  expect(state.starts).toEqual(["a copy"]);
+
+  Object.assign(state, { trigger: null, starts: [] });
+  state.run.status = "pending_trigger";
+  expect(await save(once("2027-01-12T12:00"))).toMatchObject({ ok: true });
+  await theSetTimeComes();
+  expect(state.starts).toEqual(["the run"]);
+}
+
+describe("the start goes on", () => {
+  // red-first-pin: the start goes on when the install records cannot be read -7648
+  it("when the install records cannot be read -7648", async () => {
+    state.statusFails = true;
+    await bothStart();
+  });
+
+  // red-first-pin: the start goes on when the agent is not in the catalog and has no install record -7648
+  it("when the agent is not in the catalog and has no install record -7648", async () => {
+    const { STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
+    const catalog = STATIC_EXTENSION_MANIFEST as unknown as Record<string, unknown>;
+    const entry = catalog[AGENT];
+    delete catalog[AGENT];
+    state.installed.delete(AGENT);
+    try {
+      await bothStart();
+    } finally {
+      catalog[AGENT] = entry;
+    }
+  });
+});
