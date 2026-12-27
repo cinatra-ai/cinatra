@@ -28,6 +28,7 @@
     "./icons": "./src/icons.tsx",
     "./tabs": "./src/tabs.tsx",
     "./section-header": "./src/section-header.tsx",
+    "./form-actions": "./src/form-actions.tsx",
     "./nango": "./src/nango.ts",
     "./toast": "./src/toast.ts",
     "./use-mode": "./src/use-mode.ts",

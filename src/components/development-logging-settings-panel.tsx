@@ -1,3 +1,4 @@
+import { FormActions } from "@/components/form-actions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -13,6 +14,8 @@ type DevelopmentLoggingSettingsPanelProps = {
   action: (formData: FormData) => void | Promise<void>;
   clearAction: (formData: FormData) => void | Promise<void>;
 };
+
+const CLEAR_FORM_ID = "clear-log-entries";
 
 export function DevelopmentLoggingSettingsPanel({
   providers,
@@ -48,17 +51,15 @@ export function DevelopmentLoggingSettingsPanel({
           </Label>
         ))}
 
-        <div className="flex flex-wrap gap-3">
-          <Button type="submit">Save logging administration</Button>
-          <Button
-            variant="destructive"
-            formAction={clearAction}
-            formNoValidate
-          >
+        <FormActions main={<Button type="submit">Save logging administration</Button>}>
+          {/* The button belongs to the form below. In this form it would be the
+              first submit button, and the Enter key would press it. */}
+          <Button type="submit" form={CLEAR_FORM_ID} variant="destructive">
             Delete all log entries
           </Button>
-        </div>
+        </FormActions>
       </form>
+      <form id={CLEAR_FORM_ID} action={clearAction} className="hidden" />
     </section>
   );
 }

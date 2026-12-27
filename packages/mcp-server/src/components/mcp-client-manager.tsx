@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AppDialog } from "@/components/app-dialog";
+import { FormActions } from "@/components/form-actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -572,15 +573,17 @@ export function McpClientsDashboard(props: {
             <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{errorMessage}</p>
           ) : null}
 
-          <div>
-            <Button
-              type="button"
-              onClick={submitCreate}
-              disabled={isPending}
-            >
-              {isPending ? "Creating…" : "Create OAuth client"}
-            </Button>
-          </div>
+          <FormActions
+            main={
+              <Button
+                type="button"
+                onClick={submitCreate}
+                disabled={isPending}
+              >
+                {isPending ? "Creating…" : "Create OAuth client"}
+              </Button>
+            }
+          />
         </div>
         </CardContent>
       </Card>
@@ -773,13 +776,25 @@ export function McpClientDetailManager(props: {
             <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{errorMessage}</p>
           ) : null}
 
-          <div className="flex flex-col gap-3 sm:flex-row">
+          <FormActions
+            main={
+              <Button
+                type="button"
+                onClick={saveChanges}
+                disabled={isPending}
+              >
+                {isPending ? "Saving…" : "Save changes"}
+              </Button>
+            }
+          >
             <Button
               type="button"
-              onClick={saveChanges}
+              variant="ghost"
+              onClick={deleteClient}
               disabled={isPending}
+              className="text-destructive hover:text-destructive"
             >
-              {isPending ? "Saving…" : "Save changes"}
+              Delete client
             </Button>
             {!client.public ? (
               <Button
@@ -791,16 +806,7 @@ export function McpClientDetailManager(props: {
                 Rotate client secret
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={deleteClient}
-              disabled={isPending}
-              className="text-destructive hover:text-destructive"
-            >
-              Delete client
-            </Button>
-          </div>
+          </FormActions>
         </div>
         </CardContent>
       </Card>

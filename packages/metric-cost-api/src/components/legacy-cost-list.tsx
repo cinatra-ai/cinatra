@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { FormActions } from "@/components/form-actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -169,14 +170,20 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                       <Input name="endDate" type="date" defaultValue={entry.endDate ?? ""}
                         className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground" />
                     </div>
-                    <Button type="submit"
-                      className="h-auto rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:bg-foreground hover:opacity-90">
-                      Save
-                    </Button>
-                    <Button type="button" onClick={() => setEditingId(null)}
-                      className="h-auto rounded-control px-4 py-1.5 text-sm font-medium text-muted-foreground transition hover:text-foreground">
-                      Cancel
-                    </Button>
+                    <FormActions
+                      className="ml-auto"
+                      main={
+                        <Button type="submit"
+                          className="h-auto rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:bg-foreground hover:opacity-90">
+                          Save
+                        </Button>
+                      }
+                    >
+                      <Button type="button" onClick={() => setEditingId(null)}
+                        className="h-auto rounded-control px-4 py-1.5 text-sm font-medium text-muted-foreground transition hover:text-foreground">
+                        Cancel
+                      </Button>
+                    </FormActions>
                   </form>
                 ) : (
                   /* Display row */

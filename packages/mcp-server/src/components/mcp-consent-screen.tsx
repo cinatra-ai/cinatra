@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { FormActions } from "@/components/form-actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 
@@ -157,16 +158,30 @@ export function McpConsentScreen(props: {
           <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{errorMessage}</p>
         ) : null}
 
-        <div className="flex flex-col gap-3 sm:flex-row">
+        <FormActions
+          main={
+            <Button
+              type="button"
+              onClick={() => {
+                submitConsent(true);
+              }}
+              disabled={isPending}
+              className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/[0.8] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isPending ? "Processing…" : "Authorize access"}
+            </Button>
+          }
+        >
           <Button
             type="button"
+            variant="ghost"
             onClick={() => {
-              submitConsent(true);
+              router.push(props.fallbackHref);
             }}
             disabled={isPending}
-            className="inline-flex items-center justify-center rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/[0.8] disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-semibold text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isPending ? "Processing…" : "Authorize access"}
+            Cancel
           </Button>
           <Button
             type="button"
@@ -179,18 +194,7 @@ export function McpConsentScreen(props: {
           >
             Deny access
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              router.push(props.fallbackHref);
-            }}
-            disabled={isPending}
-            className="inline-flex items-center justify-center rounded-full px-5 py-3 text-sm font-semibold text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            Cancel
-          </Button>
-        </div>
+        </FormActions>
       </div>
       </CardContent>
     </Card>
