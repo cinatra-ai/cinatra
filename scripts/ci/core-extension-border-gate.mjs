@@ -286,6 +286,8 @@
 //
 // MODULE CONSTANTS (cinatra#7326): read top-level constant names and plain string values.
 //
+// CALL ARGUMENTS (cinatra#7326): read the plain strings core hands to a call.
+//
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
@@ -5805,6 +5807,7 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5860,12 +5863,44 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
+/** One finding per called name and plain string argument of a file, for calls and `new`. An address
+ *  of `import(…)` or `require(…)` and a schema built from `z` are no arguments of this reading. */
+function callArgumentFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const visit = (n) => {
+    if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.expression.kind !== ts.SyntaxKind.ImportKeyword) {
+      const callee = unwrap(n.expression);
+      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      let root = callee;
+      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+      const other = ts.isIdentifier(root) && (root.text === "require" || root.text === "z");
+      for (const arg of other ? [] : (n.arguments ?? [])) {
+        const value = plainStringValue(arg);
+        if (value === null || /\s/.test(value) || WEB_LINK_RE.test(value)) continue;
+        const label = `argument ${value.replace(/\p{Cc}/gu, "")} of ${called}`;
+        if (seen.has(label)) continue;
+        seen.add(label);
+        const names = positionMatches(value, combined);
+        if (names.length) out.push(positionFinding({
+          rule: VENDOR_CALL_ARGUMENT_RULE, file, line: sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1,
+          label, message: "core hands a call a value named after an outside vendor",
+        }, names, baselineKeys));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
+  out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -6245,6 +6280,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
   "vendor-name-in-module-constant",
+  "vendor-name-in-call-argument",
   // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",

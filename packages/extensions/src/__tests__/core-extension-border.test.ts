@@ -9288,13 +9288,14 @@ function inspectVendorPositions(
   });
 }
 
-describe("core/extension border — five more vendor name positions", () => {
+describe("core/extension border — more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
   const IMPORT = "vendor-named-module-import";
   const CONSTANT = "vendor-name-in-module-constant";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT];
+  const ARGUMENT = "vendor-name-in-call-argument";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, ARGUMENT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9719,6 +9720,61 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(inspect(files, [{ rule: CONSTANT, key }]).violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
   });
 
+  const args = (text: string, path = file) => scan(ARGUMENT, { [path]: text }).map((found) => found.slice(`${path}::argument `.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/app/status/route.ts", "quill of getProviderSurface", 'export async function GET() {\n  const status = await getProviderSurface("quill")?.getStatus?.();\n  return Response.json(status ?? null);\n}'],
+    ["src/lib/readiness.ts", "quill-connector of loadConnectorModule", 'const mod = await loadConnectorModule<QuillModule>("quill-connector");'],
+    ["src/lib/key.ts", "connector_config:quill_connection of readValue", 'function readStoredKey() {\n  return readValue<{ apiKey?: unknown } | null>(\n    "connector_config:quill_connection",\n    null,\n  );\n}'],
+    ["src/lib/store.ts", "quill_skill_id of text", 'export const skills = pgTable("skills", { skillId: text("quill_skill_id").notNull() });'],
+    ["packages/sample/src/card.tsx", "/api/quill/connect of fetch", 'export function Card() {\n  return <button onClick={() => fetch("/api/quill/connect", { method: "POST" })} />;\n}'],
+  ])("refuses the argument of %s: %s", (path, label, text) => {
+    expect(args(text, path)).toEqual([`${label} carries quill`]);
+    expect(args(text.replaceAll("quill", "neutral"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, boolean, string[]]>([
+    ["a call", true, [
+      'run("quill")', 'run(1, "quill")', 'function a() { return run("quill") }', 'run(("quill" as const)!)', 'run("quill" satisfies Kind)', 'run<Kind>("quill")',
+      'pick(run("quill"))', '(run as Run)("quill")',
+    ]],
+    ["a member call", true, ['port.run("quill")', 'port?.run?.("quill")', 'a.b().run("quill")', 'port.run!("quill")']],
+    ["new", true, ['new run("quill")', 'throw new run("quill", { cause })']],
+    ["a template without a substitution", true, ["run(`quill`)"]],
+    ["a list or an object", false, ['run(["quill"])', 'run({ kind: "quill" })']],
+    ["a string that is not written out", false, ["run(`quill-${other}`)", 'run("qu" + "ill")', "run(quill)", "run(QUILL)"]],
+    ["a text or a web link", false, ['run("use quill")', 'run("https://quill.example")', 'run("//cdn.quill.example/x.js")']],
+    ["an address of a module", false, ['import("./quill")', 'require("./quill")', 'require.resolve("./quill")']],
+    ["a schema", false, ['z.literal("quill")', 'z.string().default("quill")', 'z.string().describe("quill")']],
+    ["a tag or an attribute", false, ["run`quill`", 'const x = <Run kind="quill" />']],
+    ["a value that only starts with a vendor", false, ['run("quilling")', 'run("tranquill")']],
+  ])("reads %s: %s", (_form, read, texts) => {
+    const path = "src/lib/run.tsx";
+    for (const text of texts) {
+      expect(args(text, path), text).toEqual(read ? ["quill of run carries quill"] : []);
+      expect(args(text.replaceAll("quill", "neutral"), path), text).toEqual([]);
+    }
+  });
+
+  it("reads a member that shares its name with the module loader", () => {
+    expect(args('slot.require("quill")')).toEqual(["quill of require carries quill"]);
+  });
+
+  it("names each value once per called name and leaves out control characters", () => {
+    expect(args('run("quill"); run("quill"); stop("quill"); (() => 1)("sable"); hash.update("brisk-digest\\0")')).toEqual([
+      "brisk-digest of update carries brisk", "quill of run carries quill", "quill of stop carries quill", "sable of a call carries sable",
+    ]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the arguments of %s: %i", (path, count) => {
+    expect(args('run("quill")', path)).toEqual(count ? ["quill of run carries quill"] : []);
+  });
+
   // The host of public package archives, whose download stays in core.
   const archiveHosts = [
     "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
@@ -9727,7 +9783,7 @@ describe("core/extension border — five more vendor name positions", () => {
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
 
-  it("matches all five ledgers to one scan and records an issue for each row", () => {
+  it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {

@@ -1926,8 +1926,30 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL,
-local functions and schema values.
+Later stages cover web links, migrations, table names in raw SQL, local functions and
+schema values.
+
+### `vendor-name-in-call-argument`
+
+In the same product code roots, the gate reads the plain strings that core hands to a call.
+
+| Written form | Read |
+| --- | --- |
+| `getSurface("quill")`, at any depth of the file and in any position of the arguments | yes |
+| `port.read("quill")` and `port?.read?.("quill")` | yes |
+| `new QuotaError("quill")` | yes |
+| ``getSurface(`quill`)`` without a substitution | yes |
+| `text("quill_id")` and other names of tables, columns and indexes in the query builder | yes |
+| A string in a list or an object that is handed over | no |
+| A template with a substitution, a joined string, or a name in place of the string | no |
+| A text with whitespace or a web link | no |
+| The address of `import("…")`, `require("…")` and `require.resolve("…")` | no, that is an import |
+| A schema that starts with `z.` | no |
+| A tagged template and an attribute of a component | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. Each value gives one place per
+called name and file, with the whole word and ledger rules above. Control characters are left out of
+the recorded name.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
