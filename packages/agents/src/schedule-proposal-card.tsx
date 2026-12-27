@@ -163,7 +163,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toast } from "@/lib/cinatra-toast";
 import { MISSED_START_EVENT, type MissedStartDetail } from "./missed-start-event";
-import { CalendarClock, Check, CircleAlert, Clock, Repeat, TriangleAlert, Zap } from "lucide-react";
+import { CalendarClock, Check, OctagonXIcon, Clock, Repeat, TriangleAlert, Zap } from "lucide-react";
 
 import type {
   LifecycleCardHost,
@@ -908,7 +908,7 @@ function useScheduleRefusal() {
     toast.error(title, { description: message });
     setRefusal(
       <Alert variant="destructive" data-conformance-id="schedule-proposal-refusal">
-        <CircleAlert />
+        <OctagonXIcon />
         <AlertTitle>{title}</AlertTitle>
         <AlertDescription>{message}</AlertDescription>
       </Alert>,

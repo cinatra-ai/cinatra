@@ -407,12 +407,13 @@ const missedStartKey = (runId: string) => `run-start-missed:${runId}`;
 export const runWaitNotifier: RunWaitNotifier = {
   async onStartMissed({ runId, at, reason, connections }) {
     await import("@/lib/notifications-host");
-    const { readAgentRunById } = await import("@cinatra-ai/agents");
+    const { readAgentRunById, readAgentTemplateById } = await import("@cinatra-ai/agents");
     const run = await readAgentRunById(runId);
     if (!run?.runBy) return;
     const { resolveAgentRunHref } = await import("@cinatra-ai/notifications/server");
     const href = await resolveAgentRunHref({ runId, tab: "schedule" });
-    const name = run.title?.trim();
+    const name = run.title?.trim()
+      || (await readAgentTemplateById(run.templateId).catch(() => null))?.name.trim();
     await tellRunOwner({ runId, userId: run.runBy, asStarter: true, missedStartAt: at }, {
       title: name ? `"${name}" did not start` : "A run did not start",
       body: reason === "connection" ? `Missing connection: ${connections.join(", ")}.`
