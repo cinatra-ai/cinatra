@@ -178,12 +178,7 @@ const postConnectorPlatformModules = [
   // and never spends it — that is what lets one message fill and, when the
   // person asks in so many words, submit.
   createBoundScreenFillMcpModule(),
-  // The schedule PROPOSAL producer (cinatra#2569, epic #2564 S5):
-  // schedule_proposal_render — the tool that fills S1's deliberately empty
-  // `trigger_schedule_proposal` producer allowlist. Read-only in the same sense
-  // as the pull primitives above: it mints a signed, opaque, expiring proposal
-  // token and returns a card envelope, and writes nothing. Arming happens only
-  // in a human session action carrying that token.
+  // The proposal keeps the inputs. Only Confirm creates a run and schedule.
   createScheduleProposalMcpModule(),
   // Project-manager pilot host tool seam (cinatra#1033 W3 / #1032 D3):
   // project_instantiate / project_tick_context / project_dispatch_worker as

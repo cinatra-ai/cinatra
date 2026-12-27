@@ -624,7 +624,7 @@ export async function actorContextFromMcpRequest(
 
 /**
  * Resolve the admin-standing inputs the non-published agent_template visibility
- * gate (`applyAgentTemplateVisibility` in ./store, admin-parity P4 cinatra#1129)
+ * gate (`applyAgentTemplateVisibility` in ./auth-policy-types, admin-parity P4 cinatra#1129)
  * needs from a Better Auth session: the acting user id, their platform role,
  * their ACTIVE-org role, and active org id. A `platform_admin` sees every
  * non-published template; an org admin/owner of a template's OWNING org sees

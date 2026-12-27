@@ -142,6 +142,14 @@ class FakeProposalAlreadyConsumedError extends Error {
   }
 }
 
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ inputParams: "{}" }] }) }) }),
+    update: () => ({ set: () => ({ where: () => ({ returning: async () => [{ key: "kept" }] }) }) }) },
+}));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
+}));
 vi.mock("../store", () => ({
   readAgentTemplateById: (...args: unknown[]) => readAgentTemplateById(...args),
   createAgentRunPendingInput: (...args: unknown[]) =>
@@ -168,6 +176,7 @@ vi.mock("../trigger-schedule-proposal-store", () => ({
   markInstallIntentDone: vi.fn(),
   parkInstallIntent: vi.fn(),
   readInstallIntent: (...args: unknown[]) => readInstallIntent(...args),
+  readProposalInputs: async () => ({ userId: USER, orgId: ORG, templateId: TEMPLATE, inputParams: "{}" }),
   readProposalConsume: (...args: unknown[]) => readProposalConsume(...args),
   releaseInstallIntent: vi.fn(),
   spendProposalWithinTx: (...args: unknown[]) => spendProposalWithinTx(...args),
@@ -284,7 +293,7 @@ beforeEach(() => {
   committedRuns.length = 0;
   runSeq = 0;
   readAgentTemplateById.mockResolvedValue({
-    id: TEMPLATE,
+    status: "published", id: TEMPLATE,
     name: "Weekly digest",
     packageName: "@cinatra-ai/weekly-digest",
     packageVersion: "1.0.0",

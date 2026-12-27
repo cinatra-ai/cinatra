@@ -1694,12 +1694,29 @@ export const agentRunTriggers = cinatraSchema.table("agent_run_triggers", {
 
 // ---------------------------------------------------------------------------
 // The trigger schedule PROPOSAL tables (cinatra#2569, epic #2564 S5).
-// DDL twin: the two CREATE TABLE statements in buildCreateStoreSchemaQueries
-// (src/lib/drizzle-store.ts), immediately after agent_run_triggers.
-//
-// Both are NEW tables — additive under migrations/README.md, so they ride the
-// idempotent bootstrap DDL and carry no numbered migration artifact.
+// All three are bootstrapped by src/lib/trigger-schedule-proposal-schema.ts.
 // ---------------------------------------------------------------------------
+
+// Every proposal keeps a row. Only stated inputs expire.
+export const triggerScheduleProposalInputs = cinatraSchema.table(
+  "trigger_schedule_proposal_inputs",
+  {
+    consumeKey: text("consume_key").primaryKey(),
+    orgId: text("org_id").notNull(),
+    userId: text("user_id").notNull(),
+    templateId: text("template_id").notNull(),
+    inputParams: text("input_params").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    expiryIdx: index("trigger_schedule_proposal_inputs_expiry_idx").on(t.expiresAt),
+  }),
+);
+
+export function proposalInputsExpired() {
+  const inputs = triggerScheduleProposalInputs;
+  return sql`(${inputs.inputParams} <> '{}' AND ${inputs.expiresAt} < now() - interval '7 days')`;
+}
 
 /**
  * The SINGLE-USE consume edge for a schedule proposal.

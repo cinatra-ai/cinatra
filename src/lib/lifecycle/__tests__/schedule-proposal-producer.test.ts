@@ -8,7 +8,7 @@
  *   - the producer tuple is exact — only the first-party server, only this tool;
  *   - the tool name carries no denied verb token, so the chat policy admits it
  *     WITHOUT weakening the backstop that makes the decision class unreachable;
- *   - propose writes nothing and every denial is the ONE generic sentence;
+ *   - propose creates no run and every access denial is the ONE generic sentence;
  *   - the confirm/adjust/arm class has no MCP primitive on any surface.
  */
 import { describe, it, expect, vi, beforeAll } from "vitest";
@@ -246,7 +246,7 @@ describe("the tool NAME keeps the decision-verb backstop intact", () => {
 });
 
 describe("the producer PROPOSES and nothing more", () => {
-  it("mints an envelope whose ref is the proposal token, and writes nothing", async () => {
+  it("mints an envelope whose ref is the proposal token", async () => {
     // The module is already loaded (the name constant is statically imported),
     // so the registry has to be reset before the mocks can take effect.
     vi.resetModules();
@@ -271,6 +271,8 @@ describe("the producer PROPOSES and nothing more", () => {
     expect(result.content[0].text).toContain("$cinatraLifecycleView");
     expect(result.content[0].text).toContain(REF);
     expect(proposeTriggerSchedule).toHaveBeenCalledWith({
+      role: null,
+      inputParams: {},
       templateId: "tpl-1",
       userId: "u1",
       orgId: "o1",

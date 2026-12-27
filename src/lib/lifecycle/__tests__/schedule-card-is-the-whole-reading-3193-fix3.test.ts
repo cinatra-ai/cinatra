@@ -41,6 +41,8 @@ describe("the producer tool tells the model the card is the whole reading", () =
 
   it("still says what the tool does — the rule is added, not substituted", () => {
     expect(SCHEDULE_PROPOSAL_TOOL_META.description).toContain("PROPOSE a schedule");
-    expect(SCHEDULE_PROPOSAL_TOOL_META.description).toContain("Creates NOTHING");
+    expect(SCHEDULE_PROPOSAL_TOOL_META.description).toContain("Only the person's Confirm creates a run and arms the schedule");
+    expect(SCHEDULE_PROPOSAL_TOOL_META.description).toContain("ask the person for them in the conversation and call again");
+    expect(SCHEDULE_PROPOSAL_TOOL_META.description).not.toContain("no server record");
   });
 });

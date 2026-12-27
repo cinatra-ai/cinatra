@@ -224,6 +224,17 @@ describe("the refusal for everyone else is unchanged, byte for byte", () => {
 // ---------------------------------------------------------------------------
 
 describe("Confirm on the expired card reaches the re-propose path", () => {
+  it.each(["expired", "proposal"])("shows changed inputs on the %s card", async phase => {
+    resolveProposalForReader.mockResolvedValue({ ...expiredResolution(), phase, canConfirm: true });
+    const renew = phase === "expired" ? reproposeExpiredSchedule : adjustTriggerSchedule;
+    const message = "This agent's inputs have changed. Ask again and state: Topic.";
+    renew.mockResolvedValue({ ok: false, reason: "cannot_start", message });
+    expect(await decideTriggerScheduleProposal({
+      ref: REF, op: "adjust", schedule: RECURRING, userId: "u-1", orgId: "org-1", role: "admin",
+    })).toEqual({ kind: "error", message });
+    expect(renew).toHaveBeenCalledWith(expect.objectContaining({ role: "admin" }));
+  });
+
   it("routes an EXPIRED prior to `reproposeExpiredSchedule`, never to the live Adjust", async () => {
     resolveProposalForReader.mockResolvedValue(expiredResolution());
     reproposeExpiredSchedule.mockResolvedValue({ ok: true, token: "fresh-ref", expiresAt: 42 });
@@ -241,6 +252,7 @@ describe("Confirm on the expired card reaches the re-propose path", () => {
     expect(reproposeExpiredSchedule).toHaveBeenCalledWith({
       // THE SUBJECT COMES FROM THE REF THE CARD WAS DRAWN WITH, never the body.
       priorToken: REF,
+      role: null,
       userId: "u-1",
       orgId: "org-1",
       schedule: RECURRING,

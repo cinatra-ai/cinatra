@@ -5,24 +5,22 @@ import "server-only";
 // Design: design@6c20871b4108176c1d0193f19ecd2947f6c6355f
 // `specs/app-lifecycle-cards.html` §VI.
 //
-// §VI in one line: "nothing exists until the reader confirms". Three acts:
-//
 //   PROPOSE  — the assistant reads a schedule out of what the user said and
-//              shows it. Writes NOTHING. The whole proposal is a signed,
-//              opaque, expiring token riding the turn.
+//              shows it. Creates no run and no schedule. The proposal is a
+//              signed, opaque, expiring token riding the turn; the stated
+//              inputs are kept beside it on the server.
 //   CONFIRM  — the reader presses Confirm. One transaction spends the proposal,
 //              creates the run pre-dispatch, and records the schedule-install
 //              intent; a drain then ARMS the run before EXPOSING its schedule.
 //   ADJUST   — the reader changes the rows. RE-PROPOSES: a fresh token that
 //              INHERITS the adjusted-away proposal's consume identity, so the
 //              whole family is one row in the consume table and at most one of
-//              its members can ever become a run (cinatra#2859). It still
-//              mutates nothing, because there is nothing to mutate — which is
+//              its members can ever become a run (cinatra#2859). The
+//              inputs stay as they are and only their expiry moves, which is
 //              why Adjust needs no authority at all and can never half-arm a
 //              schedule.
 //
-// THE AI CANNOT ARM ANYTHING. The producer is a read-only render primitive; it
-// mints a card. Confirm is a HUMAN SESSION action: it runs under a live cookie
+// THE AI CANNOT ARM ANYTHING. The producer mints a card and keeps its inputs. Confirm is a HUMAN SESSION action: it runs under a live cookie
 // session and re-derives the user and org from it, then requires a token minted
 // for exactly that pair. There is no primitive on any surface — chat, widget,
 // OBO — by which a model resolves a proposal, and the chat policy's
@@ -39,7 +37,9 @@ import "server-only";
 // window where a one-shot fire can be lost. The drain arms first.
 // ---------------------------------------------------------------------------
 
-import { agentStartRefusalSentence } from "./auth-policy";
+import { openRunInputs, resolveTemplateInputSchema, type ResolvedInputSchema } from "./input-schema-resolver";
+import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
+import { applyAgentTemplateVisibility } from "./auth-policy-types";
 import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
@@ -63,6 +63,7 @@ import {
 // locked route graphs the self-MCP server sits on. Re-exported here so the
 // service stays the one import site for callers that need both halves.
 import {
+  changedInputsMessage,
   naiveDatetimeToUtcMs,
   proposeTriggerSchedule,
   adjustTriggerSchedule,
@@ -106,6 +107,7 @@ import {
   parkInstallIntent,
   readInstallIntent,
   readProposalConsume,
+  readProposalInputs,
   readProposalConsumeByRunId,
   releaseInstallIntent,
   spendProposalWithinTx,
@@ -126,6 +128,8 @@ import { verifySessionAuthority } from "@/lib/org-write/authority";
 // generic `LIFECYCLE_REFUSAL_RESULT` sentence, because a tool result persists
 // in `assistant_turns.content` and is re-fed to the model — naming what was
 // refused there would build a durable enumeration oracle.
+// The one thing said to the model in words is input guidance, given only after
+// the template passed organization and visibility checks.
 
 /** What Confirm says when the stated schedule is no longer good. */
 export const PROPOSAL_REFUSALS = {
@@ -193,20 +197,27 @@ export async function confirmTriggerScheduleProposal(
 
   const consumeKey = proposalConsumeKey(proposal.nonce);
 
-  // Fast path for the ordinary retry: already spent, answer with its run
-  // without opening a transaction that would only roll back.
-  const existing = await readProposalConsume(consumeKey);
-  if (existing) {
-    if (await settledOnAnotherSchedule(existing.runId, proposal.schedule)) {
+  const confirmed = async (runId: string): Promise<ConfirmProposalResult> => {
+    if (await settledOnAnotherSchedule(runId, proposal.schedule)) {
       return { ok: false, error: PROPOSAL_REFUSALS.supersededBySchedule };
     }
-    await driveInstall(existing.runId);
-    return { ok: true, runId: existing.runId, alreadyConfirmed: true };
-  }
+    await driveInstall(runId);
+    return { ok: true, runId, alreadyConfirmed: true };
+  };
+  const existing = await readProposalConsume(consumeKey);
+  if (existing) return confirmed(existing.runId);
 
   const template = await readAgentTemplateById(proposal.templateId);
   if (!template) return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };
   if (template.orgId && template.orgId !== actor.orgId) {
+    return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };
+  }
+
+  const visibility = await resolveTemplateVisibilityActor({
+    user: { id: actor.userId, role: actor.role },
+    session: { activeOrganizationId: actor.orgId },
+  });
+  if (!applyAgentTemplateVisibility(template, visibility)) {
     return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };
   }
 
@@ -236,12 +247,43 @@ export async function confirmTriggerScheduleProposal(
     return { ok: false, error: PROPOSAL_REFUSALS.past };
   }
 
+  const refuseInputs = async (error: string): Promise<ConfirmProposalResult> => {
+    // A concurrent Confirm may have spent the inputs since our first read.
+    const winner = await readProposalConsume(consumeKey);
+    return winner ? confirmed(winner.runId) : { ok: false, error };
+  };
+  let inputParams: Record<string, unknown>;
+  let schema: ResolvedInputSchema;
+  try {
+    schema = await resolveTemplateInputSchema(template);
+    const row = await readProposalInputs(consumeKey);
+    if (!row || row.userId !== proposal.userId || row.orgId !== proposal.orgId ||
+        row.templateId !== proposal.templateId) {
+      return refuseInputs(PROPOSAL_REFUSALS.invalid);
+    }
+    inputParams = JSON.parse(row.inputParams);
+  } catch (error) {
+    return refuseInputs(refusalForCreateFailure(error));
+  }
+  let open: string[];
+  try {
+    open = await openRunInputs({
+      schema,
+      inputParams,
+      packageName: template.packageName ?? "<unknown agent>",
+      packageVersion: template.packageVersion,
+    });
+  } catch (error) {
+    return refuseInputs(error instanceof Error ? error.message : String(error));
+  }
+  if (open.length) return refuseInputs(changedInputsMessage(schema, open));
+
   let runId: string;
   try {
     const authority = await verifySessionAuthority(actor.userId, actor.orgId);
     // CONFIRM IS LAUNCH, NOT ADVANCE (cinatra#2928). Until this moment there is
     // no run: the carrier is the schedule the person stated, held in its signed
-    // reference, and nothing has been written. Confirm consumes that reference
+    // reference, with the inputs kept separately. Confirm consumes that reference
     // and creates the run WITH its schedule in one transaction — which is why
     // this launch uses the pre-dispatch creator and hands it the companion
     // write. Routing it through the coordinator is what makes "every way of
@@ -262,7 +304,7 @@ export async function confirmTriggerScheduleProposal(
         input: {
           templateId: proposal.templateId,
           runBy: actor.userId,
-          inputParams: {},
+          inputParams,
           orgId: actor.orgId,
           // `scopeActor` is deliberately left to the default, as every other
           // interactive create does: the #2485 C scope guard resolves the run's
@@ -295,15 +337,7 @@ export async function confirmTriggerScheduleProposal(
       // The race we designed for: a concurrent Confirm won. Our run rolled back
       // with the failed insert, so there is exactly one run and it is theirs.
       const winner = await readProposalConsume(consumeKey);
-      if (winner) {
-        if (await settledOnAnotherSchedule(winner.runId, proposal.schedule)) {
-          return { ok: false, error: PROPOSAL_REFUSALS.supersededBySchedule };
-        }
-        await driveInstall(winner.runId);
-        return { ok: true, runId: winner.runId, alreadyConfirmed: true };
-      }
-      // The winner's transaction has not committed yet (we saw its uncommitted
-      // key). It will; the reader's retry finds it.
+      if (winner) return confirmed(winner.runId);
       return { ok: false, error: PROPOSAL_REFUSALS.invalid };
     }
     // A scope refusal, an org-write refusal, a store failure — the transaction

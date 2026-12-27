@@ -34,6 +34,7 @@ const launchAgentRun = vi.fn();
 const spendProposalWithinTx = vi.fn(async (..._a: unknown[]): Promise<void> => {});
 const verifyTriggerScheduleProposalToken = vi.fn();
 const readProposalConsume = vi.fn();
+const readProposalInputs = vi.fn();
 const readAgentTemplateById = vi.fn();
 const assertAgentPackageRunnable = vi.fn(async (): Promise<{ error: string } | null> => null);
 const driveInstallInner = vi.fn(async () => undefined);
@@ -48,6 +49,7 @@ vi.mock("@/lib/trigger-schedule-proposal-token", () => ({
 }));
 vi.mock("../trigger-schedule-proposal-store", () => ({
   ProposalAlreadyConsumedError: class ProposalAlreadyConsumedError extends Error {},
+  readProposalInputs: (...args: unknown[]) => readProposalInputs(...args),
   readProposalConsume: (...a: unknown[]) => readProposalConsume(...a),
   readInstallIntent: vi.fn(async () => null),
   spendProposalWithinTx: (...a: unknown[]) => spendProposalWithinTx(...a),
@@ -56,6 +58,10 @@ vi.mock("../trigger-schedule-proposal-store", () => ({
   markInstallIntentDone: vi.fn(async () => undefined),
   parkInstallIntent: vi.fn(async () => undefined),
   releaseInstallIntent: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 vi.mock("../store", () => ({
   RunTransitionError: class RunTransitionError extends Error {},
@@ -75,15 +81,8 @@ vi.mock("../trigger-service", () => ({ setRunTriggerForActor: vi.fn(async () => 
 vi.mock("@/lib/org-write/authority", () => ({
   verifySessionAuthority: vi.fn(async () => ({ kind: "member" })),
 }));
-vi.mock("../trigger-schedule-propose", () => ({
-  // The REAL conversion is a pure function of a naive wall clock and a zone;
-  // this stub reads the fixture's own ISO-shaped value so the suite stays about
-  // the routing rather than about datetime arithmetic.
-  naiveDatetimeToUtcMs: (v: string) => new Date(`${v}:00Z`).getTime(),
-  proposeTriggerSchedule: vi.fn(),
-  adjustTriggerSchedule: vi.fn(),
-}));
-
+import { openRunInputs, resolveTemplateInputSchema } from "../input-schema-resolver";
+import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { confirmTriggerScheduleProposal, PROPOSAL_REFUSALS } from "../trigger-schedule-proposal-service";
 
 const actor = { userId: USER, orgId: ORG };
@@ -112,8 +111,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   verifyTriggerScheduleProposalToken.mockReturnValue(heldProposal());
   readProposalConsume.mockResolvedValue(null);
+  readProposalInputs.mockResolvedValue({ ...actor, templateId: TEMPLATE, inputParams: "{}" });
   readAgentTemplateById.mockResolvedValue({
-    id: TEMPLATE,
+    status: "published", id: TEMPLATE,
     orgId: ORG,
     name: "Weekly digest",
     packageName: "@cinatra/x2928",
@@ -129,6 +129,95 @@ beforeEach(() => {
 });
 
 describe("Confirm is LAUNCH, not advance", () => {
+  it.each([
+    ["draft", "other", "member", null, false],
+    ["archived", "other", "member", null, false],
+    ["draft", USER, "member", null, true],
+    ["draft", "other", "org_admin", null, true],
+    ["archived", "other", "org_owner", null, true],
+    ["draft", "other", "member", "user, admin", true],
+    ["draft", null, "member", null, true],
+  ] as const)("checks current %s visibility for creator %s and roles %s/%s", async (status, creatorId, org, role, allowed) => {
+    vi.mocked(resolveOrgRoleForUser).mockResolvedValue(org);
+    readAgentTemplateById.mockResolvedValueOnce({
+      id: TEMPLATE, orgId: ORG, status, creatorId,
+      inputSchema: { properties: { topic: { type: "string" } }, required: ["topic"] },
+    });
+    readProposalInputs.mockResolvedValue({ ...actor, templateId: TEMPLATE, inputParams: '{"topic":"rain"}' });
+    const result = await confirmTriggerScheduleProposal({ ...actor, role }, "held-token");
+    if (allowed) {
+      expect(result).toMatchObject({ ok: true, runId: RUN_ID });
+      expect(readProposalInputs).toHaveBeenCalledTimes(1);
+      expect(launchAgentRun.mock.calls[0][0]).toMatchObject({ create: { input: { inputParams: { topic: "rain" } } } });
+    } else {
+      expect(readProposalInputs).not.toHaveBeenCalled();
+      expect(result).toEqual({ ok: false, error: PROPOSAL_REFUSALS.unknownAgent });
+      expect(assertAgentPackageRunnable).not.toHaveBeenCalled();
+      expect(launchAgentRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["absent", {}, {}],
+    ["blank", {}, { topic: "" }],
+    ["null", {}, { topic: null }],
+    ["empty array", { type: "array" }, { topic: [] }],
+    ["empty object", { type: "object" }, { topic: {} }],
+    ["blank with default", { default: "rain" }, { topic: "" }],
+    ["valid", {}, { topic: "orchards" }],
+    ["object", { type: "object" }, { topic: { items: [0, false, null] } }],
+    ["number as text", { type: "number" }, { topic: "3" }],
+    ["above maximum", { type: "number", maximum: 2 }, { topic: 3 }],
+    ["long text", { maxLength: 2 }, { topic: "rain" }],
+    ["unknown name", {}, { topic: "rain", extra: true }],
+    ["object as text", { type: "object" }, { topic: "rain" }],
+    ["object as blank", { type: "object" }, { topic: "" }],
+    ["object as null", { type: "object" }, { topic: null }],
+    ["own control", { "x-renderer": "example:picker" }, {}],
+    ["blank title", { title: " " }, {}],
+  ] as const)("Confirm agrees with an immediate start for %s", async (_, field, inputParams) => {
+    const topic = { type: "string", title: "Topic", ...field };
+    const inputSchema = { properties: { topic }, required: ["topic"] };
+    const immediate = await openRunInputs({
+      schema: await resolveTemplateInputSchema({ inputSchema }),
+      inputParams, packageName: "<unknown agent>",
+    }).catch((error: Error) => error.message);
+    readAgentTemplateById.mockResolvedValueOnce({ status: "published", id: TEMPLATE, orgId: ORG, inputSchema });
+    readProposalInputs.mockResolvedValueOnce({ ...actor, templateId: TEMPLATE, inputParams: JSON.stringify(inputParams) });
+    const result = await confirmTriggerScheduleProposal(actor, "held-token");
+    if (typeof immediate === "string") {
+      expect(result).toEqual({ ok: false, error: immediate });
+    } else if (immediate.length) {
+      const labels = immediate.map(name => topic.title.trim() || name);
+      expect(result).toEqual({ ok: false, error: `This agent's inputs have changed. Ask again and state: ${labels.join(", ")}.` });
+    } else {
+      expect(result).toMatchObject({ ok: true, runId: RUN_ID });
+      expect(launchAgentRun.mock.calls[0][0].create.input.inputParams).toEqual(inputParams);
+      return;
+    }
+    expect(launchAgentRun).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing row", "wrong owner", "wrong value", "missing input"])(
+    "returns the winning run when another Confirm took the inputs between reads (%s)", async reason => {
+    if (reason === "missing row") readProposalInputs.mockResolvedValueOnce(undefined);
+    else {
+      readProposalInputs.mockResolvedValueOnce({
+        ...actor, userId: reason === "wrong owner" ? "other" : USER, templateId: TEMPLATE,
+        inputParams: reason === "wrong value" ? '{"topic":42}' : '{}',
+      });
+    }
+    readAgentTemplateById.mockResolvedValueOnce({
+      status: "published", id: TEMPLATE, orgId: ORG,
+      inputSchema: { properties: { topic: { type: "object" } }, required: ["topic"] },
+    });
+    readProposalConsume.mockResolvedValueOnce(null).mockResolvedValueOnce({ runId: RUN_ID });
+    expect(await confirmTriggerScheduleProposal(actor, "held-token")).toEqual({
+      ok: true, runId: RUN_ID, alreadyConfirmed: true,
+    });
+    expect(launchAgentRun).not.toHaveBeenCalled();
+  });
+
   it("creates the run through the coordinator's launch entry", async () => {
     const result = await confirmTriggerScheduleProposal(actor, "held-token");
 

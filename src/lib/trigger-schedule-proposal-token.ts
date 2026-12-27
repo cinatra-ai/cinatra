@@ -13,14 +13,8 @@ import {
 // Design: design@6c20871b4108176c1d0193f19ecd2947f6c6355f
 // `specs/app-lifecycle-cards.html` §VI.
 //
-// §VI: "nothing exists until the reader confirms". The assistant proposes a
-// schedule; no run, no trigger row, no server record of any kind is written.
-// The whole proposal therefore has to travel INSIDE the turn — and a payload
-// the model can see, the transcript persists, and anyone can hand back is only
-// safe if it is (a) unforgeable, (b) unreadable, (c) short-lived, and (d)
-// spendable exactly once. This module owns (a)–(c); (d) is a DB consume edge
-// (`trigger-schedule-proposal-store`), because single-use is a property of a
-// unique index, never of a stateless token.
+// The token carries the schedule. Its consume key identifies the input row.
+// Confirm spends that key once in the transaction that creates the run.
 //
 // AUTHENTICATED ENCRYPTION, not a readable JWT — the load-bearing difference
 // from this repo's other signed tokens.
@@ -114,7 +108,7 @@ export type ProposalSchedule =
       };
     };
 
-/** Everything a proposal binds. Self-contained: nothing else is stored. */
+/** The signed schedule and its owner. */
 export type TriggerScheduleProposal = {
   templateId: string;
   userId: string;

@@ -632,6 +632,10 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
   // ---------------------------------------------------------------------------
 
   it("stated, held, reloaded, confirmed, one run, settled — on one thread", async () => {
+    await admin.query(
+      `UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET input_schema = $1 WHERE id = $2`,
+      [JSON.stringify({ type: "object", properties: { topic: { type: "string" } }, required: ["topic"] }), TEMPLATE_ID],
+    );
     // 1. THE PERSON STATES A SCHEDULE, on a real widget frame.
     const { token } = authoriseWidgetSession(WIDGET_SIGNIN_GRANTED_SCOPES);
     const consumed = consumeUserWidgetToken({
@@ -641,7 +645,7 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
       requestOrigin: SITE_ORIGIN,
     });
     if (!consumed.ok) throw new Error(`the widget token consume was refused: ${consumed.reason}`);
-    const turn = openTurn({ personSaid: "run the x3052 agent every Monday at 09:00" });
+    const turn = openTurn({ personSaid: "run the x3052 agent on orchards every Monday at 09:00" });
     const oboToken = issueWidgetMcpActorToken({
       userId: consumed.claims.userId,
       orgId: consumed.claims.orgId,
@@ -662,17 +666,20 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
     expect(actor, "the transport refused the widget token").not.toBeNull();
 
     const runAt = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString().slice(0, 16);
-    const answer = await mcpRequestContextStorage.run(
-      {
-        userId: actor?.userId ?? null,
-        orgId: actor?.orgId ?? null,
-        delegatedActor: actor ?? null,
-      } as never,
-      async () =>
-        handleScheduleProposalRender({
-          packageName: PACKAGE_NAME,
-          schedule: { kind: "scheduled", runAt, timezone: "Europe/Berlin" },
-        }),
+    const frame = {
+      userId: actor?.userId ?? null,
+      orgId: actor?.orgId ?? null,
+      delegatedActor: actor ?? null,
+    };
+    const request = {
+      packageName: PACKAGE_NAME,
+      schedule: { kind: "scheduled", runAt, timezone: "Europe/Berlin" },
+    };
+    const missing = await mcpRequestContextStorage.run(frame, () => handleScheduleProposalRender(request));
+    expect(missing.structuredContent.missing).toMatchObject([{ name: "topic" }]);
+    expect(missing.structuredContent.ref).toBeUndefined();
+    const answer = await mcpRequestContextStorage.run(frame, () =>
+      handleScheduleProposalRender({ ...request, inputParams: JSON.stringify({ topic: "orchards" }) }),
     );
     expect(answer.content[0].text).not.toBe(LIFECYCLE_REFUSAL_RESULT);
     const ref = (JSON.parse(answer.content[0].text) as { ref: string }).ref;
@@ -760,10 +767,14 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
     );
     expect(consumes.rows).toHaveLength(1);
     const runs = await admin.query(
-      `SELECT id, run_by, org_id FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id = $1`,
+      `SELECT id, run_by, org_id, input_params FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id = $1`,
       [confirmedRunId],
     );
     expect(runs.rows).toHaveLength(1);
+    expect(JSON.parse(runs.rows[0].input_params)).toEqual({ topic: "orchards" });
+    // Other tests here leave `{}` rows; the stated inputs are gone.
+    const kept = await admin.query(`SELECT input_params FROM "${q(TEST_SCHEMA)}"."trigger_schedule_proposal_inputs" WHERE template_id = $1`, [TEMPLATE_ID]);
+    expect(kept.rows.filter((row) => row.input_params !== "{}")).toEqual([]);
     expect(runs.rows[0].run_by).toBe(PERSON_ID);
     expect(runs.rows[0].org_id).toBe(ORG_ID);
     const allRuns = await admin.query(

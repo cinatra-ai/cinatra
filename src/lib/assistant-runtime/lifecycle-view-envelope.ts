@@ -84,13 +84,8 @@ export type LifecycleViewType = (typeof LIFECYCLE_VIEW_TYPES)[number];
  * both are first-party. The named tools are S3's read-only pull primitives
  * (#2567) and S5's schedule-proposal producer (#2569).
  *
- * `schedule_proposal_render` mints a PROPOSAL, and a proposal writes nothing —
- * the ref it produces IS the whole proposal (a signed, opaque, expiring token;
- * see `src/lib/trigger-schedule-proposal-token.ts`). That is what keeps it in
- * this per-viewType allowlist rather than needing a different kind of entry:
- * the tool is as read-only as the two `*_render` primitives beside it, and the
- * ACT of scheduling happens later, in a human session action carrying that
- * token. A model holding this tool can draw a card and nothing else.
+ * The proposal keeps the stated inputs. Only the person's Confirm creates
+ * a run, trigger or schedule.
  */
 export const LIFECYCLE_PRODUCER_TOOLS: Record<
   LifecycleViewType,
@@ -328,8 +323,7 @@ export function recognizeLifecycleViewEnvelope(params: {
 // THE DEFECT IT CLOSES. A typed schedule change — "make it 8 in the morning on
 // weekdays" at a live 09:00 card — routes through the bound-card grant to the
 // card's own `adjust`, which RE-PROPOSES: it mints a new proposal ref and
-// leaves the old one addressable, because a proposal ref IS the proposal and
-// there is no row to edit. The card the person is looking at is mounted on the
+// leaves the old schedule addressable under the same input key. The card the person is looking at is mounted on the
 // OLD ref, so it kept drawing 09:00 with its own Confirm live while the rows
 // they asked for existed only behind a ref nothing on the page knew. Plan (A)
 // §2.2 is explicit that a typed change re-draws the bound card IN PLACE, never

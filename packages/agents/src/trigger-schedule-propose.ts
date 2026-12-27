@@ -14,19 +14,33 @@ import "server-only";
 // the recurrence-to-cron translation on all five, and the route-graph ratchet
 // measured it: +7 modules per route.
 //
-// None of that is reachable from a proposal. Proposing needs three things — a
-// template read, a wall-clock check, and a token mint — so those three live
+// None of that is reachable from a proposal. Proposing needs a template read,
+// the input check, a wall-clock check, a token mint and one row that keeps the
+// inputs. It creates no run, no trigger and no schedule. Those steps live
 // here and the confirm/drain half stays where only a server action reaches it.
 // This is the same discipline S1 applied when it mirrored the lifecycle view
 // constants rather than importing the zod registry into the producer graph.
 // ---------------------------------------------------------------------------
 
+import { and, eq, not } from "drizzle-orm";
+import { db } from "./db";
+import { proposalInputsExpired, triggerScheduleProposalInputs as inputs } from "./schema";
+import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import {
+  openRunInputs,
+  type ResolvedInputSchema,
+  resolveTemplateInputSchema,
+} from "./input-schema-resolver";
+
+import {
+  proposalConsumeKey,
   mintTriggerScheduleProposalToken,
   verifyTriggerScheduleProposalToken,
   verifyTriggerScheduleProposalTokenDetailed,
   type ProposalSchedule,
 } from "@/lib/trigger-schedule-proposal-token";
+import { resolveTemplateVisibilityActor } from "./auth-policy";
+import { applyAgentTemplateVisibility } from "./auth-policy-types";
 import { readAgentTemplateById, readAgentTemplateByPackageName } from "./store";
 // THE SAME NARROW ALIAS `agent_run` applies to a package name, imported rather
 // than re-implemented so a proposal and a run resolve one name the same way.
@@ -56,15 +70,17 @@ export type ProposeScheduleInput = {
    */
   templateId?: string;
   packageName?: string;
+  inputParams?: Record<string, unknown>;
   userId: string;
   orgId: string;
+  role?: string | null;
   schedule: ProposalSchedule;
 };
 
 /**
  * WHY a proposal was not made — for the SERVER's record only.
  *
- * The producer answers ONE fixed sentence to the model whatever happened (see
+ * The producer answers ONE fixed sentence to the model for each of these (see
  * its module header: a refusal that named what was refused would be a durable
  * enumeration oracle in the transcript). That rule is unchanged. What was
  * missing is that the SERVER could not tell those cases apart either, which is
@@ -84,25 +100,37 @@ export type ProposeRefusalReason =
 
 export type ProposeScheduleResult =
   | { ok: true; token: string; expiresAt: number }
-  | { ok: false; reason: ProposeRefusalReason };
+  | { ok: false; reason: ProposeRefusalReason }
+  | { ok: false; reason: "cannot_start"; message: string }
+  | { ok: false; reason: "run_page" }
+  | { ok: false; reason: "missing_inputs"; missing: Record<string, unknown>[] };
 
 /**
- * Mint a proposal. WRITES NOTHING.
+ * Mint a proposal. Creates no run, no trigger and no schedule; it keeps the
+ * stated inputs until Confirm, and at most seven days after the token expires.
  *
- * The only checks here are the ones that would make the card a lie: the
- * template has to exist and be in the caller's reach, and the schedule has to
- * be one the scheduling step could have produced. Whether the reader may
+ * The template must be visible to the caller. Inputs are judged as an immediate start.
+ * The schedule must be one the scheduling step could have produced. Whether the reader may
  * DISPATCH is re-resolved at render and again at Confirm — a proposal is a
  * question, and a question the reader turns out not to be allowed to answer is
  * a drawn card with a disabled floor (§IV `restricted`), not a refusal to draw.
  *
- * Returns `{ok:false}` with no reason: the caller is a model-facing tool whose
- * every denial is one fixed sentence.
+ * The caller is a model-facing tool: it answers every denial with one fixed
+ * sentence and says only the input results in words.
  */
 export async function proposeTriggerSchedule(
   input: ProposeScheduleInput,
 ): Promise<ProposeScheduleResult> {
   return mintProposal(input);
+}
+
+function inputLabel(field: Record<string, unknown>, name: string) {
+  return typeof field.title === "string" && field.title.trim() ? field.title : name;
+}
+
+export function changedInputsMessage(schema: ResolvedInputSchema, open: string[]) {
+  const labels = open.map(name => inputLabel(schema.properties[name] ?? {}, name));
+  return `This agent's inputs have changed. Ask again and state: ${labels.join(", ")}.`;
 }
 
 /**
@@ -132,6 +160,55 @@ async function mintProposal(
     return { ok: false, reason: "cross_org" };
   }
 
+  const visibility = await resolveTemplateVisibilityActor({
+    user: { id: input.userId, role: input.role },
+    session: { activeOrganizationId: input.orgId },
+  });
+  if (!applyAgentTemplateVisibility(template, visibility)) return { ok: false, reason: "unknown_agent" };
+
+  const schema = await resolveTemplateInputSchema(template);
+  const prior = lineageNonce === undefined ? undefined : and(
+    eq(inputs.consumeKey, proposalConsumeKey(lineageNonce)),
+    eq(inputs.userId, input.userId),
+    eq(inputs.orgId, input.orgId),
+    eq(inputs.templateId, template.id),
+    not(proposalInputsExpired()),
+  );
+  let supplied = input.inputParams ?? {};
+  if (prior) {
+    const [row] = await db.select().from(inputs).where(prior).limit(1);
+    if (!row) return { ok: false, reason: "ref_refused" };
+    supplied = JSON.parse(row.inputParams);
+  }
+  let open: string[];
+  try {
+    open = await openRunInputs({
+      schema,
+      inputParams: supplied,
+      packageName: template.packageName ?? "<unknown agent>",
+      packageVersion: template.packageVersion,
+    });
+  } catch (error) {
+    return { ok: false, reason: "cannot_start", message: error instanceof Error ? error.message : String(error) };
+  }
+  if (open.length) {
+    if (prior) return { ok: false, reason: "cannot_start", message: changedInputsMessage(schema, open) };
+    const missing: Record<string, unknown>[] = [];
+    for (const name of open) {
+      const field = schema.properties[name] ?? {};
+      const renderer = field["x-renderer"] ?? SCHEMA_FIELD_FALLBACK_RENDERER_ID;
+      if (renderer !== SCHEMA_FIELD_FALLBACK_RENDERER_ID && renderer !== GROUPED_SETUP_FORM_RENDERER_ID) {
+        return { ok: false, reason: "run_page" };
+      }
+      missing.push({
+        name, title: inputLabel(field, name), type: field.type ?? "string",
+        description: field.description ?? "",
+        ...("default" in field ? { default: field.default } : {}),
+      });
+    }
+    return { ok: false, reason: "missing_inputs", missing };
+  }
+
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
   // service's own future check; refusing it HERE instead means the assistant
   // re-reads the user's intent rather than drawing a card that cannot be
@@ -154,6 +231,22 @@ async function mintProposal(
     lineageNonce === undefined ? undefined : { nonce: lineageNonce },
   );
   if (!minted) return { ok: false, reason: "mint_failed" };
+  const expiresAt = new Date(minted.expiresAt * 1000);
+  if (prior) {
+    const [renewed] = await db.update(inputs).set({ expiresAt }).where(prior)
+      .returning({ key: inputs.consumeKey });
+    if (!renewed) return { ok: false, reason: "ref_refused" };
+  } else {
+    await db.delete(inputs).where(proposalInputsExpired());
+    await db.insert(inputs).values({
+      consumeKey: minted.consumeKey,
+      userId: input.userId,
+      orgId: input.orgId,
+      templateId: template.id,
+      inputParams: JSON.stringify(supplied),
+      expiresAt,
+    });
+  }
   return { ok: true, token: minted.token, expiresAt: minted.expiresAt };
 }
 
@@ -198,6 +291,7 @@ export type AdjustScheduleInput = {
   priorToken: string;
   userId: string;
   orgId: string;
+  role?: string | null;
   schedule: ProposalSchedule;
 };
 
@@ -228,9 +322,8 @@ export type AdjustScheduleInput = {
  * that table's PRIMARY KEY: the second spender's INSERT raises a unique
  * violation inside its own run-creation transaction, unwinds it, and the caller
  * is answered with the FIRST run. "Both confirmed" is not a race the
- * application has to win; it is a state the database cannot hold. No lock, no
- * claim row, no new table, no migration — and PROPOSE-PURITY IS UNTOUCHED,
- * because inheriting an identity writes nothing.
+ * application has to win; it is a state the database cannot hold. No lock and no
+ * claim row; the kept inputs stay and only their expiry moves.
  *
  * This is the SAME mechanism #2837 gives the expired card's re-propose, and the
  * two compose: whether a family grew by re-proposing an expired card, by
@@ -262,6 +355,7 @@ export async function adjustTriggerSchedule(
       templateId: prior.templateId,
       userId: input.userId,
       orgId: input.orgId,
+      role: input.role,
       schedule: input.schedule,
     },
     prior.nonce,
@@ -322,6 +416,7 @@ export async function reproposeExpiredSchedule(
       templateId: prior.templateId,
       userId: input.userId,
       orgId: input.orgId,
+      role: input.role,
       schedule: input.schedule,
     },
     prior.nonce,

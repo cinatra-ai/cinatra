@@ -230,6 +230,10 @@ vi.mock("../../../packages/agents/src/db", async () => {
         });
       },
     }),
+    delete: (t: unknown) => ({ where: (w: unknown) => {
+      const rows = rowsOf(t);
+      for (const row of matching(t, w)) rows.splice(rows.indexOf(row), 1);
+    } }),
     update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
     // The guard of a write locks the organization and reads whether it is archived.
     execute: async () => ({ rows: [{ archivedAt: organization.archivedAt, archiveEpoch: 0 }] }),
@@ -326,6 +330,9 @@ const ROADS: Record<string, Road> = {
     start: async (person) => {
       const schedule = { kind: "scheduled" as const, runAt: "2099-01-01T09:00", timezone: "UTC" };
       const minted = mintTriggerScheduleProposalToken({ templateId: AGENT_ID, userId: person, orgId: ORG, schedule });
+      tables.trigger_schedule_proposal_inputs!.push({
+        consumeKey: minted!.consumeKey, templateId: AGENT_ID, userId: person, orgId: ORG, inputParams: "{}",
+      });
       return sentence(await confirmTriggerScheduleProposal({ userId: person, orgId: ORG }, minted!.token));
     },
   },
@@ -373,6 +380,8 @@ beforeEach(() => {
   meanwhile.run = () => undefined;
   Object.assign(reach, { projects: [], role: "write" });
   Object.assign(organization, { archivedAt: null, readable: true, left: "" });
+  tables.trigger_schedule_install_outbox = [];
+  tables.trigger_schedule_proposal_inputs = [];
   tables.trigger_schedule_proposal_consumes = [];
   tables.agent_templates = [{
     id: AGENT_ID, name: "Agent", packageName: PACKAGE, packageVersion: "1.0.0", type: "leaf", status: "published", orgId: ORG,

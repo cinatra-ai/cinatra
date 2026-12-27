@@ -558,8 +558,7 @@ export function ScheduleProposalCard({
   //
   // THE DEFECT THIS CLOSES. Adjusting from the prompt window reaches the same
   // `adjust` the card's own button reaches, and adjust RE-PROPOSES: the new
-  // rows live behind a NEW ref and the old one stays addressable, because a
-  // proposal ref IS the proposal and there is no row to edit. The button knows
+  // refs share the same inputs but carry different schedules. The button knows
   // the replacement because it made the call itself (`setLiveRef(outcome.ref)`
   // below); the typed road's answer went to the assistant, so this card kept
   // drawing the 09:00 it had been asked to change, Confirm and all, while the

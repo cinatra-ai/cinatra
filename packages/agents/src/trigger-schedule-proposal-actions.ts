@@ -4,8 +4,7 @@
 // The schedule proposal floor — Confirm / Adjust (cinatra#2569, epic #2564 S5).
 // Design: design@6c20871b4108176c1d0193f19ecd2947f6c6355f §VI.
 //
-// §VI: "Confirm / Adjust is new here, and only here … In the conversation the
-// act is different: nothing exists until the reader confirms."
+// Confirm creates the run. Adjust renews the input row.
 //
 // These two are the ONLY entry points that turn a proposal into anything, and
 // they are HUMAN SESSION actions by construction — `requireAuthSession` is the
@@ -62,8 +61,8 @@ export async function confirmScheduleProposal(args: {
  *
  * §VI draws Adjust as re-opening the same option rows in place, and this action
  * is what settles them back into a proposal: a new token that INHERITS the
- * adjusted-away proposal's consume identity. It still mutates nothing, because
- * there is nothing to mutate, so an abandoned adjustment leaves no trace — but
+ * adjusted-away proposal's consume identity. It requires the stored inputs.
+ * An abandoned adjustment creates no run, and
  * the stale card is no longer separately spendable, because it and the
  * replacement are ONE row in the consume table (cinatra#2859).
  *
@@ -90,10 +89,13 @@ export async function adjustScheduleProposal(args: {
   );
   const proposed = await adjustTriggerSchedule({
     priorToken: args.ref,
+    role: (session?.user as { role?: string | null })?.role ?? null,
     userId,
     orgId,
     schedule: args.schedule,
   });
-  if (!proposed.ok) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+  if (!proposed.ok) return {
+    ok: false, error: proposed.reason === "cannot_start" ? proposed.message : PROPOSAL_REFUSALS.invalid,
+  };
   return { ok: true, token: proposed.token, expiresAt: proposed.expiresAt };
 }

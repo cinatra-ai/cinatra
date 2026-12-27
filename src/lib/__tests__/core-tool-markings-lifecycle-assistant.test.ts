@@ -74,12 +74,12 @@ const writes = (title: string, ...hints: ("destructiveHint" | "idempotentHint" |
 });
 
 describe("the markings of core's lifecycle, assistant, mention, trigger and single tools", () => {
-  it("the lifecycle tools that show a card only read; the others write", () => {
+  it("the proposal stores inputs and the other render tools only read", () => {
     expect(markingsOf(...LIFECYCLE)).toStrictEqual({
       artifact_review_gates_list: reads("List waiting reviews"),
       artifact_review_gate_render: reads("Show a review"),
       verification_record_render: reads("Show a verification"),
-      schedule_proposal_render: reads("Propose a schedule"),
+      schedule_proposal_render: writes("Propose a schedule"),
       lifecycle_bound_card_decide: writes("Answer a card", "destructiveHint", "openWorldHint"),
       lifecycle_bound_screen_fill: writes("Fill in a form"),
       agent_named_start: writes("Start an agent", "destructiveHint", "openWorldHint"),

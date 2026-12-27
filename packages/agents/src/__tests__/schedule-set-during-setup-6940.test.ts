@@ -22,12 +22,14 @@ type Row = Record<string, unknown>;
 type Job = { name: string; data: Row; id?: string; dueAt: number };
 
 const state = vi.hoisted(() => ({
+  install: null as Row | null,
   runs: new Map<string, Record<string, unknown>>(),
   triggers: new Map<string, Record<string, unknown>>(),
   template: {} as Record<string, unknown>,
   redis: new Set<string>(),
   jobs: [] as Array<{ name: string; data: Record<string, unknown>; id?: string; dueAt: number }>,
   schedulers: new Map<string, Record<string, unknown>>(),
+  interrupts: new Map<string, Record<string, unknown>>(),
   starts: [] as Array<{ runId: string; at: string }>,
   moments: new Map<string, unknown>(),
   connectionMissing: false,
@@ -40,6 +42,18 @@ const state = vi.hoisted(() => ({
 }));
 const STARTED = "the run started (test stop)";
 
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (original) => ({
+  ...await original<object>(),
+  publishAgUiEvent: async (id: string, event: Row) => {
+    if (event.type === "INTERRUPT") state.interrupts.set(id, event);
+  },
+  publishA2UiEvent: async () => undefined,
+  readLatestAgUiInterrupt: async (id: string) => state.interrupts.get(id) ?? null,
+}));
 vi.mock("../store", async () => {
   const { RunTransitionError, __LEGAL_TRANSITIONS__ } = await import("../run-status");
   return {
@@ -64,6 +78,7 @@ vi.mock("../store", async () => {
     },
     createAgentRunPendingInput: async (input: Record<string, unknown>) => {
       const row = { ...input, id: `copy-${state.runs.size}`, status: "pending_input", lifecycleMoment: null };
+      if (typeof input.withinCreateTx === "function") await input.withinCreateTx({}, row);
       state.runs.set(row.id, row);
       return { ...row };
     },
@@ -84,6 +99,19 @@ vi.mock("../store", async () => {
     writeDurableHitlGateArtifact: async () => undefined,
   };
 });
+vi.mock("../runtime-install-gate", () => ({ assertAgentPackageRunnable: async () => null }));
+vi.mock("../trigger-schedule-proposal-store", () => ({
+  readProposalConsume: async () => null,
+  readProposalInputs: async () => ({
+    userId: "user-1", orgId: "org-1", templateId: "template-1", inputParams: '{"topic":"orchards"}',
+  }),
+  spendProposalWithinTx: async (_tx: unknown, input: { install: Row; runId: string; orgId: string; consumedBy: string }) => {
+    state.install = { ...input.install, runId: input.runId, orgId: input.orgId, requestedBy: input.consumedBy, leaseToken: "lease" };
+  },
+  claimPendingInstallIntents: async () => state.install ? [state.install] : [],
+  markInstallIntentArmed: async () => undefined,
+  markInstallIntentDone: async () => { state.install = null; },
+}));
 vi.mock("../trigger-store", () => {
   const stamp = (runId: string, patch: Record<string, unknown>) => {
     const row = state.triggers.get(runId);
@@ -226,6 +254,9 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   },
 }));
 
+import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
+import { confirmTriggerScheduleProposal } from "../trigger-schedule-proposal-service";
+import { DEFAULT_RECURRING_CONFIG } from "../trigger-recurrence";
 import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../execution";
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { deleteRunTriggerForActor, setRunTriggerForActor } from "../trigger-service";
@@ -283,10 +314,10 @@ async function submitSetup(): Promise<void> {
 }
 
 /** One time of the registered recurring schedule. */
-async function tick(at: string): Promise<void> {
+async function tick(at: string, runId = RUN): Promise<void> {
   await clockTo(at);
   expect(state.schedulers.size).toBe(1);
-  jobs.push({ name: "release", data: { runId: RUN }, dueAt: Date.now() });
+  jobs.push({ name: "release", data: { runId }, dueAt: Date.now() });
   await deliverDueJobs();
 }
 
@@ -320,6 +351,7 @@ beforeEach(() => {
   }
   for (const store of [state.runs, state.triggers, state.redis, state.schedulers, state.moments, state.claims]) store.clear();
   jobs.length = 0;
+  state.interrupts.clear();
   state.starts.length = 0;
   state.connectionMissing = false;
   state.beforeMove = null;
@@ -373,6 +405,65 @@ const AGENTS: [string, { stepId: string; riskClass: string }[]][] = [
   ["without a held step", []],
   ["with a held step", [{ stepId: "send", riskClass: "send" }]],
 ];
+
+async function confirmChatSchedule(kind: "scheduled" | "recurring") {
+  state.runs.clear();
+  const actor = { userId: ACTOR.userId, orgId: "org-1" };
+  const proposal = mintTriggerScheduleProposalToken({
+    ...actor, templateId: "template-1",
+    schedule: kind === "scheduled"
+      ? { kind, timezone: "UTC", runAt: ONE_OFF.scheduledAt }
+      : { kind, timezone: "UTC", selection: { ...DEFAULT_RECURRING_CONFIG, frequency: "daily", hour: 10 } },
+  });
+  const result = await confirmTriggerScheduleProposal(actor, proposal!.token);
+  if (!result.ok) throw new Error(result.error);
+  return result;
+}
+
+it.each(["scheduled", "recurring"] as const)("starts a confirmed %s schedule with the answers from chat", async (kind) => {
+  const result = await confirmChatSchedule(kind);
+  await clockTo("2027-01-12T09:59:59.000Z");
+  expect(state.starts).toEqual([]);
+  if (kind === "scheduled") {
+    await clockTo(CHOSEN);
+    await deliverDueJobs();
+    expect(state.starts).toEqual([{ runId: result.runId, at: CHOSEN }]);
+  } else {
+    const next = "2027-01-13T10:00:00.000Z";
+    await tick(CHOSEN, result.runId);
+    await tick(next, result.runId);
+    expect(state.starts.map(({ at }) => at)).toEqual([CHOSEN, next]);
+    expect(new Set(state.starts.map(({ runId }) => runId)).size).toBe(2);
+  }
+  for (const { runId } of state.starts) {
+    expect(state.runs.get(runId)).toMatchObject({ status: "running", inputParams: { topic: "orchards" } });
+  }
+});
+
+it.each([
+  ["required", { topic: { type: "string" }, city: { type: "string" } }, ["topic", "city"], "pending_approval"],
+  ["renamed", { city: { type: "string" } }, ["city"], "pending_approval"],
+  ["object", { topic: { type: "object" } }, ["topic"], "failed"],
+  ["number", { topic: { type: "number" } }, ["topic"], "running"],
+  ["enum", { topic: { enum: ["rain"] } }, ["topic"], "running"],
+  ["optional", { topic: {}, city: { type: "string" } }, ["topic"], "running"],
+  ["removed", {}, [], "running"],
+] as const)("checks the %s declaration on the next occurrence after Confirm", async (_, properties, required, status) => {
+  const { runId } = await confirmChatSchedule("recurring");
+  await clockTo("2027-01-12T09:59:59.000Z");
+  state.template.inputSchema = { properties, required };
+  await tick(CHOSEN, runId);
+  const copy = state.runs.get("copy-1");
+  expect(copy).toMatchObject({ status, inputParams: { topic: "orchards" } });
+  expect(state.starts).toHaveLength(status === "running" ? 1 : 0);
+  if (status === "failed") {
+    expect(copy?.error).toBe('Run cannot start: input "topic" is declared type "object" but received a string. Submit a JSON object for this input.');
+  } else if (status === "pending_approval") {
+    expect(state.interrupts.get("copy-1")?.fieldName).toBe("city");
+    expect(copy?.lifecycleMoment).toBe("hitl");
+    expect(copy?.error).toBeUndefined();
+  }
+});
 
 describe("a schedule set while the setup form is open", () => {
   it("one-off: the run starts at the chosen time and not at setup submit -6940", async () => {

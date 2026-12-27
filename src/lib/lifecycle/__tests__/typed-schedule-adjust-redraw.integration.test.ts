@@ -6,9 +6,8 @@
  * THE DEFECT THIS TIER PINS. A person looking at a live 09:00 schedule card
  * types "make it 8 in the morning on weekdays". The send mints a single-use
  * grant against that card, and the assistant presses the card's own `adjust`
- * through it. Adjust cannot EDIT a proposal — a proposal ref IS the proposal, a
- * signed self-contained token with no row to change — so it RE-PROPOSES: a new
- * ref, and the old one still addressable. Nothing carried that new ref back to
+ * through it. Adjust renews the input row and issues a new schedule ref.
+ * The old ref still works. Nothing carried that new ref back to
  * the page, so the card in front of the person kept drawing 09:00 with its own
  * Confirm live while the 08:00 rows existed only behind a ref nobody held.
  *
@@ -237,7 +236,7 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
         PACKAGE_NAME,
         "sweep the cohort every weekday",
         JSON.stringify({ steps: [] }),
-        JSON.stringify({ type: "object", properties: {} }),
+        JSON.stringify({ type: "object", properties: { topic: { type: "string" } } }),
         JSON.stringify({ mode: "manual" }),
         ORG_ID,
         "organization",
@@ -261,6 +260,7 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
       templateId: TEMPLATE_ID,
       userId: PERSON_ID,
       orgId: ORG_ID,
+      inputParams: { topic: "orchards" },
       schedule: recurringAt(9),
     });
     expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
@@ -427,6 +427,11 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
     expect(confirmed.kind, JSON.stringify(confirmed)).toBe("confirmed");
     expect(await runsForTemplate()).toBe(1);
 
+    const run = await admin.query(
+      `SELECT input_params FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE template_id = $1`, [TEMPLATE_ID],
+    );
+    expect(JSON.parse(run.rows[0].input_params)).toEqual({ topic: "orchards" });
+
     const stalePress = await decideTriggerScheduleProposal({
       ref: staleRef,
       op: "confirm",
@@ -467,6 +472,12 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
     const messageId = `msg-${randomUUID()}`;
     const bound = await sendBoundMessage(proposed.token, messageId);
     expect(bound.grant).toBeTruthy();
+
+    const kept = await admin.query(
+      `SELECT input_params FROM "${q(TEST_SCHEMA)}"."trigger_schedule_proposal_inputs" WHERE template_id = $1`,
+      [TEMPLATE_ID],
+    );
+    expect(kept.rows).toContainEqual({ input_params: "{}" });
 
     // An adjust with no rows to place has nothing to re-propose.
     const answer = await pressWithGrant(bound.grant as string, {

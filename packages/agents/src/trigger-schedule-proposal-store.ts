@@ -3,7 +3,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 // The trigger schedule PROPOSAL store (cinatra#2569, epic #2564 S5).
 //
-// Two durable facts and nothing else:
+// Confirm spends the temporary inputs and records two durable facts:
 //
 //   1. THE CONSUME EDGE — this proposal has been spent, and here is the run it
 //      produced. A PRIMARY KEY on `consume_key`, so "spent twice" is a database
@@ -39,13 +39,15 @@ import "server-only";
 // crash anywhere between simply leaves the intent claimable again.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 
 import { db } from "./db";
 import {
   triggerScheduleInstallOutbox,
   triggerScheduleProposalConsumes,
+  proposalInputsExpired,
+  triggerScheduleProposalInputs,
   type TriggerScheduleInstallOutboxRow,
 } from "./schema";
 import type { GuardedRunTx } from "./org-write-run-seam";
@@ -141,6 +143,9 @@ export async function spendProposalWithinTx(
     throw err;
   }
 
+  await dtx.delete(triggerScheduleProposalInputs)
+    .where(eq(triggerScheduleProposalInputs.consumeKey, input.consumeKey));
+
   await dtx.insert(triggerScheduleInstallOutbox).values({
     runId: input.runId,
     orgId: input.orgId,
@@ -151,6 +156,12 @@ export async function spendProposalWithinTx(
     timezone: input.install.timezone,
     status: "pending",
   });
+}
+
+export async function readProposalInputs(consumeKey: string) {
+  const [row] = await db.select().from(triggerScheduleProposalInputs)
+    .where(and(eq(triggerScheduleProposalInputs.consumeKey, consumeKey), not(proposalInputsExpired()))).limit(1);
+  return row;
 }
 
 /**

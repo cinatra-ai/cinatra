@@ -17,13 +17,8 @@ import "server-only";
 // section that specifies it. Resolving them together means a card can never
 // show a `pending` floor over a `settled` body.
 //
-// THE REF IS THE PROPOSAL. Unlike the review and verification kinds — whose
-// refs address a database row — a proposal ref IS the proposal: a signed,
-// opaque, expiring token, because §VI's "nothing exists until the reader
-// confirms" leaves no row to address. It is still not a capability. Verifying
-// it proves the server minted it for THIS reader in THIS org, and nothing
-// about whether they may still act on it; that is re-resolved on every call and
-// again at Confirm.
+// The ref carries the schedule. The server keeps the inputs separately.
+// Confirm checks the reader's access again.
 //
 // ABSENT SWALLOWS EVERYTHING, exactly as S1's resolver does. A malformed ref, a
 // proposal minted for someone else, a template that has since vanished, a store
@@ -688,13 +683,14 @@ export async function decideTriggerScheduleProposal(params: {
         resolved.phase === "expired" ? reproposeExpiredSchedule : adjustTriggerSchedule;
       const proposed = await repropose({
         priorToken: ref,
+        role,
         userId,
         orgId,
         schedule: parsed.data,
       });
       return proposed.ok
         ? { kind: "reproposed", ref: proposed.token, expiresAt: proposed.expiresAt }
-        : { kind: "error", message: PROPOSAL_REFUSALS.invalid };
+        : { kind: "error", message: proposed.reason === "cannot_start" ? proposed.message : PROPOSAL_REFUSALS.invalid };
     }
 
     // Save and Cancel both act on the RUN the card settled into — resolved
