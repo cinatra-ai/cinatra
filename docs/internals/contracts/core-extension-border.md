@@ -1880,6 +1880,35 @@ Each reported package has one key,
 **Stated limit.** Helper packages identified by neither source
 produce no finding.
 
+### `connector-short-name-in-core-address` (cinatra#7772)
+
+Core reads a connector's address from the registry or the connector's declaration.
+The gate reads string literals, JSX attribute strings and the fixed parts of
+templates in the vendor rules' product files. It skips module names in imports,
+exports, dynamic imports and `require` calls.
+
+An address starts with one slash. A template may put an origin substitution
+before that slash. The gate stops at `#`. It compares whole path segments and
+whole query values by exact spelling. It skips query names and any segment or
+value that touches a substitution. For example, `/connectors/quill/${tab}`
+names `quill`. The detail keeps the path through the match or the path and
+the matching query pair. It writes each substitution as `${}`.
+
+A page or route entry covers a path match when its folders match through
+that segment. The matching folder must have that exact name. Earlier dynamic
+folders match any segment. Route groups and slots drop out. Query values
+have no exemption.
+
+**Stated limits.** The gate uses host-derived names, provider names and
+connection keys from the vendor name reading. It also reads connector short
+names with two or more hyphen-separated words from packages and manifests.
+A single word known only from that second source can be an everyday word
+such as `email` or `blog`, so the gate skips it. Full package names stay
+with `pack-slug-in-core`.
+
+The next stage covers addresses assembled from separate texts and addresses
+in JSON and Markdown.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
