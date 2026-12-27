@@ -190,7 +190,6 @@ describe("the replacement", () => {
     expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected true to be false
   it("needs the right to install at the installed version's scope", async () => {
     authz.assertCanInstallAtTarget.mockImplementation(async (_roles, target) => {
       if (target.level === "workspace") throw new Error("not allowed for the workspace");

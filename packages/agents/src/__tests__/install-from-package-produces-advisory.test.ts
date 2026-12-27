@@ -501,7 +501,7 @@ describe("cinatra#4002 — uploaded typed production reads the installed require
     artifact.version = "1.0.0";
     artifact.source = { type: "verdaccio", packageName: ART, version: "2.0.0", registryUrl: "https://registry.example.invalid", integrity: "sha512-native", contentHash: ART_DIGEST, activeDigest: ART_DIGEST };
     await writePayload(artifact, { ...artifactManifest(ART, [TYPE]), version: "2.0.0" }, ART_DIGEST);
-    expect((await upload()).templateId).toBeTruthy();
+    await expect(upload()).resolves.toMatchObject({ templateId: expect.any(String) });
   });
   it("a fresh unresolved edge picks a satisfying installed sibling within the own-org scope", async () => {
     const { root, artifact } = await uploadedFixture(); root.dependencyEdges = [];
