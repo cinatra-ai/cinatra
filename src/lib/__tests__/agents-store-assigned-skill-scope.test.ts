@@ -101,6 +101,7 @@ vi.mock("@cinatra-ai/skills", async () => {
 });
 
 import { getAssignedSkillIdsForAgent } from "../agents-store";
+import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
 import { readCustomSkillAssignmentsForAgent } from "@/lib/database";
 
 const AGENT = "@cinatra-ai/email-recipient-selection-agent";
@@ -128,10 +129,11 @@ type ReadFilter = {
  */
 function seedAssignments(rows: ReturnType<typeof assignment>[]) {
   vi.mocked(readCustomSkillAssignmentsForAgent).mockImplementation(((
-    _agentId: string,
+    agentId: string,
     filter: ReadFilter,
   ) =>
     rows.filter((row) => {
+      if (row.agentId !== agentId) return false;
       switch (row.ownerType) {
         case "user":
           return row.ownerId === filter.principalId;
@@ -183,6 +185,48 @@ const WIDE_ACTOR = {
 function resolve(runScope: { snapshot?: unknown; durableOrgId?: string | null }) {
   return getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, runScope);
 }
+
+describe("personal assignments under either agent name", () => {
+  const full = "@example/quill";
+  const short = "quill";
+  const scope = { snapshot: snapshot({ originatingHumanUserId: "user-1" }) };
+  const personal = (agentId: string, skillId: string) => ({
+    ...assignment(skillId, "user", "user-1"), agentId,
+  });
+
+  it.each([full, short])("delivers both names once each when given %s", async (name) => {
+    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: full }] as never);
+    seedAssignments([
+      personal(full, "a-full"), personal(short, "b-short"),
+      personal(full, "c-both"), personal(short, "c-both"),
+    ]);
+    expect(await getAssignedSkillIdsForAgent(name, WIDE_ACTOR, scope))
+      .toEqual(["a-full", "b-short", "c-both"]);
+    expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledTimes(2);
+  });
+
+  // red-first-pin: never matches the same-named agent of another vendor when given @example/quill
+  // red-first-pin: never matches the same-named agent of another vendor when given quill
+  it.each([[full, "own"], [short, "short-only"]])(
+    "never matches the same-named agent of another vendor when given %s", async (name, only) => {
+      const other = "@example-other/quill";
+      vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([
+        { packageName: full }, { packageName: other },
+      ] as never);
+      seedAssignments([personal(full, "own"), personal(short, "short-only"), personal(other, "other-vendor")]);
+      expect(await getAssignedSkillIdsForAgent(name, WIDE_ACTOR, scope)).toEqual([only]);
+      expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledOnce();
+    },
+  );
+
+  // red-first-pin: reads only the given name when installed agents are unavailable
+  it("reads only the given name when installed agents are unavailable", async () => {
+    vi.mocked(readInstalledAgentTemplates).mockRejectedValueOnce(new Error("unavailable"));
+    seedAssignments([personal(full, "own"), personal(short, "unknown")]);
+    expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope)).toEqual(["own"]);
+    expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledOnce();
+  });
+});
 
 describe("the custom-assignment road: user scope", () => {
   beforeEach(() => seedAssignments([assignment("sk-user", "user", "user-1")]));

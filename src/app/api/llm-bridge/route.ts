@@ -623,6 +623,7 @@ type BridgeOwnSkill = {
   skillIds: readonly string[];
   /** The declared skill edge it was found through, if any. */
   declaredEdgeSkillId: string | null;
+  agentPackageName: string | undefined;
 };
 
 async function resolveBridgeSkillContent(
@@ -664,6 +665,7 @@ async function resolveBridgeSkillContent(
     if (edge) candidateSkillPath = edge.sourcePath;
   }
   const undelivered: BridgeOwnSkill = {
+    agentPackageName,
     content: "",
     skillIds: [],
     declaredEdgeSkillId: edge?.skillId ?? null,
@@ -959,6 +961,7 @@ export function buildAgentRunInjectionPorts(
  */
 async function resolveBridgeInjectedSkills(input: {
   agentId: string | undefined;
+  agentPackageName: string | undefined;
   run: Awaited<ReturnType<typeof readAgentRunById>>;
   declaredEdgeSkillId: string | null;
   alreadyDeliveredSkillIds: ReadonlySet<string>;
@@ -1006,9 +1009,7 @@ async function resolveBridgeInjectedSkills(input: {
         snapshot: run?.assignmentScopeSnapshot ?? undefined,
         durableOrgId: run?.orgId ?? null,
       };
-      return assignedSkillsActor
-        ? getAssignedSkillIdsForAgent(agentId, assignedSkillsActor, runScope)
-        : getAssignedSkillIdsForAgent(agentId, undefined, runScope);
+      return getAssignedSkillIdsForAgent(input.agentPackageName ?? agentId, assignedSkillsActor, runScope);
     },
     // A3 (cinatra#1363): a personal delta whose lifecycle_state is not
     // runtime-deliverable (archived/draft/unknown) is withheld, fail-closed.
@@ -1729,6 +1730,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // one per-request budget the agent's own skill has already drawn on.
     const injectedSkills = await resolveBridgeInjectedSkills({
       agentId: body.agent_id,
+      agentPackageName: ownSkill.agentPackageName,
       run: runFromToken,
       declaredEdgeSkillId: ownSkill.declaredEdgeSkillId,
       alreadyDeliveredSkillIds: new Set(ownSkill.skillIds),
@@ -2251,6 +2253,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // claims any other run is refused outright.
     const injectedSkills = await resolveBridgeInjectedSkills({
       agentId: body.agent_id,
+      agentPackageName,
       run: runForPorts,
       declaredEdgeSkillId: declaredSkillEdge?.skillId ?? null,
       alreadyDeliveredSkillIds: bridgeMountedSkillIds,

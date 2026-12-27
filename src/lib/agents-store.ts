@@ -1018,9 +1018,17 @@ export async function getAssignedSkillIdsForAgent(
   // by whatever the confirming actor happens to belong to today.
   let customScopeRows: AssignedSkillScopeRow[] = [];
   let systemGlobalIds: string[] = [];
+  let installed: PersistedAgent[] | undefined;
   if (actor) {
-    try {
-      const customRows = await readCustomSkillAssignmentsForAgent(agentId, {
+    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch(() => undefined);
+    const full = agentId.includes("/");
+    const short = full ? installed?.find((a) => a.packageId === agentId)?.id : agentId;
+    const matches = installed?.filter((a) => a.id === short);
+    const other = matches?.length === 1 ? (full ? short : matches[0].packageId) : undefined;
+    const unique = new Map<string, AssignedSkillScopeRow>();
+    for (const name of new Set([agentId, other])) {
+      if (name === undefined) continue;
+      const filter = {
         principalId: scopeChain.snapshot.originatingHumanUserId ?? "",
         teamIds: [...(scopeChain.snapshot.teamIds ?? [])],
         projectIds: scopeChain.snapshot.projectId ? [scopeChain.snapshot.projectId] : [],
@@ -1035,27 +1043,23 @@ export async function getAssignedSkillIdsForAgent(
         // evidence at all, so the layer is refused rather than granted for
         // having an actor object.
         includeWorkspace: (scopeChain.snapshot.orgId ?? "") !== "",
-      });
-      // The rows carry their scope as an OWNER tuple; the chain places rows by
-      // (scopeKind, scopeId). Same tuple, two names, translated here, once,
-      // rather than teaching the pure chain a second vocabulary. A workspace row
-      // carries a marker id that means nothing to the chain, so it is dropped:
-      // the workspace layer is matched by KIND.
-      customScopeRows = customRows.map((row) => ({
-        skillId: row.skillId,
-        scopeKind: row.ownerType,
-        scopeId: row.ownerType === "workspace" ? "" : row.ownerId,
-      }));
-    } catch (err) {
-      // Log instead of swallowing silently. Operators
-      // need this signal to diagnose partial outages where the assignment
-      // table is unreadable but the catalog still resolves.
-      console.warn(
-        `[agents-store] readCustomSkillAssignmentsForAgent failed (agent=${agentId}):`,
-        err,
-      );
-      customScopeRows = [];
+      };
+      try {
+        for (const row of await readCustomSkillAssignmentsForAgent(name, filter)) {
+          const key = JSON.stringify([row.skillId, row.ownerType, row.ownerId]);
+          unique.set(key, {
+            skillId: row.skillId,
+            scopeKind: row.ownerType,
+            scopeId: row.ownerType === "workspace" ? "" : row.ownerId,
+          });
+        }
+      } catch (err) {
+        console.warn(`[agents-store] readCustomSkillAssignmentsForAgent failed (agent=${name}):`, err);
+      }
     }
+    customScopeRows = [...unique.values()].sort((a, b) =>
+      a.skillId < b.skillId ? -1 : a.skillId > b.skillId ? 1 : 0,
+    );
     try {
       systemGlobalIds = (await readSystemGlobalSkillIdsForAgent(agentId)) ?? [];
     } catch (err) {
@@ -1098,7 +1102,7 @@ export async function getAssignedSkillIdsForAgent(
     // and skill_matches lookups miss rows keyed by packageId.
     [catalog, agents] = await Promise.all([
       (options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog()) as Promise<typeof catalog>,
-      readAgentsForSkillMatching(),
+      installed ?? readAgentsForSkillMatching(),
     ]);
   } catch (err) {
     console.warn(
@@ -1111,12 +1115,8 @@ export async function getAssignedSkillIdsForAgent(
     //
     // The DIRECTLY ASSIGNED tier (cinatra#2347, epic #2345) is loaded here too.
     // Before, this return emitted only globals + custom assignments, so an
-    // admin's explicit assignment silently vanished for the whole duration of a
-    // catalog blip — the one tier a human configured by hand. The tier resolves
-    // the agent itself (no population survived the failed Promise.all above) and
-    // is fail-closed end to end: a read error, a revalidation throw or an
-    // unresolvable reference yields the EMPTY set and the run still proceeds.
-    const degradedTier = await resolveAssignedSkillTier(agentId, null, {
+    // admin's explicit assignment silently vanished during a catalog outage.
+    const degradedTier = await resolveAssignedSkillTier(agentId, installed ?? null, {
       runScope: deliveryScope,
       customScopeRows,
     });

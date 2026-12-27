@@ -12,10 +12,8 @@
  * assignment). Distinct from the telemetry-only `agent_run_skills_used` ledger
  * (untouched — that stays exposure/invocation telemetry).
  *
- * IMMUTABILITY: a selection is written once per (run_id, skill_id) — the insert
- * is `ON CONFLICT (run_id, skill_id) DO NOTHING`, so a re-emit on resume can
- * never overwrite the pinned revision a run already committed to. The `id` PK is
- * generated here (S0's table carries `id text PRIMARY KEY`).
+ * Ordinary writes keep the first selection, including on resume. A new
+ * confirmation can replace it only before the run starts.
  *
  * Mirrors the sync-store shape of `agent-run-skills-used.ts` (server-only,
  * `runPostgresQueriesSync`) so the same run-scoped call sites (execution worker,
@@ -216,8 +214,8 @@ export function clearRunSelectedSkillRevisionsBeforeStart(input: {
  *
  * SCOPED TO THE HOLD'S OWN OFFER. `scopeSkillIds` is the set this decision is
  * authoritative for; a selection written by another path for a skill this hold
- * never offered is untouched. Retained ids keep their existing row, which is
- * what pins them to the revision the reader was shown.
+ * never offered is untouched. Retained skills take the latest confirmed
+ * revision, source and selection time.
  */
 export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
   runId: string;
@@ -281,7 +279,10 @@ export function replaceRunSelectedSkillRevisionsBeforeStart(input: {
                  AND r.human_wait_attempt_id IS NULL
                  AND r.status = ANY(${statusParam}::text[])
              )
-             ON CONFLICT (run_id, skill_id) DO NOTHING`,
+             ON CONFLICT (run_id, skill_id) DO UPDATE SET
+               skill_revision_id = EXCLUDED.skill_revision_id,
+               selection_source = EXCLUDED.selection_source,
+               selected_at = EXCLUDED.selected_at`,
       values,
     });
   }

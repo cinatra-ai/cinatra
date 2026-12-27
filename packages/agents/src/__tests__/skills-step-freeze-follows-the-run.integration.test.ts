@@ -460,6 +460,35 @@ describe.skipIf(!HAS_DB)("cinatra#3062 fix leg 3 — the freeze follows the run,
     }, 120_000);
   }
 
+  it("updates a retained skill only before start and leaves other offers alone", async () => {
+    const runId = await insertRun("pending_approval", null);
+    const replace = (skillRevisionId: string, selectionSource: string) =>
+      selectionStore.replaceRunSelectedSkillRevisionsBeforeStart({
+        runId,
+        scopeSkillIds: ["skill-kept"],
+        selections: [{ skillId: "skill-kept", skillRevisionId, selectionSource }],
+      });
+    selectionStore.writeRunSelectedSkillRevisions({
+      runId,
+      selections: [{
+        skillId: "outside", skillRevisionId: "outside@1", selectionSource: "user_forced",
+      }],
+    });
+    const [outside] = selectionStore.readRunSelectedSkillRevisions(runId);
+    expect(replace("skill-kept@1", "recommended_confirmed")).toBe(true);
+    expect(replace("skill-kept@2", "user_adjusted")).toBe(true);
+    const confirmed = selectionStore.readRunSelectedSkillRevisions(runId);
+    expect(confirmed).toEqual([
+      outside,
+      expect.objectContaining({
+        skillId: "skill-kept", skillRevisionId: "skill-kept@2", selectionSource: "user_adjusted",
+      }),
+    ]);
+    await stampTheStart(runId);
+    expect(replace("skill-kept@3", "recommended_confirmed")).toBe(false);
+    expect(selectionStore.readRunSelectedSkillRevisions(runId)).toEqual(confirmed);
+  }, 120_000);
+
   it("THE CHANGE THE DRAWING PROMISES ACTUALLY LANDS — the store's own guard reads the stamp too", async () => {
     // §V does not stop at the reading: the returning reader "may change the
     // selection". The screen offering a live box is worth nothing if the write

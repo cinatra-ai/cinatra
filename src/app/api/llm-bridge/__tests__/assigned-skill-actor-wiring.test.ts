@@ -70,6 +70,9 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("../_safe-fetch", () => ({
+  safeFetch: vi.fn(async () => new Response(null, { status: 404 })),
+}));
 
 
 vi.mock("@cinatra-ai/llm", () => ({
@@ -100,6 +103,7 @@ vi.mock("@cinatra-ai/skills", () => ({
   // co-located bundle probe misses. Null here = "no declared skill edge",
   // which keeps every case in this file on the co-located path.
   resolveDeclaredSkillEdgeForExtensionDir: vi.fn(async () => null),
+  resolveDeclaredSkillEdgeForExtensionPackage: vi.fn(async () => null),
   getCustomSkillForCurrentUserAndAgent: getCustomSkillForCurrentUserAndAgentMock,
 }));
 
@@ -251,6 +255,33 @@ function firstAssignedCall(): unknown[] {
 }
 
 describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run", () => {
+  const media = {
+    cinatra_llm: { preferredProvider: "gemini", capabilityRequired: "media_input" },
+    media: { url: "https://media.example.com/clip" },
+  };
+
+  it.each(["text", "media"])("uses the verified package for %s assignments", async (road) => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: "@example/quill" });
+    await POST(makeRequestH(
+      { user: "hi", agent_id: "quill", ...(road === "media" ? media : {}) },
+      { "x-cinatra-run-token": RUN_TOKEN },
+    ));
+    expect(firstAssignedCall()[0]).toBe("@example/quill");
+  });
+
+  // red-first-pin: uses the short id for media assignments without a known package
+  it("uses the short id for media assignments without a known package", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    await POST(makeRequestH(
+      { user: "hi", agent_id: "quill", ...media },
+      { "x-cinatra-run-token": RUN_TOKEN },
+    ));
+    expect(firstAssignedCall()[0]).toBe("quill");
+  });
+
   it("hands the vetted run to the resolver and forwards its actor (token-first channel)", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
