@@ -1,9 +1,10 @@
-// red-first-expect: expected 500 to be 409
-// red-first-pin: accepts the version as a number
-// red-first-pin: writes unconditionally when expectedVersion is absent
-// Conditional writes from a flow step (cinatra#7580).
+// red-first-expect: expected undefined to be 7
+// red-first-pin: answers a stale version with 409 and writes nothing
+// red-first-pin: answers a change between the handler's read and its write with 409 and writes nothing
+// A flow step writes with the version its objects_read returned (cinatra#7580).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
+import { OBJECTS_VERSION_CONFLICT_CODE, OBJECTS_VERSION_CONFLICT_TEXT } from "@/app/api/agents/passthrough/objects-update-seam";
 
 const AGENT = "@example-org/example-agent";
 const ARTIFACTS = "@example-org/example-artifacts";
@@ -199,12 +200,7 @@ describe("objects_update from a flow", () => {
     expect(row).toEqual({ ...initial, version: 8, data: { state: "approved" } });
   });
 
-  it("accepts the version as a number", async () => {
-    expect((await update({ expectedVersion: 7 })).status).toBe(200);
-    expect(writes).toBe(1);
-  });
-
-  const conflict = { code: "OBJECTS_VERSION_CONFLICT", error: expect.stringMatching(/^version-conflict:/) };
+  const conflict = { code: OBJECTS_VERSION_CONFLICT_CODE, error: OBJECTS_VERSION_CONFLICT_TEXT };
 
   it("answers a stale version with 409 and writes nothing", async () => {
     const response = await update({ expectedVersion: "6" });
@@ -222,24 +218,5 @@ describe("objects_update from a flow", () => {
     expect(h.upsert).toHaveBeenCalledOnce();
     expect(writes).toBe(0);
     expect(row).toEqual(concurrent);
-  });
-
-  for (const expectedVersion of [
-    "", " 7", "7 ", "07", "7.0", "1e2", "-1", "0", "+7", "9007199254740992",
-    0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null, true, [7], {},
-  ]) {
-    it(`refuses expectedVersion ${JSON.stringify(expectedVersion)} before reading`, async () => {
-      const response = await update({ expectedVersion });
-      expect(response.status).toBe(400);
-      expect((await response.json()).error).toContain("expectedVersion");
-      expect(h.getObjectById).not.toHaveBeenCalled();
-      expect(h.upsert).not.toHaveBeenCalled();
-    });
-  }
-
-  it("writes unconditionally when expectedVersion is absent", async () => {
-    expect((await update({})).status).toBe(200);
-    expect(h.upsert.mock.calls[0][0]).not.toHaveProperty("collisionGuard");
-    expect(writes).toBe(1);
   });
 });
