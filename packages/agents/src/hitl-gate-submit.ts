@@ -1396,7 +1396,7 @@ function declaredDecisions(schema: unknown): { reading: { fields: string[]; requ
  * `oneOf` is not a list of answers, or an answer is not an object whose
  * `const` is a text.
  */
-function decisionDeclarationFault(schema: unknown): string | null {
+export function decisionDeclarationFault(schema: unknown): string | null {
   if (!isPlainSchemaObject(schema) || !isPlainSchemaObject(schema.properties)) return null;
   // The members are read by position; their names only name a reason.
   const names = Object.keys(schema.properties);
@@ -1480,6 +1480,14 @@ function attachmentEnvelopeText(text: string, properties: Record<string, unknown
 export function schemaDeclaresDecision(schema: unknown): boolean {
   return declaredDecisions(schema) !== null || decisionDeclarationFault(schema) !== null;
 }
+
+/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
+export const CHOICE_STOP_RESUME_REFUSAL =
+  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
+
+/** The same for a step that still waits for a decision. */
+export const DECISION_STOP_RESUME_REFUSAL =
+  "This run was stopped while a step waited for a decision. Start a new run to answer it.";
 
 /**
  * Why the text a road sends into a paused step does not answer the step's

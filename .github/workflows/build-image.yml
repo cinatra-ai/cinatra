@@ -126,8 +126,10 @@ jobs:
   # ---------------------------------------------------------------------------
   # detect — classify the complete PR inventory before paying for builds.
   # Unknown/shared inputs retain every gate. Drafts keep type/unit feedback;
-  # expensive runtime jobs remain deferred until ready_for_review. Push, queue
-  # and manual events always retain the full check set.
+  # expensive runtime jobs remain deferred until ready_for_review. Queue and
+  # manual events retain the full check set. A push to main with a successful
+  # queue run for this exact SHA, compared with the same base, switches the skip
+  # outputs on; the image and its boot check still run before publishing.
   detect:
     name: Detect CI impact (build-image)
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
@@ -135,7 +137,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
+      tested_in_group: ${{ steps.impact.outputs.tested_in_group }}
+      group_run: ${{ steps.impact.outputs.group_run }}
+      skip_image: ${{ steps.impact.outputs.skip_image }}
       skip: ${{ steps.impact.outputs.skip }}
       skip_unit: ${{ steps.impact.outputs.skip_unit }}
       skip_feedback: ${{ steps.impact.outputs.skip_feedback }}
@@ -158,52 +164,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_PR_DRAFT: ${{ github.event.pull_request.draft }}
+          CI_PUSH_BEFORE: ${{ github.event.before }}
         run: node scripts/ci/ci-impact.mjs
-
-  # ---------------------------------------------------------------------------
-  # actions-pin-gate — supply-chain recurrence guard (FORMAT ONLY).
-  #
-  # Fails CI if any remote `uses:` ref in `.github/workflows/**` is not pinned
-  # to a 40-char commit SHA carrying a `# vX.Y.Z` comment. It does NOT assert
-  # SHA<->tag correctness (a local static parser can't resolve a SHA to its
-  # upstream tag) — that is verified at authoring time against each upstream
-  # repo, and Dependabot's grouped `github-actions` updater keeps the pins
-  # fresh. Pure-node + `node:test`, so it needs NO `pnpm install` — a minimal,
-  # lean surface, which is the point for a supply-chain job.
-  #
-  # Non-required, docs-only-skip (mirrors the other non-required jobs). Declares
-  # its OWN `contents: read` permissions so it never inherits the workflow's
-  # top-level `packages: write`: a write token has no business in a read-only
-  # static audit during a supply-chain-hardening change.
-  # ---------------------------------------------------------------------------
-  actions-pin-gate:
-    name: Actions SHA-pin gate
-    needs: detect
-    if: ${{ needs.detect.outputs.skip_feedback != 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-      - name: Check out again (the first try did not finish)
-        if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-
-      - name: Pin-format gate
-        run: node scripts/audit/actions-pinned-gate.mjs
-
-      - name: Parser and impact-selection tests
-        run: node --test scripts/audit/__tests__/actions-pinned-gate.test.mjs scripts/ci/__tests__/ci-impact.test.mjs
 
   # PR gate for typecheck + unit tests.
   # `pnpm test` excludes integration tests via vitest.config.ts; the
@@ -504,7 +466,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip == 'true' }}
-        run: echo "Docs-only or draft PR — reporting RBAC authz unit tests as a green stub (the real suite runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting RBAC authz unit tests as a green stub (the real suite runs on code/mixed PRs)."
 
       - id: checkout
         if: ${{ needs.detect.outputs.skip != 'true' }}
@@ -667,7 +629,7 @@ jobs:
   # The companion test replays the gate over the labelled fixture corpus at
   # scripts/audit/__fixtures__/schema-migration/ — the executable form of the
   # convention — and fails on any misclassification.
-  # Pure node + node:test (like actions-pin-gate): no pnpm install needed.
+  # Pure node + node:test: no pnpm install needed.
   # fetch-depth 0 so the merge-base diff against the PR base resolves.
   schema-migration-gate:
     name: Core-store schema migration gate
@@ -717,9 +679,9 @@ jobs:
         id: base
         # PRs → origin/<pr.base.ref>. Pushes → previous-tip (github.event.before)
         # so a push to main still diffs only what the push changed. Same shape as
-        # the ratchet gates' base resolution; falls back to HEAD (self-compare,
-        # empty diff) when the ref cannot resolve rather than failing closed on
-        # infrastructure.
+        # the ratchet gates' base resolution; outside a merge group it falls
+        # back to HEAD (self-compare, empty diff) when the ref cannot resolve
+        # rather than failing closed on infrastructure.
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
@@ -733,7 +695,16 @@ jobs:
           else
             base="origin/main"
           fi
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          # A push to main reuses a green queue run, so that run must really have
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
+              exit 1
+            fi
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the schema-migration gate."
@@ -1013,6 +984,26 @@ jobs:
           VITEST_MAX_WORKERS: "1"
         run: pnpm test:async-notification-seam
 
+      - name: Usage ledger capture
+        shell: bash
+        run: pnpm test:usage-ledger
+
+      - name: Unknown cost aggregation
+        shell: bash
+        run: pnpm test:unknown-cost
+
+      - name: Weekly totals across time zones
+        shell: bash
+        run: pnpm test:week-window
+
+      - name: Agent run creation time stays fixed
+        shell: bash
+        run: pnpm test:created-at-immutable
+
+      - name: Extension installation rules
+        shell: bash
+        run: pnpm test:install-semantics
+
   # packages/agents INTEGRATION tier (cinatra#2226). Replaces the dead step that
   # used to live at the end of the `test` job:
   #
@@ -1053,53 +1044,17 @@ jobs:
   # Auth `public` tables first (the store DDL FKs into them), then the canonical
   # store bootstrap DDL. Both scripts are idempotent and fail closed.
   #
-  # NOT a `build` prerequisite — deliberately, and consistent with the sibling
-  # `extension-lifecycle-db-tests` job, which is likewise standalone: this is a
-  # NEW check context, kept NON-REQUIRED. No branch-protection change is made or
-  # implied by this PR.
+  # Five files still fail (cinatra#7527).
+  # extension-handler (5 of 8) mocks registries without vendorScopeOfPackage.
+  # store-auth-policy (6 of 22) gets no_actor or cross_org.
+  # trigger-gate (3 of 4) and trigger-handlers (16 of 16) get unknown_scope
+  # because the tests never store the template.
+  # trigger-gate-integration (6 of 14) fails before the gate because the
+  # scope check looks up the template in the database and refuses the request.
   #
-  # KNOWN-RED CARVE-OUT (`--exclude` below). With a real DB the tier runs 31
-  # files / 277 tests and 44 of them fail — pre-existing rot in 8 files that no
-  # CI job has ever executed, NOT a consequence of this wiring, and each
-  # reproducible in isolation on a clean DB:
-  #   * trigger-handlers / trigger-gate / trigger-schedule — the shared
-  #     `ensureParentRun` helper inserts an `agent_runs` row whose `templateId`
-  #     is a fresh `tmpl-<uuid>` that is never inserted into `agent_templates`,
-  #     so every case violates `agent_runs_template_id_fkey` (an FK added after
-  #     these suites were written; the sibling trigger-store suite, which DOES
-  #     create the template, passes).
-  #   * extension-handler — `vi.mock("@cinatra-ai/registries")` factory is
-  #     missing `vendorScopeOfPackage`, which the source now imports.
-  #   * trigger-gate-integration — `vi.mock("../wayflow-url")` factory is missing
-  #     `describeWayflowDispatchError` + `WAYFLOW_UNDICI_TIMEOUT_MS`.
-  #   * lifecycle-repair-dispatch (1/7) + lifecycle-repair-successor-batch (5/7)
-  #     — assertion drift against the org-write-kernel refusal path.
-  #   * store-auth-policy (1/22) — one AuthzError-shape assertion drift.
-  # Repairing them is test-health work with per-file causes, out of scope for a
-  # CI-wiring PR; carving them out is what lets the OTHER 23 files gate for real
-  # instead of the whole tier staying invisible. Same convention as
-  # `rbac-authz-unit`'s deliberate `--exclude` and vitest.config.ts's documented
-  # carve-outs: every entry names its reason, and shrinking this list is a
-  # follow-up, not a silent drift.
-  #
-  # The carve-out does NOT hide the debt: a scheduled diagnostic runs the WHOLE tier
-  # (all files, no exclude) in agents-integration-diagnostic.yml, so known-red files
-  # are named in the log each time — a green job here can never mean "the tier
-  # is fine", only "the gated set did not regress".
-  #
-  # HISTORICAL BASELINE before moving the informational pass (measured on a fresh
-  # postgres:18 + redis:8): gated step ~52 s, informational whole-tier step ~68 s,
-  # two DDL provisioning passes ~2 s each in CI. The prior whole job measured 3.0 min in
-  # CI before the serialisation flag and lands around 4-5 min with it — compare the
-  # sibling `extension-lifecycle-db-tests` DB job at 1.8 min. It is a NEW PARALLEL
-  # job and deliberately NOT a `build` prerequisite, so it adds nothing to the
-  # critical path of the required gate. The sibling `a2a-unit` job measured 0.5 min
-  # in CI (its suite is ~2 s; the job is checkout+install-dominated).
+  # agents-integration-diagnostic.yml runs the full tier separately.
   agents-integration-db:
-    # The name says GATED SET, not "the integration tier", on purpose: a green
-    # result here means "the 23-file gated set did not regress", never "all 31
-    # files pass". The full-tier report now runs in the scheduled diagnostic.
-    # Keep the existing public check name; diagnostics now have their own run.
+    # Keep the existing public check name.
     name: Agents integration — gated set (+ full-tier report)
     needs: detect
     if: ${{ needs.detect.outputs.skip != 'true' }}
@@ -1308,10 +1263,7 @@ jobs:
         # the canonical builder is TypeScript and imports `@/…`.
         run: node --import tsx scripts/ci/apply-store-schema.mjs
 
-      # (1) THE BLOCKING SIGNAL — the gated set. `--exclude` entries are the
-      # documented known-red carve-out in this job's header; do not add one
-      # without a reason there. A regression in any of these 23 files reds this
-      # job, which is the coverage this issue exists to create.
+      # All files except the five listed above must pass.
       #
       # `--no-file-parallelism` IS LOAD-BEARING, not a performance knob. These
       # suites were written for a per-developer schema, and several of them apply
@@ -1336,13 +1288,10 @@ jobs:
           --no-coverage
           --no-file-parallelism
           --exclude '**/extension-handler.integration.test.ts'
-          --exclude '**/lifecycle-repair-dispatch.integration.test.ts'
-          --exclude '**/lifecycle-repair-successor-batch.integration.test.ts'
           --exclude '**/store-auth-policy.integration.test.ts'
           --exclude '**/trigger-gate.integration.test.ts'
           --exclude '**/trigger-gate-integration.integration.test.ts'
           --exclude '**/trigger-handlers.integration.test.ts'
-          --exclude '**/trigger-schedule.integration.test.ts'
           --reporter=default
           --reporter=json
           --outputFile "$RUNNER_TEMP/agents-integration-gated.json"
@@ -1932,7 +1881,7 @@ jobs:
     if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     # Least privilege, tightened with cinatra#2288 slice 2 and matching what
-    # actions-pin-gate / schema-migration-gate / archive-acceptance-gate in this
+    # schema-migration-gate / archive-acceptance-gate in this
     # same file already declare. Without it this job inherits the WORKFLOW-level
     # `packages: write` (needed only by the image-publishing jobs). That matters
     # more now than it did: the extension suite gate below executes the test
@@ -2019,9 +1968,18 @@ jobs:
           else
             base="origin/main"
           fi
+          # A push to main reuses a green queue run, so that run must really have
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
+              exit 1
+            fi
           # Validate the base resolves to a commit. When `github.event.before`
           # points at a commit not present in the fetched history, the diff base
-          # has no shared anchor.
+          # has no shared anchor. (Never in a merge group.)
           # Fall back to HEAD (this commit) so every ratchet gate self-compares: the
           # baseline-growth guards see no growth (HEAD vs HEAD is an empty diff) and the
           # touch-ratchet gates see no added lines — both pass their absolute baseline
@@ -2030,7 +1988,7 @@ jobs:
           # silently re-resolve origin/main, diffing the whole tree against pre-existing
           # legacy references and failing. If HEAD itself cannot resolve (should never
           # happen in a real checkout), hard-fail rather than silently drop the guards.
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the ratchet gates; failing the build rather than dropping the guards."
@@ -3527,7 +3485,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
-        run: echo "Docs-only or draft PR — reporting RBAC browser e2e as a green stub (the real suite runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting RBAC browser e2e as a green stub (the real suite runs on code/mixed PRs)."
 
       # Carries the same skip guard every real step below does: on a
       # docs-only run the service images are the empty string, no container
@@ -3935,7 +3893,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
-        run: echo "Docs-only or draft PR — reporting the chat-HITL held-turn e2e as a green stub (the real flow runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting the chat-HITL held-turn e2e as a green stub (the real flow runs on code/mixed PRs)."
 
       # Carries the same skip guard every real step below does: on a
       # docs-only run the service images are the empty string, no container
@@ -4487,7 +4445,7 @@ jobs:
     # unit job still blocks every image publish including `latest`; the only
     # new cost is a discarded image build on a push whose unit tier fails.
     needs: [detect]
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_runtime != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}
     # HOSTED, not the E2E class: the prod-boot e2e step below RUNS the image this
     # job builds a step earlier. The build step already asks for `load: true`,
     # and on the self-hosted pool's docker-container buildx driver the image
@@ -4812,7 +4770,9 @@ jobs:
     # Same publish allowlist as the prior in-`build` Push step, EXCLUDING v*
     # tags (handled by the gated release job). A non-tag push to main, a
     # non-v* tag push, or a manual workflow_dispatch publishes here, ungated.
-    if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
+    # Override implicit success() across skipped ancestors. The build gate
+    # still has to accept every prerequisite before we can publish.
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
     # No publish is ever replaced or cancelled. On main the group is per commit

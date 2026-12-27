@@ -37,7 +37,16 @@ import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
 import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "./gate-keys-not-from-run-inputs";
-import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
+import {
+  CHOICE_STOP_RESUME_REFUSAL,
+  DECISION_STOP_RESUME_REFUSAL,
+  decisionDeclarationFault,
+  declaredDecisionRefusal,
+  pausedStepSchema,
+  schemaDeclaresDecision,
+} from "./hitl-gate-submit";
+
+export { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL };
 
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -45,9 +54,6 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The refusal when the paused step cannot be identified, with what a person can do. */
 export const CHOICE_STEP_UNKNOWN_REFUSAL =
   "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
-/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
-export const CHOICE_STOP_RESUME_REFUSAL =
-  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
 
 type ChoiceRun = { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
 
@@ -204,7 +210,10 @@ export async function decisionAnswerRefusalForPause(input: {
   }
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  return declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  const refusal = declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  return input.afterStop && refusal !== null && decisionDeclarationFault(gate.inputSchema) === null
+    ? DECISION_STOP_RESUME_REFUSAL
+    : refusal;
 }
 
 /**
