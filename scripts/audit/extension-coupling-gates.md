@@ -361,32 +361,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      and a changed list in the SDK. Core's own run over the pinned extensions
      catches both, because it applies core's current rules.
 
-     A caller job whose `if:` skips a pull request or a push to the default
-     branch does not enforce. With no `if:` or with `true` the job runs.
-     With `false` it never runs. The gate compares `github.event_name` with
-     a single-quoted string, `github.ref` with `'refs/heads/main'` and
-     `github.ref_name` with `'main'`. Both refs match on a default branch
-     push. Neither matches on a pull request, where the values are
-     `refs/pull/<n>/merge` and `<n>/merge`. Comparisons use `==` or `!=`
-     in either order, alone or joined by `&&` and `||`. The gate reads
-     the keywords `true` and `false`, context names and compared strings
-     in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`).
-     White space is free around the operators and inside `${{ }}`. An
-     operator inside a quoted string is no operator. The YAML reader is the
-     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
-     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
-     quoted spelling are strings. Any other form makes the whole condition
-     unread. Examples include other ref strings, other or indexed contexts,
-     `!`, parentheses, functions, a literal mixed with a comparison and
-     strings with escaped quotes. The gate prints “not read”
-     with the pack, file, job ID and value for each such caller, even when
-     another caller passes. The job counts as running. The report adds no
-     finding and changes no count or exit code.
+     The gate checks for a job-level `if:` key on the job that calls the
+     shared conformance workflow. Only a caller job without that key can
+     enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
+     even if the value is `true` or empty.
 
      A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
-     schedule) is read already: it has no caller (`no-caller`). `needs` and a
-     matrix are not read. One pack that gains a gap while another loses one
+     schedule) is read already: it has no caller (`no-caller`). The gate does
+     not read `needs` or a matrix. Checking a condition on a job the caller
+     needs is a next stage. One pack that gains a gap while another loses one
      in the same change passes, because each count is a number (a stated
      limit); core keeps no list that names a pack. Each count must equal the
      recorded number, and the recorded numbers may not grow against the base.

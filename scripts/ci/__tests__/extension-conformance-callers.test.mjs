@@ -14,7 +14,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
-import { parse as parseYaml } from "yaml";
 
 // Reached by name through the namespace, so that a gate without a function fails an assertion
 // in each case and not at the import.
@@ -445,31 +444,6 @@ describe("checkConformanceCallers — the rule as the gate runs it", () => {
     });
   });
 
-  it("prints each unread caller once even when another caller fulfills the pack", () => {
-    const print = need("printConformanceCallers");
-    const value = "::warning::first\n::error::second";
-    const workflow = callerText() +
-      callerJobText("first", `if: ${JSON.stringify(value)}`, { enforce: "false" }) +
-      callerJobText("second", "if: " + "x".repeat(1000)) +
-      callerJobText("read", "if: github.ref_name == 'main'");
-    const filtered = ifCallerText("if: always()").replace(ON_BOTH, "on: [push]\n");
-    const r = run({
-      packages: [p("a-agent", "agent")],
-      gateRoot: gateRepo(ZERO),
-      read: reads({ "a-agent": files(filtered, workflow) }),
-    });
-    expect(r.findings).toEqual([]);
-    expect(r.totals).toEqual(ZERO);
-    expect(r.counts.agent).toEqual({ packs: 1, fulfilled: 1, ...ZERO, unreadable: 0 });
-    const output = [];
-    print(r, (line) => output.push(line));
-    const notes = output.filter((line) => line.includes("if: not read"));
-    expect(notes).toHaveLength(2);
-    const prefix = '  - "example-org/a-agent" ".github/workflows/w1.yml"';
-    expect(notes[0]).toBe(`${prefix} "first" if: not read ${JSON.stringify(value)}`);
-    expect(notes[1]).toBe(`${prefix} "second" if: not read "${"x".repeat(199)}…`);
-  });
-
   it("fails every pack when core's HEAD date cannot be read", () => {
     const r = run({
       packages: [p("a-agent", "agent")],
@@ -546,92 +520,34 @@ describe("main — the caller rule in the gate process", () => {
   });
 });
 
-// A caller job's `if:` (cinatra#3828): a job whose `if` can keep it from running for a pull request or
-// for a push to the default branch does not enforce. Unread conditions are reported separately.
+// Only the caller job itself must omit `if:` (cinatra#3828).
 const callerJobText = (id, ifLine, { enforce = "true", pin = FRESH } = {}) =>
   `  ${id}:\n${ifLine === null ? "" : `    ${ifLine}\n`}    uses: ${REUSABLE}@${pin}\n    with:\n      ref: ${pin}\n      enforce: ${enforce}\n`;
 const ifCallerText = (ifLine, opts) => `name: conformance\n${ON_BOTH}jobs:\n${callerJobText("conformance", ifLine, opts)}`;
 const ifVerdict = (ifLine, opts) => judgeIt([pack("lever-agent", "agent", [ifCallerText(ifLine, opts)])]);
 
-describe("the caller rule reads a caller job's `if`", () => {
-  const SKIPPED = [
-    ["an if of the YAML boolean false", "if: false", "pull_request and push"],
-    ["an if of the string false", 'if: "false"', "pull_request and push"],
-    ["an if of the expression false", "if: ${{ false }}", "pull_request and push"],
-    ["an if that holds for push only", "if: github.event_name == 'push'", "pull_request"],
-    ["an if that holds for pull_request only", "if: ${{ github.event_name == 'pull_request' }}", "push"],
-    ["an if with the string on the left", `if: "'push' == github.event_name"`, "pull_request"],
-    ["an if that excludes pull_request", "if: github.event_name != 'pull_request'", "pull_request"],
-    ["an if that excludes both", "if: github.event_name != 'push' && github.event_name != 'pull_request'", "pull_request and push"],
-    ["an if that names two other events", "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", "pull_request and push"],
-    ["an if that compares in another case", "if: github.event_name == 'PUSH'", "pull_request"],
-    ["the default ref", "if: github.ref == 'refs/heads/main'", "pull_request"],
-    ["excluding the default ref", "if: github.ref != 'refs/heads/main'", "push"],
-    ["the default ref on the left", `if: "'refs/heads/main' == github.ref"`, "pull_request"],
-    ["excluding the default ref on the left", `if: "'refs/heads/main' != github.ref"`, "push"],
-    ["the default ref name", "if: github.ref_name == 'main'", "pull_request"],
-    ["excluding the default ref name", "if: github.ref_name != 'main'", "push"],
-    ["the default name on the left", `if: "'main' == github.ref_name"`, "pull_request"],
-    ["excluding the default name on the left", `if: "'main' != github.ref_name"`, "push"],
-    ["push and the default ref", "if: github.event_name == 'push' && github.ref == 'refs/heads/main'", "pull_request"],
-    ["pull request or another ref", "if: github.event_name == 'pull_request' || github.ref_name != 'main'", "push"],
-    ["conflicting refs", "if: github.ref == 'refs/heads/main' && github.ref_name != 'main'", "pull_request and push"],
-  ];
-  it.each(SKIPPED)("%s: the job is not an enforcing caller, and the report says which events", (label, ifLine, events) => {
-    const r = ifVerdict(ifLine);
-    expect(lines(r), label).toEqual(["caller-gap not-enforcing"]);
-    expect(r.packs[0].gaps, label).toEqual(["not-enforcing"]);
-    expect(r.packs[0].reason, label).toBe(`its job has an \`if:\` that does not hold for ${events}, so the job is skipped`);
-  });
-
-  const HOLDS = [
-    ["no if", null],
-    ["an if of true", "if: true"],
-    ["an if of the expression true", "if: ${{ true }}"],
-    ["an if that excludes only schedule", "if: github.event_name != 'schedule'"],
-    ["an if that names both events", "if: github.event_name == 'push' || github.event_name == 'pull_request'"],
-    ["an if that excludes two other events", "if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"],
-    ["an if with the string on the left that excludes schedule", `if: "'schedule' != github.event_name"`],
-  ];
-  // red-first-pin: no if: an if that holds for every pull request and every push is an enforcing caller
-  // red-first-pin: an if of true: an if that holds for every pull request and every push is an enforcing caller
-  // red-first-pin: an if of the expression true: an if that holds for every pull request and every push is an enforcing caller
-  // red-first-pin: an if that excludes only schedule: an if that holds for every pull request and every push is an enforcing caller
-  // red-first-pin: an if that names both events: an if that holds for every pull request and every push is an enforcing caller
-  // red-first-pin: an if that excludes two other events: an if that holds for every pull request and every push is an enforcing caller
-  // red-first-pin: an if with the string on the left that excludes schedule: an if that holds for every pull request and every push is an enforcing caller
-  it.each(HOLDS)("%s: an if that holds for every pull request and every push is an enforcing caller", (label, ifLine) => {
-    const r = ifVerdict(ifLine);
-    expect(r.findings, label).toEqual([]);
-    expect(r.packs[0].gaps, label).toEqual([]);
-    expect(r.packs[0].reason, label).toBeUndefined();
-  });
-
-  const UNREAD = [
-    "if: github.ref == 'refs/heads/dev'",
-    "if: github.ref_name != 'dev'",
-    "if: github.event_name == 'push' && github.ref == 'refs/heads/dev'",
-    "if: github.ref_name == 'main' || github.ref_name == 'dev'",
-    "if: github.actor != 'dependabot[bot]'",
-    "if: always()",
-    'if: "!cancelled()"',
-    "if: success()",
-    "if: ${{ vars.RUN_CONFORMANCE == 'yes' }}",
-    "if: needs.setup.outputs.run == 'true'",
-    "if: (github.event_name == 'push')",
-    `if: "!(github.event_name == 'pull_request')"`,
-    "if: false || github.event_name == 'push'",
-    "if: contains(github.event_name, 'push')",
-    "if: 0",
-    "if:",
-  ];
-  it.each(UNREAD)("reports an unread condition without changing the verdict for %s", (ifLine) => {
-    const r = ifVerdict(ifLine);
+describe("the caller job must omit the `if:` key", () => {
+  it("accepts a caller job without an `if:` key", () => {
+    const r = ifVerdict(null);
     expect(r.findings).toEqual([]);
     expect(r.packs[0].gaps).toEqual([]);
-    expect(r.unreadIfs).toEqual([
-      { pack: "example-org/lever-agent", file: ".github/workflows/w0.yml", job: "conformance", value: parseYaml(ifLine).if },
-    ]);
+  });
+
+  it.each([
+    "if: true",
+    "if: false",
+    "if: false || github.ref_name == 'main'",
+    "if: github.ref == 'refs/heads/main'",
+    "if: github.event_name != 'schedule'",
+    "if: always()",
+    "if:",
+  ])("refuses a caller job with %s", (ifLine) => {
+    const r = ifVerdict(ifLine);
+    expect(lines(r)).toEqual(["caller-gap not-enforcing"]);
+    expect(r.packs[0].gaps).toEqual(["not-enforcing"]);
+    expect(r.packs[0].reason).toBe(
+      "its job has an `if:` key, but the accepted form is a caller job without an `if:` key so it runs for every pull request and every push to the default branch",
+    );
   });
 
   // red-first-pin: a caller that is skipped by its if and also sets enforce: false has the one gap not-enforcing
@@ -642,8 +558,7 @@ describe("the caller rule reads a caller job's `if`", () => {
 
   // red-first-pin: a pack with a skipped caller job and an enforcing one takes the best caller
   it("a pack with a skipped caller job and an enforcing one takes the best caller", () => {
-    const job = (id, ifLine) => `  ${id}:\n${ifLine}    uses: ${REUSABLE}@${FRESH}\n    with:\n      ref: ${FRESH}\n      enforce: true\n`;
-    const text = `name: conformance\n${ON_BOTH}jobs:\n${job("skipped", "    if: false\n")}${job("runs", "")}`;
+    const text = `name: conformance\n${ON_BOTH}jobs:\n${callerJobText("skipped", "if: false")}${callerJobText("runs", null)}`;
     const r = judgeIt([pack("lever-agent", "agent", [text])]);
     expect(r.findings).toEqual([]);
     expect(r.packs[0].gaps).toEqual([]);
@@ -659,90 +574,6 @@ describe("the caller rule reads a caller job's `if`", () => {
     for (const on of ["on:\n  workflow_dispatch:\n", "on:\n  schedule:\n    - cron: '0 3 * * 1'\n", "on:\n  pull_request:\n", "on:\n  push:\n    branches: [main]\n"]) {
       const r = judgeIt([pack("lever-agent", "agent", [callerText({ on })])]);
       expect(r.packs[0].gaps, on).toEqual(["no-caller"]);
-    }
-  });
-});
-
-// The lexical rules of the `if` reader are GitHub's (cinatra#3828): the keywords true and false, the
-// context name and the compared strings in any case, white space free around operators and inside
-// `${{ }}`, an operator inside a quoted string is no operator. Each row: the YAML text of the `if`,
-// what GitHub reads (does the job run for a pull request, does it run for a push), and the rule's
-// reading follows from it: a job that does not run for both is `not-enforcing`.
-describe("the caller rule's reading of an `if` follows GitHub's lexical rules", () => {
-  const T = true;
-  const F = false;
-  const READ = [
-    ["the YAML boolean FALSE", "if: FALSE", F, F],
-    ["the YAML boolean False", "if: False", F, F],
-    ["the string FALSE", 'if: "FALSE"', F, F],
-    ["the string False", 'if: "False"', F, F],
-    ["the string false padded with spaces", 'if: "  false  "', F, F],
-    ["the expression ${{ FALSE }}", "if: ${{ FALSE }}", F, F],
-    ["the quoted expression ${{ FALSE }}", 'if: "${{ FALSE }}"', F, F],
-    ["the expression ${{false}} without spaces", "if: ${{false}}", F, F],
-    ["the expression ${{   False   }} with wide spaces", "if: ${{   False   }}", F, F],
-    ["a folded block scalar of false", "if: >-\n      false", F, F],
-    ["a literal block scalar of False", "if: |\n      False", F, F],
-    ["the YAML boolean TRUE", "if: TRUE", T, T],
-    ["the string TRUE", 'if: "TRUE"', T, T],
-    ["the expression ${{ TRUE }}", "if: ${{ TRUE }}", T, T],
-    ["GITHUB.EVENT_NAME in capitals", "if: GITHUB.EVENT_NAME == 'push'", F, T],
-    ["GitHub.Event_Name in mixed case", "if: GitHub.Event_Name != 'schedule'", T, T],
-    ["the string on the left in capitals", `if: "'PULL_REQUEST' == GITHUB.event_name"`, T, F],
-    ["a compared string of another case", "if: github.event_name == 'Pull_Request'", T, F],
-    ["no space around ==", "if: github.event_name=='push'", F, T],
-    ["wide space around !=", "if: github.event_name   !=   'push'", T, F],
-    ["mixed case ref", "if: ${{ GitHub.REF=='Refs/Heads/MAIN' }}", F, T],
-    ["mixed case ref name", "if: GITHUB.Ref_Name   !=   'MaIn'", T, F],
-    ["and binds before or", "if: github.event_name=='pull_request'||github.ref=='refs/heads/main'&&github.ref_name=='main'", T, T],
-    ["no space around ||", "if: github.event_name=='push'||github.event_name=='pull_request'", T, T],
-    ["no space around &&", "if: github.event_name!='push'&&github.event_name!='pull_request'", F, F],
-    ["wide space inside the braces of a comparison", "if: ${{   github.event_name == 'push'   }}", F, T],
-    ["|| inside a quoted string is no operator", "if: github.event_name == 'a||b'", F, F],
-    ["&& inside a quoted string is no operator", "if: github.event_name == 'a&&b' || github.event_name == 'push'", F, T],
-    ["|| inside a quoted string, compared the other way round", `if: "'a||b' != github.event_name"`, T, T],
-  ];
-  it("each form of the table is read as GitHub reads it: a job that does not run for both events is not enforcing", () => {
-    for (const [label, ifLine, pullRequest, push] of READ) {
-      const runs = pullRequest && push;
-      const r = ifVerdict(ifLine);
-      expect(lines(r), label).toEqual(runs ? [] : ["caller-gap not-enforcing"]);
-      expect(r.unreadIfs, label).toEqual([]);
-      expect(r.packs[0].gaps, label).toEqual(runs ? [] : ["not-enforcing"]);
-      const left = [pullRequest ? null : "pull_request", push ? null : "push"].filter(Boolean).join(" and ");
-      expect(r.packs[0].reason, label).toBe(runs ? undefined : `its job has an \`if:\` that does not hold for ${left}, so the job is skipped`);
-    }
-  });
-
-  // The forms GitHub reads that this rule does not: the job counts as running (next stage), or GitHub
-  // refuses the workflow (no, off and n are no expression) and there is nothing to judge.
-  const UNREAD_BUT_VALID_OR_REFUSED = [
-    ["no, which the YAML reader gives as a string and GitHub refuses", "if: no"],
-    ["off, a string for the YAML reader that GitHub refuses", "if: off"],
-    ["the quoted string n, which GitHub refuses", 'if: "n"'],
-    ["an indexed context, which GitHub reads as the event name", "if: github['event_name'] == 'push'"],
-    ["a compared string with an escaped quote", "if: github.event_name == 'it''s'"],
-  ];
-  it("the forms GitHub reads that this rule does not count as running, and a refused spelling is not judged", () => {
-    for (const [label, ifLine] of UNREAD_BUT_VALID_OR_REFUSED) {
-      const r = ifVerdict(ifLine);
-      expect(r.findings, label).toEqual([]);
-      expect(r.packs[0].gaps, label).toEqual([]);
-      expect(r.unreadIfs, label).toEqual([
-        { pack: "example-org/lever-agent", file: ".github/workflows/w0.yml", job: "conformance", value: parseYaml(ifLine).if },
-      ]);
-    }
-  });
-
-  // red-first-pin: the YAML reader of the gate gives booleans for the three spellings of true and false and strings for the others
-  it("the YAML reader of the gate gives booleans for the three spellings of true and false and strings for the others", () => {
-    const read = (text) => parseYaml(`if: ${text}\n`, { logLevel: "error" }).if;
-    for (const [text, value] of [
-      ["false", false], ["False", false], ["FALSE", false], ["true", true], ["True", true], ["TRUE", true],
-      ["no", "no"], ["No", "No"], ["NO", "NO"], ["off", "off"], ["Off", "Off"], ["n", "n"], ["yes", "yes"], ["on", "on"],
-      ['"false"', "false"], ['"FALSE"', "FALSE"], ["'False'", "False"], ['"no"', "no"],
-    ]) {
-      expect(read(text), text).toBe(value);
     }
   });
 });

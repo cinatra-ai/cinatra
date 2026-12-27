@@ -104,24 +104,8 @@
 //   - set `with.enforce` to the boolean `true` (the YAML value `true`; a string, an expression, an
 //     absent key and `false` are "not-enforcing" — the reusable workflow's own default is not
 //     relied on);
-//   - have no job-level `if:` that can keep the job from running for a pull request or for a push to
-//     the default branch: such a job is "not-enforcing", and the run's report says so. Read
-//     (`callerJobIfRuns`), in the YAML value or inside `${{ }}`: no `if` and `true` (the job runs);
-//     `false` (the job never runs). Compare `github.event_name` with a single-quoted string,
-//     `github.ref` with 'refs/heads/main' or `github.ref_name` with 'main' (the default branch).
-//     Only pushes match these refs. Use `==` or `!=` either way round, alone or joined by `&&` and `||`
-//     (evaluated for `pull_request` and for `push`; no parentheses, no negation). The lexical rules
-//     are GitHub's: the keywords `true` and `false`, the context name and the compared strings are
-//     read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`); white space is free around the
-//     operators and inside `${{ }}`; an operator inside a quoted string is no operator
-//     (`github.event_name == 'a||b'` compares with the string `a||b`). The YAML reader is the `yaml`
-//     package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`, `False` and `FALSE` come out as
-//     booleans, `no`, `off`, `n` and every quoted spelling as strings. Any other part makes the
-//     whole condition unread. The gate reports it as "not read" and counts the job as running.
-//     Examples include other refs, other contexts (`github.actor`, `vars.*`, `needs.*`), an
-//     indexed context (`github['event_name']`), `!`, parentheses, a function (`always()`,
-//     `contains()`, `success()`), a literal mixed with a comparison, a string with an escaped quote
-//     (`'it''s'`), text around `${{ }}`, a number, an empty `if:`.
+//   - omit the job-level `if:` key on the job that calls the shared conformance workflow.
+//     Any such key, regardless of value, makes that caller `not-enforcing`.
 //   - the workflow's own `on:` is read already (below): a caller workflow that runs only on
 //     `workflow_dispatch`, a schedule or any other event without `pull_request` and `push` to the
 //     default branch has no caller job in the sense of this rule (`no-caller`);
@@ -149,7 +133,7 @@
 //   - in each file: `on:` as a string, a list or a map (event names, and for `pull_request` and
 //     `push` the `branches`, `branches-ignore`, `paths` and `paths-ignore` filters, for
 //     `pull_request` the `types` list, and for `push` a `tags`-only filter), and each job's
-//     `uses:`, `with.ref`, `with.enforce` and, as stated above, `if`;
+//     `uses:`, `with.ref`, `with.enforce` and the presence of `if:` on the caller job itself,
 //   - a branch filter is read by `matchesBranchFilter` of scripts/ci/merge-readiness.mjs (`*`,
 //     `**`, a leading `**/` that may match no directory, `?`, `+`, `[...]` with letters, digits
 //     and ranges `0-9`, `a-z`, `A-Z`, `\`, and `!` in `branches`); a class holding any other
@@ -187,9 +171,8 @@
 // RULE_DAYS is written by hand, and the review of that line is its check.
 // LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
 // STATED LIMITS (the next stages, not findings of this rule): whether the caller's job is a
-// required check in the pack's repository; a job-level `if:` of a form not listed above, and `needs`
-// or a matrix that stops the job in some runs (the trigger-level `paths`, `paths-ignore` and `types`
-// filters and the listed forms of `if` ARE read, see above); whether the pinned commit is on this repository's
+// required check in the pack's repository, whether `needs` (including a condition on a job the
+// caller needs) or a matrix stops the job in some runs, whether the pinned commit is on this repository's
 // default branch (any commit the remote serves by its id is dated); a workflow file outside the
 // top level of `.github/workflows/`.
 //
@@ -1396,93 +1379,6 @@ export function ruleDueDays({ names, ruleDays, headTime }) {
 /** The properties a pack can miss, in the order they are reported. */
 export const CALLER_GAPS = Object.freeze(["no-caller", "not-enforcing", "pin-too-old"]);
 
-/** The events a caller job must run for: every pull request, and every push to the default branch. */
-export const CALLER_JOB_EVENTS = Object.freeze(["pull_request", "push"]);
-
-const CALLER_COMPARISONS = [
-  { re: /^github\.(event_name|ref|ref_name)\s*(==|!=)\s*'([^']*)'$/i, field: 1, lit: 3 },
-  { re: /^'([^']*)'\s*(==|!=)\s*github\.(event_name|ref|ref_name)$/i, field: 3, lit: 1 },
-];
-
-// `text` split at each `op` that stands outside a single-quoted string (GitHub writes a quote inside
-// a string as two quotes, which this reads as the string closing and opening again).
-function splitOutsideQuotes(text, op) {
-  const parts = [];
-  let quoted = false;
-  let start = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === "'") quoted = !quoted;
-    else if (!quoted && text.startsWith(op, i)) {
-      parts.push(text.slice(start, i));
-      start = i + op.length;
-      i = start - 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts;
-}
-
-function callerComparison(part) {
-  for (const { re, field, lit } of CALLER_COMPARISONS) {
-    const m = re.exec(part.trim());
-    if (!m) continue;
-    const context = m[field].toLowerCase();
-    const literal = m[lit].toLowerCase();
-    const equal = m[2] === "==";
-    if (context === "event_name") return (event) => (event === literal) === equal;
-    const branch = CALLER_DEFAULT_BRANCH.toLowerCase();
-    if (literal !== (context === "ref" ? `refs/heads/${branch}` : branch)) return null;
-    // Pull requests use refs/pull/<n>/merge and <n>/merge.
-    return (event) => (event === "push") === equal;
-  }
-  return null;
-}
-
-/**
- * Whether a caller job's `if:` holds for each of CALLER_JOB_EVENTS: `{ pull_request: boolean, push:
- * boolean }`, or null if any part is unread. The gate reports that job as "not read" and counts
- * it as running. The forms read, in the YAML value or inside `${{ ... }}`:
- *   - no `if`, and the boolean `true`: holds for both;
- *   - the boolean `false`, and the expression `false`: holds for neither (`true` as an expression: both);
- *   - compare `github.event_name` with a single-quoted string, `github.ref` with 'refs/heads/main'
- *     or `github.ref_name` with 'main' (only pushes match the default branch). Use `==` or `!=` either way
- *     round. Join only comparisons with `&&` and `||` (`&&` binds tighter).
- * Lexical rules, as GitHub's expressions read them: the keywords `true` and `false`, the context
- * names and the compared strings are read in any case; white space is free around
- * the operators and inside `${{ }}`; an operator inside a quoted string is no operator.
- * The YAML reader of this gate (the `yaml` package, YAML 1.2 core schema) gives the boolean for
- * `true`, `True`, `TRUE`, `false`, `False` and `FALSE`, as written or not; `no`, `off`, `n`, `yes`,
- * `on` and quoted spellings are strings. A string other than the forms above is not read.
- * Other forms include other ref strings, other contexts such as `github.actor`, `!`, parentheses,
- * a function such as `always()`, `contains()` or `success()`, `needs.*`, `vars.*`, a literal mixed
- * with a comparison, text around `${{ }}`, a number, a null, an indexed context such as
- * `github['event_name']`.
- */
-export function callerJobIfRuns(value) {
-  const both = () => ({ pull_request: true, push: true });
-  if (value === undefined || value === true) return both();
-  if (value === false) return { pull_request: false, push: false };
-  if (typeof value !== "string") return null;
-  let expr = value.trim();
-  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(expr);
-  if (wrapped) expr = wrapped[1].trim();
-  if (expr.includes("${{")) return null;
-  const keyword = expr.toLowerCase();
-  if (keyword === "true") return both();
-  if (keyword === "false") return { pull_request: false, push: false };
-  const groups = splitOutsideQuotes(expr, "||").map((g) => splitOutsideQuotes(g, "&&").map(callerComparison));
-  if (groups.some((g) => g.some((c) => c === null))) return null;
-  const holds = (event) => groups.some((g) => g.every((compare) => compare(event)));
-  return Object.fromEntries(CALLER_JOB_EVENTS.map((e) => [e, holds(e)]));
-}
-
-/** Why a caller job's `if:` can keep it from running for a pull request or a push to the default branch; null when it cannot, or is not read (callerJobIfRuns). */
-export function callerJobIfSkips(job, runs = callerJobIfRuns(isMap(job) ? job.if : undefined)) {
-  if (runs === null) return null;
-  const left = CALLER_JOB_EVENTS.filter((e) => !runs[e]);
-  return left.length === 0 ? null : `its job has an \`if:\` that does not hold for ${left.join(" and ")}, so the job is skipped`;
-}
-
 /** The pinned commit of core a caller job names (the part after `@`); null for a job that is not a caller. */
 export function callerPin(job) {
   return callsConformanceGate(job) ? job.uses.slice(job.uses.lastIndexOf("@") + 1).toLowerCase() : null;
@@ -1496,20 +1392,21 @@ export function conformanceCallerJobs(doc) {
 
 /**
  * The missing properties of ONE caller job: `not-enforcing` unless `with.enforce` is the boolean
- * true, or when the job's `if:` can keep it from running for a pull request or a push to the default
- * branch (callerJobIfSkips; `reason` then says so); `pin-too-old` when the shared rules at its
+ * true and the caller job has no `if:` key. `pin-too-old` when the shared rules at its
  * pinned commit lack a rule whose last day (`due`, ruleDueDays) lies before the day of core's HEAD
  * commit (`headTime`, seconds); `overdue` lists them as `{ name, due }`. The age of the pinned commit
  * alone is no gap. `commitTime(sha)` returns `{ ok: true, time }` and `rulesAt(sha)` `{ ok: true,
  * names }`, or `{ ok: false, reason }`; a commit or rules that cannot be read are `{ error: reason }`,
  * never a pass.
  */
-export function callerGaps(job, { headTime, commitTime, rulesAt, due, runs }) {
+export function callerGaps(job, { headTime, commitTime, rulesAt, due }) {
   const pin = callerPin(job);
   if (pin === null) return { gaps: ["no-caller"] };
   const gaps = [];
-  const skipped = callerJobIfSkips(job, runs);
-  if (!(isMap(job.with) && job.with[CONFORMANCE_ENFORCE_INPUT] === true) || skipped !== null) gaps.push("not-enforcing");
+  const reason = Object.hasOwn(job, "if")
+    ? "its job has an `if:` key, but the accepted form is a caller job without an `if:` key so it runs for every pull request and every push to the default branch"
+    : null;
+  if (!(isMap(job.with) && job.with[CONFORMANCE_ENFORCE_INPUT] === true) || reason !== null) gaps.push("not-enforcing");
   const at = commitTime(pin);
   if (!at || at.ok !== true || !Number.isFinite(at.time)) {
     return { error: at?.reason ?? `the date of the pinned commit ${pin.slice(0, 12)} of core was not read`, pin };
@@ -1522,7 +1419,7 @@ export function callerGaps(job, { headTime, commitTime, rulesAt, due, runs }) {
     .map(([name, last]) => ({ name, due: last }))
     .sort((a, b) => a.due - b.due || (a.name < b.name ? -1 : 1));
   if (overdue.length > 0) gaps.push("pin-too-old");
-  return { gaps, pin, ageDays: (headTime - at.time) / 86_400, overdue, ...(skipped === null ? {} : { reason: skipped }) };
+  return { gaps, pin, ageDays: (headTime - at.time) / 86_400, overdue, ...(reason === null ? {} : { reason }) };
 }
 
 /**
@@ -1531,13 +1428,11 @@ export function callerGaps(job, { headTime, commitTime, rulesAt, due, runs }) {
  * empty when it passes) and `unreadable: [{ id, kind, sha, reason }]`: a pack whose workflows were
  * not read, a file that does not parse as YAML or whose top level is not a mapping (even when
  * another file holds a caller), or — when no caller of the pack passes — a caller whose pinned
- * commit has no known date. Both sorted by id. `unreadIfs` lists every unread caller condition,
- * including those of jobs that did not decide the pack's verdict.
+ * commit has no known date. Both sorted by id.
  */
 export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due }) {
   const packs = [];
   const unreadable = [];
-  const unreadIfs = [];
   for (const p of packages) {
     const base = { id: p.id, kind: p.kind ?? null, sha: p.sha ?? null };
     const read = p.workflowsAtPin;
@@ -1561,12 +1456,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
         continue;
       }
       const callers = conformanceCallerJobs(doc);
-      for (const id of callers) {
-        const job = doc.jobs[id];
-        const runs = callerJobIfRuns(job.if);
-        if (runs === null) unreadIfs.push({ pack: p.id, file: f.path, job: id, value: job.if });
-        jobs.push({ job, runs });
-      }
+      for (const id of callers) jobs.push(doc.jobs[id]);
       // a job of the form that sits in a workflow a trigger filter keeps from running for every run
       if (callers.length === 0 && filtered === null && isMap(doc.jobs) && Object.values(doc.jobs).some(callsConformanceGate)) {
         const why = triggerFilters(doc.on);
@@ -1581,7 +1471,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
       packs.push({ ...base, gaps: ["no-caller"], pin: null, ageDays: null, ...(filtered === null ? {} : { reason: filtered }) });
       continue;
     }
-    const judged = jobs.map(({ job, runs }) => callerGaps(job, { headTime, commitTime, rulesAt, due, runs }));
+    const judged = jobs.map((job) => callerGaps(job, { headTime, commitTime, rulesAt, due }));
     const ok = judged.filter((j) => !j.error);
     const best = ok.sort((a, b) => a.gaps.length - b.gaps.length || a.gaps.join().localeCompare(b.gaps.join()))[0];
     const error = judged.find((j) => j.error);
@@ -1592,7 +1482,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
     packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays, overdue: best.overdue, ...reasonOf(best) });
   }
   const byId = (a, b) => (a.id < b.id ? -1 : 1);
-  return { packs: packs.sort(byId), unreadable: unreadable.sort(byId), unreadIfs };
+  return { packs: packs.sort(byId), unreadable: unreadable.sort(byId) };
 }
 
 const MAX_NAMED = 8;
@@ -1602,7 +1492,7 @@ const overdueText = (rules) => {
   const shown = named.slice(0, MAX_NAMED).map(([name, due]) => `${name} (due ${dayText(due)})`).join(", ");
   return `${shown}${named.length > MAX_NAMED ? `, and ${named.length - MAX_NAMED} more` : ""}`;
 };
-/** The reason of a judged caller: why its job is skipped, and the rules it lacks past their last day. */
+/** Report a caller job's `if:` key and any overdue rules together. */
 function reasonOf({ reason, overdue = [] }) {
   const parts = [...(reason ? [reason] : []), ...(overdue.length > 0 ? [`its pinned shared rules lack ${overdueText(overdue)}`] : [])];
   return parts.length > 0 ? { reason: parts.join("; ") } : {};
@@ -1612,7 +1502,7 @@ const GAP_TEXT = {
   "no-caller":
     `no job calls the conformance workflow: a workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
     `with ${CONFORMANCE_INPUT}: <the same commit> and ${CONFORMANCE_ENFORCE_INPUT}: true, and runs on pull_request and on push to ${CALLER_DEFAULT_BRANCH}`,
-  "not-enforcing": `its caller does not set ${CONFORMANCE_ENFORCE_INPUT}: true, or its job's if: can keep it from running for a pull request or a push`,
+  "not-enforcing": `its caller does not set ${CONFORMANCE_ENFORCE_INPUT}: true or the caller job has an if: key`,
   "pin-too-old": `its caller pins a commit of core whose shared rules lack a rule that core has had for more than ${RULE_GRACE_DAYS} days`,
 };
 
@@ -1646,7 +1536,7 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
         `If this change does not bring the rule, main lacks the line: the same line fixes it there.`,
     });
   }
-  const { packs, unreadable, unreadIfs } = scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due });
+  const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due });
   for (const u of unreadable) {
     findings.push({
       kind: "caller-unreadable",
@@ -1681,7 +1571,7 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
       });
     }
   }
-  return { findings, packs, unreadable, unreadIfs, totals };
+  return { findings, packs, unreadable, totals };
 }
 
 /**
@@ -1933,7 +1823,7 @@ export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_RO
   findings.push(...verdict.findings);
   return {
     findings,
-    lines: [...list.lines, ...verdict.unreadIfs.map(unreadIfLine)],
+    lines: list.lines,
     total: packages.length,
     recorded: list.recorded,
     packs: verdict.packs,
@@ -2590,20 +2480,7 @@ export function fenceWorkflowCommands(text) {
   return String(text).replace(/^(\s*)::/gm, "$1\u2063::");
 }
 
-function unreadIfLine({ pack, file, job, value }) {
-  const location = [pack, file, job].map((s) => JSON.stringify(s)).join(" ");
-  let text;
-  try {
-    text = JSON.stringify(value);
-  } catch {
-    // YAML aliases can form cycles.
-    text = "[cannot serialize value]";
-  }
-  const shown = text.length > 200 ? text.slice(0, 200) + "…" : text;
-  return fenceWorkflowCommands(`  - ${location} if: not read ${shown}`.replace(/[\u2028\u2029]/g, " "));
-}
-
-export function printConformanceCallers(c, log = console.log) {
+function printConformanceCallers(c, log = console.log) {
   if (c.total === 0) return;
   const judged = c.packs.length;
   const fulfilled = c.packs.filter((p) => p.gaps.length === 0).length;
