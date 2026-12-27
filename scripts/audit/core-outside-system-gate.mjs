@@ -4,10 +4,11 @@
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
 // stage 3). Connected systems' paths belong to their connectors.
 //
-// The connected-address-path rule (stage 3) checks untagged templates, + chains and
-// new URL expressions for paths on instanceUrl, serverUrl or siteUrl. It follows
-// selected helpers, the left side of ?? and ||, and local constants. It also reads
-// origin and pathname on any such address, with dots or brackets containing text.
+// The connected-address-path rule (stage 4) checks untagged templates, + chains and
+// new URL expressions for paths on instanceUrl, serverUrl or siteUrl, and on the
+// addresses that core's record types name. It follows selected helpers, the left side
+// of ?? and ||, and local constants. It also reads origin and pathname on any such
+// address, with dots or brackets containing text, and the paths in a const's object.
 // See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
@@ -116,7 +117,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
-import { coreRoutes, readPaths } from "./lib/connected-address-paths.mjs";
+import { coreRoutes, readPaths, recordAddressNames } from "./lib/connected-address-paths.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
@@ -124,7 +125,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 const TAG = "[core-outside-system]";
 const PATH_RULE = "connected-address-path";
-export const PATH_RULE_STAGE = 3;
+export const PATH_RULE_STAGE = 4;
 export const PATH_STAGE_KEY = "connected-address-path-stage";
 const pathKey = ({ name, file, path }) => `${name} @ ${file} ${path}`;
 
@@ -890,8 +891,13 @@ function scanCode(repoRoot, endpointFiles) {
   const hosts = scanHosts(repoRoot, { endpointFiles, files, read });
   const sources = files.map(read).filter((sf) => sf && !isUseClient(sf));
   const serves = coreRoutes(files);
+  // A record type names its addresses in its own file and in each file that imports from it.
+  const recordNames = new Map(sources.map((sf) => [sf.fileName, recordAddressNames(sf)]));
+  const namesFor = (sf) => [sf.fileName, ...sf.statements.filter(ts.isImportDeclaration)
+    .map((d) => resolveImport(repoRoot, sf.fileName, d.moduleSpecifier.text))]
+    .flatMap((file) => [...(recordNames.get(file) ?? [])]);
   const paths = sources.flatMap((sf) => Object.hasOwn(endpointFiles, sf.fileName)
-    ? [] : readPaths(sf, serves, unwrap, enclosingName));
+    ? [] : readPaths(sf, serves, unwrap, enclosingName, namesFor(sf)));
   return { hosts, paths };
 }
 

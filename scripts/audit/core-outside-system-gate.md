@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 3). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 4). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -150,7 +150,16 @@ counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`
 or `trimEnd` on an address keeps it an address. Property and method reads use
 dot notation or brackets containing text.
 
-Stage 3 also follows these values in the same file. It reads no types.
+Stage 4 also takes address names from core's record types. The type must be in
+a file that this rule scans.
+
+| What the rule reads | Counts as an address | Does not count |
+|---|---|---|
+| An interface or an object type with a property whose name ends in `connectionId` or `apiKey` (upper or lower case). Each property of it that ends in `Url` and has the type `string`, also with `null` or `undefined`, names an address. | `type Kite = { connectionId: string; kiteUrl: string \| null }` | `type Kite = { id: string; kiteUrl: string }` |
+| The name counts in the file that declares the type. | `kite.kiteUrl + "/kites/view"` | |
+| The name also counts in a file with an `import` declaration for that file, by a relative or `@/` specifier. It does not matter what is imported. | `import { readKite } from "./kite"` | a file without that import |
+
+The rule also follows these values in the same file.
 
 - A helper call counts if its first argument is an address and its function
   or method name starts with `trim`, `strip`, `normalize`, `normalise`,
@@ -181,6 +190,16 @@ The examples assume core serves only `/api/a2a`.
 | B | If the first operand on a `+` chain’s left spine is an address, read later text, split untagged templates into text and substitutions, and count each other operand as one expression. | `serverUrl + "/kites/" + id` | `serverUrl + "/api/" + "a2a"` |
 | C | In `new URL(first, address)` with identifier `URL`, read a text, an untagged template or a left-spine `+` chain starting with text and continuing as in B. | `new URL("/kites/" + id, siteUrl)` | `new URL("/api/./a2a", siteUrl)` |
 
+Stage 4 also reads tables of paths. The declaration is a `const` with one plain
+name, at the top of a file or in a function. Its value is an object literal, alone
+or as the argument of `Object.freeze`. No address has to be near it.
+
+| Position | What the rule reads | Refused | Accepted |
+|---|---|---|---|
+| D | Each `key: value` property with a text as its value, also in an object literal that is such a value. The key does not matter. | `const PAGES = { kite: { open: "/kites/view" } }` | `const PAGES = { open: "/api/a2a" }` |
+| D, core's own path | A path that a route serves, or that is the beginning of a route, passes. | `{ open: "/api/kites" }` | `{ open: "/api/a2a" }`, and `{ base: "/api/v1" }` when a route is below it |
+| D, other texts | The text starts with `/`, has no white space and has at least two path segments. A text below an operating system folder (`/dev`, `/etc`, `/home`, `/opt`, `/proc`, `/root`, `/run`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`) is a file path. | `{ open: "/kites/view?id=1" }` | `{ open: "/kites" }`, `{ out: "/tmp/kites/view" }` |
+
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
@@ -195,11 +214,16 @@ segments must match exactly and cannot match a segment containing `${}`.
 Dynamic segments match one segment, catch-alls require at least one remaining
 segment and optional catch-alls allow none.
 
-The record key is file, name and pathname. The name comes from
-`enclosingName`, which falls back to `(module)`. A new finding or
+The record key is file, name and pathname. In D the name is the constant's.
+In A to C it comes from `enclosingName`, which falls back to `(module)`. A new finding or
 a stale record fails the gate.
 
-### Limit
+### Limits
+
+D does not know who answers a path. A path that a library of core answers below
+one of core's own routes, written without that route, is refused in a table. Such
+a file goes on the list `first-party-endpoint-files` with its reason. No file on
+main needs this.
 
 The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path
@@ -218,19 +242,24 @@ that core does not serve.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
   `URL`, and any first argument outside C's forms.
-- Values stored in object literals, tables or lists.
+- Paths in lists, in `new Map` or `new Set`, in an object literal that is passed
+  to another call, returned or exported as default, and in a `let`, a `var`, a
+  `using` declaration or a destructured declaration.
+- Shorthand, spread and method properties in D, and a path there that is not a
+  text or has one segment only.
+- The columns of database tables.
+- A record type in a client file or in a package that is imported by its name, a
+  type made from other types, and a name reached through more than one import.
 - Parameters and return values under other names. The rule does not inspect
   a helper's body to decide what its call returns.
 - Values assigned to `let` or `var`, and declarations in other files.
 - Pathname and origin comparisons.
-- Address field names outside the three listed above.
+- Address names outside the three listed above and the record types.
 
 These paths remain in core. This stage does not find them.
 
 | File | Function or constant | Path |
 |---|---|---|
-| `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | `/wp-admin/admin-post.php` |
-| `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | the Drupal CMS callback path |
 | `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
@@ -383,7 +412,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (3).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (4).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.
