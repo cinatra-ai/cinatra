@@ -185,6 +185,37 @@ const NOT_SHOWN: Array<[string, () => void]> = [
   }],
 ];
 
+describe("Allow again after a failed resume", () => {
+  const input = { runId: RUN.id, actorContext: ACTOR };
+
+  beforeEach(async () => {
+    prepareWayflowResume.mockRejectedValueOnce(new Error("preparation failed"));
+    await expect(approvePublishDecision(input)).rejects.toMatchObject({ code: "publish_resume_failed" });
+    expect(released()).toHaveLength(1);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    decisions.readOpenDecisionForRun.mockResolvedValue(null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-a", releasedPauseGeneration: RUN.pauseGeneration,
+    }));
+  });
+
+  it("gives back the claim without resuming when an item was replaced", async () => {
+    revs.current = revs.current.slice(0, 1);
+    expect(await approvePublishDecision(input)).toEqual(ITEMS_NOT_SHOWN);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(claims.releasePauseClaim).toHaveBeenCalledWith({ runId: RUN.id, orgId: RUN.orgId, token: "tok-1" }, expect.anything());
+  });
+
+  it("resumes once without another decision write when the items are unchanged", async () => {
+    expect(await approvePublishDecision(input)).toEqual({ ok: true, resumed: true });
+    expect(sendWayflowResume).toHaveBeenCalledTimes(1);
+    expect(decisions.decide).not.toHaveBeenCalled();
+  });
+});
+
 describe("Allow on a decision whose items could not be shown (cinatra#5203)", () => {
   it.each([1, 2])("withholds a row of %i items when its last revision was replaced", async (count) => {
     useDecision(decision({ surfacedValues: { reviewTargets: TARGETS.slice(0, count) } }));

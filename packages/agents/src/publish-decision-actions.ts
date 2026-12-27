@@ -14,6 +14,7 @@ import type { ActorRoleHints } from "./auth-policy";
 import {
   claimPublishCall,
   decide,
+  decisionRevisionsCurrent,
   endPublishCall,
   insertParkedDecision,
   listParkedOfEndedRuns,
@@ -65,9 +66,8 @@ export const PUBLISH_GATE_UNVERIFIED = "publish_gate_unverified";
 export const PUBLISH_DECISION_UNAVAILABLE = "publish_decision_unavailable";
 /** A Publish refused because the review fence of the decision's attempt no longer holds (cinatra#4762). */
 export const PUBLISH_REVIEW_NOT_APPROVED = "publish_review_not_approved";
-/** cinatra#5203: an Allow refused because the card could not show the items of one of the decision's artifacts rows
- *  (publishDecisionItemsShown, the island's own answer). The decision stays parked and the run held; Do not allow still
- *  answers it. */
+/** cinatra#5203: Allow is refused if the card cannot show the items or their revisions are no longer current.
+ *  The decision stays unchanged and the run stays paused. */
 export const PUBLISH_DECISION_ITEMS_NOT_SHOWN = "publish_decision_items_not_shown";
 export const PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT =
   "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.";
@@ -616,7 +616,8 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * cinatra#5203: in the same transaction, before the parked -> released write, every artifacts row the card declares
  * must have its items shown (publishDecisionItemsShown, the island's own answer); else the claim is given back, the
  * decision stays parked and the answer is publish_decision_items_not_shown. An Allow again of an already released
- * decision writes no release and is not asked again.
+ * decision writes no release; it gets the same refusal when one of the card's items was written again (cinatra#7341),
+ * and the decision stays released.
  */
 export async function approvePublishDecision(input: DecideInput): Promise<PublishApproveAnswer> {
   return approveWith(enforcePublishDecisionAccess, input);
@@ -729,7 +730,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           },
         });
         if (basis === null) return null;
-        if (!answerOn) return { outcome: "won" as const };
+        if (!answerOn) {
+          const current = await decisionRevisionsCurrent(run.orgId, { ...target, declaredRows: [...declared] }, tx);
+          if (!current) return ITEMS_NOT_SHOWN;
+          return { outcome: "won" as const };
+        }
         // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
         // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
         // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
