@@ -67,7 +67,7 @@ describe("readChatThreadNameForCurrentActor", () => {
       teamId: null,
       isActorTeamMember: false,
     });
-    await expect(readChatThreadNameForCurrentActor(THREAD_ID)).resolves.toEqual(UNAVAILABLE);
+    expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
     expect(mocks.reconstructThreadPayload).not.toHaveBeenCalled();
     expect(mocks.loadChatThreadForActorAccess).toHaveBeenCalledWith({
       threadId: THREAD_ID,
