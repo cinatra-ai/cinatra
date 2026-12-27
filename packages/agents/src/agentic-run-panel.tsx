@@ -53,8 +53,8 @@ import {
   type PublishDecisionCardRead,
 } from "./publish-decision-card-view";
 import { StatusPill } from "@/components/ui/status-pill";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
-import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { fieldRendererRegistry } from "./field-renderer-registry";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, useGateBoxSlot } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
@@ -117,6 +117,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
 } from "./hitl-gate-submit";
+import { readPassthroughStepRefusal } from "./run-status";
 import {
   applyJustSubmittedSuppression,
   mapInterruptToHitlContext,
@@ -1810,9 +1811,6 @@ export function AgenticRunPanel({
   const bufferedHitlValueKey = effectiveHitlContext
     ? hitlGateIdentityKey(effectiveHitlContext)
     : null;
-  // cinatra#3035: the mounted gate renderer reports here when it settles on the
-  // floor, for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferedHitlValueKey);
   // cinatra#6168: the form drawn for the gate answers the Continue below here.
   const [gateBoxRef, putGateBox] = useGateBoxSlot();
   const [prevBufferedHitlValueKey, setPrevBufferedHitlValueKey] = useState<string | null>(null);
@@ -2312,13 +2310,11 @@ export function AgenticRunPanel({
         // Unavailable while the gate's renderer reports its value unsendable
         // (see `gateValidity`; a renderer that never reports changes nothing,
         // cinatra#3562), while the gate's declared renderer value is unwritten
-        // (cinatra#3380), or while a gate whose kind declares the hold has no
-        // pick (cinatra#3035).
+        // (cinatra#3380).
         disabled={
           isApproving ||
           activeGateReportedInvalid ||
-          opts?.awaitingRendererValue === true ||
-          (!rendererFloored && continueAwaitsAPick(hitlRendererEntry?.entry, bufferedHitlValue))
+          opts?.awaitingRendererValue === true
         }
         className="gap-1.5"
         // THE HITL SCREEN'S ONE DECISION (cinatra#2930). Named on the row this
@@ -3339,7 +3335,6 @@ export function AgenticRunPanel({
                     <GateBoxContext.Provider
                       value={isSetupGateTaskId(effectiveHitlContext.reviewTaskId) ? null : putGateBox}
                     >
-                    <RendererFloorReportContext.Provider value={setRendererFloored}>
                     {/* The renderer reports this gate's validity as its own. */}
                     <GateValidityOwner
                       renderer={RendererComponent}
@@ -3501,7 +3496,6 @@ export function AgenticRunPanel({
                           : undefined
                       }
                     />
-                    </RendererFloorReportContext.Provider>
                     </GateBoxContext.Provider>
                     </GateContinueHoldContext.Provider>
                     {/* Show the external Continue button only for non-grouped-setup midrun renderers.
@@ -3680,7 +3674,7 @@ export function AgenticRunPanel({
               break-all wrapping. Linkify provider URLs in the message so they are
               actionable, and link to the in-app key settings. (#498) */}
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all">
-            {linkifyErrorText(error).map((seg, i) =>
+            {linkifyErrorText(readPassthroughStepRefusal(error)?.sentence ?? error).map((seg, i) =>
               seg.kind === "link" ? (
                 <Link
                   key={i}
