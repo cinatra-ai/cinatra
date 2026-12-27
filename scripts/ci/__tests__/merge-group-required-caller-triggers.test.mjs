@@ -199,18 +199,101 @@ describe("a gate's comparison base follows the event", () => {
 });
 
 // cinatra#6874: a push to main reuses the queue's test result. The decision
-// stands once, in the `detect` job. Each job's condition is resolved with the
-// outputs that job declares. The places recorded below are also compared as
-// whole strings, so a change to one of them needs this record changed on purpose.
+// stands once, in the `detect` job. This test holds the exact text of every job's
+// `if`, its `needs` and the declarations of the outputs it reads, on purpose:
+// nothing here tries to work out what a condition means. Only blanks inside
+// `${{ }}` (not those inside a quoted string) and around the text are left out of
+// the comparison. A change to any of it is red until a person has checked it.
 describe("queue reuse in the main build", () => {
   const { jobs } = parseYaml(read("build-image.yml"));
-  // Jobs with a condition of their own: the image path, the three jobs that
-  // start on every candidate and then follow a skip output step by step, and
-  // the release jobs.
-  const OWN_CONDITION = ["detect", "image", "build", "publish-nonrelease-image",
-    "chat-hitl-held-turn-e2e", "e2e-rbac", "rbac-authz-unit",
-    "create-release", "publish-release-image", "release-dispatch", "upgrade-proof"];
-  // The `if` and `env` of the jobs and steps the reuse touches, as they stand.
+  const exact = (text) =>
+    typeof text === "string"
+      ? text.trim().replace(/\$\{\{[\s\S]*?\}\}/g, (expression) => expression.replace(/'[^']*'|\s+/g, (part) => (part.startsWith("'") ? part : "")))
+      : text;
+
+  const unlessSkipped = (output) => `\${{ needs.detect.outputs.${output} != 'true' }}`;
+  const whenDetectFailed = "(needs.detect.result != 'success' || needs.detect.outputs.skip != 'true')";
+  const onRuntime = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
+  const onReleaseTag = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cinatra-ai/cinatra'";
+  // Per job: what it needs, its condition and the outputs of `detect` it reads.
+  const EXPECTED = [
+    ["detect", [], undefined, []],
+    ["actions-pin-gate", ["detect"], unlessSkipped("skip_feedback"), ["skip_feedback"]],
+    ["test", ["detect"], unlessSkipped("skip_feedback"), ["skip_feedback", "skip_unit"]],
+    ["skills-unit", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["a2a-unit", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["execution-plane-unit", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["rbac-authz-unit", ["detect"], "${{ !cancelled() }}", ["skip"]],
+    ["context-resolve-route-shape", ["detect"], unlessSkipped("skip_unit"), ["skip_unit"]],
+    ["auth-schema-drift", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["schema-migration-gate", ["detect"], `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip"]],
+    ["extension-lifecycle-db-tests", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["agents-integration-db", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["archive-acceptance-gate",
+      ["detect", "test", "extension-lifecycle-db-tests", "perpetual-loops-invariants", "agents-integration-db", "e2e-rbac"],
+      `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip", "skip_feedback"]],
+    ["v64-invariants", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["package-unit-suites", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["hosted-mcp-wire-gate", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["devperf-invariants", ["detect"], unlessSkipped("skip"), ["skip"]],
+    ["perpetual-core-gates", ["detect"], `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip"]],
+    ["perpetual-core-root-suite-1", ["detect"], `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip"]],
+    ["perpetual-core-root-suite-2", ["detect"], `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip"]],
+    ["perpetual-core", ["detect", "perpetual-core-gates", "perpetual-core-root-suite-1", "perpetual-core-root-suite-2"],
+      `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip"]],
+    ["perpetual-extension-suites", ["detect"], `\${{ !cancelled() && ${whenDetectFailed} }}`, ["skip"]],
+    ["perpetual-loops-invariants", ["detect", "perpetual-core", "perpetual-extension-suites"],
+      `\${{ always() && ${whenDetectFailed} }}`, ["skip"]],
+    ["steps-browser", ["detect"], unlessSkipped("skip_steps_browser"), ["skip_steps_browser"]],
+    ["e2e-rbac", ["detect"], "${{ !cancelled() }}", ["skip_runtime"]],
+    ["chat-hitl-held-turn-e2e", ["detect"], "${{ !cancelled() }}", ["skip_runtime"]],
+    ["image", ["detect"],
+      "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}", ["skip_image"]],
+    ["build",
+      ["detect", "image", "test", "skills-unit", "a2a-unit", "execution-plane-unit", "package-unit-suites",
+        "hosted-mcp-wire-gate", "chat-hitl-held-turn-e2e", "steps-browser"],
+      "${{ always() }}",
+      ["tested_in_group", "group_run", "skip_image", "skip", "skip_feedback", "skip_runtime", "skip_steps_browser"]],
+    ["publish-nonrelease-image", ["build"],
+      "${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}", []],
+    ["upgrade-proof", ["build"], `\${{ ${onReleaseTag} }}`, []],
+    ["publish-release-image", ["build", "upgrade-proof"], `\${{ ${onReleaseTag} }}`, []],
+    ["release-dispatch", ["publish-release-image"], `\${{ ${onReleaseTag} }}`, []],
+    ["presence-degraded-build", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-root-suite-1", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-root-suite-2", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-root-suite", ["detect", "presence-degraded-root-suite-1", "presence-degraded-root-suite-2"],
+      `\${{ always() && ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-agents-suite-1", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-agents-suite-2", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-agents-suite", ["detect", "presence-degraded-agents-suite-1", "presence-degraded-agents-suite-2"],
+      `\${{ always() && ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-packages-suite", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-agents-integration-suite", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-root-integration-suites", ["detect"], `\${{ ${onRuntime} }}`, ["skip_runtime"]],
+    ["presence-degraded-root-integration-suites-verdict", ["detect", "presence-degraded-root-integration-suites"],
+      `\${{ always() && ${onRuntime} }}`, ["skip_runtime"]],
+    // This one is written without `${{ }}`.
+    ["create-release", ["publish-release-image"], onReleaseTag, []],
+  ];
+  const changed = (id) =>
+    `the condition of ${id} changed: check by hand that a push to main without queue evidence still runs it, then change the expected text`;
+
+  for (const id of new Set([...Object.keys(jobs), ...EXPECTED.map(([name]) => name)])) {
+    it(`${id} has the expected condition, needs and outputs`, () => {
+      const [, needs, condition, outputs] = EXPECTED.find(([name]) => name === id) ?? [];
+      const job = jobs[id];
+      const read = (names) => Object.fromEntries((names ?? []).map((name) => [name, exact(jobs.detect.outputs[name])]));
+      expect({ needs: [].concat(job?.needs ?? []).sort(), if: exact(job?.if), outputs: read(outputs) }, changed(id)).toEqual({
+        needs: [...(needs ?? ["(not in the table)"])].sort(),
+        if: exact(condition),
+        outputs: Object.fromEntries((outputs ?? []).map((name) => [name, exact(`\${{ steps.impact.outputs.${name} }}`)])),
+      });
+    });
+  }
+
+  // The `if` of the steps and the `env` of the jobs and steps the reuse touches,
+  // held as exact text in the same way.
   // Who else in the workflow reads the queue's answer is not checked here.
   const RECORDED = {
     "detect": {},
@@ -219,15 +302,10 @@ describe("queue reuse in the main build", () => {
       CI_PR_DRAFT: "${{ github.event.pull_request.draft }}",
       CI_PUSH_BEFORE: "${{ github.event.before }}",
     } },
-    "image": {
-      if: "${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}",
-      env: { DOCKERHUB_AUTH_AVAILABLE: "${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}" },
-    },
+    "image": { env: { DOCKERHUB_AUTH_AVAILABLE: "${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}" } },
     "image / Build image (load for prod-boot e2e)": {},
     "image / Prod-boot e2e — boot the core without private extensions": { env: { IMAGE: "cinatra-prod-boot-e2e:ci" } },
-    "publish-nonrelease-image": {
-      if: "${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}",
-    },
+    "publish-nonrelease-image": {},
     "schema-migration-gate / Compute diff base": {},
     "perpetual-core-gates / Compute diff base": {},
     "rbac-authz-unit / Docs-only stub": { if: "${{ needs.detect.outputs.skip == 'true' }}" },
@@ -235,57 +313,21 @@ describe("queue reuse in the main build", () => {
     "chat-hitl-held-turn-e2e / Docs-only stub": { if: "${{ needs.detect.outputs.skip_runtime == 'true' }}" },
   };
 
-  const detectOutputs = (counted) => {
-    const outputs = withQueueReuse(selectCiImpact({ event: "push" }), { tested_in_group: counted, group_run: counted ? "17" : "" });
-    return Object.fromEntries(Object.entries(jobs.detect.outputs).map(([name, value]) => {
-      const key = /^\$\{\{ steps\.impact\.outputs\.(\w+) \}\}$/.exec(value)?.[1];
-      expect(key, name).toBeTruthy();
-      return [name, String(outputs[key])];
-    }));
-  };
-
-  // A condition of a push to main whose `detect` job passed. The expressions hold
-  // field names, strings, `!`, `==`, `!=`, `&&`, `||` and two status functions,
-  // which read the same here. An output the job does not declare is empty.
-  const resolve = (condition, counted) => {
-    const context = { github: { event_name: "push" }, needs: { detect: { result: "success", outputs: detectOutputs(counted) } } };
-    const code = condition
-      .replace(/^\$\{\{|\}\}$/g, "")
-      .replace(/\b(?:github|needs)(?:\.[\w-]+)+/g, (name) => JSON.stringify(name.split(".").reduce((at, key) => at?.[key], context) ?? ""))
-      .replace(/\balways\(\)/g, "true")
-      .replace(/\bcancelled\(\)/g, "false");
-    return Boolean(new Function(`return (${code});`)());
-  };
-
-  for (const [id, job] of Object.entries(jobs).filter(([name]) => !OWN_CONDITION.includes(name))) {
-    it(`${id} is skipped when the group's tests count, and runs when they do not`, () => {
-      expect(typeof job.if, "a job without a condition of its own carries one that follows a skip output").toBe("string");
-      expect(resolve(job.if, true)).toBe(false);
-      expect(resolve(job.if, false)).toBe(true);
-    });
-  }
-
-  it("builds the image when the group's tests count", () => {
-    expect(resolve(jobs.image.if, true)).toBe(true);
-  });
-
-  for (const id of ["rbac-authz-unit", "e2e-rbac", "chat-hitl-held-turn-e2e"]) {
-    it(`${id} concludes with its stub when the group's tests count`, () => {
-      const stub = jobs[id].steps.find((step) => step.name === "Docs-only stub");
-      expect(resolve(stub.if, true)).toBe(true);
-      expect(resolve(stub.if, false)).toBe(false);
-    });
-  }
-
-  it("keeps the recorded conditions and environment of what this change touches", () => {
+  it("keeps the recorded step conditions and environment of what this change touches", () => {
+    const held = (env) => env && Object.fromEntries(Object.entries(env).map(([name, value]) => [name, exact(value)]));
     for (const [place, recorded] of Object.entries(RECORDED)) {
       const [id, stepName] = place.split(" / ");
       const found = stepName ? jobs[id].steps.filter((step) => step.name === stepName) : [jobs[id]];
       expect(found, place).toHaveLength(1);
-      expect({ if: found[0].if, env: found[0].env }, place).toEqual({ if: recorded.if, env: recorded.env });
+      expect({ if: stepName ? exact(found[0].if) : undefined, env: held(found[0].env) }, place)
+        .toEqual({ if: exact(recorded.if), env: held(recorded.env) });
     }
-    expect(jobs["publish-nonrelease-image"].needs).toBe("build");
   });
+
+  const detectOutputs = (counted) => {
+    const outputs = withQueueReuse(selectCiImpact({ event: "push" }), { tested_in_group: counted, group_run: counted ? "17" : "" });
+    return Object.fromEntries(Object.keys(jobs.detect.outputs).map((name) => [name, String(outputs[name])]));
+  };
 
   // The `build` job judges its prerequisites. Each one is skipped or failed on its
   // own, with every other prerequisite successful.
