@@ -96,11 +96,11 @@
 // where `<ref>` is a full 40-character commit and the job's `with.ref` (the input that workflow
 // declares, `on.workflow_call.inputs.ref`) is that same commit, in a workflow that runs on
 // `pull_request` and on `push` to the default branch (`main`), for EVERY pull request and EVERY
-// push: the workflow's `pull_request` trigger has no `paths` and no `paths-ignore` filter and no
-// `types` list that leaves out one of the default types (`opened`, `synchronize`, `reopened`); its
-// `push` trigger has no `paths` and no `paths-ignore` filter. Jobs in a filtered workflow do not
-// count, and the gate reports `no-caller` with the filter reason only if no other workflow
-// supplies a caller. The caller must also:
+// push to main. Neither trigger may have a `paths` or `paths-ignore` key. The `pull_request` trigger
+// must omit `branches` and `branches-ignore`, and any `types` list must include `opened`,
+// `synchronize` and `reopened`. Any `push` branch filter must cover main. Jobs in workflows that
+// fail these checks do not count, and the gate reports `no-caller` with the filter reason only if
+// no other workflow supplies a caller. The caller must also:
 //   - set `with.enforce` to the boolean `true` (the YAML value `true`; a string, an expression, an
 //     absent key and `false` are "not-enforcing" — the reusable workflow's own default is not
 //     relied on);
@@ -110,8 +110,8 @@
 //     `workflow_dispatch`, a schedule or any other event without `pull_request` and `push` to the
 //     default branch has no caller job in the sense of this rule (`no-caller`);
 //   - pin a commit of this repository whose shared rules lack no rule that this repository has had
-//     for more than 30 days. The shared rules are the rule names in the two files of
-//     SHARED_RULE_FILES; a rule's age counts from its day in RULE_DAYS (beside the rules), and 30
+//     for more than 30 days. The shared rules are the rule names in SHARED_RULE_FILES and, when
+//     referenced, PACKAGE_RULES_FILE. A rule's age counts from its day in RULE_DAYS, and 30
 //     days after it is the last day a caller may lack it. The day is compared with the committer
 //     date of this repository's HEAD commit (the checkout the gate runs in), never with the clock,
 //     so a green result of one commit stays green on a re-run. The age of the pinned commit alone
@@ -120,8 +120,8 @@
 //     checkout does not hold it (a checkout of one commit), it is fetched once, one commit deep, by
 //     its id, anonymously, from the remote `origin` (the anonymous fetch of
 //     scripts/audit/lib/floor-base-guard.mjs; FLOOR_BASE_FETCH=0 switches it off). A pinned commit
-//     that is still not in the history is a FAILURE that names the commit and the reason: the pack
-//     is unreadable, never passes, and the list never excuses it.
+//     that is still not in the history makes the pack unreadable unless another caller passes.
+//     The failure names the commit and the reason, and the list never excuses it.
 // THE MISSING PROPERTIES, one or more per pack: `no-caller` (no job of the form above), or for the
 // best caller of a pack (the one with the fewest missing properties) `not-enforcing` and/or
 // `pin-too-old`. A pack passes when one caller has none.
@@ -131,21 +131,22 @@
 //     the pack's own repository AT THE PINNED COMMIT, read from the git objects, not the working
 //     tree, and parsed with the `yaml` package (never matched as text);
 //   - in each file: `on:` as a string, a list or a map (event names, and for `pull_request` and
-//     `push` the `branches`, `branches-ignore`, `paths` and `paths-ignore` filters, for
-//     `pull_request` the `types` list, and for `push` a `tags`-only filter), and each job's
-//     `uses:`, `with.ref`, `with.enforce` and the presence of `if:` on the caller job itself,
-//   - a branch filter is read by `matchesBranchFilter` of scripts/ci/merge-readiness.mjs (`*`,
+//     `push` the presence of `paths` and `paths-ignore`, for `pull_request` the presence of `branches`
+//     and `branches-ignore` and the `types` list, and for `push` the branch filters and whether
+//     `tags` or `tags-ignore` occurs without a branch filter), and each job's `uses:`, `with.ref`,
+//     `with.enforce` and the presence of `if:` on the caller job itself,
+//   - a `push` branch filter is read by `matchesBranchFilter` of scripts/ci/merge-readiness.mjs (`*`,
 //     `**`, a leading `**/` that may match no directory, `?`, `+`, `[...]` with letters, digits
 //     and ranges `0-9`, `a-z`, `A-Z`, `\`, and `!` in `branches`); a class holding any other
 //     character, a pattern GitHub refuses, an empty entry, or a `!` entry in `branches-ignore`
 //     counts as not covering the branch;
 //   - this repository's git history: the committer dates of HEAD and of each pinned commit, and the
-//     two rule files of each pinned commit; at HEAD the two files of the checkout.
-// FAIL CLOSED: a pack whose pinned commit is unknown, whose workflow files cannot be listed or
-// read, whose files do not parse as a workflow mapping, or whose caller pins a commit that is not
-// in this repository's history or whose rule files cannot be read there, is a SCANNER ERROR naming
-// the pack: it never passes, and the recorded numbers never excuse it. A HEAD whose date cannot be
-// read fails the rule, and so does a shared rule without a readable day.
+//     shared rule files of each pinned commit and of the checkout.
+// FAIL CLOSED: an unknown pack commit, unreadable workflow files or a file that does not parse as
+// a workflow mapping is a SCANNER ERROR naming the pack. An unreadable caller pin or rule file
+// is also a scanner error unless another caller passes. The recorded numbers never excuse a
+// scanner error. A HEAD whose date cannot be read fails the rule, and so does a shared rule
+// without a readable day.
 // RECORDED NUMBERS: core holds no list that names a pack. What is not fulfilled today is recorded
 // as ONE NUMBER per missing property (`no-caller`, `not-enforcing`, `pin-too-old`): how many pinned
 // packs lack it. They are in scripts/ci/extension-conformance-caller-baseline.json. The count over
@@ -1149,7 +1150,7 @@ const firstLine = (e) => String(e?.message ?? e).split(/\r?\n/)[0].slice(0, 160)
  * Does one event of `on:` run for a ref of the branch `branch`? `config` is the
  * value under the event's name: null (or absent) names no filter. For `push`
  * the branch is the one pushed to; for `pull_request` it is the base branch.
- * A `push` that carries only a `tags` filter runs for no branch. The filter
+ * A `push` with `tags` or `tags-ignore` but no branch filter runs for no branch. The filter
  * list is read by `matchesBranchFilter` of merge-readiness.mjs, the one reading of
  * GitHub's filter syntax in this repository (`*`, `**`, a leading `**` and slash that
  * may match no directory, `?`, `+`, `[...]`, `\`, and `!` in `branches`). Not covered: a pattern
@@ -1192,11 +1193,10 @@ export function eventsOf(on) {
 export const PULL_REQUEST_DEFAULT_TYPES = Object.freeze(["opened", "synchronize", "reopened"]);
 
 /**
- * The trigger-level filters of `on:` that make a workflow skip some pull requests or pushes, as
- * readable phrases (`[]` when none): `paths` and `paths-ignore` on `pull_request` and on `push`, and a
- * `pull_request` `types` list that leaves out one of the default types (opened, synchronize,
- * reopened). The branch filters are not among them (eventRunsOnBranch reads those). A key that is
- * present counts, whatever its value; a `types` that is not a string or a list of strings counts too.
+ * Filters that disqualify a workflow, as readable phrases (`[]` when none). Any `paths` or
+ * `paths-ignore` key on either trigger and any `branches` or `branches-ignore` key on `pull_request`
+ * count regardless of value. A `pull_request` `types` list must include opened, synchronize and
+ * reopened. eventRunsOnBranch checks whether `push` covers main.
  */
 export function triggerFilters(on) {
   const events = eventsOf(on);
@@ -1205,7 +1205,9 @@ export function triggerFilters(on) {
   for (const event of ["pull_request", "push"]) {
     const config = events.get(event);
     if (!isMap(config)) continue;
-    for (const key of ["paths", "paths-ignore"]) {
+    const keys = ["paths", "paths-ignore"];
+    if (event === "pull_request") keys.push("branches", "branches-ignore");
+    for (const key of keys) {
       if (Object.prototype.hasOwnProperty.call(config, key)) found.push(`its ${event} trigger has a \`${key}\` filter`);
     }
     if (event === "pull_request" && Object.prototype.hasOwnProperty.call(config, "types")) {
@@ -1220,8 +1222,8 @@ export function triggerFilters(on) {
 
 /**
  * Does the workflow's `on:` run for EVERY pull request and EVERY push to the default branch? Both
- * events are named, the branch filters cover main (eventRunsOnBranch), and no trigger-level filter
- * skips a run (triggerFilters).
+ * events are named, `push` covers main (eventRunsOnBranch), `pull_request` has no branch filter,
+ * and neither trigger has any other disqualifying filter (triggerFilters).
  */
 export function runsOnPullRequestsAndDefaultPushes(on) {
   const events = eventsOf(on);
@@ -1428,7 +1430,7 @@ export function callerGaps(job, { headTime, commitTime, rulesAt, due }) {
  * empty when it passes) and `unreadable: [{ id, kind, sha, reason }]`: a pack whose workflows were
  * not read, a file that does not parse as YAML or whose top level is not a mapping (even when
  * another file holds a caller), or — when no caller of the pack passes — a caller whose pinned
- * commit has no known date. Both sorted by id.
+ * commit has no known date or whose shared rules cannot be read. Both sorted by id.
  */
 export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due }) {
   const packs = [];
@@ -1457,10 +1459,10 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
       }
       const callers = conformanceCallerJobs(doc);
       for (const id of callers) jobs.push(doc.jobs[id]);
-      // a job of the form that sits in a workflow a trigger filter keeps from running for every run
+      // Report a disqualifying filter only for a workflow with a matching caller job.
       if (callers.length === 0 && filtered === null && isMap(doc.jobs) && Object.values(doc.jobs).some(callsConformanceGate)) {
         const why = triggerFilters(doc.on);
-        if (why.length > 0) filtered = `a workflow calls it, but ${why.join(" and ")}, so it is skipped for some pull requests or pushes`;
+        if (why.length > 0) filtered = `a workflow calls it, but ${why.join(" and ")}`;
       }
     }
     if (broken !== null) {
@@ -1500,8 +1502,9 @@ function reasonOf({ reason, overdue = [] }) {
 
 const GAP_TEXT = {
   "no-caller":
-    `no job calls the conformance workflow: a workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
-    `with ${CONFORMANCE_INPUT}: <the same commit> and ${CONFORMANCE_ENFORCE_INPUT}: true, and runs on pull_request and on push to ${CALLER_DEFAULT_BRANCH}`,
+    `no qualifying job calls the conformance workflow: a workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
+    `with ${CONFORMANCE_INPUT}: <the same commit>. It must run on every pull_request (no branches or branches-ignore, all three default activity types) ` +
+    `and every push to ${CALLER_DEFAULT_BRANCH}, with no paths or paths-ignore on either trigger`,
   "not-enforcing": `its caller does not set ${CONFORMANCE_ENFORCE_INPUT}: true or the caller job has an if: key`,
   "pin-too-old": `its caller pins a commit of core whose shared rules lack a rule that core has had for more than ${RULE_GRACE_DAYS} days`,
 };
@@ -1560,8 +1563,8 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
         slug: gap,
         message:
           `${have} pinned pack(s) have the gap ${gap} (${GAP_TEXT[gap]}); ${CONFORMANCE_CALLER_LIST_FILE} records ${want}. ` +
-          `A pack gained it (a new pack without a caller, or a pack that lost one): ${namedPacks(lacking)} (cinatra#3828).${missingRules} ` +
-          `Advance the pack's pin to a commit that has it; the number only goes down.`,
+          `Packs with this gap: ${namedPacks(lacking)} (cinatra#3828).${missingRules} ` +
+          `Advance the pack's pin to a commit that closes the gap; the number only goes down.`,
       });
     } else if (have < want && unreadable.length === 0) {
       findings.push({

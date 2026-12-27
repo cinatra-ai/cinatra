@@ -125,6 +125,15 @@ describe("the caller rule over packs of every kind", () => {
     }
   });
 
+  it("a pull_request branch filter is refused", () => {
+    for (const [key, branch] of [["branches", "main"], ["branches-ignore", "develop"]]) {
+      const on = `on:\n  pull_request:\n    ${key}: [${branch}]\n  push:\n    branches: [main]\n`;
+      const r = judgeIt([pack("valve-agent", "agent", [callerText({ on })])]);
+      expect(r.packs[0].gaps).toEqual(["no-caller"]);
+      expect(r.packs[0].reason).toContain(`its pull_request trigger has a \`${key}\` filter`);
+    }
+  });
+
   it("counts a caller whose pull_request types include the three defaults, and a caller with no reason when no caller job exists", () => {
     const on = "on:\n  pull_request:\n    types: [opened, synchronize, reopened, labeled]\n  push:\n    branches: [main]\n";
     expect(judgeIt([pack("pipe-agent", "agent", [callerText({ on })])]).findings).toEqual([]);

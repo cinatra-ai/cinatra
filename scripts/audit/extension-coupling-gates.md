@@ -371,8 +371,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      enforce and those whose caller is too old: the shared rules at the commit
      it pins lack a rule that core has had for more than 30 days. The age of the
      pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
-     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
-     readable day fails, and so does a pinned commit whose rules cannot be read.
+     of `packages/extensions/check/src/conformance-rules.mjs`. A rule without a
+     readable day fails. An unreadable caller pin or rule file fails the pack
+     unless another caller passes.
      Not caught here: a correction inside a rule the pinned commit already has,
      and a changed list in the SDK. Core's own run over the pinned extensions
      catches both, because it applies core's current rules.
@@ -382,9 +383,14 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
      even if the value is `true` or empty. The gate counts only jobs in
      workflows that run on every pull request and every push to the default
-     branch. A package passes if at least one such caller job has no `if:`
-     key, sets `enforce: true`, and uses a current pin, even if another
-     caller job has an `if:` key. If none of the counted callers passes,
+     branch (`main`). Neither trigger may have `paths` or `paths-ignore`.
+     `pull_request` must omit `branches` and `branches-ignore` regardless of
+     value, and any `types` list must include `opened`, `synchronize` and
+     `reopened`. Any `push` branch filter must cover main. A `push` with
+     `tags` or `tags-ignore` alone does not cover main. A package passes if
+     at least one such caller job has no `if:` key, sets `enforce: true`
+     (boolean), and uses a current pin, even if another caller job has an
+     `if:` key. If all counted callers are readable and none passes,
      the gate reports the gaps of the caller with the fewest gaps.
 
      A caller workflow whose `on:` lacks `pull_request` or `push`
