@@ -49,8 +49,7 @@
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
-// (cinatra#7329, stage 1) checks that pair directly in SDK service declarations
-// with the TypeScript parser.
+// and unbounded-injected-service-member check SDK service declarations (cinatra#7329).
 //
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
@@ -4129,28 +4128,62 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
     while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
     return type;
   };
+  const parts = (type) => {
+    const node = unwrap(type);
+    return ts.isUnionTypeNode(node) ? node.types.flatMap(parts) : [node];
+  };
+  const injectedRule = "unbounded-injected-service-member";
 
   for (const abs of walkProductFiles(join(repoRoot, src), [], repoRoot)) {
     const file = relative(repoRoot, abs).split(sep).join("/");
     const sf = parseLiteralRuleFile(file, readFileSync(abs, "utf8"));
     if (!sf) continue;
+    const injected = new Set();
+    for (const fn of sf.statements) {
+      if (!ts.isFunctionDeclaration(fn) || !fn.name || !/^set[A-Z]/.test(fn.name.text)) continue;
+      if (!fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      for (const param of fn.parameters) {
+        if (!param.type) continue;
+        for (const type of parts(param.type)) {
+          if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !type.typeArguments) {
+            if (!fn.typeParameters?.some((p) => p.name.text === type.typeName.text)) injected.add(type.typeName.text);
+          } else if (ts.isFunctionTypeNode(type)) {
+            readMembers(fn.name.text, type, injectedRule);
+          }
+        }
+      }
+    }
+
     for (const decl of sf.statements) {
       if (!ts.isInterfaceDeclaration(decl) && !ts.isTypeAliasDeclaration(decl)) continue;
-      if (!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
-      if (decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) continue;
       const name = decl.name.text;
-      if (file !== contract && !/^Host.*Service$/.test(name)) continue;
+      const host = (file === contract || /^Host.*Service$/.test(name))
+        && decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+        && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+      if (!host && !injected.has(name)) continue;
       const body = ts.isInterfaceDeclaration(decl) ? decl : unwrap(decl.type);
       if (!ts.isInterfaceDeclaration(body) && !ts.isTypeLiteralNode(body) && !ts.isFunctionTypeNode(body)) continue;
-      if (file === contract) selected = true;
+      if (host && file === contract) selected = true;
+      readMembers(name, body, host ? "unbounded-host-service-member" : injectedRule);
+    }
 
+    function readMembers(name, body, rule, nested = false) {
       for (const member of ts.isFunctionTypeNode(body) ? [body] : body.members) {
         let signature = member;
         if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
           if (!ts.isIdentifier(member.name) && !ts.isStringLiteral(member.name)) continue;
           if (ts.isPropertySignature(member)) {
             signature = unwrap(member.type);
-            if (!signature || !ts.isFunctionTypeNode(signature)) continue;
+            if (!signature) continue;
+            if (!ts.isFunctionTypeNode(signature)) {
+              if (nested) continue;
+              const types = parts(signature).filter((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword
+                && !(ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword));
+              if (types.length === 1 && ts.isTypeLiteralNode(types[0])) {
+                readMembers(`${name}.${member.name.text}`, types[0], rule, true);
+              }
+              continue;
+            }
           }
         } else if (!ts.isCallSignatureDeclaration(member) && !ts.isFunctionTypeNode(member)) continue;
 
@@ -4169,7 +4202,7 @@ export function unboundedHostServiceMemberFindings({ repoRoot }) {
         // The key holds the whole written member, so a recorded entry covers that text only.
         const detail = `${name}: ${writtenTokens(member, sf).replace(/ [;,]$/, "")}`;
         const f = finding(
-          "unbounded-host-service-member", file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
+          rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1, detail,
           "a host service member takes a free name (a plain string) together with an untyped payload (any, unknown or an unconstrained type parameter): a generic tunnel to any core behaviour; declare the names as a literal union the manifest bounds (cinatra#7329)",
         );
         out.set(keyOf(f), f);
@@ -5777,8 +5810,8 @@ export const KNOWN_RULES = new Set([
   "pack-step-kind-in-core",
   "single-family-step-kind-in-core",
   "unbounded-port-member",
-  // cinatra#7329, stage 1.
   "unbounded-host-service-member",
+  "unbounded-injected-service-member",
   "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
@@ -6344,7 +6377,6 @@ export function scanRepository({
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
   const definedNames = vendors ? coreDefinedNames(repoRoot) : [];
-  const pages = vendors ? routeEntryFiles(repoRoot) : [];
   for (const { names: set, filed, known } of nameSets) {
     const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set, known });
     // A host or provider can name another segment of the same imported path.
@@ -6352,7 +6384,7 @@ export function scanRepository({
       for (const f of vendorFindings) knownPaths.add(f.file);
     }
     const imports = { repoRoot, vendorFindings, specifiers, resolveImport, knownPaths: known ? knownPaths : undefined };
-    const appImports = [...pageVendorImportFindings({ ...imports, files: pages }), ...appFileVendorImportFindings(imports)];
+    const appImports = [...pageVendorImportFindings(imports), ...appFileVendorImportFindings(imports)];
     for (const { file, imported } of appImports) appPairs.add(`${file}::${imported}`);
     findings.push(
       ...filed([
@@ -6367,10 +6399,6 @@ export function scanRepository({
     );
   }
   if (vendors && combined.size) {
-    // A served page can stand in a folder the walk above skips, such as `build`.
-    for (const file of pages) {
-      if (!specifiers.has(file)) specifiers.set(file, moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") }));
-    }
     const packageFolders = vendorPackageFolders(repoRoot, combined, baseline.keys);
     findings.push(...positions, ...packageFolders, ...vendorModuleImports({
       specifiers, resolveImport, definedNames, packageFolders, combined, baselineKeys: baseline.keys, appPairs,

@@ -756,7 +756,7 @@ the TypeScript library are skipped. The rule cannot tell a tunnel from a key-val
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
 
-### `unbounded-host-service-member` (cinatra#7329, stage 1)
+### `unbounded-host-service-member` and `unbounded-injected-service-member` (cinatra#7329)
 
 An extension receives host services through its capabilities. A member such as
 `run(name: string, input: unknown): void` lets the caller choose both the operation
@@ -768,11 +768,17 @@ and its input. The rule reads the following syntax with the TypeScript parser.
 - In `host-connector-services-contract.ts`, the rule selects every top-level interface
   and object or function type alias with a named `export` on the declaration. The file
   must exist and contain a selected type. Elsewhere the declaration's own name must
-  also match `/^Host.*Service$/`.
+  also match `/^Host.*Service$/` for `unbounded-host-service-member` to apply.
+- For wired services, the rule uses `unbounded-injected-service-member`.
+  If both rules select a type, only `unbounded-host-service-member` reports it.
 - In an interface or object type literal, the rule reads direct method signatures
   (including optional methods and each overload separately), properties written
   with function types, and call signatures. Member names can be identifiers or
   string literals. A function type alias supplies its own signature.
+- Both rules also read members one level inside a property written as an object
+  type literal. The property can be optional and the literal can appear in a
+  union with `null` or `undefined`. The key includes the property name, as in
+  `HostQuillService.ink: run ( name : string , input : unknown ) : void`.
 - Two different ordinary parameters in one signature must pair a plain `string`
   with `any`, `unknown`, or the plain name of a type parameter declared by that
   signature without `extends`. Parentheses around types are ignored throughout.
@@ -781,19 +787,42 @@ and its input. The rule reads the following syntax with the TypeScript parser.
   A recorded entry covers that text only. Another overload, or a recorded signature that
   changes, is a new finding, and the old entry is then stale.
 
+The rule finds a wired service only through a top-level `export function set…`
+declaration whose name matches `/^set[A-Z]/`. For each parameter and each part
+of a union written in it, the rule reads a function type written in place or a
+plain name without type arguments. The name must refer to a top-level interface,
+object type literal or function type declared in the same file, even a private one.
+A type parameter of the function itself selects nothing.
+
+#### Limits
+
+Every other form passes without a word.
+
+- A setter written as an arrow or a function expression, named in an export list,
+  exported under another name or exported from another file.
+- A parameter type that is imported, has type arguments, names a class, or is
+  an alias of another name, a union or an intersection.
+- An inline object type, an array or another composed parameter type.
+- A free name and an untyped value in the parameters of an exported SDK function
+  itself, such as `setExtensionConnectorConfig`. The rule reads service types,
+  not the functions that wire them.
+
 #### Next stage
 
 A service with the same shape written in any of these forms passes today.
 
 - A declaration in a `.d.ts` file.
-- An unexported type, an export list such as `export { X }`, a re-export,
-  an `export default interface`, a class, a type inside a namespace, or an ambient module.
-- An inherited member, a member of an object member, or a service returned by a method.
+- A private type, export list such as `export { X }`, or `export default interface`
+  that no `set…` function takes.
+- A re-export, a class, a type inside a namespace, or an ambient module.
+- A contract an extension binds for itself, such as its own configuration store.
+- An object member two levels down or typed by a name.
+- An inherited member or a service returned by a method.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
 - A rest parameter, a `this` parameter, or one object parameter holding both values.
-- A union or intersection alias, an optional function property written as a union
-  with `undefined`, a generic service whose default type argument is a function
+- A function property written as a union
+  with `undefined` or `null`, a generic service whose default type argument is a function
   type, a value typed by the service's own type parameter, or a property typed by
   a named function type.
 - A name or value whose type is written in another way, such as `string | undefined`, an alias,
@@ -1743,8 +1772,10 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 ### `vendor-named-module-import` (cinatra#7326)
 
 This rule reads product code in `src/` and `packages/<name>/src/`, including `src/app`.
-The route entry files are read also in a folder the walk skips, such as `build`; other files
-there are not. Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are skipped.
+Nothing inside a folder the walk skips (such as `build`, `dist`, `tests` or the design fixtures)
+is read: not the imports of its files and not the names of its files and folders. A name on the
+imported path above such a folder still counts. Declaration files (`.d.ts`, `.d.mts`,
+`.d.cts`) are skipped.
 
 It uses the import reading of the app rules, with a written-out address only: `import … from`,
 `import type`, an import without names, `import x = require("…")`, `export … from`, `export type …
@@ -1759,7 +1790,7 @@ core package folder for the same whole word parts as above. It skips names on th
 importer’s own path. A recorded match anywhere on the path wins, then the part nearest
 the file, then the longest name, then plain string order.
 
-The next stage covers `require()` calls, `createRequire` and every other form of the module
+The next stage covers files under those folders, `require()` calls, `createRequire` and every other form of the module
 loader, `declare module`, `import.meta.resolve`, `new URL`, computed paths, triple-slash
 references, JSDoc imports, imports past the first step, and raw SQL table names.
 
