@@ -5,7 +5,8 @@
 // Next stages: packages/, database tests with another name, and tests that skip
 // themselves without a database address.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
 export const DB_EXCEPTIONS_FILE = "scripts/audit/db-test-runner-exceptions.json";
@@ -64,18 +65,26 @@ const unusedDb = "postgres://127.0.0.1:1/unused";
 const isFile = path => statSync(path, { throwIfNoEntry: false })?.isFile();
 
 function listFiles(root, config) {
-  const output = execFileSync(process.execPath, [vitest, "list", "--filesOnly", "--json", "--config", config], {
-    cwd: root, encoding: "utf8", stdio: "pipe", timeout: 60_000,
-    env: {
-      ...process.env, CINATRA_DB_INTEGRATION_TESTS: "1", NO_COLOR: "1",
-      CINATRA_TEST_DB_URL: unusedDb, SUPABASE_DB_URL: unusedDb, REDIS_URL: "redis://127.0.0.1:1",
-    },
-  });
-  const rows = JSON.parse(output);
+  const dir = mkdtempSync(join(tmpdir(), "db-runner-list-"));
+  const out = join(dir, "files.json");
+  let rows;
+  try {
+    execFileSync(process.execPath, [vitest, "list", "--filesOnly", `--json=${out}`, "--config", config], {
+      cwd: root, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 60_000,
+      env: {
+        ...process.env, CINATRA_DB_INTEGRATION_TESTS: "1", NO_COLOR: "1",
+        CINATRA_TEST_DB_URL: unusedDb, SUPABASE_DB_URL: unusedDb, REDIS_URL: "redis://127.0.0.1:1",
+      },
+    });
+    rows = JSON.parse(readFileSync(out, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   if (!Array.isArray(rows)) throw new Error("expected a list of files");
+  const real = realpathSync(root);
   return rows.map(row => {
-    if (typeof row?.file !== "string" || !isFile(resolve(root, row.file))) throw new Error("expected a file path");
-    return relative(root, resolve(root, row.file));
+    if (typeof row?.file !== "string" || !isFile(resolve(real, row.file))) throw new Error("expected a file path");
+    return relative(real, resolve(real, row.file));
   });
 }
 

@@ -1272,14 +1272,14 @@ export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs
 // `src/app/missing/route.test.ts` is NOT satisfied by an unrelated
 // `src/other/route.test.ts`, so a genuine zero-match is still caught.
 export function trackedTestPaths(repoRoot = REPO_ROOT) {
-  const res = spawnSync("git", ["ls-files", "*.test.ts", "*.test.tsx", "*.test.mjs", "*.test.mts", "*.test.js"], {
+  const res = spawnSync("git", ["ls-files", "-z", "*.test.ts", "*.test.tsx", "*.test.mjs", "*.test.mts", "*.test.js"], {
     cwd: repoRoot,
     encoding: "utf8",
   });
   const paths = [];
   if (res.status === 0 && res.stdout) {
-    for (const line of res.stdout.split("\n")) {
-      if (line.trim()) paths.push(line.trim());
+    for (const path of res.stdout.split("\0")) {
+      if (path) paths.push(path);
     }
   }
   return paths;

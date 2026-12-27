@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import * as gate from "../ci-pinned-tests-exist.mjs";
 import { auditDbTestRunners, DB_EXCEPTIONS_FILE, readDbTestExceptions } from "../lib/db-runner-coverage.mjs";
-import { makeFloorRepo, PULL_REQUEST_RUN, UNREADABLE_BASE_RUN } from "./floor-base-fixture.mjs";
+import { fixtureGit, makeFloorRepo, PULL_REQUEST_RUN, UNREADABLE_BASE_RUN } from "./floor-base-fixture.mjs";
 
 const cleanup = [];
 afterEach(() => {
@@ -61,12 +61,22 @@ it("names gaps, overlaps and missing entries on both lists", () => {
   ]);
 });
 
-it("uses the glob and the exclusion built by the config", () => {
+it("keeps spaces and non-ASCII characters in tracked test paths", () => {
+  const path = " 日本語 test.test.ts";
+  const { root } = fixture([path]);
+  fixtureGit(root, ["init", "-q"]);
+  fixtureGit(root, ["add", path]);
+  expect(gate.trackedTestPaths(root)).toEqual([path]);
+});
+
+it("uses the glob and exclusion even when the config logs an array", () => {
   const excluded = "src/y.integration.test.ts";
   const files = [file, excluded];
   const { root, write } = fixture(files);
   write(config, `
     const base = ["${file}", "${excluded}"];
+    console.log("loading config");
+    console.log(JSON.stringify(base));
     export default { test: {
       include: ["src/**/*.integration.test.ts"],
       exclude: base.filter(path => path.includes("/y.")),
@@ -77,10 +87,32 @@ it("uses the glob and the exclusion built by the config", () => {
   expect(result.counts.Vitest).toBe(1);
 }, 20_000);
 
-it("names a config that throws", () => {
+it("lists files through a symlink to the checkout", () => {
   const { root, write } = fixture([file]);
-  write(config, 'throw new Error("broken config")');
-  expect(() => auditDbTestRunners(root, [file], tier)).toThrow(config);
+  const link = join(fixture([]).root, "checkout");
+  symlinkSync(root, link, "dir");
+  write(config, `export default { test: { include: ["${file}"] } }`);
+  expect(auditDbTestRunners(link, [file], tier, undefined, []).findings).toEqual([]);
+}, 20_000);
+
+it("leaves all files uncovered when the config lists none", () => {
+  const files = [file, own];
+  const { root, write } = fixture(files);
+  write(config, 'export default { test: { include: ["missing/**/*.test.ts"] } }');
+  const { findings } = auditDbTestRunners(root, files, tier, undefined, []);
+  expect(findings).toEqual(files.map(path => expect.stringContaining(`${path}: add`)));
+}, 20_000);
+
+it("names a config that throws and removes the listing folder", () => {
+  const { root, write } = fixture([file]);
+  write(config, `
+    import { writeFileSync } from "node:fs";
+    writeFileSync("listing", process.argv.find(arg => arg.startsWith("--json=")).slice(7));
+    console.error("broken config");
+    throw new Error("failed to load");
+  `);
+  expect(() => auditDbTestRunners(root, [file], tier)).toThrow(`${config}: broken config`);
+  expect(existsSync(dirname(readFileSync(join(root, "listing"), "utf8")))).toBe(false);
 }, 20_000);
 
 describe("database exceptions", () => {
