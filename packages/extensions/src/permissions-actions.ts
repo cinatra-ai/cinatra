@@ -22,10 +22,7 @@ import { getActorContext, requireAuthSession } from "@/lib/auth-session";
 import type { ActorContext } from "@/lib/authz";
 import { betterAuthDb, betterAuthUsers } from "@/lib/better-auth-db";
 
-import {
-  canExtensionAccess,
-  hasAdminStandingOverExtension,
-} from "./enforce-extension-access";
+import { hasAdminStandingOverExtension } from "./enforce-extension-access";
 
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 // Never trust the TS-typed `policy` argument at runtime. Every save path
@@ -36,6 +33,7 @@ import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { AgentAuthPolicySchema, isExactlyOwner } from "@cinatra-ai/agents/auth-policy";
 
 import {
+  canEditExtension,
   type ExtensionKind,
   getExtensionKindHooks,
   isExtensionKind,
@@ -75,51 +73,6 @@ export type ExtensionPermissionsSearchResult =
 // ---------------------------------------------------------------------------
 // Auth gate
 // ---------------------------------------------------------------------------
-
-function humanUid(actor: ActorContext): string | undefined {
-  return actor.principalType === "HumanUser" ? actor.principalId : undefined;
-}
-
-/**
- * The "who can manage this extension's access" gate. Delegates to the uniform
- * evaluator's `manage` op when the kind resolves an owner context — admitting
- * platform admins, the OWNING-ORG admins (admin-parity P2), the installer, and
- * co-owners uniformly (the evaluator's cross-org guard also denies a
- * different-org admin). Kinds with no resolvable owner anchor fall back to the
- * legacy installer / co-owner / platform-admin gate (unchanged behaviour). The
- * per-kind `extraEditors` (parent-package for skills, runBy for agent_run,
- * creator for agent_template) — not modelled in the evaluator — are unioned in
- * for every kind.
- */
-async function canEditExtension(
-  kind: ExtensionKind,
-  resourceId: string,
-  actor: ActorContext,
-): Promise<boolean> {
-  const uid = humanUid(actor);
-  const hooks = await getExtensionKindHooks(kind);
-
-  const owner = (await hooks.resolveOwnerContext?.(resourceId)) ?? null;
-  if (owner) {
-    const decision = await canExtensionAccess({ kind, resourceId, owner }, actor, "manage");
-    if (decision.allowed) return true;
-  } else {
-    // Legacy fallback for kinds without an owner anchor yet (agent/skill).
-    if (actor.platformRole === "platform_admin") return true;
-    if (uid != null) {
-      const installedBy = await readExtensionInstalledBy(kind, resourceId);
-      if (installedBy === uid) return true;
-      const coOwners = await readExtensionCoOwners(kind, resourceId);
-      if (coOwners.some((c) => c.userId === uid)) return true;
-    }
-  }
-
-  if (uid != null) {
-    const extras = (await hooks.extraEditors?.(resourceId)) ?? [];
-    if (extras.includes(uid)) return true;
-  }
-  return false;
-}
 
 function assertKind(kind: string): kind is ExtensionKind {
   if (!isExtensionKind(kind)) return false;
@@ -399,7 +352,7 @@ export async function saveExtensionAccessPolicy(
     return { ok: false, error: "not_found" };
   }
 
-  if (!(await canEditExtension(kind, resourceId, actor))) {
+  if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
     return { ok: false, error: editDeniedError(kind) };
   }
 
@@ -598,7 +551,7 @@ export async function searchExtensionCoOwnerCandidates(
     if (!(await hooks.resourceExists(resourceId))) {
       return { ok: false, error: "not_found" };
     }
-    if (!(await canEditExtension(kind, resourceId, actor))) {
+    if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
       return { ok: false, error: editDeniedError(kind) };
     }
   }
@@ -694,7 +647,7 @@ export async function addExtensionCoOwner(
     return { ok: false, error: "not_found" };
   }
 
-  if (!(await canEditExtension(kind, resourceId, actor))) {
+  if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
     return { ok: false, error: editDeniedError(kind) };
   }
 
@@ -768,7 +721,7 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: "not_found" };
   }
 
-  if (!(await canEditExtension(kind, resourceId, actor))) {
+  if (!(await canEditExtension(kind, resourceId, actor, hooks))) {
     return { ok: false, error: editDeniedError(kind) };
   }
 

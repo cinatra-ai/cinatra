@@ -3404,11 +3404,8 @@ export async function rollbackAgentTemplateToVersion(
   actorId: string | null,
 ): Promise<{ template: AgentTemplateRecord; restoredVersionId: string }> {
   const target = await readAgentTemplateVersionById(targetVersionId);
-  if (!target) throw new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found`);
-  if (target.templateId !== templateId) {
-    throw new Error(
-      `rollbackAgentTemplateToVersion: version ${targetVersionId} does not belong to template ${templateId}`,
-    );
+  if (!target || target.templateId !== templateId) {
+    throw new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found`);
   }
 
   // 1. Restore the live template content from the target snapshot.

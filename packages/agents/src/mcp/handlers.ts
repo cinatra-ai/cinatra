@@ -238,8 +238,8 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
-import type { ActorRoleHints } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateChange, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import type { ActorRoleHints, TemplateRefusal } from "../auth-policy";
 import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
@@ -1143,6 +1143,41 @@ async function handleAgentBuilderList(
   }
 }
 
+function templateRefusalText(
+  refusal: TemplateRefusal,
+  missing: { template: string } | { version: string },
+): string {
+  if (refusal.reason === "unreadable") return "The access setting of this agent cannot be read.";
+  // Without an active organization, hide whether the version exists.
+  if ("version" in missing) return missing.version;
+  if (refusal.reason === "noOrganization") return "Active organization required.";
+  return missing.template;
+}
+
+// Shared by agent_get and all four agent_version_* tools.
+async function templateAccess(
+  envelope: PrimitiveRequest["actor"],
+  templateId: string,
+  operation: "read" | "rollback",
+) {
+  const actor = envelope as PrimitiveActorContext;
+  const orgId = await resolveOrgIdFromSession(actor);
+  const isAdmin = await resolveIsPlatformAdminFromSession(actor);
+  return operation === "read"
+    ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin)
+    : authorizeAgentTemplateChange(actor, templateId, orgId, isAdmin);
+}
+
+async function authorizeTemplateTool(
+  envelope: PrimitiveRequest["actor"],
+  templateId: string,
+  operation: "read" | "rollback",
+) {
+  const access = await templateAccess(envelope, templateId, operation);
+  if (!("reason" in access)) return access;
+  return { error: templateRefusalText(access, { template: `Template not found: ${templateId}` }) };
+}
+
 // ---------------------------------------------------------------------------
 // agent_get
 // ---------------------------------------------------------------------------
@@ -1155,9 +1190,7 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    return await authorizeTemplateTool(request.actor, templateId, "read");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -2397,6 +2430,8 @@ async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
   const { templateId, limit, cursor } = req.input;
+  const access = await authorizeTemplateTool(req.actor, templateId, "read");
+  if ("error" in access) return access;
   const page = await readAgentTemplateVersions(templateId, { limit, cursor });
   return {
     items: page.items.map(summarizeVersion),
@@ -2428,8 +2463,12 @@ async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
   const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
+  const access = await templateAccess(req.actor, version?.templateId ?? "", "read");
+  const refusal = "reason" in access ? access : undefined;
+  if (refusal || !version) {
+    throw new Error(templateRefusalText(refusal ?? { reason: "missing" }, {
+      version: `agent_version_get: version ${req.input.versionId} not found`,
+    }));
   }
   return {
     ...summarizeVersion(version),
@@ -2444,6 +2483,8 @@ async function handleAgentBuilderVersionGet(
 async function handleAgentBuilderVersionRollback(
   req: PrimitiveRequest<{ templateId: string; targetVersionId: string }>,
 ): Promise<unknown> {
+  const access = await authorizeTemplateTool(req.actor, req.input.templateId, "rollback");
+  if ("error" in access) return access;
   const result = await rollbackAgentTemplateToVersion(
     req.input.templateId,
     req.input.targetVersionId,
@@ -2473,6 +2514,8 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
+  const access = await authorizeTemplateTool(req.actor, req.input.templateId, "read");
+  if ("error" in access) return access;
   const [from, to] = await Promise.all([
     readAgentTemplateVersionById(req.input.fromVersionId),
     readAgentTemplateVersionById(req.input.toVersionId),

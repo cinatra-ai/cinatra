@@ -104,8 +104,23 @@ export async function readExtensionAccessPolicies(
   resourceKind: ExtensionKind,
   resourceIds: string[],
 ): Promise<Map<string, AgentAuthPolicy>> {
-  const out = new Map<string, AgentAuthPolicy>();
-  if (resourceIds.length === 0) return out;
+  // Both existing readers still omit unreadable policies.
+  return readPolicyRows(resourceKind, resourceIds).policies;
+}
+
+export async function readStoredExtensionAccess(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+): Promise<{ state: "set"; policy: AgentAuthPolicy } | { state: "none" } | { state: "unreadable" }> {
+  const { policies, hasRows } = readPolicyRows(resourceKind, [resourceId]);
+  const policy = policies.get(resourceId);
+  if (policy) return { state: "set", policy };
+  return hasRows ? { state: "unreadable" } : { state: "none" };
+}
+
+function readPolicyRows(resourceKind: ExtensionKind, resourceIds: string[]) {
+  const policies = new Map<string, AgentAuthPolicy>();
+  if (resourceIds.length === 0) return { policies, hasRows: false };
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const [result] = runPostgresQueriesSync({
@@ -119,8 +134,9 @@ export async function readExtensionAccessPolicies(
       },
     ],
   });
-  type Row = { resource_id: string; policy: AgentAuthPolicy | string };
-  for (const r of (result?.rows ?? []) as Row[]) {
+  type Row = { resource_id: string; policy: AgentAuthPolicy | string | null };
+  const rows = (result?.rows ?? []) as Row[];
+  for (const r of rows) {
     let raw: unknown;
     if (typeof r.policy === "string") {
       try {
@@ -153,9 +169,9 @@ export async function readExtensionAccessPolicies(
     const policy: AgentAuthPolicy & { seededDefault?: true } = seeded
       ? { ...parsed.data, seededDefault: true }
       : parsed.data;
-    out.set(r.resource_id, policy);
+    policies.set(r.resource_id, policy);
   }
-  return out;
+  return { policies, hasRows: rows.length > 0 };
 }
 
 export async function readExtensionInstalledBy(

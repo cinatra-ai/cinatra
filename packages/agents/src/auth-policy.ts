@@ -26,13 +26,14 @@ import {
 } from "@/lib/authz/enforce-resource-access";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
+  listAccessibleOrgIdsForUser,
   readTeamsForUser,
   readProjectGrantsForUser,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
 import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerPlatformRole } from "./frame-role-hints";
+import { resolveCallerPlatformRole, resolveStartProbeRoleHints } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -1380,27 +1381,8 @@ export async function checkConnectorAccess(
 }
 
 // ---------------------------------------------------------------------------
-// agent_get read authorization
+// Agent template access
 // ---------------------------------------------------------------------------
-/**
- * Cross-org read gate for the `agent_get` MCP handler. `agent_get` returns a
- * FULL agent template (including its agentAuthPolicy + input schemas); without
- * this gate any authenticated MCP caller who knows (or guesses) a template id
- * could read any template across orgs. Mirrors the org-scoped sibling read
- * paths (agent_list / agent_run_get):
- *   - a non-admin with no active org is denied BEFORE any store read;
- *   - a non-admin may only read a template in their active org — a cross-org row
- *     is 404-hidden (returns the same "Template not found" as a genuine miss, so
- *     a cross-org template's existence is not disclosed) and the denied read is
- *     audited;
- *   - a platform admin may read across orgs (consistent with agent_list's admin
- *     path); a legacy null-org template is denied to non-admins (fail-closed).
- *
- * `organizationId` / `isAdmin` are resolved by the caller from the server-only,
- * unforgeable actor envelope (falling back to the Better Auth session) — never
- * caller-supplied tool input. Returns the template on success, or an `{ error }`
- * envelope on denial/miss (the handler forwards either verbatim).
- */
 /**
  * Facet-based agent-run OBO scope-ceiling test for an agent-template row
  * (W2/#1051) — shared by `agent_get` (authorizeAgentTemplateRead) and the
@@ -1432,36 +1414,72 @@ export function agentTemplateWithinOboCeiling(
   );
 }
 
+type TemplateActor = PrimitiveActorContext | undefined;
+export type TemplateRefusal = { reason: "unreadable" | "noOrganization" | "missing" };
+type TemplateAccess = import("./store").AgentTemplateRecord | TemplateRefusal;
+
+/**
+ * `agent_get` returns a FULL agent template (including its agentAuthPolicy +
+ * input schemas). Without the cross-org gate, any authenticated MCP caller
+ * who knows (or guesses) a template id could read any template across orgs.
+ *
+ * The extension's stored policy takes precedence over the template's copy.
+ * If neither exists, the template remains readable within its organization
+ * and run ceiling. With either policy, current members need read or edit
+ * access. Platform administrators may read across organizations within the ceiling.
+ *
+ * The caller resolves organizationId and isAdmin from the server-side actor,
+ * never from tool input. A non-admin needs an active organization before any
+ * template read. To a non-admin, a template in another organization looks missing.
+ * Only platform administrators may read templates without an organization.
+ * Only refusals of existing templates are audited.
+ */
 export async function authorizeAgentTemplateRead(
-  actor:
-    | { userId?: string; actorType?: string; source?: string; oboCeiling?: OboCeilingChain }
-    | undefined,
+  actor: TemplateActor,
   templateId: string,
   organizationId: string | undefined,
   isAdmin: boolean,
-): Promise<unknown> {
-  if (!organizationId && !isAdmin) {
-    return { error: "Active organization required." };
-  }
-  // Dynamic import avoids a static cycle with ../store (which type-imports this
-  // module); ../store is already reachable via the handlers hub, so gating here
-  // adds no new module to any route's reachable first-party graph.
-  const { readAgentTemplateById } = await import("./store");
-  const template = await readAgentTemplateById(templateId);
-  if (!template) return { error: `Template not found: ${templateId}` };
-  if (!isAdmin && (template as { orgId?: string | null }).orgId !== organizationId) {
+): Promise<TemplateAccess> {
+  return authorizeAgentTemplate(actor, templateId, organizationId, isAdmin, "read");
+}
+
+export async function authorizeAgentTemplateChange(
+  actor: TemplateActor,
+  templateId: string,
+  organizationId: string | undefined,
+  isAdmin: boolean,
+): Promise<TemplateAccess> {
+  return authorizeAgentTemplate(actor, templateId, organizationId, isAdmin, "rollback");
+}
+
+async function authorizeAgentTemplate(
+  actor: TemplateActor,
+  templateId: string,
+  organizationId: string | undefined,
+  isAdmin: boolean,
+  operation: "read" | "rollback",
+): Promise<TemplateAccess> {
+  function denied(reason: "missing" | "unreadable" = "missing"): TemplateRefusal {
     void logAuditEvent({
       actorPrincipalId: actor?.userId,
       actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
       authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
       resourceType: "agent_template",
       resourceId: templateId,
-      operation: "read",
+      operation,
       decision: "denied",
+      deniedCooldown: "record_every",
       policyVersion: POLICY_VERSION,
     });
-    return { error: `Template not found: ${templateId}` };
+    return { reason };
   }
+  if (!organizationId && !isAdmin) return { reason: "noOrganization" };
+  if (!templateId) return { reason: "missing" };
+  // Dynamic import avoids a static cycle with ./store, which also imports this module.
+  const { readAgentTemplateById } = await import("./store");
+  const template = await readAgentTemplateById(templateId);
+  if (!template) return { reason: "missing" };
+  if (!isAdmin && template.orgId !== organizationId) return denied();
   // Agent-run OBO scope-ceiling (W2/#1051): confine a delegated agent to
   // agent-template rows within its anchored scope, checked before the row is
   // returned (and after the org-tenant guard above). Fires only for
@@ -1469,26 +1487,55 @@ export async function authorizeAgentTemplateRead(
   // to the organization tier (deny narrower agents, per the derive convention).
   // Denials are surfaced as the same 404-equivalent "not found" as the
   // cross-org guard so a confined agent cannot enumerate template ids.
-  if (
-    actor?.oboCeiling &&
-    !agentTemplateWithinOboCeiling(
-      actor.oboCeiling,
-      template as { orgId?: string | null; ownerLevel?: string | null; ownerId?: string | null },
-    )
-  ) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
+  if (!agentTemplateWithinOboCeiling(actor?.oboCeiling, template)) return denied();
+  if (isAdmin) return template;
+
+  const kind = "agent_template";
+  const permissions = await import("@cinatra-ai/extensions/permissions-store");
+  const stored = await permissions.readStoredExtensionAccess(kind, templateId);
+  const policy = stored.state === "set" ? stored.policy : template.agentAuthPolicy;
+  let unreadable = stored.state === "unreadable";
+  if (stored.state === "none" && policy === null) {
+    const { agentTemplateHasPolicyText } = await import("./store-template-versions");
+    unreadable = await agentTemplateHasPolicyText(templateId);
+    if (!unreadable && operation === "read") return template;
   }
-  return template;
+  if (!actor?.userId || !organizationId) return denied();
+  if (!(await listAccessibleOrgIdsForUser(actor.userId)).includes(organizationId)) return denied();
+  if (unreadable) return denied("unreadable");
+
+  const hints = await resolveStartProbeRoleHints({ ...actor, platformRole: "member" }, organizationId);
+  const human = { ...actor, actorType: "human", platformRole: "member" } as const;
+  const person = buildActorContextFromPrimitive(human, organizationId, hints);
+  if (operation === "read" && policy) {
+    const { evaluateExtensionAccess } = await import("@cinatra-ai/extensions/enforce-extension-access");
+    const installedByUserId = await permissions.readExtensionInstalledBy(kind, templateId);
+    const coOwners = await permissions.readExtensionCoOwners(kind, templateId);
+    type Owner = Parameters<typeof evaluateExtensionAccess>[0]["owner"];
+    const decision = evaluateExtensionAccess({
+      kind,
+      op: "read",
+      actor: person,
+      policy,
+      installedByUserId,
+      coOwnerUserIds: coOwners.map(({ userId }) => userId),
+      owner: {
+        // Template rows also carry project and legacy null levels. Preserve the stored anchor.
+        ownerLevel: template.ownerLevel as Owner["ownerLevel"],
+        ownerId: template.ownerId,
+        organizationId: template.orgId,
+      },
+    });
+    if (decision.allowed) return template;
+  }
+
+  const { canEditExtension, getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
+  if (await canEditExtension(kind, templateId, person, await getExtensionKindHooks(kind))) return template;
+  const { mayEditInstalledAgent } = await import("./mcp/agent-creation-update");
+  const mayEdit = await mayEditInstalledAgent(human, organizationId, {
+    template: { ...template, agentAuthPolicy: policy },
+  });
+  return mayEdit ? template : denied();
 }
 
 // ---------------------------------------------------------------------------
