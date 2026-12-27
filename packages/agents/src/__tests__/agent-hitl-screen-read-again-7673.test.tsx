@@ -201,6 +201,32 @@ it("gives a new signal its own five further reads", async () => {
   expect(read).toHaveBeenCalledTimes(12);
 });
 
+it("gives another run its own five further reads, also under the same reference", async () => {
+  read.mockResolvedValue(none);
+  const { rerender } = renderHook(
+    ({ runId }) => useAgentHitlScreenState({ runId, wireRef: "task-7673", reloadToken: 0, auth: null }),
+    { initialProps: { runId: asking.runId } },
+  );
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(6);
+  rerender({ runId: "another-run" });
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(12);
+});
+
+it("counts a signal that was cleared and comes again as a new one", async () => {
+  read.mockResolvedValue(none);
+  const { rerender } = render(card());
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(6);
+  rerender(card(null));
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(7);
+  rerender(card());
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(13);
+});
+
 it("gives the same signal no new further reads after a reload", async () => {
   read.mockResolvedValue(none);
   const { rerender } = renderHook(
