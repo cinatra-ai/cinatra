@@ -205,7 +205,7 @@ export type ExtensionKindHooks = {
    * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
    * co-owner insert / delete. Mirrors the change into the kind's legacy
    * co-owner table so existing readers that still query the legacy table per
-   * kind stay in sync. Runs update both lists in the store.
+   * kind stay in sync. Runs use only the shared table.
    *
    * Must not throw — the polymorphic write has already succeeded; failures
    * here are logged via console.warn. Edit-flow actions

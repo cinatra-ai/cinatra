@@ -104,7 +104,6 @@ import {
   agentForks,
   agentRunMessages,
   agentTemplateVersions,
-  runCoOwners,
 } from "./schema";
 // GatedStep type used in CreateAgentTemplateInput patches +
 // AgentTemplateRecord row deserialization. The persistence column is JSON-as-text;
@@ -1790,7 +1789,7 @@ export async function readAgentRunById(
         const template = await readAgentTemplateById(run.templateId);
         effectivePolicy = resolveEffectivePolicy(run, template);
       }
-      // Load run_co_owners and thread the userId
+      // Load run co-owners and thread the userId
       // list into the access probe so enforceRunAccess' co-owner branch
       // actually fires in production. Without this, every co-owner row
       // written via the new RunSharingPanel produced zero downstream
@@ -2247,10 +2246,10 @@ export async function updateAgentRunTitle(
 }
 
 export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
-export { writeAgentRunAccessPolicy, addAgentRunCoOwner, removeAgentRunCoOwner } from "./store-run-access";
+export { writeAgentRunAccessPolicy } from "./store-run-access";
 
 // ---------------------------------------------------------------------------
-// run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
+// Run co-owner DAO — extracted to `./run-co-owners-store` (cinatra#2569).
 // Re-exported so `./store` stays the import site every caller already uses;
 // this file is a baselined file-size-ratchet bottleneck sitting at its ceiling,
 // and the DAO is a self-contained vertical slice with no other coupling to it.
@@ -2259,8 +2258,6 @@ import { readRunCoOwners } from "./run-co-owners-store";
 export {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
-  addRunCoOwner,
-  removeRunCoOwner,
   clearRunRunBy,
   type RunCoOwnerRecord,
 } from "./run-co-owners-store";
@@ -3909,7 +3906,7 @@ export async function purgeAgentTemplateAtomic(
     }
 
     // The 5 RESTRICT-FK source tables (agent_runs cascade-deletes its own
-    // children: run_messages, hitl_prompts, run_co_owners, ...).
+    // children: run_messages, hitl_prompts, ...).
     // Same read-before-delete as removeReferencingRunRows: the run ids are the
     // only handle the execution-plane teardown participant will have.
     const doomedRuns = await tx

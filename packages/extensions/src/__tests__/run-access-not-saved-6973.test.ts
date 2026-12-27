@@ -23,12 +23,10 @@ function checkWrite() {
   if (fail) throw new Error(cause);
 }
 
-async function write(key: string, value?: AgentAuthPolicy | true) {
+async function write(key: string, value: AgentAuthPolicy) {
   checkWrite();
-  for (const table of [stored, inForce]) {
-    if (value) table.set(key, value);
-    else table.delete(key);
-  }
+  stored.set(key, value);
+  inForce.set(key, value);
 }
 
 vi.mock("server-only", () => ({}));
@@ -48,12 +46,10 @@ vi.mock("@/lib/database", () => ({
   postgresSchema: "cinatra",
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readAgentRunById: async () => ({ id: "run", runBy: owner, templateId: "template" }),
+  readAgentRunById: async (id: string) => id === "run" ? { id, runBy: owner, templateId: "template" } : null,
   readAgentTemplateById: async () => ({ creatorId: owner, agentAuthPolicy: policy("workspace") }),
   writeAgentTemplateAccessPolicy: write,
   writeAgentRunAccessPolicy: write,
-  addAgentRunCoOwner: (id: string, user: string) => write(`${id}:${user}`, true),
-  removeAgentRunCoOwner: (id: string, user: string) => write(`${id}:${user}`),
   // Main commits the shared row before calling this writer.
   updateAgentRunAuthPolicy: async (id: string, value: AgentAuthPolicy) => {
     checkWrite();
@@ -77,7 +73,7 @@ vi.mock("@/lib/postgres-sync", () => ({
       if (text.includes("resource_id = ANY")) {
         return { rows: stored.has(id) ? [{ resource_id: id, policy: stored.get(id) }] : [] };
       }
-      if (/^(DELETE FROM|INSERT INTO) .*"(run|skill)_co_owners"/.test(text)) {
+      if (/^(DELETE FROM|INSERT INTO) .*"skill_co_owners"/.test(text)) {
         checkWrite();
         if (stored.has(key)) inForce.set(key, true);
         else inForce.delete(key);
@@ -85,7 +81,7 @@ vi.mock("@/lib/postgres-sync", () => ({
         if (text.startsWith("SELECT")) {
           return { rows: stored.has(key) ? [{ user_id: friend, granted_by: owner, granted_at: new Date() }] : [] };
         }
-        if (kind === "agent_template") checkWrite();
+        if (kind === "agent_template" || kind === "agent_run") checkWrite();
         if (text.startsWith("DELETE")) stored.delete(`${id}:${value}`);
         else stored.set(`${id}:${value}`, true);
       } else if (text.includes('"extension_access_policy"')) {
@@ -98,7 +94,6 @@ vi.mock("@/lib/postgres-sync", () => ({
 const save = () => saveExtensionAccessPolicy("agent_run", "run", policy("owner"));
 const add = () => addExtensionCoOwner("agent_run", "run", friend);
 const remove = () => removeExtensionCoOwner("agent_run", "run", friend);
-const lists = () => [stored.has(membership), inForce.has(membership)];
 
 beforeEach(() => {
   actor = owner;
@@ -132,36 +127,41 @@ it("saves the same run policy on retry", async () => {
   expect(inForce.get("run")).toEqual(stored.get("run"));
 });
 
-it("reports a failed add and leaves both lists empty", async () => {
-  fail = true;
-  expect(await add()).toEqual(failure);
-  expect(lists()).toEqual([false, false]);
+it("refuses a grant when the run is gone", async () => {
+  expect(await addExtensionCoOwner("agent_run", "missing", friend)).toEqual({ ok: false, error: "not_found" });
+  expect(stored.has("missing:friend")).toBe(false);
 });
 
-// red-first-pin: adds the same person to both lists on retry
-it("adds the same person to both lists on retry", async () => {
+it("reports a failed add and leaves the list empty", async () => {
+  fail = true;
+  expect(await add()).toEqual(failure);
+  expect(stored.has(membership)).toBe(false);
+});
+
+// red-first-pin: adds the same person to the list on retry
+it("adds the same person to the list on retry", async () => {
   fail = true;
   await add();
   fail = false;
   expect(await add()).toEqual({ ok: true });
-  expect(lists()).toEqual([true, true]);
+  expect(stored.has(membership)).toBe(true);
 });
 
-it("reports a failed removal and keeps the person on both lists", async () => {
-  await write(membership, true);
+it("reports a failed removal and keeps the person on the list", async () => {
+  stored.set(membership, true);
   fail = true;
   expect(await remove()).toEqual(failure);
-  expect(lists()).toEqual([true, true]);
+  expect(stored.has(membership)).toBe(true);
 });
 
-// red-first-pin: removes the same person from both lists on retry
-it("removes the same person from both lists on retry", async () => {
-  await write(membership, true);
+// red-first-pin: removes the same person from the list on retry
+it("removes the same person from the list on retry", async () => {
+  stored.set(membership, true);
   fail = true;
   await remove();
   fail = false;
   expect(await remove()).toEqual({ ok: true });
-  expect(lists()).toEqual([false, false]);
+  expect(stored.has(membership)).toBe(false);
 });
 
 it("reports failed template co-owner adds and removals", async () => {
@@ -181,7 +181,7 @@ it("refuses missing or owner-only parent access and unauthorized edits", async (
   stored.set("template", policy("workspace"));
   actor = "outsider";
   expect(await add()).toEqual({ ok: false, error: "forbidden" });
-  expect(lists()).toEqual([false, false]);
+  expect(stored.has(membership)).toBe(false);
 });
 
 // red-first-pin: logs a failed skill projection and returns success

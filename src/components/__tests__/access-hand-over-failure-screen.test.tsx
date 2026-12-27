@@ -40,7 +40,7 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string }> }) => {
-    if (!run.canBeWritten && queries.some((q) => /"(run_co_owners|agent_runs)"/.test(q.text))) {
+    if (!run.canBeWritten && queries.some((q) => /^(INSERT INTO|DELETE FROM) .*"extension_co_owners"/.test(q.text))) {
       throw new Error("internal detail");
     }
     return queries.map(() => ({ rows: [] }));
@@ -54,8 +54,6 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentRunById: async () => ({ id: "run-1", runBy: OWNER, templateId: null }),
   readAgentTemplateById: async () => null,
   writeAgentRunAccessPolicy: writeAccess,
-  addAgentRunCoOwner: writeAccess,
-  removeAgentRunCoOwner: writeAccess,
   // Exercise the old success response on main too.
   updateAgentRunAuthPolicy: writeAccess,
 }));

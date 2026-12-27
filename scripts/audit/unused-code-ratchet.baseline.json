@@ -48,11 +48,6 @@
     [
       "exports",
       "packages/agents/src/run-sharing-actions.ts",
-      "removeRunCoOwner"
-    ],
-    [
-      "exports",
-      "packages/agents/src/run-sharing-actions.ts",
       "searchOrgMembersForSharing"
     ],
     [

@@ -95,7 +95,7 @@ export async function removeReferencingRunRows(
   // Order matters: child rows (agent_runs, agent_run_messages, etc.) are
   // already FK-cascaded from agent_runs in the schema. We delete the FK
   // sources to agent_templates here. agent_runs deletion will cascade-delete
-  // its own children (run_messages, hitl_prompts, run_co_owners, etc.).
+  // its own children (run_messages, hitl_prompts, etc.).
   return await db.transaction(async (tx) => {
     // Clean up polymorphic
     // `extension_co_owners` + `extension_access_policy` rows for every

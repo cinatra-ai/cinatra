@@ -9,7 +9,7 @@ import "server-only";
 //
 // Agent template saves and installs delegate to the agent store so the
 // template column and the permissions row share a transaction.
-// Run policy and co-owner edits also write both tables in one transaction.
+// Run policy edits also write both tables in one transaction.
 // ---------------------------------------------------------------------------
 
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
@@ -347,10 +347,6 @@ export async function addExtensionCoOwner(
   userId: string,
   grantedBy: string,
 ): Promise<void> {
-  if (resourceKind === "agent_run") {
-    const { addAgentRunCoOwner } = await import("@cinatra-ai/agents/store");
-    return addAgentRunCoOwner(resourceId, userId, grantedBy, postgresSchema);
-  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   runPostgresQueriesSync({
@@ -372,10 +368,6 @@ export async function removeExtensionCoOwner(
   resourceId: string,
   userId: string,
 ): Promise<void> {
-  if (resourceKind === "agent_run") {
-    const { removeAgentRunCoOwner } = await import("@cinatra-ai/agents/store");
-    return removeAgentRunCoOwner(resourceId, userId, postgresSchema);
-  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   runPostgresQueriesSync({

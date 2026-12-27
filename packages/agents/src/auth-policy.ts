@@ -1166,7 +1166,7 @@ export async function enforceRunAccess(
   }
 
   // ---------------------------------------------------------------------------
-  // Co-owner short-circuit. A row in run_co_owners for this
+  // Co-owner short-circuit. An agent_run grant in extension_co_owners for this
   // run grants the actor the full COOWNER_OPS set (see the bottom of this
   // file): list, read, execute, approveHitl, respondToHitl, editOutput,
   // cancel, share. `run.managePermissions` stays owner+admin only.

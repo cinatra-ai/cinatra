@@ -149,7 +149,7 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
 
   it("by template, execute access alone cannot stop a run the caller cannot read", async () => {
     const { readAgentRunById } = await vi.importActual<typeof import("../store")>("../store");
-    const { runCoOwners } = await import("../schema");
+    const { extensionCoOwners } = await import("../schema");
     const runs = ["owner", "org"].map((visibility) => ({
       id: `read-${visibility}`, templateId, orgId, runBy: "u2", status: "running", inputParams: "{}",
       authPolicy: JSON.stringify({
@@ -160,7 +160,7 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     select.mockImplementation(() => ({
       from: (table: unknown) => ({
         where: (condition: SQL) => {
-          if (table === runCoOwners) return { orderBy: async () => [] };
+          if (table === extensionCoOwners) return { orderBy: async () => [] };
           const [id] = new PgDialect().sqlToQuery(condition).params;
           return runs.filter(run => run.id === id);
         },

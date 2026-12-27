@@ -1,8 +1,6 @@
 // Authorization is the caller's responsibility.
-// Write the shared tables first, then the run, in the same order as deletions.
-// We take no explicit lock. Each co-owner change touches only that person's
-// rows. If the first statement changes nothing, a concurrent edit can commit
-// before the second. Check the shared row again in the second statement.
+// Write the shared policy first, then the run, in the same order as deletions.
+// The policy write takes no explicit lock.
 import { eq, sql } from "drizzle-orm";
 import type { AgentAuthPolicy } from "./auth-policy";
 import { db } from "./db";
@@ -29,48 +27,5 @@ export async function writeAgentRunAccessPolicy(
       .where(eq(agentRuns.id, id))
       .returning({ id: agentRuns.id });
     if (!written.length) throw new Error(`Could not update agent run ${id}`);
-  });
-}
-
-export async function addAgentRunCoOwner(
-  id: string,
-  userId: string,
-  grantedBy: string,
-  schema: string,
-): Promise<void> {
-  const namespace = sql.identifier(schema);
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`
-      INSERT INTO ${namespace}.extension_co_owners (resource_kind, resource_id, user_id, granted_by)
-      VALUES ('agent_run', ${id}, ${userId}, ${grantedBy})
-      ON CONFLICT DO NOTHING`);
-    await tx.execute(sql`
-      INSERT INTO ${namespace}.run_co_owners (run_id, user_id, granted_by)
-      SELECT resource_id, user_id, granted_by FROM ${namespace}.extension_co_owners
-      WHERE resource_kind = 'agent_run' AND resource_id = ${id} AND user_id = ${userId}
-        AND NOT EXISTS (
-          SELECT 1 FROM ${namespace}.run_co_owners WHERE run_id = ${id} AND user_id = ${userId}
-        )
-      ON CONFLICT DO NOTHING`);
-  });
-}
-
-export async function removeAgentRunCoOwner(
-  id: string,
-  userId: string,
-  schema: string,
-): Promise<void> {
-  const namespace = sql.identifier(schema);
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`
-      DELETE FROM ${namespace}.extension_co_owners
-      WHERE resource_kind = 'agent_run' AND resource_id = ${id} AND user_id = ${userId}`);
-    await tx.execute(sql`
-      DELETE FROM ${namespace}.run_co_owners
-      WHERE run_id = ${id} AND user_id = ${userId}
-        AND NOT EXISTS (
-          SELECT 1 FROM ${namespace}.extension_co_owners
-          WHERE resource_kind = 'agent_run' AND resource_id = ${id} AND user_id = ${userId}
-        )`);
   });
 }
