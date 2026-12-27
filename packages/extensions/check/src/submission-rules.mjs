@@ -8,14 +8,16 @@
 //   belong to (.npmrc, package.json, package-lock.json). A comment in a file
 //   switches nothing off. In a README (any file named readme) or a test file, a value marked as an example is not reported; in an address with a
 //   password, only the password can carry the mark.
+// - private keys: a key block in any text file, also one inside a service
+//   account document (key-blocks.mjs). No example mark excuses one.
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json.
 // - machine code: `binding.gyp` by its name, a compiled program by the leading
 //   bytes of the file, whatever it is called.
 // A test file is one by the recorded rule of this package: a code file named
 // `*.test.*` or `*.spec.*`, or a file under `__tests__`.
-// Not read yet: private keys (key blocks and service account documents), and
-// native build files other than `binding.gyp`.
+// Not read yet: PGP key blocks, and native build files other than
+// `binding.gyp`.
 // Nothing is unpacked, decoded further or run. A finding names the file, the
 // line and the rule, never the value. What cannot be read throws: it is never
 // a pass.
@@ -25,10 +27,12 @@
 import { posix } from "node:path";
 import { lintSource } from "@secretlint/core";
 import { recommendedRules } from "@secretlint/core/builtin";
+import { keyBlockLines } from "./key-blocks.mjs";
 import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES, TEST_CODE_FILE_RE, TESTS_FOLDER_RE } from "./conformance-rules.mjs";
 
 // The recommended set, without its comment filter (a comment in a submitted
-// file must not be able to suppress a report) and without its private key rules.
+// file must not be able to suppress a report) and without its private key rules,
+// whose place key-blocks.mjs takes.
 const leftOut = new Set(["filter-comments", "privatekey", "gcp"].map((name) => `@secretlint/secretlint-rule-${name}`));
 const config = {
   rules: recommendedRules
@@ -72,6 +76,12 @@ async function secrets(file, content, findings) {
     source: { content, filePath: file, contentType: "text", ext: "" },
     options: { config, maskSecrets: true, noPhysicFilePath: true },
   });
+  for (const line of keyBlockLines(content)) {
+    findings.push({
+      rule: SUBMISSION_RULES.secret, file, line, severity: "error",
+      detail: "Detected a secret (privatekey). Remove it from the package and revoke it.",
+    });
+  }
   const examples = exampleFile(file);
   for (const { ruleId, range, loc } of messages) {
     if (examples && example(content, range)) continue;

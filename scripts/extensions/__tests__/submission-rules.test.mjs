@@ -41,13 +41,6 @@ it("leaves an unstructured long string alone", async () => {
   expect(await scan("data", "u8nK5pXz9rBv7Lw3".repeat(20))).toEqual([]);
 });
 
-// Private keys are read in a later change; until then nothing is said of one.
-it.each(["data", "account.json"])("reads no private key yet, in %s", async (path) => {
-  const line = (word) => `${"-".repeat(5)}${word} ${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}`;
-  const block = [line("BEGIN"), Buffer.from("made-up bytes of no key, long enough to look like one").toString("base64"), line("END")].join("\n");
-  expect(await scan(path, JSON.stringify({ private_key_id: "made-up", private_key: block }))).toEqual([]);
-});
-
 it.each(["README.md", "docs/readme", "__tests__/data", "src/__tests__/account.json", "a.test.ts", "b.spec.js"])(
   "exempts only marked matches in %s",
   async (path) => {
