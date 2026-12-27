@@ -376,7 +376,7 @@ describe("createArtifactFromTemplate", () => {
     const { createArtifactFromTemplate: liveCreate } = await import(
       "../library-import-actions"
     );
-    const res = await liveCreate("@example/buyer-profile-artifact");
+    const res = await liveCreate("@cinatra-ai/buyer-profile-artifact");
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.artifactId).toBe("art-test-123");
