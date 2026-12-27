@@ -37,7 +37,6 @@ import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
 import { ContextSelectorRenderer } from "../context-selector-renderer";
-import { CampaignRecipientsReviewRenderer } from "../campaign-recipients-review-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
@@ -78,16 +77,10 @@ const PARITY_TABLE: ReadonlyArray<
   ["context-selector", ContextSelectorRenderer as never, 90],
   // The list curator and blog publish packs retired their review screens.
   // Their former ids are checked below.
-  // The email artifact package's step screens left the generated component map
-  // with its pin of c41b8292 (cinatra#3828), and core keeps only the list and
-  // recipients-review kinds of them (cinatra#4852): the retirement case and the
-  // kind cases below pin both.
   // The outreach agent's `:setup-form` and `:cta` bindings left its package
   // with its pin at 4840232a (its start inputs and call-to-action step are now
   // generic steps); they resolve to no renderer, asserted in their own case
   // below, so they are not in this table.
-  // Recipient selection still uses the host renderer for its result.
-  ["@cinatra-ai/email-recipient-selection-agent:output", CampaignRecipientsReviewRenderer as never, 80],
   // The follow-up agent's `:output` binding, which no step used, left its
   // package (cinatra#5444); its absence is asserted in its own case below.
   // The drafting agent's `:output` binding left its package
@@ -215,14 +208,7 @@ describe("resolution parity with the retired hand map", () => {
     expect(resolveWith(id), id).toBeNull();
   });
 
-  // cinatra#3828: the email artifact package at c41b8292 ships no step screen and
-  // the agents that named its screens declare no such binding any more (the list
-  // step and the recipients review are declared choices; the send waits on the
-  // publish card). Every id below was a bundled binding at the previous pin; each
-  // is now in no bundled binding and resolves to no renderer. The recipients-review kind
-  // stays in the host's vocabulary for an older version of a pack installed at runtime; five
-  // left it (cinatra#4852) and the list picker's kind too (cinatra#5291), and an older pack's
-  // step of one of them is drawn by the plain form (the runtime-path cases below).
+  // The pinned email flows use declared choices and the publish card.
   const RETIRED_EMAIL_SCREEN_IDS = [
     "@cinatra-ai/email-outreach-agent:list-picker",
     "list-picker",
@@ -234,7 +220,7 @@ describe("resolution parity with the retired hand map", () => {
     "@cinatra-ai/email-drafting-agent:email-drafts-review",
     "@cinatra-ai/email-follow-up-agent:email-drafts-review",
     "email-drafts-review",
-    "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
+    "campaign-recipients-review",
     "@cinatra-ai/email-test-delivery-agent:input",
     "test-delivery-input",
     "@cinatra-ai/email-delivery-agent:output",
@@ -250,17 +236,10 @@ describe("resolution parity with the retired hand map", () => {
     },
   );
 
-  it("the bundled bindings of the email agents are the recipient selection's `:output` only", () => {
+  it("the email agents declare no bundled field renderers", () => {
     expect(
       GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => /^@cinatra-ai\/email-/.test(b.id)).map((b) => b.id),
-    ).toEqual(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.kind === "campaign-recipients-review").map((b) => b.id));
-    // ... and that one is the recipient selection's result binding, which no step screen of the email packages replaces.
-    expect(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.kind === "campaign-recipients-review")).toHaveLength(1);
-  });
-
-  it.each(["campaign-recipients-review"])("the %s kind stays in the host's vocabulary", (kind) => {
-    expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
-    expect(knownFieldRendererKinds()).toContain(kind);
+    ).toEqual([]);
   });
 
   // cinatra#4852: no pinned agent, no bundled binding and no default branch used
@@ -329,12 +308,11 @@ describe("resolution parity with the retired hand map", () => {
   );
 
   it("an older email pack's re-entrant gate bindings stay strictly mid-run when the pack flags them (no mount-time auto-approve)", () => {
-    for (const kind of ["email-drafts-review", "campaign-recipients-review"]) {
-      const id = `@example-org/older-email-pack:${kind}-gate`;
-      registerFieldRendererBindings([{ id, kind, priority: 80, midRunHitl: true }]);
-      expect(hasMidRunHitlBinding(id), id).toBe(true);
-      expect(classifyMidRunHitl(id), id).toBe(true);
-    }
+    const kind = "email-drafts-review";
+    const id = `@example-org/older-email-pack:${kind}-gate`;
+    registerFieldRendererBindings([{ id, kind, priority: 80, midRunHitl: true }]);
+    expect(hasMidRunHitlBinding(id), id).toBe(true);
+    expect(classifyMidRunHitl(id), id).toBe(true);
   });
 
   it("a removed kind's bare name resolves to nothing, also with an older pack's step of that kind installed", () => {
@@ -355,16 +333,6 @@ describe("resolution parity with the retired hand map", () => {
     registerFieldRendererBindings([{ id: MADE_UP_SENDER, kind: "final-list-review", priority: 100 }]);
     const named = { type: "string", "x-renderer": MADE_UP_SENDER };
     expect(fieldRendererRegistry.resolve("plinth", named, CONNECTED_CONTEXT as never)?.id).toBe(MADE_UP_SENDER);
-  });
-
-  it("the campaign-recipients-review bare alias resolves to the host renderer through the recipient selection's `:output` binding", () => {
-    // The kind is no longer pack-served: its one bundled binding is the agent's
-    // `:output` result (a2ui translator `recipients-output`), which keeps the host
-    // renderer at priority 80.
-    const entry = resolveWith("campaign-recipients-review");
-    expect(entry?.id).toBe("@cinatra-ai/email-recipient-selection-agent:output");
-    expect(entry!.priority).toBe(80);
-    expect(entry!.renderer).toBe(CampaignRecipientsReviewRenderer);
   });
 
   it("an unknown namespaced id resolves to NO custom entry (schema-fallback path)", () => {
@@ -430,10 +398,6 @@ describe("the idea step's former binding is retired", () => {
 describe("mid-run HITL classification parity", () => {
   it.each([
     "@cinatra-ai/context-selection-agent:context-selector",
-    // cinatra#3828: the drafts, follow-ups, recipients-review and send-confirmation
-    // gate bindings the email artifact package declared left the bundled map (their
-    // flows name no screen); an older pack installed at runtime that flags them
-    // midRunHitl is asserted in the runtime-path cases above.
   ])("manifest-flagged strict id %s classifies as mid-run", (id) => {
     expect(hasMidRunHitlBinding(id)).toBe(true);
     expect(classifyMidRunHitl(id)).toBe(true);
@@ -442,7 +406,6 @@ describe("mid-run HITL classification parity", () => {
   it.each([
     "@cinatra-ai/email-drafting-agent:email-drafts-review",
     "@cinatra-ai/email-follow-up-agent:email-drafts-review",
-    "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
     "@cinatra-ai/email-delivery-agent:send-confirmation",
   ])("the retired gate id %s carries no strict classification at this pin", (id) => {
     expect(hasMidRunHitlBinding(id)).toBe(false);
@@ -487,8 +450,16 @@ describe("setup form kind facts (cinatra#5445)", () => {
 });
 
 describe("kind vocabulary cannot drift", () => {
-  it("host kind table keys == shared validator vocabulary", () => {
-    expect([...knownFieldRendererKinds()]).toEqual([...KNOWN_FIELD_RENDERER_KINDS]);
+  it("the host and validator support only the remaining field renderer kinds", () => {
+    const kinds = [
+      "blog-idea-selection",
+      "context-selector",
+      "final-list-review",
+      "scrape-schema-review",
+      "wayflow-setup-form",
+    ];
+    expect(knownFieldRendererKinds()).toEqual(kinds);
+    expect(KNOWN_FIELD_RENDERER_KINDS).toEqual(kinds);
   });
 
   it("every generated binding kind is a known kind (fail-closed generation held)", () => {
@@ -501,9 +472,8 @@ describe("kind vocabulary cannot drift", () => {
     expect(Object.keys(bindingKinds).filter((name) => /TRANSLATOR/.test(name))).toEqual([]);
   });
 
-  it("the a2ui translator parity: the email :output gates carry their kinds", () => {
+  it("the draft and delivery output bindings are absent", () => {
     const byId = new Map(GENERATED_FIELD_RENDERER_BINDINGS.map((b) => [b.id, b]));
-    expect(byId.get("@cinatra-ai/email-recipient-selection-agent:output")?.a2uiTranslator).toBe("recipients-output");
     // The drafting agent's `:output` binding left its package (email-drafting-agent#61).
     expect(byId.has("@cinatra-ai/email-drafting-agent:output")).toBe(false);
     // The delivery agent's `:output` binding left with the email artifact package's pin
@@ -523,6 +493,7 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     [LINKEDIN_DRAFT_REVIEW_ID, "linkedin-draft-review", "./src/renderers/draft-review.tsx"],
     ["@cinatra-ai/blog-wordpress-publish-agent:draft-confirm", "wordpress-draft-confirm", "./src/renderers/draft-confirm.tsx"],
     ["@example-org/older-email-pack:drafts", "email-drafts-review", "./src/renderers/step.tsx"],
+    ["@example-org/older-email-pack:recipients", "campaign-recipients-review", "./src/renderers/step.tsx"],
     ["@example-org/older-email-pack:cadence", "follow-up-cadence", "./src/renderers/step.tsx"],
     ["@example-org/older-email-pack:sender", "gmail-sender", "./src/renderers/step.tsx"],
     ["@example-org/older-email-pack:confirm", "send-confirmation", "./src/renderers/step.tsx"],

@@ -25,7 +25,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for scripts. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `fixed-outside-host-in-script` holds `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 2). `fixed-outside-host-in-script` holds `{ file, name, issue }`. |
 
 The recorded dependencies today:
 
@@ -146,16 +146,32 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 ## Connected system addresses (`connected-address-path`)
 
 The rule scans host files except client files and first-party endpoint files.
-The listed names are `instanceUrl`, `serverUrl` and `siteUrl`.
+Text is a string literal or a template without substitutions.
+An identifier or property named `instanceUrl`, `serverUrl` or `siteUrl` always
+counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`
+or `trimEnd` on an address keeps it an address. Property and method reads use
+dot notation or brackets containing text.
 
-- **Text** is a string literal or a template without substitutions.
-- **Address** is an identifier with a listed name, a property read with a listed
-  name, or a call of `replace`, `replaceAll`, `trim` or `trimEnd` on an address.
-  Property and method reads use dot notation or brackets containing text.
+Stage 2 also follows these values in the same file. It reads no types.
+
+- A helper call counts if its first argument is an address and its function
+  or method name starts with `trim`, `strip`, `normalize`, `normalise`,
+  `canonicalize`, `canonicalise`, `parse` or `resolve`, or is exactly `String`.
+- For `??` and `||`, only the left operand decides.
+- For other names, the compiler resolves each use to a declaration in one file.
+  The rule follows a plain `const name = initializer` only when the initializer
+  is an address as described above, including another such constant. Cycles
+  stop the read. A `+` chain or template does not supply an address. The rule
+  still checks the join where the constant is declared.
 
 Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
 non-null assertions) around an expression do not change it.
 The examples assume core serves only `/api/a2a`.
+
+| Address source | Refused | Accepted |
+|---|---|---|
+| Helper | `trimSlash(siteUrl) + "/kites/view"` | `cacheKey(siteUrl) + "/kites/view"` |
+| Local constant | `const base = serverUrl; new URL("/kites/view", base)` | `const base = other; new URL("/kites/view", base)` |
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
@@ -167,10 +183,9 @@ Every template is checked independently against A, even at the start of an exclu
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 
-The URL class normalizes the pathname. A and B require a leading `/` and append
-the prefix to `http://core.invalid`. C resolves against `http://core.invalid/`
-and keeps only same-origin results. A–C require a first nonempty segment that
-does not start with the marker.
+A and B require the added text to start with `/`. C resolves the first argument
+against `http://core.invalid/` and keeps only same-origin results. The URL class
+normalizes the pathname. The first nonempty segment must not start with the marker.
 
 Skip paths matched by a `src/app` page or route file in the host scan list (`.ts`, `.tsx`, `.js`,
 `.jsx`), client pages included. Ignore empty path segments, route groups and parallel slots. Static
@@ -190,15 +205,20 @@ that core does not serve.
 
 ### Not read, next stage
 
+- `new URL(address)` with or without additional arguments, and the resulting
+  URL's `origin`, `href`, `pathname` and `toString()`, directly or through a constant.
+- Uses of a constant made by appending a path, query, fragment or suffix to
+  an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
 - A `+` chain beginning with a template with substitutions, in any position.
 - The operands of a right-side addition as part of the outer path.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
   `URL`, and any first argument outside C's forms.
-- Text values of object literal properties, an object written directly into a constant included.
-- Indirect values reached through variables, parameters, returns, lists,
-  fallbacks or parsed URLs.
+- Values stored in object literals, tables or lists.
+- Parameters and return values under other names. The rule does not inspect
+  a helper's body to decide what its call returns.
+- Values assigned to `let` or `var`, and declarations in other files.
 - Pathname and origin comparisons.
 - Address field names outside the three listed above.
 
@@ -207,7 +227,6 @@ These paths remain in core. This stage does not find them.
 | File | Function or constant | Path |
 |---|---|---|
 | `src/lib/assistant-remote-target.ts` | `buildRemoteChatHref` | `/wp-admin/` |
-| `src/lib/blog/wordpress.ts` | `buildWordPressAdminEditUrl` | `/wp-admin/post.php` |
 | `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | `/wp-admin/admin-post.php` |
 | `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | the Drupal CMS callback path |
 | `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
@@ -215,8 +234,6 @@ These paths remain in core. This stage does not find them.
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
 | `src/lib/external-mcp-registry.ts` | `normalizeTwentyInstanceUrl` | `/mcp` |
 | `src/lib/external-mcp-registry.ts` | `probeTwentyKey` | `/rest/companies` |
-| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpEndpoint` | `/wp-json` |
-| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpFallbackEndpoint` | `/index.php` |
 
 ## Repository scripts (`fixed-outside-host-in-script`)
 
@@ -322,7 +339,12 @@ If the checkout does not have the base of 2 or 3, the guard fetches it one commi
 Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
-  head must always have that array, even when empty.
+  head must always have that array, even when empty. Its
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (2).
+  A missing stage on the base means stage 1. When the base stage is lower,
+  the guard prints one line and skips the path comparison for that run.
+  At the same or a higher base stage, each new path entry fails.
+  The host and dependency checks still apply independently.
 
 - If the base holds neither the script nor the list, this is the change that introduces
   the check, and nothing is compared.
