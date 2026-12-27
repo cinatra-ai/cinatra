@@ -128,6 +128,9 @@ beforeEach(() => {
 });
 
 describe("cinatra#6455 — a stopped decision cannot reopen", () => {
+  // red-first-pin: leaves a run stopped at a decision with 'one optional field' stopped and sends nothing
+  // red-first-pin: leaves a run stopped at a decision with 'one required field' stopped and sends nothing
+  // red-first-pin: leaves a run stopped at a decision with 'several fields' stopped and sends nothing
   it.each([
     { fields: "one optional field", schema: { type: "object", properties: { verdict: { ...reviewSchema().properties.verdict, "x-required": false } } } },
     { fields: "one required field", schema: { type: "object", properties: { verdict: reviewSchema().properties.verdict } } },
