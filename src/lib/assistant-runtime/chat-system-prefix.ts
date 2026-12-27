@@ -100,6 +100,7 @@ export type ChatSystemPromptFragments = {
    * it.
    */
   userContext: string;
+  attachedFiles: string;
   /**
    * THE RUN A PROMPT WINDOW OUTSIDE THE CHAT SITS UNDER (cinatra#3016,
    * lifecycle-b W5b), or `""` for every turn that is not one of those windows.
@@ -209,6 +210,7 @@ export const CHAT_SYSTEM_STABLE_FRAGMENTS = [
  */
 export const CHAT_SYSTEM_VOLATILE_FRAGMENTS = [
   "userContext",
+  "attachedFiles",
   // cinatra#3016 — the prompt window's run frame. User-controlled like the
   // fragment above it, so the two lead the tail together and every
   // policy-bearing fragment is read after both.
@@ -227,6 +229,7 @@ export const CHAT_SYSTEM_VOLATILE_FRAGMENTS = [
  */
 export const CHAT_SYSTEM_USER_CONTROLLED_FRAGMENTS = [
   "userContext",
+  "attachedFiles",
   "runFrameContext",
 ] as const satisfies readonly (keyof ChatSystemPromptFragments)[];
 

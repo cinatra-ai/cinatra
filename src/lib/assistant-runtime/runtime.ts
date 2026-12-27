@@ -106,6 +106,7 @@ import {
 import { evaluateExecutionProvenance } from "@cinatra-ai/llm/execution-plane";
 import { issueChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
 // cinatra#2771 lever 2 — the stable-head-first system-string composer.
+import { attachedFilesContext } from "./chat-attached-files";
 import {
   composeChatSystemPrompt,
   type ChatSystemPromptFragments,
@@ -1675,6 +1676,8 @@ export async function runAssistantTurn(
     instanceContext,
     extensionConfirmationPolicy,
     userContext,
+    // cinatra#7756 — the stored items behind the attached files.
+    attachedFiles: attachedFilesContext(messages),
     // Volatile: `agent_source_publish` can flip this mid-conversation, so it
     // must not sit in the head (convergence round 2, finding 2). It follows
     // `userContext` because it is policy-bearing text and policy is read after
