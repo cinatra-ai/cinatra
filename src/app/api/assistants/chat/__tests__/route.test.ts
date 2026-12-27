@@ -26,6 +26,9 @@ const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const claimAnswer = vi.fn();
 const endAnswer = vi.fn();
+/** The writers of an answer row that this endpoint called itself before cinatra#7964. */
+const appendAssistantTurn = vi.fn();
+const updateAssistantTurn = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
 const expireRunStream = vi.fn();
@@ -92,6 +95,8 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   endAnswer: (...a: unknown[]) => endAnswer(...a),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
+  appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
+  updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
@@ -158,6 +163,7 @@ beforeEach(() => {
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
   endAnswer.mockResolvedValue(true);
+  appendAssistantTurn.mockReturnValue({ id: "turn-1" });
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
   runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void }) => {
@@ -415,6 +421,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
       reason: "done",
       content: expect.objectContaining({ format: "assistant-turn-v1", role: "assistant", content: "Hi there" }),
     });
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(updateAssistantTurn).not.toHaveBeenCalled();
     expect(expireRunStream).toHaveBeenCalledTimes(1);
   });
 
