@@ -19,8 +19,8 @@
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
-// A stale entry for a whole file also lets the names of that file be written,
-// as long as the file is untouched.
+// A stale entry for a whole file fails in every run: it would let the names of
+// that file be written.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -246,6 +246,7 @@ export function check(doc, current, base, mode, recordChanged = false, otherBase
     errors.push("Run node scripts/audit/unused-code-ratchet.mjs --init to regenerate the list.");
   }
   const stale = [...findings].filter((key) => !reported.has(asExport(key)));
+  for (const key of stale) if (!recordChanged && JSON.parse(key)[0] === "files") errors.push(`Strike stale entry ${key} with --write.`);
   if (recordChanged) {
     for (const key of stale) errors.push(`Strike stale entry ${key}.`);
     if (stale.length) errors.push("Run node scripts/audit/unused-code-ratchet.mjs --write");

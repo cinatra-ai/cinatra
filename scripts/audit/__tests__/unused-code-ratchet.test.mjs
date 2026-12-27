@@ -466,3 +466,9 @@ test.each([
   expect(result.findings).toEqual(kept);
   expect(result.errors).toEqual(kept.length ? [] : expect.arrayContaining([`New unused ${JSON.stringify(entry)}. Remove it or use it.`]));
 });
+
+test("a stale entry for a whole file fails also where no record is edited", () => {
+  const stale = ["files", file, "example.ts"];
+  expect(check(list(stale), report(), null).errors).toEqual([`Strike stale entry ${JSON.stringify(stale)} with --write.`]);
+  expect(check(list(stale), report(), null, "--write")).toEqual({ errors: [], findings: [] });
+});
