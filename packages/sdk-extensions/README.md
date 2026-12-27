@@ -17,6 +17,10 @@ privileged host capability through the injected `ctx` ports — never via a
   `capabilities`, and `telemetry`.
 - **Manifest + dependency contracts** — the `cinatra.*` package-manifest shape,
   the dependency-graph types, and the package-export contract.
+  Connectors can declare `cinatra.connectionKeys` and `cinatra.outsideSystem`.
+  The latter takes a non-blank `name` and an optional boolean `ordinaryWord`
+  (default `false`) indicating whether the name is also an ordinary word.
+  The host checks and records the declaration as written.
 - **Loader / registry types** — the shared activation driver and ABI-range check.
 
 ## ABI version
@@ -43,7 +47,9 @@ The ABI is semantic-versioned independently of the npm package version (see
 - **MINOR** — a backward-compatible, *additive* change: a new **optional** method
   on an existing host port. Extensions built against an older MINOR keep working
   unchanged; only those that need the new method must raise their declared range
-  (or feature-detect it).
+  (or feature-detect it). If a minor release also makes a payload field
+  mandatory, its changelog entry names the field and payload builders must
+  include it in that release.
   A capability id that neither core nor a pinned extension looks up is removed
   in a MINOR version, because no host port changes.
 - **PATCH** — documentation/typing clarifications with no surface change.
@@ -157,6 +163,13 @@ The ABI is semantic-versioned independently of the npm package version (see
   not known), the unit the service bills for and the quantity. The host stores
   the cost as given under the package name of the emitting extension; it drops
   a malformed event and counts it in its log (cinatra#5066).
+- **`2.18.0`** — added the optional connector manifest field `cinatra.outsideSystem` (cinatra#7560).
+- **`2.19.0`** — added optional `describeWorkspace()` on `CrmConnector`: the
+  CRM's own id of the workspace the connection reaches now, never an address.
+  A CRM without workspaces leaves it out. `CrmPointerWritePayload` has two new
+  mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
+  must send both, using `null` for `workspaceId` when the CRM names no workspace
+  (cinatra#7129).
 - **`2.22.0`** — REMOVES four capability ids and their types (cinatra#7826).
   Neither core nor a pinned extension looked them up. No port, port method,
   lifecycle step or manifest field changes.

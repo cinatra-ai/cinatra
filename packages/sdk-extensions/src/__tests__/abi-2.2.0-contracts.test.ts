@@ -23,6 +23,8 @@ import type {
   HostUsageEvent,
   HostEmailRoutingService,
   HostServiceUsageEvent,
+  CrmConnector,
+  CrmPointerWritePayload,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
@@ -359,6 +361,13 @@ describe("SDK ABI 2.2.0 foundation", () => {
     }>> = true;
     expect(sources && shape).toBe(true);
     expect(indexSource).toContain("  HostServiceUsageEvent,\n");
+  });
+
+  it("adds the optional workspace question of a CRM provider (additive 2.19.0 minor)", () => {
+    // cinatra#7129. A provider without the member still satisfies the contract.
+    const optional: Expect<Equals<CrmConnector["describeWorkspace"], (() => Promise<{ workspaceId: string }>) | undefined>> = true;
+    const payload: Expect<Equals<Pick<CrmPointerWritePayload, "providerId" | "workspaceId">, { providerId: string; workspaceId: string | null }>> = true;
+    expect(optional && payload).toBe(true);
   });
 });
 

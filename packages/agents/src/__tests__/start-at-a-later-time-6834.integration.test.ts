@@ -357,7 +357,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     const reads = async (runId: string, objectId: string) =>
       createExtensionObjectsPort(
         { packageName: LATER_AGENT, packageVersion: null, cinatra: { kind: "agent" }, run: { id: runId, orgId: ORG, runBy: PERSON }, actor: {} as never },
-        { readObject: (id) => ({ id, type: "record", data: { about: id }, runId: starter, orgId: ORG }), audit: async () => {} },
+        { readObject: (id) => ({ id, type: "record", version: 1, data: { about: id }, runId: starter, orgId: ORG }), audit: async () => {} },
       ).read({ objectId });
     const first = await call(t0 + HOUR, { inputParams: { record: "record-1" }, key: "first" });
     const second = await call(t0 + 2 * HOUR, { inputParams: { record: "record-2" }, key: "second" });
