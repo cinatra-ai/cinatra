@@ -133,7 +133,7 @@ export function resolveAgentOasPathForPackage(packageName: string): AgentOasRead
   const resolved = agentOasRead(findAgentDefinition({ root, vendors: [id.vendor], slug: id.name }));
   if (!resolved || "error" in resolved) return resolved;
   try {
-    const manifest = join(/* turbopackIgnore: true */ resolved.rootDir, "package.json");
+    const manifest = join(resolved.rootDir, "package.json");
     if (!lstatSync(manifest, { throwIfNoEntry: false })) return resolved;
     if (JSON.parse(readFileSync(manifest, "utf8"))?.name !== packageName) return null;
   } catch {

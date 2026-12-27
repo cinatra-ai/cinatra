@@ -23,7 +23,6 @@ import type { ActorContext } from "@/lib/authz";
 import { betterAuthDb, betterAuthUsers } from "@/lib/better-auth-db";
 
 import { hasAdminStandingOverExtension } from "./enforce-extension-access";
-import { canEditExtension } from "./permissions-edit-gate";
 
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 // Never trust the TS-typed `policy` argument at runtime. Every save path
@@ -34,6 +33,7 @@ import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { AgentAuthPolicySchema, isExactlyOwner } from "@cinatra-ai/agents/auth-policy";
 
 import {
+  canEditExtension,
   type ExtensionKind,
   getExtensionKindHooks,
   isExtensionKind,

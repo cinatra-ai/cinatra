@@ -76,7 +76,7 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: async () => "owner",
   readExtensionCoOwners: async () => [],
 }));
-vi.mock("@cinatra-ai/extensions/permissions-edit-gate", () => ({ canEditExtension: vi.fn().mockResolvedValue(false) }));
+vi.mock("@cinatra-ai/extensions/permissions-kind-hooks", () => ({ canEditExtension: vi.fn().mockResolvedValue(false) }));
 vi.mock("../mcp/agent-creation-update", () => ({ mayEditInstalledAgent: vi.fn().mockResolvedValue(false) }));
 
 vi.mock("../store-template-versions", () => ({ agentTemplateHasPolicyText: vi.fn().mockResolvedValue(false) }));
@@ -215,7 +215,7 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     const { agentTemplateHasPolicyText } = await import("../store-template-versions");
     const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
     const { logAuditEvent } = await import("@/lib/authz");
-    const { canEditExtension } = await import("@cinatra-ai/extensions/permissions-edit-gate");
+    const { canEditExtension } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
     const { mayEditInstalledAgent } = await import("../mcp/agent-creation-update");
     vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
     if (source === "stored") vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "unreadable" });

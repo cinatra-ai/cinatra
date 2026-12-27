@@ -791,7 +791,7 @@ describe("the license entry at import and at publishing", () => {
 
   it("does not take a symlink for the license text at publishing", async () => {
     stageCanonicalPackage();
-    const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+    const dir = path.join(state.installDir, "cinatra-test", PACKAGE_SLUG);
     writeFileSync(path.join(dir, "terms"), "Terms.");
     const link = (name: string) => symlinkSync("terms", path.join(dir, name));
     expect(await publishWith("UNLICENSED", {}, () => link("LICENSE"))).toMatch(/holds no license text/);
