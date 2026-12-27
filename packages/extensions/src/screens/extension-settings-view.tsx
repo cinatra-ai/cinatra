@@ -22,6 +22,7 @@ import type { ExtensionKind } from "../canonical-types";
 import {
   RecoveryActionForm,
   ArchiveActionForm,
+  type ConfirmAction,
   ConfirmActionButton,
   DisabledActionButton,
   ForceDeleteDialog,
@@ -55,7 +56,7 @@ export type ExtensionSettingsActions = {
   retryActivation: () => void | Promise<MarketplaceInstallActionResult | void>;
   rollBackToBundled: () => void | Promise<MarketplaceInstallActionResult | void>;
   reinstall: () => void | Promise<void>;
-  publish: () => void | Promise<void>;
+  publish: ConfirmAction;
   forceDelete: (formData: FormData) => void | Promise<void>;
 };
 
