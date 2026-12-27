@@ -21,7 +21,7 @@ import { RunTransitionError } from "../run-status";
 import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "../gate-keys-not-from-run-inputs";
 
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
-const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null, absent: false }));
+const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null, absent: false, legacy: false }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -42,8 +42,8 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
-    inputSchema: { type: "object", [GATE_HAS_SIGNED_CHOICE_MESSAGE]: gate.node === "pick-quills" },
-    values: gate.node === "pick-quills" ? { ...gate.values, output: JSON.stringify({ quills: gate.values.quills }) } : gate.values,
+    inputSchema: gate.legacy ? { type: "object" } : { type: "object", [GATE_HAS_SIGNED_CHOICE_MESSAGE]: gate.node === "pick-quills" },
+    values: !gate.legacy && gate.node === "pick-quills" ? { ...gate.values, output: JSON.stringify({ quills: gate.values.quills }) } : gate.values,
     materializedAt: new Date(0).toISOString(),
   }),
   captureHitlPromptForContinue: async () => "captured-prompt",
@@ -151,6 +151,7 @@ beforeEach(() => {
   gate.values = { stepNumber: 2 };
   gate.node = null;
   gate.absent = false;
+  gate.legacy = false;
   const run = {
     id: "run-5290",
     templateId: "tpl-5290",
@@ -215,6 +216,15 @@ describe("the approval road checks an answer against the paused step's declared 
   it("refuses a pick that is not one of the step's rows when the rows are known", async () => {
     useStep({ selection: "one", minSelected: 1 });
     gate.node = "pick-quills";
+    gate.values = { stepNumber: 2, quills: [{ id: "q1", title: "Quill one" }] };
+    await expectRefused(answer([{ id: "q9", title: "Quill nine" }]), /not one of the step's rows/);
+  });
+
+  // red-first-pin: refuses a pick outside the stored rows of a pause without the signed message marker
+  it("refuses a pick outside the stored rows of a pause without the signed message marker", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.node = "pick-quills";
+    gate.legacy = true;
     gate.values = { stepNumber: 2, quills: [{ id: "q1", title: "Quill one" }] };
     await expectRefused(answer([{ id: "q9", title: "Quill nine" }]), /not one of the step's rows/);
   });

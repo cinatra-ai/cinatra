@@ -96,9 +96,8 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
  * logs a record it could not write), the pause may have shown a choice that
  * cannot be told now: the answer is refused, except at a context ask (core's
  * context step, which never shows a choice). A record that cannot be read
- * throws. The rows are those of the gate's own signed message, read as the pause
- * read them (readChoiceRows); without such a message they are not known here,
- * and the picks are checked against the declaration only.
+ * throws. Picks at the step's list node are checked against rows from the gate's
+ * signed message or, for older records without the marker key, from the stored values.
  *
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at. A task with no gate record never paused (a run stopped
@@ -136,7 +135,11 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
-  const signed = node === choice.gateNode ? signedChoiceMessage(gate) : undefined;
+  const signed = node !== choice.gateNode
+    ? undefined
+    : gate && !Object.hasOwn(gate.inputSchema ?? {}, GATE_HAS_SIGNED_CHOICE_MESSAGE) && Object.hasOwn(gate.values, choice.declaration.rowsFrom)
+      ? JSON.stringify(gate.values)
+      : signedChoiceMessage(gate);
   const listed = readChoiceRows(signed, choice.declaration);
   // A signed message without a readable list offered nothing, so no pick fits.
   const rows = listed.state === "rows" ? listed.rows : signed === undefined ? undefined : [];
