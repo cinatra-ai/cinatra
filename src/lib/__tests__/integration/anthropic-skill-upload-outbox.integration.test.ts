@@ -22,7 +22,7 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -998,11 +998,11 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     return row;
   }
 
-  async function draft(name: string, grant?: Grant) {
+  async function draft(name: string, grant?: Grant, prefillText?: string) {
     const { upsertSkill, writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
     const skill = await upsertSkill({
       type: "personal", ownerUserId: skillOwner, agentId, name, packageName: "Drafts",
-      content: "Use short headings.", ownerOnly: true,
+      content: "Use short headings.", ownerOnly: true, prefillText,
     });
     if (grant) {
       expect(await writeSkillAccessPolicy(skill.id, {
@@ -1028,7 +1028,6 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       ...before,
       content,
       accessPolicy: after.accessPolicy,
-      prefillText: after.prefillText,
       updatedAt: expect.any(String),
       source: { ...(before.source as Record<string, unknown>), revision: expect.any(Object) },
     });
@@ -1058,6 +1057,104 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       content, ownerUserId: skillOwner, agentId, isCustomSkill: true, packageId: skill.packageId,
       sourcePath: skill.sourcePath, level: "personal",
     });
+  }, 120_000);
+
+  it.each([false, true])("a run refuses a deletion before the guarded read (retry=%s)", async (retry) => {
+    const { id } = await draft("Deleted draft " + retry);
+    const catalog = await skillPackages.readSkillsCatalogSnapshot();
+    const removeDraft = () => db.replaceSkillCatalogInDatabase({
+      skillPackages: catalog.skillPackages,
+      skills: catalog.skills.filter((row) => row.id !== id),
+    });
+    const readGuard = skillPackages.readSkillCatalogUnmovedGuard;
+    const guard = vi.spyOn(skillPackages, "readSkillCatalogUnmovedGuard");
+    if (retry) {
+      // Move the catalog after the first snapshot so the writer has to read again.
+      beforeNextReplace = removeDraft;
+    } else {
+      guard.mockImplementationOnce(async () => {
+        removeDraft();
+        return readGuard();
+      });
+    }
+    try {
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual({
+        error: "The skill changed while it was being written, so it was not changed.",
+      });
+      expect(guard).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(db.readSkillCatalogFromDatabase().skills.some((row) => row.id === id)).toBe(false);
+    } finally {
+      guard.mockRestore();
+      beforeNextReplace = undefined;
+    }
+  }, 120_000);
+
+  it.each([true, false])("a text edit preserves saved prefill text (run=%s)", async (run) => {
+    const prefill = "Draft an outline";
+    const { id } = await draft("Saved prefill " + run, undefined, prefill);
+    const before = stored(id);
+    expect(before.prefillText).toBe(prefill);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run })).toMatchObject({ content });
+    expectTextEdit(before, stored(id));
+  }, 120_000);
+
+  it.each([true, false])("a text edit leaves absent prefill text absent (run=%s)", async (run) => {
+    const { id } = await draft("No prefill " + run);
+    const before = stored(id);
+    expect(before.prefillText).toBeUndefined();
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run })).toMatchObject({ content });
+    expectTextEdit(before, stored(id));
+  }, 120_000);
+
+  async function extensionSource(slug: string) {
+    const root = await mkdtemp(join(storePath, "source-"));
+    const dir = join(root, "extensions", "vendor", slug, "skills", "outline");
+    await mkdir(dir, { recursive: true });
+    const skillMdPath = join(dir, "SKILL.md");
+    await writeFile(skillMdPath, "---\nname: outline\ndescription: Write outlines\n---\nUse short headings.\n");
+    const packageName = "@vendor/" + slug;
+    return { skillId: packageName + ":outline", packageName, skillMdPath };
+  }
+
+  it("an administrator edits an agent extension skill in its default folder", async () => {
+    const { registerPackageAgentSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+    const source = await extensionSource("outline-agent");
+    const { id, sourcePath } = await registerPackageAgentSkill({ ...source, agentId: source.packageName });
+    expect(sourcePath).toBe(join(storePath, "workspace", "~agents", "vendor", "outline-agent", "outline", "SKILL.md"));
+    const before = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { admin: true })).toEqual(refused);
+    expect(stored(id)).toEqual(before);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false, admin: true }))
+      .toMatchObject({ content });
+    expect(stored(id)).toMatchObject({
+      sourcePath, content, isCustom: false, source: { origin: "extension" },
+    });
+    expect(await readFile(sourcePath, "utf8")).toBe(content);
+  }, 120_000);
+
+  it("an administrator cannot relocate a mirrored workspace extension skill by editing it", async () => {
+    const { registerExtensionSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+    const { id, sourcePath } = await registerExtensionSkill(await extensionSource("outlines"));
+    const before = stored(id);
+    expect(before.source).toMatchObject({ origin: skillPackages.EXTENSION_SKILL_SOURCE_ORIGIN });
+    const flatPath = join(storePath, "workspace", "vendor-outlines", "outline", "SKILL.md");
+    expect(sourcePath).toBe(join(storePath, "workspace", "vendor", "outlines", "skills", "outline", "SKILL.md"));
+    await expect(readFile(flatPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const file = await readFile(sourcePath);
+    const revision = db.readSkillActiveRevisionFromDatabase(id);
+    expect(revision?.activeRevisionId).toBeTruthy();
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false })).toEqual({
+      error: "Access denied. You do not have permission to update this skill.",
+    });
+    for (const run of [false, true]) {
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run, admin: true })).toEqual(
+        run ? refused : { error: "This skill comes from an extension, so it was not changed." },
+      );
+      expect(stored(id)).toEqual(before);
+      expect(await readFile(sourcePath)).toEqual(file);
+      await expect(readFile(flatPath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(db.readSkillActiveRevisionFromDatabase(id)).toEqual(revision);
+    }
   }, 120_000);
 
   it.each(grants)("a run cannot edit a skill shared with %s", async (grant) => {

@@ -21,6 +21,7 @@ import {
 // it makes, so it writes no row and queues no job (cinatra#6471).
 import {
   buildPrivateSkillUnchangedGuard,
+  EXTENSION_SKILL_MOVED,
   PRIVATE_SKILL_CHANGED,
   readSkillsCatalogSnapshot,
   rebuildSkillsCatalog,
@@ -1037,9 +1038,8 @@ export function createSkillsPrimitiveHandlers() {
         name: existing.name,
         description: description ?? existing.description,
         content,
-        prefillText: "-",
       };
-      let updated;
+      const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
       if (isRunCall(request.actor)) {
         const refused = { error: "This skill can be read by other people, so it was not changed." };
         if (!existing.ownerUserId) return refused;
@@ -1047,23 +1047,27 @@ export function createSkillsPrimitiveHandlers() {
           id: existing.id, ownerUserId: existing.ownerUserId, agentId: existing.agentId ?? "",
           name: existing.name, content: existing.content, description: existing.description,
         });
-        const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
         try {
           await runSkillGuard(statements);
         } catch (err) {
           if (guardRefused(err)) return refused;
           throw err;
         }
-        try {
-          updated = await retryWhileSkillCatalogMoves(() =>
-            upsertSkill({ ...input, guardWrite: async () => statements }),
-          );
-        } catch (err) {
-          if (guardRefused(err)) return { error: "The skill changed while it was being written, so it was not changed." };
-          throw err;
+        input.guardWrite = async () => statements;
+      }
+      let updated;
+      try {
+        updated = input.guardWrite
+          ? await retryWhileSkillCatalogMoves(() => upsertSkill(input))
+          : await upsertSkill(input);
+      } catch (err) {
+        if (guardRefused(err)) {
+          return { error: "The skill changed while it was being written, so it was not changed." };
         }
-      } else {
-        updated = await upsertSkill(input);
+        if (err instanceof Error && err.message.includes(EXTENSION_SKILL_MOVED)) {
+          return { error: "This skill comes from an extension, so it was not changed." };
+        }
+        throw err;
       }
       const { body } = parseFrontmatter(updated.content);
       return { ...updated, body: body.trim() };

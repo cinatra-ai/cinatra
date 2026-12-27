@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, editsExtensionSkillInPlace, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, PRIVATE_SKILL_CHANGED, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1137,7 +1137,7 @@ export async function upsertSkill(input: {
 
   const existingSkill = input.skillId ? existingCatalog.skills.find((e) => e.id === input.skillId) : undefined;
   if (input.type === undefined && !existingSkill) {
-    throw new Error("upsertSkill requires type unless skillId identifies an existing skill.");
+    throw new Error(input.guardWrite ? PRIVATE_SKILL_CHANGED : "upsertSkill requires type unless skillId identifies an existing skill.");
   }
   const type = input.type ?? (existingSkill?.isCustomSkill === true ? "personal" : existingSkill?.level ?? "system");
   const isPersonal = type === "personal";
@@ -1240,7 +1240,7 @@ export async function upsertSkill(input: {
     input.ownerUserId,
   );
   const skillFilePath = path.join(skillDiskDir, "SKILL.md");
-
+  const extensionRegistered = input.extensionRegistered === true || (input.type === undefined && editsExtensionSkillInPlace(existingSkill, skillFilePath));
   // Strict write-side containment (js/path-injection). The disk segments are
   // slug-derived/actor-bound today, but assert BEFORE we mutate the catalog or
   // touch the filesystem so a future regression in slug derivation (or a stray
@@ -1319,12 +1319,12 @@ export async function upsertSkill(input: {
       content: input.content,
       // RECORDED, never derived: the `custom:` packageId minted above would
       // otherwise classify an extension's own bundle as a custom skill.
-      origin: input.extensionRegistered === true ? EXTENSION_SKILL_SOURCE_ORIGIN : undefined,
+      origin: extensionRegistered ? EXTENSION_SKILL_SOURCE_ORIGIN : undefined,
     }),
     usedBy: [],
     // cinatra#2398: an extension registrar's row is not user-authored; it is
     // preserved across the rebuild by its recorded provenance instead.
-    isCustom: input.extensionRegistered !== true,
+    isCustom: !extensionRegistered,
     isCustomSkill: isPersonal || undefined,
     ownerUserId: input.ownerUserId,
     agentId: input.agentId,

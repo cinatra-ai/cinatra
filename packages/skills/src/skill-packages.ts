@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
 import type { AgentAuthPolicy, AgentAuthPolicyVisibility } from "@cinatra-ai/agents/auth-policy";
@@ -1018,6 +1019,23 @@ export async function removeSkillCoOwner(
 
 /** The marker a guarded catalog write fails with; see buildPrivateSkillUnchangedGuard. */
 export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
+
+export const EXTENSION_SKILL_MOVED = "cinatra.extension_skill_moved";
+
+/**
+ * Is this text edit one of a skill that an extension registered? A text edit does not know the folder
+ * its registrar chose. When the edit would write to another folder, it throws before anything is written.
+ */
+export function editsExtensionSkillInPlace(
+  existing: PersistedSkill | undefined,
+  skillFilePath: string,
+): boolean {
+  if (!existing || !isExtensionRegisteredSkill(existing)) return false;
+  if (!existing.sourcePath || path.resolve(existing.sourcePath) !== path.resolve(skillFilePath)) {
+    throw new Error(EXTENSION_SKILL_MOVED);
+  }
+  return true;
+}
 
 export async function runSkillGuard(queries: Array<{ text: string; values: unknown[] }>): Promise<void> {
   await runRows(() => queries);
