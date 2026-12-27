@@ -512,7 +512,6 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           identity.vendor = OPERATOR;
         });
 
-        // red-first-pin: operator old-layout + first-party canonical: the operator's migration error
         it("operator old-layout + first-party canonical: the operator's migration error", async () => {
           if (h.name === "agent_export") {
             exportFrom(OPERATOR);
@@ -529,7 +528,6 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           expect(mockCreateZipBuffer).not.toHaveBeenCalled();
         });
 
-        // red-first-pin: operator canonical + first-party old-layout: the operator's canonical file
         it("operator canonical + first-party old-layout: the operator's canonical file", async () => {
           if (h.name === "agent_export") {
             exportFrom(OPERATOR);
