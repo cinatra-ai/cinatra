@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import {
-  DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, PRODUCT_ROOTS,
+  DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, FIXTURE_PATHS, PRODUCT_ROOTS,
   SKIP_DIRS, isProductFile, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { packCheckout, packFiles, pinnedPacks } from "./lib/assert-extensions-cloned.mjs";
@@ -19,12 +19,13 @@ const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
 const GATE = "scripts/audit/capability-lookup-gate.mjs";
 const STAGE = 1;
 const excluded = new Set([...SKIP_DIRS, "test", "testing", "fixtures", "mocks", "test-support", "e2e"]);
-const registrations = new Set(["registerProvider", "registerCapabilityProvider", "register"]);
+const registrations = new Set(["registerProvider", "registerCapabilityProvider"]);
 const read = (root, file) => readFileSync(join(root, file), "utf8");
 
 function product(file) {
   const parts = file.split("/");
   return isProductFile(parts.pop()) && !parts.some((part) => excluded.has(part))
+    && ![...FIXTURE_PATHS].some((path) => file.startsWith(`${path}/`))
     && !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file);
 }
 
@@ -84,14 +85,24 @@ export function lookups(source, constants, ids = new Set(constants.values())) {
     }
   }
   const original = (name) => aliases.get(name) ?? name;
+  const reference = (node) => ts.isStringLiteralLike(node) || ts.isIdentifier(node) ||
+    ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const registered = (node) => {
+    let value = node;
+    while (value.parent && unwrap(value.parent) === unwrap(value)) value = value.parent;
+    const call = value.parent;
+    if (!call || !ts.isCallExpression(call) || call.arguments[0] !== value) return false;
+    const callee = unwrap(call.expression);
+    if (ts.isPropertyAccessExpression(callee)) return registrations.has(callee.name.text);
+    const name = original(callee.text);
+    // `register` counts as the host's own helper only when it is called by its bare name.
+    return registrations.has(name) || name === "register";
+  };
   function visit(node) {
     if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ||
       ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) return;
-    if (ts.isCallExpression(node.parent) && node.parent.arguments[0] === node) {
-      const callee = unwrap(node.parent.expression);
-      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : original(callee.text);
-      if (registrations.has(name)) return;
-    }
+    if (ts.isExportAssignment(node) && reference(unwrap(node.expression))) return;
+    if (reference(node) && registered(node)) return;
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrap(node.initializer);
       if (ts.isIdentifier(init) && original(init.text).includes("CAPABILIT")) {
@@ -103,11 +114,15 @@ export function lookups(source, constants, ids = new Set(constants.values())) {
       const key = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
         ? node.text : original(node.text);
       if (constants.has(key)) found.add(constants.get(key));
-    } else if (ts.isPropertyAccessExpression(node)) {
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      // A variable in brackets names no member.
+      const member = ts.isPropertyAccessExpression(node) ? node.name
+        : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression : {};
       const owner = unwrap(node.expression);
       const object = ts.isIdentifier(owner) ? original(owner.text) : owner.name?.text;
-      const id = constants.get(`${object}.${node.name.text}`);
-      if (id) found.add(id);
+      if (member.text !== undefined && constants.has(`${object}.${member.text}`)) {
+        found.add(constants.get(`${object}.${member.text}`));
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -135,7 +150,8 @@ function* packSources(root, name, sha) {
 }
 
 function scan(root) {
-  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root))
+  // Without the repository root the walk keeps core's generated folders: they are product code.
+  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir)))
     .map((path) => relative(root, path).split(sep).join("/")).filter(product);
   const constants = declarations(files.filter((file) => file.startsWith(SDK + "src/")).map((file) => [file, read(root, file)]));
   const ids = new Set(constants.values());

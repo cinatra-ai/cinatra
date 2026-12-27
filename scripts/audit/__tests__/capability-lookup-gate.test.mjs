@@ -42,11 +42,28 @@ describe("mentions in code", () => {
     ['ctx.registerProvider("other", { value: id })', "sample-id"],
     ['registerCapabilityProvider(group.item, () => local("sample-id"))', "sample-id"],
     ['local("item-id" as const)', "item-id"],
+    ['local(SAMPLE_CAPABILITIES["item"])', "item-id"],
+    ['local(group["item"])', "item-id"],
+    ['const list = [SAMPLE_CAPABILITY_ID]', "sample-id"],
+    ['if (other === id) stop()', "sample-id"],
+    ['const key = `key:${id}`', "sample-id"],
+    ['const map = { name: "sample-id" }', "sample-id"],
+    ['objectTypeRegistry.register({ lookup: id })', "sample-id"],
+    ['store.register(id)', "sample-id"],
+    ['register({ lookup: group.item })', "item-id"],
+    ['export default { lookup: id }', "sample-id"],
   ])("counts %s", (code, expected) => expect(mentions(code)).toEqual([expected]));
 
   it.each([
     'ctx.capabilities.registerProvider("sample-id", {})',
     "registerCapabilityProvider(id, {})",
+    'registerCapabilityProvider(SAMPLE_CAPABILITIES["item"], {})',
+    'ctx.capabilities.registerProvider("sample-id" as const, {})',
+    "export default SAMPLE_CAPABILITY_ID",
+    "export default group.item",
+    'export default SAMPLE_CAPABILITIES["item"]',
+    "export = SAMPLE_CAPABILITY_ID",
+    "local(SAMPLE_CAPABILITIES[item])",
     "const svc = group; register(svc.item, {})",
     "export { id, SAMPLE_CAPABILITY_ID }",
     'type Choice = "sample-id" | typeof group.item',
@@ -112,6 +129,12 @@ describe("pinned code and recorded ids", () => {
       "src/index.test.ts": lookup, "src/__tests__/a.ts": lookup, "src/test-support/a.ts": lookup,
       "src/mocks/a.ts": lookup, "packages/example/__fixtures__/a.ts": lookup,
     } }, "No lookup for sample-id");
+  });
+
+  it("reads core's generated folders and leaves out the design fixtures", () => {
+    expect(check({ extra: { "src/lib/generated/map.ts": lookup } }).ok).toBe(true);
+    expect(check({ extra: { "src/lib/authz/__generated__/map.ts": lookup } }).ok).toBe(true);
+    refuses({ extra: { "src/app/design-fixtures/seed.ts": lookup } }, "No lookup for sample-id");
   });
 
   it("requires a checkout for a required pin", () => {

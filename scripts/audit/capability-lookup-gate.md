@@ -15,13 +15,22 @@ and `cinatra-dev-extensions.lock.json`. It uses the border gate's JS/TS product
 file filters and core walk, excluding declarations, tests, specs, test helpers,
 fixtures, mocks, test-support and e2e code.
 
-An exact string literal or a constant reference counts anywhere in value
-code except the first argument of `registerProvider`, `registerCapabilityProvider`
-or the host helper `register`. Comments, type positions and import/export
-specifiers do not count. The check matches names, property accesses, simple
-named import aliases and local object aliases. It accepts any such mention
-because local helpers vary. It cannot establish runtime use or resolve
-arbitrary data flow. Unused SDK exports belong to a separate stage.
+Which mention of an id counts as a lookup:
+
+| Form | Counts |
+|---|---|
+| The id as a string, as an argument or anywhere else in value code | yes |
+| The constant, `CONSTANT.member` or `CONSTANT["member"]`, also through a simple alias | yes |
+| In a list, a comparison, a template, a property or a local constant | yes |
+| Inside an object passed to any `register` call | yes |
+| The id argument of `registerProvider`, `registerCapabilityProvider` or the bare `register` helper | no |
+| An import or export line, `export default X`, `export = X` | no |
+| A type position or a comment | no |
+| `CONSTANT[variable]` | no |
+
+It accepts any mention marked yes because local helpers vary. It cannot
+establish that a lookup runs or follow values through the program. Core's
+generated folders are read. Unused SDK exports belong to a separate stage.
 
 Each id without a lookup needs an entry with a numeric Cinatra issue in
 `capability-lookup-gate.recorded.json`. Remove the entry when a lookup
