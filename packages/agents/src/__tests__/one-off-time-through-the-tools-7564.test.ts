@@ -114,6 +114,11 @@ async function expectScheduled(iso: string) {
   );
 }
 
+// red-first-pin: agent_run_trigger_set stores and queues the Z instant in UTC -7564
+// red-first-pin: agent_run_trigger_set stores and queues the Z instant in Europe/Berlin -7564
+// red-first-pin: trigger_config_set stores and queues the Z instant in UTC -7564
+// red-first-pin: trigger_config_set stores and queues the Z instant in Europe/Berlin -7564
+// red-first-pin: trigger_config_set accepts the unchanged getter result -7564
 for (const [name, tool] of [["agent_run_trigger_set", agent], ["trigger_config_set", config]] as const) {
   describe(name, () => {
     for (const timezone of ["UTC", berlin]) {
@@ -210,8 +215,6 @@ describe("one-off service", () => {
     await expectScheduled("2026-07-14T07:30:00.500Z");
   });
 
-  // red-first-pin: one-off service '2028-02-30T09:30:00Z' is not in the calendar -7564
-  // red-first-pin: one-off service '2028-02-30T09:30:00.000Z' is not in the calendar -7564
   it.each([
     { text: "2028-02-30T09:30:00Z" },
     { text: "2028-02-30T09:30:00.000Z" },
@@ -223,6 +226,7 @@ describe("one-off service", () => {
     expect(memory.enqueue).not.toHaveBeenCalled();
   });
 
+  // red-first-pin: one-off service February 29 of a leap year stands -7564
   it("February 29 of a leap year stands -7564", async () => {
     expect(await schedule("2028-02-29T23:30:00Z")).toMatchObject({ ok: true });
     await expectScheduled("2028-02-29T23:30:00.000Z");
@@ -251,7 +255,6 @@ describe("one-off service", () => {
     expect(memory.row).toBeNull();
   });
 
-  // red-first-pin: one-off service rejects an unknown zone even with Z -7564
   it("rejects an unknown zone even with Z -7564", async () => {
     expect(await schedule(instant, "Unknown/Zone")).toEqual(invalid);
     expect(memory.row).toBeNull();

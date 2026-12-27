@@ -187,12 +187,12 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Stop an agent run", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_runs_stop": {
-    description: "Bulk-stop agent runs. Accepts either a templateId (stops all active runs for that template) or an explicit list of runIds. Returns a summary of stopped vs. already-terminal counts.",
+    description: "Bulk-stop agent runs. Accepts either a templateId (the active runs of that template) or an explicit list of runIds. Only runs the caller may stop are stopped and counted. Returns a summary of stopped vs. already-terminal counts.",
     inputSchema: z.object({
-      templateId: z.string().optional().describe("Stop all queued/running/pending runs for this template."),
-      runIds: z.array(z.string()).optional().describe("Explicit list of run IDs to stop. Takes precedence over templateId when both are provided."),
-    }).refine((v) => v.templateId !== undefined || (v.runIds !== undefined && v.runIds.length > 0), {
-      message: "Provide either templateId or a non-empty runIds array.",
+      templateId: z.string().optional().describe("Stop the active runs of this template that the caller may stop. Used only when no runIds are given."),
+      runIds: z.array(z.string()).optional().describe("Explicit list of run IDs to stop. Takes precedence over templateId when both are provided; an empty list stops nothing."),
+    }).refine((v) => v.templateId !== undefined || v.runIds !== undefined, {
+      message: "Provide either templateId or runIds.",
     }),
     annotations: { title: "Stop several agent runs", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },

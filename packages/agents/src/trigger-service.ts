@@ -24,6 +24,7 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
+import { agentStartRefusalSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
 import { newScheduleId } from "./trigger-job-id";
@@ -77,8 +78,8 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // Plane code. Both functions are fail-open — the trigger lifecycle is
 // authoritative for the LOCAL schedule and never throws on a PM outage.
 // trigger-service.ts is server-only and compiles inside the host bundle, so
-// "@/lib/*" resolves at runtime (the same indirection list-picker-actions.ts /
-// external-mcp-caller.ts use for host-resolved outbound integration).
+// "@/lib/*" resolves at runtime (the same indirection
+// external-mcp-caller.ts uses for host-resolved outbound integration).
 import {
   syncRunTriggerPmTask,
   deleteRunTriggerPmTask,
@@ -170,6 +171,8 @@ export type TriggerActorContext = {
   userId: string;
   role?: string | null;
   source?: string;
+  /** The verified envelope of a tool call: its limits narrow the access question. */
+  caller?: unknown;
 };
 
 export type SetTriggerForActorArgs = {
@@ -598,6 +601,27 @@ export async function setRunTriggerForActor(
   if (!run) return { ok: false, error: "run not found" };
   if (!isOwnerOrAdmin(actor, run.runBy ?? null)) {
     return { ok: false, error: "forbidden" };
+  }
+
+  // WHO MAY START THIS AGENT (cinatra#7093). Choosing when a run starts is a start of it, so the
+  // access setting is asked of the person who chooses, as the Run button asks it. Run now starts
+  // at once whatever `enabled` says. A later or repeating time stored switched off starts
+  // nothing: the release job reads the stored flag, and switching it on comes back through here.
+  // A run another run started is asked too: the person who chooses is making a start of it.
+  if (args.triggerType === "immediate" || args.enabled !== false) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({
+        templateId: run.templateId,
+        orgId: run.orgId,
+        userId: actor.userId,
+        caller: actor.caller,
+      });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal };
+      throw err;
+    }
   }
 
   // IMMEDIATE TERMINAL-RUN GATE (cinatra#2482, closed by cinatra#2523).
