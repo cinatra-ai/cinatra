@@ -218,6 +218,25 @@ describe("HitlConversationPanel paperclip + attachments", () => {
     expect(lastPromptFieldProps?.onAttachmentsSelected).toBeUndefined();
   });
 
+  // The box has one form in every place (#7833). The run panel hands it no look
+  // of its own: neither a variant nor classes for its field.
+  it("§I — the field-assist input is NOT promoted to primary (#2865)", () => {
+    render(
+      <HitlConversationPanel
+        surface="run-page"
+        portalTarget={document.body}
+        visible={true}
+        conversation={[]}
+        promptPending={false}
+        storageKey="k"
+        onSubmit={onSubmitMock}
+      />,
+    );
+    expect(lastPromptFieldProps).not.toBeNull();
+    expect(lastPromptFieldProps).not.toHaveProperty("primary");
+    expect(lastPromptFieldProps).not.toHaveProperty("fieldClassName");
+  });
+
   it("`enableAttachments: true` → onAttachmentsSelected IS passed", () => {
     render(
       <HitlConversationPanel
