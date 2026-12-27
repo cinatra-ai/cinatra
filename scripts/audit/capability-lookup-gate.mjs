@@ -38,7 +38,8 @@ function parse(file, text) {
 
 function unwrap(node) {
   while (node && (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) ||
-    ts.isParenthesizedExpression(node) || ts.isTypeAssertionExpression(node))) node = node.expression;
+    ts.isParenthesizedExpression(node) || ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node))) node = node.expression;
   return node;
 }
 
@@ -85,6 +86,23 @@ export function lookups(source, constants, ids = new Set(constants.values())) {
     }
   }
   const original = (name) => aliases.get(name) ?? name;
+  // The member a node names as written: `a.b`, or `a["b"]` with a text in the brackets.
+  const member = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (!ts.isElementAccessExpression(node)) return undefined;
+    const key = unwrap(node.argumentExpression);
+    return ts.isStringLiteralLike(key) ? key.text : undefined;
+  };
+  // The text that names a module is not a lookup.
+  const namesModule = (node) => {
+    const parent = node.parent;
+    if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) return parent.moduleSpecifier === node;
+    if (ts.isExternalModuleReference(parent)) return true;
+    if (ts.isModuleDeclaration(parent)) return parent.name === node;
+    return ts.isCallExpression(parent) && parent.arguments[0] === node &&
+      (parent.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(parent.expression) && parent.expression.text === "require"));
+  };
   const reference = (node) => ts.isStringLiteralLike(node) || ts.isIdentifier(node) ||
     ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
   const registered = (node) => {
@@ -93,16 +111,16 @@ export function lookups(source, constants, ids = new Set(constants.values())) {
     const call = value.parent;
     if (!call || !ts.isCallExpression(call) || call.arguments[0] !== value) return false;
     const callee = unwrap(call.expression);
-    if (ts.isPropertyAccessExpression(callee)) return registrations.has(callee.name.text);
-    const name = original(callee.text);
     // `register` counts as the host's own helper only when it is called by its bare name.
-    return registrations.has(name) || name === "register";
+    if (ts.isIdentifier(callee)) return registrations.has(original(callee.text)) || original(callee.text) === "register";
+    return registrations.has(member(callee));
   };
   function visit(node) {
     if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ||
       ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) return;
     if (ts.isExportAssignment(node) && reference(unwrap(node.expression))) return;
     if (reference(node) && registered(node)) return;
+    if (ts.isStringLiteralLike(node) && namesModule(node)) return;
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrap(node.initializer);
       if (ts.isIdentifier(init) && original(init.text).includes("CAPABILIT")) {
@@ -115,14 +133,10 @@ export function lookups(source, constants, ids = new Set(constants.values())) {
         ? node.text : original(node.text);
       if (constants.has(key)) found.add(constants.get(key));
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      // A variable in brackets names no member.
-      const member = ts.isPropertyAccessExpression(node) ? node.name
-        : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression : {};
       const owner = unwrap(node.expression);
-      const object = ts.isIdentifier(owner) ? original(owner.text) : owner.name?.text;
-      if (member.text !== undefined && constants.has(`${object}.${member.text}`)) {
-        found.add(constants.get(`${object}.${member.text}`));
-      }
+      const object = ts.isIdentifier(owner) ? original(owner.text) : member(owner);
+      const id = constants.get(`${object}.${member(node)}`);
+      if (id) found.add(id);
     }
     ts.forEachChild(node, visit);
   }

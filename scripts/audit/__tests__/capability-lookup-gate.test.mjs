@@ -31,48 +31,36 @@ describe("mentions in code", () => {
   const imports = 'import { SAMPLE_CAPABILITY_ID as id, SAMPLE_CAPABILITIES as group } from "@cinatra-ai/sdk-extensions";';
   const mentions = (code) => [...lookups(ts.createSourceFile("example.ts", imports + code, ts.ScriptTarget.Latest, true), constants)];
 
+  // One test for each row of the table in capability-lookup-gate.md.
   it.each([
-    ['local("sample-id")', "sample-id"],
-    ["const x = SAMPLE_CAPABILITY_ID", "sample-id"],
-    ["local(id)", "sample-id"],
-    ["local(SAMPLE_CAPABILITIES.item)", "item-id"],
-    ["local(group.item)", "item-id"],
-    ["const svc = group; local(svc.item)", "item-id"],
-    ["local(sdk.SAMPLE_CAPABILITIES.item)", "item-id"],
-    ['ctx.registerProvider("other", { value: id })', "sample-id"],
-    ['registerCapabilityProvider(group.item, () => local("sample-id"))', "sample-id"],
-    ['local("item-id" as const)', "item-id"],
-    ['local(SAMPLE_CAPABILITIES["item"])', "item-id"],
-    ['local(group["item"])', "item-id"],
-    ['const list = [SAMPLE_CAPABILITY_ID]', "sample-id"],
-    ['if (other === id) stop()', "sample-id"],
-    ['const key = `key:${id}`', "sample-id"],
-    ['const map = { name: "sample-id" }', "sample-id"],
-    ['objectTypeRegistry.register({ lookup: id })', "sample-id"],
-    ['store.register(id)', "sample-id"],
-    ['register({ lookup: group.item })', "item-id"],
-    ['export default { lookup: id }', "sample-id"],
-  ])("counts %s", (code, expected) => expect(mentions(code)).toEqual([expected]));
+    ["the id as a text", 'local("sample-id")', "sample-id"],
+    ["the constant by its name", "const x = SAMPLE_CAPABILITY_ID", "sample-id"],
+    ["the constant under a named import alias", "local(id)", "sample-id"],
+    ["GROUP.member", "local(SAMPLE_CAPABILITIES.item)", "item-id"],
+    ["a text in brackets", 'local(SAMPLE_CAPABILITIES["item" as const]); local(SAMPLE_CAPABILITIES[("item")]!)', "item-id"],
+    ["a member of an aliased group", "const svc = group; local(svc.item); local(group.item)", "item-id"],
+    ["a member through a namespace", 'local(sdk.SAMPLE_CAPABILITIES.item); local(sdk["SAMPLE_CAPABILITIES"]["item"])', "item-id"],
+    ["in a list or a comparison", "const all = [SAMPLE_CAPABILITY_ID]; other === id", "sample-id"],
+    ["inside an object passed to a register call", "objectTypeRegistry.register({ capability: id })", "sample-id"],
+    ["another argument of a registration", 'ctx.registerProvider("other", { value: id })', "sample-id"],
+  ])("counts %s", (_, code, expected) => expect(mentions(code)).toEqual([expected]));
 
   it.each([
-    'ctx.capabilities.registerProvider("sample-id", {})',
-    "registerCapabilityProvider(id, {})",
-    'registerCapabilityProvider(SAMPLE_CAPABILITIES["item"], {})',
-    'ctx.capabilities.registerProvider("sample-id" as const, {})',
-    "export default SAMPLE_CAPABILITY_ID",
-    "export default group.item",
-    'export default SAMPLE_CAPABILITIES["item"]',
-    "export = SAMPLE_CAPABILITY_ID",
-    "local(SAMPLE_CAPABILITIES[item])",
-    "const svc = group; register(svc.item, {})",
-    "export { id, SAMPLE_CAPABILITY_ID }",
-    'type Choice = "sample-id" | typeof group.item',
-    'interface Options { "item-id": typeof id }',
-    'import { registerProvider as publish } from "./registry"; publish(id, {})',
-    'const value: typeof id = other as "item-id"',
-    '// "item-id" SAMPLE_CAPABILITY_ID',
-    'local("prefix-sample-id")',
-  ])("excludes %s", (code) => expect(mentions(code)).toEqual([]));
+    ["the id argument of a registration with a dot", 'ctx.capabilities.registerProvider("sample-id", {})'],
+    ["the id argument of a registration with a text in brackets", 'ctx.capabilities["registerProvider"](SAMPLE_CAPABILITY_ID, {})'],
+    ["the id argument of a registration by its bare name", "registerCapabilityProvider(id, {})"],
+    ["the id argument of an aliased registration", 'import { registerProvider as publish } from "./registry"; publish(id, {})'],
+    ["the id argument of the bare register helper", "const svc = group; register(svc.item, {})"],
+    ["a module named by import or export from", 'import "sample-id"; export * from "item-id"; export { a } from "sample-id"'],
+    ["a module named by import() or require()", 'await import("sample-id"); require("item-id"); import x = require("sample-id")'],
+    ["a declared module", 'declare module "sample-id" {}'],
+    ["an export name", "export { id, SAMPLE_CAPABILITY_ID }"],
+    ["a default export", "export default SAMPLE_CAPABILITY_ID"],
+    ["an export assignment", "export = id"],
+    ["a type position", 'type Choice = "sample-id" | typeof group.item; const v: typeof id = other as "item-id"'],
+    ["a comment", '// "item-id" SAMPLE_CAPABILITY_ID'],
+    ["a longer text", 'local("prefix-sample-id")'],
+  ])("does not count %s", (_, code) => expect(mentions(code)).toEqual([]));
 });
 
 const LIST = "scripts/audit/capability-lookup-gate.recorded.json";

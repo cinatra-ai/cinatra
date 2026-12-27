@@ -17,16 +17,30 @@ fixtures, mocks, test-support and e2e code.
 
 Which mention of an id counts as a lookup:
 
-| Form | Counts |
+| Form, as written | Counts |
 |---|---|
-| The id as a string, as an argument or anywhere else in value code | yes |
-| The constant, `CONSTANT.member` or `CONSTANT["member"]`, also through a simple alias | yes |
-| In a list, a comparison, a template, a property or a local constant | yes |
+| The id as a text | yes |
+| The constant by its name | yes |
+| The constant under a named import alias | yes |
+| `GROUP.member` | yes |
+| `GROUP["member"]`, also with `as`, `satisfies`, `!` or parentheses in the brackets | yes |
+| A member of a group under an import alias or a plain local alias | yes |
+| A member through a namespace, with dots or with texts in brackets | yes |
+| In a list, a comparison, a property or a local constant | yes |
 | Inside an object passed to any `register` call | yes |
-| The id argument of `registerProvider`, `registerCapabilityProvider` or the bare `register` helper | no |
-| An import or export line, `export default X`, `export = X` | no |
-| A type position or a comment | no |
-| `CONSTANT[variable]` | no |
+| Another argument of a registration | yes |
+| The id argument of `registerProvider` or `registerCapabilityProvider`, called with a dot, a text in brackets or a bare name | no |
+| The id argument of the bare `register` helper | no |
+| The text that names a module: `import`, `export from`, `import()`, `require()`, `declare module` | no |
+| An import or export name, `export default X`, `export = X` | no |
+| A type position | no |
+| A comment | no |
+| The id inside a longer text | no |
+
+Not read, a stated limit: a member chosen by a variable, an id put together
+from parts, a member taken out by destructuring, a group held under any other
+road, a registration called through `call` or `apply`, and a local name that
+shadows an alias.
 
 It accepts any mention marked yes because local helpers vary. It cannot
 establish that a lookup runs or follow values through the program. Core's
