@@ -1629,11 +1629,18 @@ describe("core/extension border — pack-step-kind-in-core", () => {
     });
   });
 
-  it("finds the standing kinds in the real table, each held by the ledger", () => {
+  it("the real table has no pack-named kind and only the recorded kinds are unused", () => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
-    const kinds = r.findings.filter((f) => f.rule === "pack-step-kind-in-core");
-    expect(kinds.length).toBeGreaterThan(0);
-    expect(kinds.filter((f) => r.violations.includes(f))).toEqual([]);
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const keys = ["final-list-review", "scrape-schema-review", "wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
+    for (const rule of ["pack-step-kind-in-core", "unused-step-kind"]) {
+      const expected = rule === "unused-step-kind" ? keys : [];
+      expect(doc.rules).toContain(rule);
+      // Sorted on both sides: the order of the declarations in the table is not part of the check.
+      expect(doc.entries.filter((e: { rule: string }) => e.rule === rule).map((e: { key: string }) => e.key).sort()).toEqual([...expected].sort());
+      expect(r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort()).toEqual([...expected].sort());
+      expect(r.violations.filter((f) => f.rule === rule)).toEqual([]);
+    }
   });
 
   it("the committed ledger lists every rule it ratchets", () => {
@@ -1776,7 +1783,19 @@ describe("core/extension border — a step kind that one extension family uses",
     ]);
   });
 
-  it("reads the manifests of the pinned extensions of a made-up tree", () => {
+  it("seeds unused-step-kind once and refuses later additions even after the last entry leaves", () => {
+    const rule = "unused-step-kind";
+    const rules = [...gate.KNOWN_RULES];
+    expect(rules).toContain(rule);
+    const row = { rule, key: "src/steps.ts::note-input", reason: "made up" };
+    const head = { rules, entries: [row] };
+    expect(gate.baselineGrowth({ rules: rules.filter((r) => r !== rule), entries: [] }, head)).toEqual([]);
+    const extra = { ...row, key: "src/steps.ts::other-input" };
+    expect(gate.baselineGrowth(head, { rules, entries: [row, extra] })).toEqual([`new entry: ${rule}::${extra.key}`]);
+    expect(gate.baselineGrowth({ rules, entries: [] }, head)).toEqual([`new entry: ${rule}::${row.key}`]);
+  });
+
+  it("reads pinned manifests, refusing an unused kind and accepting a shared kind", () => {
     const root = mkdtempSync(path.join(tmpdir(), "single-family-kind-"));
     const put = (f: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -1789,9 +1808,9 @@ describe("core/extension border — a step kind that one extension family uses",
         "@example-org/maple-agent": bind("row-choice", "@example-org/maple-agent:choose"),
         "@other-org/fern-agent": bind("row-choice", "@other-org/fern-agent:choose"),
       };
-      const lock = JSON.stringify({ packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
+      const lock = (...names: string[]) => JSON.stringify({ packages: names.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock("@example-org/quill-agent"));
+      put("cinatra-dev-extensions.lock.json", lock("@example-org/maple-agent", "@other-org/fern-agent"));
       for (const [name, m] of Object.entries(manifests)) {
         put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...(m as object) }));
       }
@@ -1802,6 +1821,10 @@ describe("core/extension border — a step kind that one extension family uses",
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map() });
+      expect(r.violations.filter((f) => f.rule === "unused-step-kind").map((f) => [f.file, f.line, f.detail])).toEqual([
+        ["packages/agents/src/synthetic-kind-table.ts", 4, "note-input"],
+      ]);
+      expect(r.violations.filter((f) => f.detail === "row-choice")).toEqual([]);
       expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.detail, f.message.includes("(@example-org/quill-agent)")])).toEqual([["ledger-pick", true]]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -5410,7 +5433,14 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     const manifests = Object.fromEntries(
       PACKAGES.map((n) => [
         `extensions/${n.slice(1)}/package.json`,
-        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+        JSON.stringify({
+          name: n,
+          cinatra: {
+            // The synthetic table's one kind is shared by unrelated packages.
+            fieldRenderers: [{ id: `${n}:pick`, kind: "list-picker" }],
+            ...(n.endsWith("-artifact") ? { artifact: { objectTypes: [{ type: `${n}:note` }] } } : {}),
+          },
+        }),
       ]),
     );
     const got = withTree(
@@ -8361,7 +8391,14 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     const manifests = Object.fromEntries(
       PACKAGES.map((n) => [
         `extensions/${n.slice(1)}/package.json`,
-        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+        JSON.stringify({
+          name: n,
+          cinatra: {
+            // The synthetic table's one kind is shared by unrelated packages.
+            fieldRenderers: [{ id: `${n}:pick`, kind: "list-picker" }],
+            ...(n.endsWith("-artifact") ? { artifact: { objectTypes: [{ type: `${n}:note` }] } } : {}),
+          },
+        }),
       ]),
     );
     const got = withTree(
@@ -9071,7 +9108,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
       "core-app-file-imports-vendor-named-module",
       "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
-      "vendor-name-in-package-folder", "vendor-named-module-import",
+      "vendor-name-in-package-folder", "vendor-named-module-import", "vendor-name-in-module-constant",
       ...stackRules,
     ]);
     const places = new Set<string>();
@@ -9139,12 +9176,13 @@ function inspectVendorPositions(
   });
 }
 
-describe("core/extension border — four more vendor name positions", () => {
+describe("core/extension border — five more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
   const IMPORT = "vendor-named-module-import";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT];
+  const CONSTANT = "vendor-name-in-module-constant";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9444,7 +9482,86 @@ describe("core/extension border — four more vendor name positions", () => {
     ]);
   });
 
-  it("matches all four ledgers to one scan and records a removing issue for each row", () => {
+  const file = "src/lib/constants.ts";
+  const constants = (text: string, path = file) => scan(CONSTANT, { [path]: text }).map((found) => found.slice(`${path}::`.length));
+  const name = (constant: string, vendor = "quill") => `constant ${constant} carries ${vendor}`;
+  const value = (constant: string, vendor = "quill") => `value of constant ${constant} carries ${vendor}`;
+
+  // The scope table of cinatra#7326, one row per case.
+  it.each<[string, string, string[]]>([
+    ["a name", "const QUILL_KEY = 1", [name("QUILL_KEY")]],
+    ["a neutral name", "const LOCAL_KEY = 1", []],
+    ["a name with a type", "const QUILL_KEY: { sable?: string } = {}", [name("QUILL_KEY")]],
+    ["a name in camel case", "const quillKey = 1", [name("quillKey")]],
+    ["a name that only starts with a vendor", "const QUILLING_KEY = 1, quillterId = 2", []],
+    ["an exported name", "export const QUILL_KEY = 1", [name("QUILL_KEY")]],
+    ["a name exported in a list", "const QUILL_KEY = 1; export { QUILL_KEY }", [name("QUILL_KEY")]],
+    ["two constants in one statement", "const QUILL_KEY = 1, SABLE_KEY = 2", [name("QUILL_KEY"), name("SABLE_KEY", "sable")]],
+    ["a string", 'const KEY = "quill-api"', [value("KEY")]],
+    ["a neutral string", 'const KEY = "local-api"', []],
+    ["a string that only starts with a vendor", 'const KEY = "quilling", OTHER = "tranquill"', []],
+    ["a template without a substitution", "const KEY = `quill`", [value("KEY")]],
+    ["a string behind as const", 'const KEY = "quill" as const', [value("KEY")]],
+    ["a string behind satisfies, brackets and !", 'const KEY = ("quill" satisfies string)!', [value("KEY")]],
+    ["a bare host name", 'const KEY = "api.quill.example"', [value("KEY")]],
+    ["a host service id", 'const KEY = "@cinatra-ai/host:quill"', [value("KEY")]],
+    ["a package name", 'const KEY = "@example-org/quill"', [value("KEY")]],
+    ["one vendor in name and value", 'const QUILL_KEY = "quill"', [name("QUILL_KEY"), value("QUILL_KEY")]],
+    ["two vendors in name and value", 'const QUILL_KEY = "sable"', [name("QUILL_KEY"), value("QUILL_KEY", "sable")]],
+    ["two vendors in one name", "const QUILL_BRISK_KEY = 1", [name("QUILL_BRISK_KEY", "brisk")]],
+    ["a value with a space", 'const KEY = "use quill"', []],
+    ["a web link with https", 'const KEY = "https://quill.example"', []],
+    ["a web link with another scheme", 'const KEY = "wss://quill.example"', []],
+    ["a web link without a scheme", 'const KEY = "//cdn.quill.example/x.js"', []],
+    ["a template with a substitution", "const KEY = `quill-${other}`", []],
+    ["a string in an object", 'const KEY = { key: "quill" }', []],
+    ["a string in a list", 'const KEY = ["quill"]', []],
+    ["an arrow function", "const quillRun = () => 1", []],
+    ["a function expression", "const quillRun = (function () {})", []],
+    ["let", 'let QUILL_KEY = "quill"', []],
+    ["var", 'var QUILL_KEY = "quill"', []],
+    ["using", "using QUILL_CLIENT = open()", []],
+    ["await using", "await using QUILL_CLIENT = open()", []],
+    ["declare const", "declare const quill: string", []],
+    ["destructuring", "const { quill } = data", []],
+    ["a constant in a function", 'function run() { const QUILL_KEY = "quill" }', []],
+    ["a constant in a block", "{ const QUILL_KEY = 1 }", []],
+  ])("reads %s as the table says", (_case, text, expected) => {
+    expect(constants(text)).toEqual(expected);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/quill/run.ts", 1], ["src/app/quill/run.ts", 1], ["packages/quill-tools/src/run.ts", 1],
+    ["packages/sample/src/run.mjs", 1], ["src/lib/build/run.ts", 0], ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0],
+    ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0], ["migrations/core/run.mjs", 0],
+  ])("reads the constants of %s: %i", (path, count) => {
+    expect(constants("const QUILL_KEY = 1", path)).toEqual(count ? [name("QUILL_KEY")] : []);
+  });
+
+  it("reports a constant also when another rule reports the same line", () => {
+    const sdk = "packages/sdk-sample/src/types.ts";
+    const found = inspect({ [sdk]: "const QUILL_CONFIG: { sable?: string } = {};", [file]: 'const KEY = "@cinatra-ai/host:quill"' });
+    expect(found.violations.filter((f) => f.rule === CONSTANT || f.rule === MEMBER || f.rule === HOST).map((f) => [f.file, f.rule]).sort()).toEqual([
+      [sdk, CONSTANT], [sdk, MEMBER], [file, HOST], [file, CONSTANT],
+    ].sort());
+  });
+
+  it("keeps a recorded shorter constant match when a longer name is declared", () => {
+    const files = { [file]: "const QUILL_LOGIN = 1" };
+    expect(scan(CONSTANT, files)).toEqual([`${file}::constant QUILL_LOGIN carries quillLogin`]);
+    const key = `${file}::constant QUILL_LOGIN carries quill`;
+    expect(inspect(files, [{ rule: CONSTANT, key }]).violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
+  });
+
+  // The host of public package archives, whose download stays in core.
+  const archiveHosts = [
+    "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
+    "packages/skills/src/repository-package-intake.ts::constant GITHUB_ROAD_HOST carries github",
+    "packages/skills/src/repository-package-intake.ts::value of constant GITHUB_ROAD_HOST carries github",
+    "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
+  ].map((key) => `${CONSTANT}::${key}`);
+
+  it("matches all five ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {
@@ -9452,7 +9569,9 @@ describe("core/extension border — four more vendor name positions", () => {
       const entries = doc.entries.filter((row) => row.rule === rule);
       const keys = findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
-      for (const row of entries) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
+      // A row without a removing issue is one of the permitted places. Fewer of them is fine.
+      const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
+      expect(stays.filter((key) => !archiveHosts.includes(key))).toEqual([]);
     }
   }, 120_000);
 

@@ -47,6 +47,21 @@
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
 // *.fixture.*, *.mock.*, vitest.*, vite.config.*, playwright.config.*); no product file stands in them today.
 //
+// UNUSED STEP KINDS (rule `unused-step-kind`): walkProductFiles under src/ and packages/ reads
+// .ts, .tsx, .mts, .cts, .js, .jsx, .mjs and .cjs, with the SKIP_DIRS, GENERATED_PATHS,
+// FIXTURE_PATHS and isProductFile exclusions. At any depth scanStepScreenKindTables reads the
+// object literal keys of variables whose identifiers end in KIND_TABLE or KindTable (excluding
+// for-in and for-of bindings), including shorthand and computed keys resolved by kindTableEntries.
+// Unreadable entries still fail under pack-step-kind-in-core.
+// Each key must equal a string at cinatra.fieldRenderers[].kind in
+// extensions/<scope without @>/<name>/package.json for some packages[].packageName in either
+// cinatra-required-extensions.lock.json or cinatra-dev-extensions.lock.json. Missing or unreadable
+// pinned manifests fail closed. Direct registrations, later writes, aliases, flow files and
+// runtime-only installations do not enter this comparison.
+// The ledger records three kinds (cinatra#5849): wayflow-setup-form, which agents installed at
+// runtime declare to identify setup forms, and final-list-review and scrape-schema-review, which
+// no pinned agent declares any more and a later change removes.
+//
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
 // and unbounded-injected-service-member check SDK service declarations (cinatra#7329).
@@ -264,6 +279,8 @@
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
 // per owner and an id once.
+//
+// MODULE CONSTANTS (cinatra#7326): read top-level constant names and plain string values.
 //
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
@@ -1202,6 +1219,7 @@ export function kindMatchedPacks(kind, packs) {
 /** `single-family-step-kind-in-core` (cinatra#5364): the rule id of the kinds that exist for one
  *  extension family, found from what the pinned extensions declare, not from the kind's name. */
 export const SINGLE_FAMILY_KIND_RULE = "single-family-step-kind-in-core";
+export const UNUSED_STEP_KIND_RULE = "unused-step-kind";
 
 /** The step kinds that exist for one extension family (cinatra#5364), derived from the manifests of
  *  the pinned extensions (`manifests`: Map<package name, parsed package.json>). Nothing is listed by
@@ -1215,8 +1233,9 @@ export const SINGLE_FAMILY_KIND_RULE = "single-family-step-kind-in-core";
  *  (the users' dependents, transitively). A kind exists for one family when one package of that set
  *  reaches every other member of it: one extension and what it is built from. A kind that two
  *  unrelated extensions use (no package reaches both) is shared, and a kind no extension uses is not
- *  read here. Returns Map<kind, sorted users> for the single-family kinds only. */
-export function singleFamilyStepKinds(manifests) {
+ *  read here. Returns Map<kind, sorted users> for the single-family kinds only. When supplied,
+ *  declaredKinds collects every binding kind before the family filter. */
+export function singleFamilyStepKinds(manifests, declaredKinds) {
   const graph = familyGraph(manifests);
   const users = new Map();
   for (const [name, m] of manifests) {
@@ -1224,6 +1243,7 @@ export function singleFamilyStepKinds(manifests) {
     if (!Array.isArray(bindings)) continue;
     for (const b of bindings) {
       if (typeof b?.kind !== "string") continue;
+      declaredKinds?.add(b.kind);
       const u = users.get(b.kind) ?? new Set();
       u.add(name);
       for (const x of [b.id, b.declaredBy]) {
@@ -1313,8 +1333,8 @@ export function singleFamilyUsers(users, graph) {
 /** The single-family step kinds of the pinned extensions (cinatra#5364): the manifest of each
  *  package the two locks name, read from `extensions/<scope without @>/<name>/package.json` as
  *  loadDeclaredTypeIds reads it. FAIL CLOSED: a locked package without a readable manifest throws. */
-export function loadSingleFamilyStepKinds(repoRoot) {
-  return singleFamilyStepKinds(readLockedManifests(repoRoot, "the step kinds the extensions declare"));
+export function loadSingleFamilyStepKinds(repoRoot, declaredKinds) {
+  return singleFamilyStepKinds(readLockedManifests(repoRoot, "the step kinds the extensions declare"), declaredKinds);
 }
 
 /** The manifest of each package the two locks name (Map<package name, parsed package.json>), read
@@ -1751,7 +1771,7 @@ export function kindTableShapeDefect(decl) {
  *  its detail the pinned package(s) whose words it carries
  *  (`gmail-sender (@cinatra-ai/gmail-connector)`). Returns the findings and
  *  the number of kind tables the file declares. */
-export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds = new Map() }) {
+export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds = new Map(), declaredKinds }) {
   if (!/(?:KIND_TABLE|KindTable)/.test(text)) return { findings: [], tables: 0 };
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const runs = packStepWordRuns(packs);
@@ -1787,6 +1807,15 @@ export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds 
       if (entry.unreadable !== undefined) {
         unreadable(entry.unreadable, entry.node);
         continue;
+      }
+      if (declaredKinds && !declaredKinds.has(entry.kind)) {
+        findings.push(finding(
+          UNUSED_STEP_KIND_RULE,
+          file,
+          lineAt(entry.node),
+          occurrenceDetail(counts, UNUSED_STEP_KIND_RULE, entry.kind),
+          "no pinned extension declares this step-screen kind in cinatra.fieldRenderers",
+        ));
       }
       const run = kindCrossesBorder(entry.kind, runs);
       // cinatra#5364: a kind with no pack word that exists for one extension family. A kind the
@@ -5368,11 +5397,12 @@ function plainStringValue(node) {
 
 /** The module-level `const` declarations of a source file with an identifier name (top-level
  *  `const` and `export const` statements, not `declare const`, which declares no value of the
- *  module), as { decl, exported } (`exported`: the statement carries an inline `export`). */
+ *  module), as { decl, exported } (`exported`: the statement carries an inline `export`). `await using`
+ *  shares a flag bit with `const`, so the whole block-scope kind is compared. */
 function moduleLevelConsts(sf) {
   const out = [];
   for (const st of sf.statements) {
-    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+    if (!ts.isVariableStatement(st) || (st.declarationList.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) continue;
     const mods = ts.getModifiers(st) ?? [];
     if (mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) continue;
     const exported = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
@@ -5697,6 +5727,7 @@ export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
+export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5728,12 +5759,36 @@ function positionFinding({ rule, file, line, label, message, suffix = "" }, name
   return candidates[0].f;
 }
 
+// With a scheme or without one: `https://…`, `wss://…`, `//…`.
+const WEB_LINK_RE = /^(?:[a-z][a-z\d+.-]*:)?\/\//i;
+
+/** One finding for a constant's name and one for its value, whatever another rule reports there. */
+function moduleConstantFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  for (const { decl } of moduleLevelConsts(sf)) {
+    const init = unwrap(decl.initializer);
+    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) continue;
+    const name = decl.name.text;
+    const line = sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1;
+    const add = (label, text) => {
+      const names = positionMatches(text, combined);
+      if (names.length) out.push(positionFinding({
+        rule: VENDOR_MODULE_CONSTANT_RULE, file, line, label, message: "core names a constant after an outside vendor",
+      }, names, baselineKeys));
+    };
+    add(`constant ${name}`, name);
+    const value = plainStringValue(init);
+    if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value);
+  }
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
-  const out = [];
+  const out = moduleConstantFindings(file, sf, combined, baselineKeys);
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -6029,6 +6084,7 @@ export const KNOWN_RULES = new Set([
   "pack-shaped-core-domain",
   "pack-step-kind-in-core",
   "single-family-step-kind-in-core",
+  "unused-step-kind",
   "unbounded-port-member",
   "unbounded-host-service-member",
   "unbounded-injected-service-member",
@@ -6094,6 +6150,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
   "vendor-named-module-import",
+  "vendor-name-in-module-constant",
   // cinatra#7328, stages 1 through 3.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
@@ -6394,7 +6451,9 @@ export function scanRepository({
   // cinatra#5512: the capability skill names, by the same reader.
   const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
-  const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
+  // Fixtures supplying families bypass the manifest reading. Only the full reading knows shared kinds.
+  const declaredKinds = singleFamilyKinds == null ? new Set() : undefined;
+  const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot, declaredKinds);
   const aliases = productPathAliases(repoRoot);
   // cinatra#5354, `pack-flow-shape-in-core`: the shape values one extension family's flows name. It
   // runs where the vendor rule runs (the real run, and a fixture tree that passes neither `ports:
@@ -6491,7 +6550,7 @@ export function scanRepository({
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));
-      const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
+      const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families, declaredKinds });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
     }

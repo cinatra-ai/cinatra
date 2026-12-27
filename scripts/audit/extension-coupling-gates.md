@@ -92,7 +92,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      scope, taken from the two lock files); an object type id, or a namespace of
      one, that a pinned manifest claims; and a name in a core step-screen kind
      table or in a core `…TOOLS` set that carries a word run of a pinned
-     package name. For names and values that core holds for one extension family
+     package name. The `unused-step-kind` rule refuses any step-screen table key
+     absent from every pinned manifest’s `cinatra.fieldRenderers[].kind`.
+     For names and values that core holds for one extension family
      (cinatra#5354), it has four more rules: `single-family-step-kind-in-core`
      (a kind of a core step-screen kind table that only one extension family
      uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
@@ -1408,7 +1410,11 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). A count above the list fails, so a new mention in a listed file fails; a
+it). The optional `reasons` object pairs each sentence with a sorted list of
+files that have to name a pinned pack. Each file must be on the committed
+list and may have only one reason. A reason excuses no count and
+`--write-baseline` drops it when its last file goes.
+A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
 and, when a base is named, the base list's; a live count above that is refused
@@ -2703,12 +2709,15 @@ finding. The gate does not follow the table after its declaration. Code that
 defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
-Each finding names the pinned package(s) whose words it carries
-(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
-pack in the universe after it leaves the locks and the row stays until the
-kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
-gate's ledger, each naming the issue that removes it; the ledger's `rules`
-list names the rules it ratchets, a rule missing from the base's list is
+Each finding names the pinned packages whose words it carries, so a recorded
+pack stays in the universe after it leaves the locks until its kind is gone.
+A tree with no kind table fails closed. The `unused-step-kind` rule reads the
+same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
+a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
+which agents installed at runtime declare to identify setup forms, and
+`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+(cinatra#5849).
+The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an
 entry against the base. The rule set is append-only: every rule the base
 ratchets (its ledger's list, or for an older ledger the base copy of the gate

@@ -152,7 +152,7 @@ function requiredEdge(packageName: string, kind: AgentCatalogRecord["kind"] = "a
 
 /** The issue's exact catalog shape (src/lib/generated/extensions.server.ts). */
 const BLOG_CATALOG: AgentCatalogView = {
-  "@cinatra-ai/blog-draft-writer-agent": rec("@cinatra-ai/blog-draft-writer-agent", {
+  "@example/draft-writer-agent": rec("@example/draft-writer-agent", {
     displayName: "Blog Draft Writer Agent",
     dependencies: [requiredEdge("@cinatra-ai/context-selection-agent")],
   }),
@@ -192,7 +192,7 @@ function availabilityFor(
 describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)", () => {
   it("the issue's state: guardedOptional bundled agent, NO install row → not-installed (no Run)", () => {
     for (const pkg of [
-      "@cinatra-ai/blog-draft-writer-agent",
+      "@example/draft-writer-agent",
       "@cinatra-ai/blog-idea-generator-agent",
     ]) {
       const verdict = availabilityFor(pkg, {});
@@ -204,8 +204,8 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
   });
 
   it("installed agent whose REQUIRED dependency has no row → missing-required-dependency", () => {
-    const verdict = availabilityFor("@cinatra-ai/blog-draft-writer-agent", {
-      "@cinatra-ai/blog-draft-writer-agent": "active",
+    const verdict = availabilityFor("@example/draft-writer-agent", {
+      "@example/draft-writer-agent": "active",
     });
     expect(verdict.state).toBe("missing-required-dependency");
     if (verdict.state === "missing-required-dependency") {
@@ -221,8 +221,8 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
   });
 
   it("an ARCHIVED required dependency is missing too (archive beats presence)", () => {
-    const verdict = availabilityFor("@cinatra-ai/blog-draft-writer-agent", {
-      "@cinatra-ai/blog-draft-writer-agent": "active",
+    const verdict = availabilityFor("@example/draft-writer-agent", {
+      "@example/draft-writer-agent": "active",
       "@cinatra-ai/context-selection-agent": "archived",
     });
     expect(verdict.state).toBe("missing-required-dependency");
@@ -233,8 +233,8 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
 
   it("agent + its whole required closure installed → runnable (offered iff runnable)", () => {
     expect(
-      availabilityFor("@cinatra-ai/blog-draft-writer-agent", {
-        "@cinatra-ai/blog-draft-writer-agent": "active",
+      availabilityFor("@example/draft-writer-agent", {
+        "@example/draft-writer-agent": "active",
         "@cinatra-ai/context-selection-agent": "active",
       }).state,
     ).toBe("runnable");
@@ -242,8 +242,8 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
 
   it("an ARCHIVED agent stays archived (the #659 verdict is never re-labelled)", () => {
     expect(
-      availabilityFor("@cinatra-ai/blog-draft-writer-agent", {
-        "@cinatra-ai/blog-draft-writer-agent": "archived",
+      availabilityFor("@example/draft-writer-agent", {
+        "@example/draft-writer-agent": "archived",
       }).state,
     ).toBe("archived");
   });
@@ -347,16 +347,16 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
     // record no longer describes: the dependency arm is skipped, not guessed.
     expect(
       availabilityFor(
-        "@cinatra-ai/blog-draft-writer-agent",
-        { "@cinatra-ai/blog-draft-writer-agent": "active" },
+        "@example/draft-writer-agent",
+        { "@example/draft-writer-agent": "active" },
         { templateVersion: "0.9.9" },
       ).state,
     ).toBe("runnable");
     // The SAME version is still evaluated.
     expect(
       availabilityFor(
-        "@cinatra-ai/blog-draft-writer-agent",
-        { "@cinatra-ai/blog-draft-writer-agent": "active" },
+        "@example/draft-writer-agent",
+        { "@example/draft-writer-agent": "active" },
         { templateVersion: "0.1.2" },
       ).state,
     ).toBe("missing-required-dependency");
@@ -366,7 +366,7 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
     // One per-package verdict cannot speak for two builds.
     expect(
       resolveAgentRunAvailability({
-        packageName: "@cinatra-ai/blog-draft-writer-agent",
+        packageName: "@example/draft-writer-agent",
         effectiveStatus: "active",
         templateVersion: "0.1.2",
         versionAmbiguous: true,
@@ -378,7 +378,7 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
     // The not-installed arm is version-independent and still applies.
     expect(
       resolveAgentRunAvailability({
-        packageName: "@cinatra-ai/blog-draft-writer-agent",
+        packageName: "@example/draft-writer-agent",
         effectiveStatus: undefined,
         templateVersion: "0.1.2",
         versionAmbiguous: true,
@@ -390,13 +390,13 @@ describe("resolveAgentRunAvailability (pure provisioning decision, cinatra#2605)
   });
 
   it("an UNREADABLE catalog degrades to the lifecycle rule — and never resurrects an archive", () => {
-    expect(availabilityFor("@cinatra-ai/blog-draft-writer-agent", {}, { catalog: null }).state).toBe(
+    expect(availabilityFor("@example/draft-writer-agent", {}, { catalog: null }).state).toBe(
       "runnable",
     );
     expect(
       availabilityFor(
-        "@cinatra-ai/blog-draft-writer-agent",
-        { "@cinatra-ai/blog-draft-writer-agent": "archived" },
+        "@example/draft-writer-agent",
+        { "@example/draft-writer-agent": "archived" },
         { catalog: null },
       ).state,
     ).toBe("archived");
@@ -416,12 +416,12 @@ describe("resolveAgentRunAvailabilityMap (host wrapper: catalog + status reads)"
   it("reads the status of the required-closure targets too, in ONE call", async () => {
     const seen: string[][] = [];
     await resolveAgentRunAvailabilityMap(
-      [{ packageName: "@cinatra-ai/blog-draft-writer-agent", packageVersion: "0.1.2" }],
+      [{ packageName: "@example/draft-writer-agent", packageVersion: "0.1.2" }],
       deps({}, seen),
     );
     expect(seen).toHaveLength(1);
     expect(seen[0]).toEqual([
-      "@cinatra-ai/blog-draft-writer-agent",
+      "@example/draft-writer-agent",
       "@cinatra-ai/context-selection-agent",
     ]);
   });
@@ -429,13 +429,13 @@ describe("resolveAgentRunAvailabilityMap (host wrapper: catalog + status reads)"
   it("maps the issue's two agents to not-installed and a provisioned one to runnable", async () => {
     const map = await resolveAgentRunAvailabilityMap(
       [
-        { packageName: "@cinatra-ai/blog-draft-writer-agent", packageVersion: "0.1.2" },
+        { packageName: "@example/draft-writer-agent", packageVersion: "0.1.2" },
         { packageName: "@cinatra-ai/blog-idea-generator-agent", packageVersion: "0.1.2" },
         { packageName: "@cinatra-ai/author-agent", packageVersion: "0.1.1" },
       ],
       deps({}),
     );
-    expect(map.get("@cinatra-ai/blog-draft-writer-agent")?.state).toBe("not-installed");
+    expect(map.get("@example/draft-writer-agent")?.state).toBe("not-installed");
     expect(map.get("@cinatra-ai/blog-idea-generator-agent")?.state).toBe("not-installed");
     expect(map.get("@cinatra-ai/author-agent")?.state).toBe("runnable");
   });
@@ -443,20 +443,20 @@ describe("resolveAgentRunAvailabilityMap (host wrapper: catalog + status reads)"
   it("two templates of one package at DIFFERENT versions: no cross-attributed dependency verdict", async () => {
     const map = await resolveAgentRunAvailabilityMap(
       [
-        { packageName: "@cinatra-ai/blog-draft-writer-agent", packageVersion: "0.1.2" },
-        { packageName: "@cinatra-ai/blog-draft-writer-agent", packageVersion: "0.9.9" },
+        { packageName: "@example/draft-writer-agent", packageVersion: "0.1.2" },
+        { packageName: "@example/draft-writer-agent", packageVersion: "0.9.9" },
       ],
-      deps({ "@cinatra-ai/blog-draft-writer-agent": "active" }),
+      deps({ "@example/draft-writer-agent": "active" }),
     );
     // Installed at BOTH versions with the dependency missing: the 0.1.2 record's
     // edges must not be attributed to the 0.9.9 template, so the dependency arm
     // is skipped rather than guessed.
-    expect(map.get("@cinatra-ai/blog-draft-writer-agent")?.state).toBe("runnable");
+    expect(map.get("@example/draft-writer-agent")?.state).toBe("runnable");
   });
 
   it("fail-OPEN on a canonical-store outage — every input runnable, even a gated one", async () => {
     const map = await resolveAgentRunAvailabilityMap(
-      [{ packageName: "@cinatra-ai/blog-draft-writer-agent" }],
+      [{ packageName: "@example/draft-writer-agent" }],
       {
         readCatalog: async () => BLOG_CATALOG,
         isBlockingEdge: isInstallBlockingEdge,
@@ -465,13 +465,13 @@ describe("resolveAgentRunAvailabilityMap (host wrapper: catalog + status reads)"
         },
       },
     );
-    expect(map.get("@cinatra-ai/blog-draft-writer-agent")?.state).toBe("runnable");
+    expect(map.get("@example/draft-writer-agent")?.state).toBe("runnable");
   });
 
   it("an unreadable CATALOG keeps a proven archive refused (the two failures are independent)", async () => {
     const map = await resolveAgentRunAvailabilityMap(
       [
-        { packageName: "@cinatra-ai/blog-draft-writer-agent" },
+        { packageName: "@example/draft-writer-agent" },
         { packageName: "@cinatra-ai/blog-idea-generator-agent" },
       ],
       {
@@ -483,7 +483,7 @@ describe("resolveAgentRunAvailabilityMap (host wrapper: catalog + status reads)"
           ]),
       },
     );
-    expect(map.get("@cinatra-ai/blog-draft-writer-agent")?.state).toBe("runnable");
+    expect(map.get("@example/draft-writer-agent")?.state).toBe("runnable");
     expect(map.get("@cinatra-ai/blog-idea-generator-agent")?.state).toBe("archived");
   });
 });
@@ -498,7 +498,7 @@ describe("gate consumers apply the SAME provisioning rule (no per-surface drift)
   it("agent_list discovery (partitionRunnableAgentPackages) drops a not-installed agent", async () => {
     const kept = await partitionRunnableAgentPackages(
       [
-        { packageName: "@cinatra-ai/blog-draft-writer-agent", packageVersion: "0.1.2" },
+        { packageName: "@example/draft-writer-agent", packageVersion: "0.1.2" },
         { packageName: "@cinatra-ai/author-agent", packageVersion: "0.1.1" },
         { packageName: null },
       ],
@@ -509,22 +509,22 @@ describe("gate consumers apply the SAME provisioning rule (no per-surface drift)
 
   it("agent_run execution refuses with a state-specific, actionable message", async () => {
     const notInstalled = await assertAgentPackageRunnable(
-      "@cinatra-ai/blog-draft-writer-agent",
-      "blog-draft-writer",
+      "@example/draft-writer-agent",
+      "draft-writer",
       { ...catalogDeps, packageVersion: "0.1.2" },
     );
-    expect(notInstalled?.error).toMatch(/Agent is not installed: blog-draft-writer/);
+    expect(notInstalled?.error).toMatch(/Agent is not installed: draft-writer/);
     expect(notInstalled?.error).toMatch(/opt-in/);
 
     const missingDep = await assertAgentPackageRunnable(
-      "@cinatra-ai/blog-draft-writer-agent",
-      "blog-draft-writer",
+      "@example/draft-writer-agent",
+      "draft-writer",
       {
         ...catalogDeps,
         packageVersion: "0.1.2",
         readStatus: async () =>
           new Map<string, "active" | "archived">([
-            ["@cinatra-ai/blog-draft-writer-agent", "active"],
+            ["@example/draft-writer-agent", "active"],
           ]),
       },
     );

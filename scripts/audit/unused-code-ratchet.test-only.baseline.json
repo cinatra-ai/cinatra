@@ -968,96 +968,6 @@
     ],
     [
       "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SETUP_PAGE_COMPONENTS"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SETUP_PAGE_LIMITS"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageActionButtonNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageCheck"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageColumnsNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageComponent"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageFieldNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageLeafNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageRefusal"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageRefusalCode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageSecretFieldNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageSelectOption"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageStatusCardNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageTabNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageTabsNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "SetupPageTextNode"
-    ],
-    [
-      "exports",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "checkSetupPage"
-    ],
-    [
-      "exports",
       "packages/sdk-ui/src/ui/alert.tsx",
       "Alert"
     ],
@@ -1105,6 +1015,21 @@
       "exports",
       "packages/sdk-ui/src/ui/empty.tsx",
       "EmptyTitle"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/select.tsx",
+      "SelectGroup"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/select.tsx",
+      "SelectLabel"
+    ],
+    [
+      "exports",
+      "packages/sdk-ui/src/ui/select.tsx",
+      "SelectSeparator"
     ],
     [
       "exports",
@@ -4225,11 +4150,6 @@
       "files",
       "packages/llm/src/step-tool-offer-policy.ts",
       "step-tool-offer-policy.ts"
-    ],
-    [
-      "files",
-      "packages/sdk-ui/src/setup-page-nodes.ts",
-      "setup-page-nodes.ts"
     ],
     [
       "files",

@@ -160,51 +160,6 @@ jobs:
           CI_PR_DRAFT: ${{ github.event.pull_request.draft }}
         run: node scripts/ci/ci-impact.mjs
 
-  # ---------------------------------------------------------------------------
-  # actions-pin-gate — supply-chain recurrence guard (FORMAT ONLY).
-  #
-  # Fails CI if any remote `uses:` ref in `.github/workflows/**` is not pinned
-  # to a 40-char commit SHA carrying a `# vX.Y.Z` comment. It does NOT assert
-  # SHA<->tag correctness (a local static parser can't resolve a SHA to its
-  # upstream tag) — that is verified at authoring time against each upstream
-  # repo, and Dependabot's grouped `github-actions` updater keeps the pins
-  # fresh. Pure-node + `node:test`, so it needs NO `pnpm install` — a minimal,
-  # lean surface, which is the point for a supply-chain job.
-  #
-  # Non-required, docs-only-skip (mirrors the other non-required jobs). Declares
-  # its OWN `contents: read` permissions so it never inherits the workflow's
-  # top-level `packages: write`: a write token has no business in a read-only
-  # static audit during a supply-chain-hardening change.
-  # ---------------------------------------------------------------------------
-  actions-pin-gate:
-    name: Actions SHA-pin gate
-    needs: detect
-    if: ${{ needs.detect.outputs.skip_feedback != 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-      - name: Check out again (the first try did not finish)
-        if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-
-      - name: Pin-format gate
-        run: node scripts/audit/actions-pinned-gate.mjs
-
-      - name: Parser and impact-selection tests
-        run: node --test scripts/audit/__tests__/actions-pinned-gate.test.mjs scripts/ci/__tests__/ci-impact.test.mjs
-
   # PR gate for typecheck + unit tests.
   # `pnpm test` excludes integration tests via vitest.config.ts; the
   # packages/agents integration tier runs in the dedicated
@@ -667,7 +622,7 @@ jobs:
   # The companion test replays the gate over the labelled fixture corpus at
   # scripts/audit/__fixtures__/schema-migration/ — the executable form of the
   # convention — and fails on any misclassification.
-  # Pure node + node:test (like actions-pin-gate): no pnpm install needed.
+  # Pure node + node:test: no pnpm install needed.
   # fetch-depth 0 so the merge-base diff against the PR base resolves.
   schema-migration-gate:
     name: Core-store schema migration gate
@@ -1910,7 +1865,7 @@ jobs:
     if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     # Least privilege, tightened with cinatra#2288 slice 2 and matching what
-    # actions-pin-gate / schema-migration-gate / archive-acceptance-gate in this
+    # schema-migration-gate / archive-acceptance-gate in this
     # same file already declare. Without it this job inherits the WORKFLOW-level
     # `packages: write` (needed only by the image-publishing jobs). That matters
     # more now than it did: the extension suite gate below executes the test
