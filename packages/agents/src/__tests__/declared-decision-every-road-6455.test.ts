@@ -26,6 +26,7 @@ const storeMock = vi.hoisted(() => ({
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => null),
+  transitionRunStatus: vi.fn(async () => undefined),
   resumeStoppedRun: vi.fn(async () => true),
   setAgentRunTokenHash: vi.fn(async () => undefined),
   RunTransitionError: class RunTransitionError extends Error {
