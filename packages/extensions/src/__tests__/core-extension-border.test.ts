@@ -7785,6 +7785,34 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     expect(readers("src/lib/f7.ts", `export * as catalog from ${C};\n`)).toEqual(one("src/lib/f7.ts"));
   });
 
+  it.each([
+    ["package name", 'require("@cinatra-ai/connectors-catalog");', true],
+    ["template without substitutions", "require(`@cinatra-ai/connectors-catalog`);", true],
+    ["exported subpath", 'require("@cinatra-ai/connectors-catalog/descriptors.mjs");', true],
+    ["local function", 'function require(name: string) { return name; } require("@cinatra-ai/connectors-catalog");', true],
+    ["computed argument", 'const name = "@cinatra-ai/connectors-catalog"; require(name);', false],
+    ["renamed createRequire result", 'const load = createRequire(import.meta.url); load("@cinatra-ai/connectors-catalog");', false],
+    ["alias of require", 'const load = require; load("@cinatra-ai/connectors-catalog");', false],
+    ["module.require", 'module.require("@cinatra-ai/connectors-catalog");', false],
+    ["require.resolve", 'require.resolve("@cinatra-ai/connectors-catalog");', false],
+    ["another package", 'require("@cinatra-ai/extensions");', false],
+  ] as const)("catalog require calls — %s", (_label, text, flagged) => {
+    const file = "src/lib/reader.ts";
+    expect(readers(file, text)).toEqual(flagged ? [`${READER} ${file}:1 ${CATALOG_DETAIL}`] : []);
+  });
+
+  it("skips Playwright configuration but reads a product module named playwright.ts", () => {
+    const text = 'import "@cinatra-ai/connectors-catalog";\n';
+    expect(readers("packages/foo/playwright.config.ts", text)).toEqual([]);
+    expect(readers("packages/foo/src/playwright.ts", text)).toEqual([`${READER} packages/foo/src/playwright.ts:1 ${CATALOG_DETAIL}`]);
+  });
+
+  it("skips .mock. files but reads a product module named mock.ts", () => {
+    const text = 'require("@cinatra-ai/connectors-catalog");\n';
+    expect(readers("packages/foo/src/catalog.mock.ts", text)).toEqual([]);
+    expect(readers("packages/foo/src/mock.ts", text)).toEqual([`${READER} packages/foo/src/mock.ts:1 ${CATALOG_DETAIL}`]);
+  });
+
   it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
     const keysOf = (text: string) =>
       !more.scanHandCatalogReaders
