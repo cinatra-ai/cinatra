@@ -961,7 +961,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     );
 
     expect(result.published).toBe(true);
-    // The package a template publish builds names its license, so it is recorded.
+    // The package a template publish builds names its license, so nothing in these checks stands against recording it.
     expect(result.checkRefusal).toBeNull();
     expect(result.license).toBe("MIT");
     const { createHash } = await import("node:crypto");

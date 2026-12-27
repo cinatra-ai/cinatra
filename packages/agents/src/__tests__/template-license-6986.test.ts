@@ -12,7 +12,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 // not sent without one. Real here: the publisher, the license check, the folder
 // lookup. The registry is served in this process.
 
-const state = vi.hoisted(() => ({ sourceRoot: "" }));
+const state = vi.hoisted(() => ({ sourceRoot: "", reads: [] as string[] }));
+vi.mock("@cinatra-ai/extensions/license-files", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@cinatra-ai/extensions/license-files")>();
+  return { ...real, readLicenseFile: (dir: string, name: string) => (state.reads.push(name), real.readLicenseFile(dir, name)) };
+});
 vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
   resolveDevExtensionSourceRoot: () => state.sourceRoot,
@@ -55,6 +59,7 @@ let work = "";
 beforeEach(async () => {
   held = [];
   sent = [];
+  state.reads = [];
   work = await mkdtemp(path.join(tmpdir(), "lantern-template-license-"));
   state.sourceRoot = path.join(work, "extensions");
 });
@@ -102,7 +107,7 @@ async function received(): Promise<{ dir: string; manifest: { license?: unknown 
 
 describe("cinatra#6986: the license of a package built from a stored template", () => {
   it("carries the declared entry and the license files byte for byte", async () => {
-    const text = Buffer.from([0xef, 0xbb, 0xbf, 0x4c, 0x69, 0x7a, 0xe9, 0x0d, 0x0a, 0xff]);
+    const text = Buffer.from([0xef, 0xbb, 0xbf, 0x4c, 0x69, 0x7a, 0xe9, 0x09, 0x0b, 0x0c, 0x0d, 0x0a, 0xff]);
     await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { "TERMS.txt": text, "LICENSE.md": "Lantern terms\n", "notes.txt": "not a license" });
 
     const result = await publish();
@@ -176,6 +181,14 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(sent).toEqual([]);
   });
 
+  it("the SPDX header of a source license file counts without an entry, and the call does not replace it", async () => {
+    await writeSource({}, { LICENSE: "SPDX-License-Identifier: MIT\n" });
+    expect(await publish({ license: "Lantern Commercial License" })).toMatchObject({ published: true, license: "MIT" });
+    const { dir, manifest } = await received();
+    expect(manifest).not.toHaveProperty("license");
+    expect(await readFile(path.join(dir, "LICENSE"), "utf8")).toBe("SPDX-License-Identifier: MIT\n");
+  });
+
   it("the license of the call does not stand in for a source that cannot be read", async () => {
     await writeSource({ license: "UNLICENSED" });
     await writeFile(path.join(state.sourceRoot, "lantern-ns", "lantern-courier-agent", "package.json"), '{ "license": "UNLICENSED"');
@@ -216,8 +229,58 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     await writeSource({ license: "SEE LICENSE IN TERMS.txt" }, { "TERMS.txt": `The terms.\nAKIA${"QZ7LANTERN2COURI"}\n` });
     await expect(publish()).rejects.toMatchObject({
       reason: "credential",
-      message: "A license file seems to hold a credential (TERMS.txt:2). Remove it, then publish again.",
+      message: "The package.json or a license file seems to hold a credential (TERMS.txt:2). Remove it, then publish again.",
     });
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    {
+      where: "the license object of the source",
+      secret: ["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJsYW50ZXJuIn0", "bGFudGVybi1zaWduZWQ"].join("."),
+      run: async (secret: string) => {
+        await writeSource({ license: { type: "MIT", url: `https://lantern.test/terms?token=${secret}` } });
+        return publish();
+      },
+    },
+    {
+      where: "the license of the call",
+      secret: "AKIA" + "QZ7LANTERN2COURI",
+      run: async (secret: string) => publish({ license: `Lantern License ${secret}` }),
+    },
+  ])("sends nothing when package.json would hold a credential from $where", async ({ secret, run }) => {
+    const outcome = (await run(secret).catch((error: unknown) => error)) as Error;
+    expect(outcome).toMatchObject({
+      reason: "credential",
+      message: expect.stringMatching(/^The package\.json or a license file seems to hold a credential \(package\.json:\d+\)\. Remove it, then publish again\.$/),
+    });
+    expect(outcome.message).not.toContain(secret);
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    { bytes: "control characters", text: [0x01, 0x02, 0x1b, 0x03] },
+    { bytes: "a delete character", text: [0x4c, 0x7f] },
+  ])("sends no license file without a file extension that holds $bytes", async ({ text }) => {
+    await writeSource({ license: "MIT" }, { LICENSE: Buffer.from(text) });
+    await expect(publish()).rejects.toMatchObject({
+      reason: "unreadable",
+      message: "The license file LICENSE is not a text file. Replace it with a plain text file, then publish again.",
+    });
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    { when: "beside a license name", manifest: { license: "MIT" }, call: {}, name: "LICENSE" },
+    { when: "without a license entry", manifest: {}, call: {}, name: "LICENSE" },
+    { when: "named by the call", manifest: {}, call: { license: "SEE LICENSE IN TERMS.txt" }, name: "TERMS.txt" },
+  ])("refuses a license file over 1 MiB without reading it ($when)", async ({ manifest, call, name }) => {
+    await writeSource(manifest, { [name]: "The terms.\n".padEnd(1_048_577) });
+    await expect(publish(call)).rejects.toMatchObject({
+      reason: "unreadable",
+      message: `The license file ${name} is too large to be checked for credentials. Make it 1 MiB or smaller, then publish again.`,
+    });
+    expect(state.reads).toEqual([]);
     expect(sent).toEqual([]);
   });
 

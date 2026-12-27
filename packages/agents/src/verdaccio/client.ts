@@ -14,7 +14,7 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -372,10 +372,23 @@ async function readTemplateLicense(
   const manifest = dir ? await readPackageManifest(dir) : null;
   if (!dir || manifest?.name !== packageName) return { entry: stated, files: [] };
 
+  // By size alone, before a license file is read: the detection reads them too.
+  const { MAX_SCAN_BYTES } = await import("../scan-package-siblings");
+  const listSmallEnough = async (entry: unknown) => {
+    const names = await listLicenseFiles(dir, entry);
+    for (const name of names) {
+      if ((await lstat(path.join(/* turbopackIgnore: true */ dir, name))).size > MAX_SCAN_BYTES) {
+        throw new LicenseDetectionRejectedError("unreadable", `The license file ${name} is too large to be checked for credentials. Make it 1 MiB or smaller, then publish again.`);
+      }
+    }
+    return names;
+  };
+  await listSmallEnough(manifest?.license);
+
   const found = await detectSpdxLicense(dir);
   const entry = found.tier === "reject" && found.reason === "missing" ? stated : manifest?.license;
   const files: TemplateLicense["files"] = [];
-  for (const name of await listLicenseFiles(dir, entry)) {
+  for (const name of await listSmallEnough(entry)) {
     files.push([name, await readLicenseFile(dir, name)]);
   }
   return { entry, files };
@@ -384,29 +397,24 @@ async function readTemplateLicense(
 /**
  * cinatra#6986 — check the manifest and source files before adding generated text. A
  * package without a license, or without the file its entry names, is refused; so
- * is a license file that holds a credential. Answers the license.
+ * is a package.json or license file that holds a credential. Answers the license.
  */
 async function checkPackedLicense(packageDir: string, licenseFiles: TemplateLicense["files"], acceptCopyleft: boolean): Promise<string> {
-  const { BINARY_EXTS, MAX_SCAN_BYTES, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  const { BINARY_EXTS, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
   for (const [name, bytes] of licenseFiles) {
-    if (BINARY_EXTS.has(path.extname(name).toLowerCase()) || bytes.includes(0)) {
+    // A text holds no control byte but tab, line feed, vertical tab, form feed and carriage return.
+    if (BINARY_EXTS.has(path.extname(name).toLowerCase()) || bytes.some((b) => b === 0x7f || (b < 0x20 && (b < 0x09 || b > 0x0d)))) {
       throw new LicenseDetectionRejectedError("unreadable", `The license file ${name} is not a text file. Replace it with a plain text file, then publish again.`);
-    }
-    if (bytes.byteLength > MAX_SCAN_BYTES) {
-      throw new LicenseDetectionRejectedError("unreadable", `The license file ${name} is too large to be checked for credentials. Make it 1 MiB or smaller, then publish again.`);
     }
   }
   const license = await detectSpdxLicense(packageDir);
   if (license.tier === "reject") throw new LicenseDetectionRejectedError(license.reason, license.message);
   if (license.tier === "copyleft" && !acceptCopyleft) throw new LicenseAcknowledgementRequiredError(license.spdxId);
-  if (licenseFiles.length > 0) {
-    const blockers = (await scanPackageSiblingFilesForLiteralSecrets(packageDir)).filter(
-      (f) => f.severity === "blocker" && licenseFiles.some(([name]) => f.location === name || f.location?.startsWith(`${name}:`)),
-    );
-    if (blockers.length > 0) {
-      const where = blockers.map((b) => b.location).join(", ");
-      throw new LicenseDetectionRejectedError("credential", `A license file seems to hold a credential (${where}). Remove it, then publish again.`);
-    }
+  // The folder holds only package.json and the license files here.
+  const blockers = (await scanPackageSiblingFilesForLiteralSecrets(packageDir)).filter((f) => f.severity === "blocker");
+  if (blockers.length > 0) {
+    const where = blockers.map((b) => b.location).join(", ");
+    throw new LicenseDetectionRejectedError("credential", `The package.json or a license file seems to hold a credential (${where}). Remove it, then publish again.`);
   }
   return license.spdxId;
 }
