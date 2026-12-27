@@ -64,6 +64,18 @@ export type LlmToolParameterSchema = {
   [key: string]: unknown;
 };
 
+/** `mimeType` is a bare `type/subtype` without parameters; its case does not matter. */
+export type LlmToolAnswerPart =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType: string; name: string; bytes: Uint8Array }
+  | { type: "file"; mimeType: string; name: string; bytes: Uint8Array };
+
+/** Return this literal from execute to opt into parts. Other results keep their JSON form. */
+export type LlmToolAnswer = {
+  readonly cinatraToolAnswer: 1;
+  readonly parts: readonly LlmToolAnswerPart[];
+};
+
 export type LlmFunctionTool = {
   type?: "function";
   name: string;
@@ -1093,10 +1105,39 @@ export type LlmAttachmentInputSurface = {
   readonly rules: readonly LlmAttachmentRule[];
 };
 
+/** First matching rule wins, with the same prefix and media syntax as
+ * LlmAttachmentRule. Answer types take precedence over message types. */
+export type LlmToolAnswerRule = {
+  readonly modelPrefixes: readonly string[];
+  readonly answerMimeTypes: readonly string[];
+  readonly messageMimeTypes?: readonly string[];
+  /** The largest picture or file, in bytes, as in LlmAttachmentRule. */
+  readonly maxBytes: number;
+};
+
+export type LlmToolAnswerInputSurface = {
+  readonly rules: readonly LlmToolAnswerRule[];
+};
+
+export type LlmToolAnswerInputValidation =
+  | { readonly ok: true; readonly value: LlmToolAnswerInputSurface }
+  | { readonly ok: false; readonly problems: readonly string[] };
+
+export type PreparedLlmToolAnswer = {
+  answer: LlmToolAnswerPart[];
+  message: LlmToolAnswerPart[];
+};
+
 // The check lives in `./llm-provider-contract`, the SDK module the host's
 // provider registry already loads, so reading a statement adds no module to the
 // host's routes; it is re-exported here beside the types it checks.
-export { validateLlmAttachmentInput } from "./llm-provider-contract";
+export {
+  LLM_TOOL_ANSWER_TEXT_LIMIT,
+  cutLlmToolAnswerText,
+  prepareLlmToolAnswer,
+  validateLlmAttachmentInput,
+  validateLlmToolAnswerInput,
+} from "./llm-provider-contract";
 export type { LlmAttachmentInputValidation } from "./llm-provider-contract";
 
 // ---------------------------------------------------------------------------
@@ -1152,6 +1193,8 @@ export interface LlmProviderAdapter {
    * value that fails the check hands no attachment to this provider as a file.
    */
   readonly attachmentInput?: LlmAttachmentInputSurface;
+  /** Absent or invalid rules give the model text only (cinatra#7742). */
+  readonly toolAnswerInput?: LlmToolAnswerInputSurface;
 
   /**
    * Generate an image from a text prompt.

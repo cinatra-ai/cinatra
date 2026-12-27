@@ -55,6 +55,10 @@ import { z } from "zod";
 import type {
   LlmAttachmentInputSurface,
   LlmAttachmentRule,
+  LlmToolAnswerInputValidation,
+  LlmToolAnswerPart,
+  LlmToolAnswerRule,
+  PreparedLlmToolAnswer,
 } from "./llm-provider-adapter-contract";
 
 // ===========================================================================
@@ -524,6 +528,34 @@ function stringListCopy(value: unknown): string[] | null {
   return copy.every((v) => typeof v === "string") ? (copy as string[]) : null;
 }
 
+function checkPrefixes(value: unknown, at: string, problems: string[]): string[] {
+  const prefixes = stringListCopy(value);
+  if (!prefixes?.length) {
+    problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
+    return [];
+  }
+  for (const p of prefixes) {
+    if (p.length === 0 || p !== p.toLowerCase()) {
+      problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
+    }
+  }
+  return prefixes;
+}
+
+function checkMimeTypes(value: unknown, at: string, problems: string[], nonEmpty = false): string[] {
+  const types = stringListCopy(value);
+  if (!types || (nonEmpty && !types.length)) {
+    problems.push(`${at} must be ${nonEmpty ? "a non-empty" : "a"} list of strings`);
+    return [];
+  }
+  for (const m of types) {
+    if (!ATTACHMENT_MIME_ENTRY.test(m)) {
+      problems.push(`${at}: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`);
+    }
+  }
+  return types;
+}
+
 function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
   const copies: LlmAttachmentRule[] = [];
   rules.forEach((rule: unknown, index) => {
@@ -534,28 +566,8 @@ function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
     }
     const r = rule as Record<string, unknown>;
     const before = problems.length;
-    const modelPrefixes = stringListCopy(r.modelPrefixes);
-    if (modelPrefixes === null || modelPrefixes.length === 0) {
-      problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
-    } else {
-      for (const p of modelPrefixes) {
-        if (p.length === 0 || p !== p.toLowerCase()) {
-          problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
-        }
-      }
-    }
-    const mimeTypes = stringListCopy(r.mimeTypes);
-    if (mimeTypes === null || mimeTypes.length === 0) {
-      problems.push(`${at}.mimeTypes must be a non-empty list of strings`);
-    } else {
-      for (const m of mimeTypes) {
-        if (!ATTACHMENT_MIME_ENTRY.test(m)) {
-          problems.push(
-            `${at}.mimeTypes: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`,
-          );
-        }
-      }
-    }
+    const modelPrefixes = checkPrefixes(r.modelPrefixes, at, problems);
+    const mimeTypes = checkMimeTypes(r.mimeTypes, `${at}.mimeTypes`, problems, true);
     const { maxBytes, nativeKind, cacheTtlMs, providerFileIdIsUrl } = r;
     if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
       problems.push(`${at}.maxBytes must be a positive whole number`);
@@ -572,8 +584,8 @@ function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
     if (problems.length > before) return;
     copies.push(
       Object.freeze({
-        modelPrefixes: Object.freeze(modelPrefixes as string[]),
-        mimeTypes: Object.freeze(mimeTypes as string[]),
+        modelPrefixes: Object.freeze(modelPrefixes),
+        mimeTypes: Object.freeze(mimeTypes),
         maxBytes: maxBytes as number,
         nativeKind: nativeKind as string,
         cacheTtlMs: cacheTtlMs as number,
@@ -614,4 +626,140 @@ export function validateLlmAttachmentInput(value: unknown): LlmAttachmentInputVa
       ],
     };
   }
+}
+
+// Tool answers (cinatra#7742). An empty answer list allows message-only models.
+export function validateLlmToolAnswerInput(value: unknown): LlmToolAnswerInputValidation {
+  try {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return { ok: false, problems: ["toolAnswerInput must be an object with a `rules` list"] };
+    }
+    const rules = (value as { rules?: unknown }).rules;
+    if (!Array.isArray(rules)) {
+      return { ok: false, problems: ["toolAnswerInput.rules must be a list"] };
+    }
+    const problems: string[] = [];
+    const copies: LlmToolAnswerRule[] = [];
+    Array.from(rules).forEach((rule: unknown, index) => {
+      const at = `toolAnswerInput.rules[${index}]`;
+      if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
+        problems.push(`${at} must be an object`);
+        return;
+      }
+      const r = rule as Record<string, unknown>;
+      const message = r.messageMimeTypes;
+      const maxBytes = r.maxBytes;
+      if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+        problems.push(`${at}.maxBytes must be a positive whole number`);
+      }
+      copies.push(Object.freeze({
+        modelPrefixes: Object.freeze(checkPrefixes(r.modelPrefixes, at, problems)),
+        answerMimeTypes: Object.freeze(checkMimeTypes(r.answerMimeTypes, `${at}.answerMimeTypes`, problems)),
+        ...(message === undefined ? {} : {
+          messageMimeTypes: Object.freeze(checkMimeTypes(message, `${at}.messageMimeTypes`, problems)),
+        }),
+        maxBytes: maxBytes as number,
+      }));
+    });
+    if (problems.length) return { ok: false, problems };
+    return { ok: true, value: Object.freeze({ rules: Object.freeze(copies) }) };
+  } catch {
+    return { ok: false, problems: ["toolAnswerInput could not be read"] };
+  }
+}
+
+export const LLM_TOOL_ANSWER_TEXT_LIMIT = 60_000;
+
+function cutTextPart(text: string, total: number, shown: number): string {
+  let end = LLM_TOOL_ANSWER_TEXT_LIMIT - shown;
+  // A pair can also straddle two text parts. Never leave a high surrogate at the cut.
+  if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+  return text.slice(0, end) + `\nThe tool answer was cut. Showing ${shown + end} of ${total} characters.`;
+}
+
+export function cutLlmToolAnswerText(text: string): string {
+  return text.length <= LLM_TOOL_ANSWER_TEXT_LIMIT ? text : cutTextPart(text, text.length, 0);
+}
+
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+function readPart(value: unknown): LlmToolAnswerPart {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const part = value as Record<string, unknown>;
+    const type = part.type;
+    if (type === "text") {
+      const text = part.text;
+      if (typeof text === "string") return { type, text };
+    } else if (type === "image" || type === "file") {
+      const { mimeType, name, bytes } = part;
+      if (
+        typeof mimeType === "string" && ATTACHMENT_MIME_ENTRY.test(asciiLower(mimeType)) &&
+        !mimeType.endsWith("/") && typeof name === "string" && bytes instanceof Uint8Array
+      ) {
+        return { type, mimeType, name, bytes };
+      }
+    }
+  }
+  throw new TypeError("Invalid tool answer part");
+}
+
+/** Only tool-authored text spends the shared budget. Routing notes always survive. */
+export function prepareLlmToolAnswer(value: unknown, input: unknown, modelId: string): PreparedLlmToolAnswer {
+  const textOnly = (text: string): PreparedLlmToolAnswer => ({ answer: [{ type: "text", text }], message: [] });
+  const unreadable = () => textOnly("The tool's answer could not be read.");
+  let parts: LlmToolAnswerPart[];
+  try {
+    if (value === null || (typeof value !== "object" && typeof value !== "function") ||
+        !("cinatraToolAnswer" in value)) {
+      return textOnly(cutLlmToolAnswerText(JSON.stringify(value) ?? "null"));
+    }
+    if (value.cinatraToolAnswer !== 1 || Array.isArray(value) || !("parts" in value)) return unreadable();
+    const list = value.parts;
+    if (!Array.isArray(list) || !list.length) return unreadable();
+    parts = Array.from(list, readPart);
+  } catch {
+    return unreadable();
+  }
+
+  const checked = validateLlmToolAnswerInput(input);
+  const model = asciiLower(modelId);
+  const rule = checked.ok
+    ? checked.value.rules.find((r) => r.modelPrefixes.some((p) => model.startsWith(p)))
+    : undefined;
+  const total = parts.reduce((n, part) => n + (part.type === "text" ? part.text.length : 0), 0);
+  const answer: LlmToolAnswerPart[] = [];
+  const message: LlmToolAnswerPart[] = [];
+  let shown = 0;
+  let cut = false;
+  for (const part of parts) {
+    if (part.type === "text") {
+      if (cut) continue;
+      const remaining = LLM_TOOL_ANSWER_TEXT_LIMIT - shown;
+      if (total > LLM_TOOL_ANSWER_TEXT_LIMIT && part.text.length >= remaining) {
+        answer.push({ type: "text", text: cutTextPart(part.text, total, shown) });
+        cut = true;
+      } else {
+        answer.push(part);
+        shown += part.text.length;
+      }
+      continue;
+    }
+    const mime = asciiLower(part.mimeType);
+    const accepts = (entry: string) => entry.endsWith("/") ? mime.startsWith(entry) : mime === entry;
+    const inAnswer = rule?.answerMimeTypes.some(accepts) ?? false;
+    if (!rule || (!inAnswer && !rule.messageMimeTypes?.some(accepts))) {
+      answer.push({ type: "text", text: `This model cannot open ${part.name} (${part.mimeType}).` });
+    } else if (part.bytes.byteLength > rule.maxBytes) {
+      const sizes = `${part.bytes.byteLength} bytes; at most ${rule.maxBytes}`;
+      answer.push({ type: "text", text: `${part.name} is too large for this model (${sizes}).` });
+    } else if (inAnswer) {
+      answer.push(part);
+    } else {
+      message.push(part);
+      answer.push({ type: "text", text: `${part.name} follows in the next message.` });
+    }
+  }
+  return { answer, message };
 }
