@@ -537,6 +537,13 @@ body {
   margin-inline-end: -0.08em;
 }
 
+/* A toast has the font of the page. The library names system fonts on its
+   container, from a stylesheet it adds at run time, so this selector is one
+   attribute stronger. */
+[data-sonner-toaster][data-sonner-theme] {
+  font-family: inherit;
+}
+
 /* THE TOAST'S CLOSE SITS BESIDE COPY, INSIDE THE TOAST.
    The ratified drawing describes a toast as the popover surface, a
    status-coloured border and matching text, the type's icon leading, and Copy
