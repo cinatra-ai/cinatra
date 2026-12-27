@@ -205,9 +205,12 @@ describe("a gate's comparison base follows the event", () => {
 describe("queue reuse in the main build", () => {
   const workflow = parseYaml(read("build-image.yml"));
   const { jobs } = workflow;
-  // The only place that reads the queue's answer: the build job hands every
-  // result and output it waits on to its gate script.
+  // The only places that read the queue's answer: `detect` declares its two
+  // outputs, and the build job hands every result and output it waits on to its
+  // gate script.
   const READS_OF_THE_ANSWER = [
+    "jobs.detect.outputs.tested_in_group",
+    "jobs.detect.outputs.group_run",
     "jobs.build.steps.Gate every selected prerequisite and explain intentional skips.env.CI_NEEDS",
   ];
   // Jobs with a condition of their own: the image path, the three jobs that
@@ -244,48 +247,51 @@ describe("queue reuse in the main build", () => {
     }));
   };
 
-  // The places whose expression reads the answer, among `if`, `with` and `env`
-  // of the workflow, its jobs and their steps. An `if` is an expression as a
-  // whole; in `with` and `env` only what stands between ${{ and }} is one.
+  // The places of a workflow whose expression reads the answer, in every value
+  // of it. An `if` is an expression as a whole; in any other value only what
+  // stands between ${{ and }} is one.
   const READS = /\b(?:tested_in_group|group_run)\b|\btoJSON\(\s*needs\b/;
-  const readers = ({ jobs: all, ...top }) => {
-    const found = [];
-    const look = (place, owner) => {
-      if (owner.if !== undefined && READS.test(String(owner.if))) found.push(`${place}if`);
-      for (const block of ["with", "env"]) {
-        for (const [name, value] of Object.entries(owner[block] ?? {})) {
-          const expressions = String(value).match(/\$\{\{[\s\S]*?\}\}/g) ?? [];
-          if (expressions.some((expression) => READS.test(expression))) found.push(`${place}${block}.${name}`);
-        }
-      }
-    };
-    look("", top);
-    for (const [id, job] of Object.entries(all)) {
-      look(`jobs.${id}.`, job);
-      for (const [index, step] of (job.steps ?? []).entries()) look(`jobs.${id}.steps.${step.name ?? index}.`, step);
+  const readers = (value, place = []) => {
+    if (value && typeof value === "object") {
+      return Object.entries(value).flatMap(([key, inner]) =>
+        readers(inner, [...place, Array.isArray(value) ? (inner?.name ?? key) : key]));
     }
-    return found;
+    const text = String(value);
+    const expressions = place.at(-1) === "if" ? [text] : (text.match(/\$\{\{[\s\S]*?\}\}/g) ?? []);
+    return expressions.some((expression) => READS.test(expression)) ? [place.join(".")] : [];
   };
 
   it("reads the queue's answer in the recorded places only", () => {
     expect(readers(workflow)).toEqual(READS_OF_THE_ANSWER);
   });
 
-  it("sees a read in a condition or a value, and none in a name or plain text", () => {
+  it("turns red for a run script that reads the answer", () => {
+    const planted = structuredClone(workflow);
+    planted.jobs.test.steps.push({ name: "planted", run: 'test -z "${{ needs.detect.outputs.group_run }}"' });
+    expect(readers(planted)).toContain("jobs.test.steps.planted.run");
+    expect(readers(planted)).not.toEqual(READS_OF_THE_ANSWER);
+  });
+
+  it("sees a read in a condition or in any expression, and none in plain text", () => {
     const sample = parseYaml([
       "jobs:",
       "  a:",
       "    if: needs.detect.outputs.group_run != ''",
+      "    environment: ${{ needs.detect.outputs.group_run }}",
+      "    strategy: { matrix: { x: \"${{ toJSON(needs) }}\" } }",
       "    env: { NOTE: tested_in_group is only mentioned }",
       "    steps:",
       "      - name: Explain tested_in_group",
       "        run: echo group_run",
-      "      - if: ${{ needs.detect.outputs.tested_in_group != 'true' }}",
+      "      - name: Report ${{ needs.detect.outputs.group_run }}",
+      "        if: ${{ needs.detect.outputs.tested_in_group != 'true' }}",
       "        run: exit 0",
       "      - uses: owner/action@v1",
       "        with: { answer: \"${{ needs['detect'].outputs['group_run'] }}\" }",
     ].join("\n"));
-    expect(readers(sample)).toEqual(["jobs.a.if", "jobs.a.steps.1.if", "jobs.a.steps.2.with.answer"]);
+    const step = "jobs.a.steps.Report ${{ needs.detect.outputs.group_run }}";
+    expect(readers(sample)).toEqual(["jobs.a.if", "jobs.a.environment", "jobs.a.strategy.matrix.x",
+      `${step}.name`, `${step}.if`, "jobs.a.steps.2.with.answer"]);
   });
 
   it("gives every job without a condition of its own one that follows a skip output", () => {
