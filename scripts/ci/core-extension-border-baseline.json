@@ -27,6 +27,7 @@
     "skill-legacy-exception",
     "unbounded-port-member",
     "unbounded-host-service-member",
+    "unbounded-injected-service-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
@@ -691,11 +692,6 @@
         "src/lib/blog/store.ts": 1605,
         "src/lib/blog/wordpress.ts": 465
       }
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/agent-ui-protocol/src/renderable-views/content-change-proposal.ts::drupal, wordpress (array literal)",
-      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -1841,6 +1837,16 @@
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
       "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-injected-service-member",
+      "key": "packages/sdk-extensions/src/connector-config.ts::ExtensionConnectorConfigStore: get < T > ( packageId : string , key : string , fallback : T ) : T",
+      "reason": "The connector configuration store that the host wires into the SDK reads under a free key string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329)."
+    },
+    {
+      "rule": "unbounded-injected-service-member",
+      "key": "packages/sdk-extensions/src/connector-config.ts::ExtensionConnectorConfigStore: set ( packageId : string , key : string , value : unknown ) : void",
+      "reason": "The connector configuration store that the host wires into the SDK writes an untyped value under a free key string. It stood in the SDK when this rule landed (cinatra#7329)."
     },
     {
       "rule": "unbounded-port-member",
@@ -5081,41 +5087,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/register-anthropic-skill-reconcile-runtime.ts::export bindAnthropicSkillReconcileRuntime carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallInput carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallPin carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedInstallResult carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubSuppliedPackagePreview carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export GitHubTreeClient carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export installGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/repository-supplied-install.ts::export previewGitHubSuppliedPackage carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
