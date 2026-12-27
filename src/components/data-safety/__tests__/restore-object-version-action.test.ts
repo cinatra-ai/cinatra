@@ -63,7 +63,8 @@ vi.mock("@/lib/object-history/restore-access", () => ({
   isHidden: (error: { statusCode?: number }) => error.statusCode === 404,
 }));
 
-vi.mock("@/lib/authz/build-actor-context", () => ({
+vi.mock("@/lib/authz/build-actor-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz/build-actor-context")>()),
   actorFromSession: (s: { user: { id: string } }) => ({
     actorType: "human",
     userId: s.user.id,
@@ -173,8 +174,6 @@ describe("restoreObjectToVersionAction", () => {
     expect(mocks.restoreObjectToVersion).not.toHaveBeenCalled();
   });
 
-  // The earlier action asked another function.
-  // red-first-expect: No "buildActorContextFromPrimitive" export is defined
   it("a hidden object gets the answer of a missing one", async () => {
     mocks.requireAdminSession.mockResolvedValue(SESSION_WITH_ORG);
     mocks.enforceVersionRestoreAccess.mockRejectedValue(

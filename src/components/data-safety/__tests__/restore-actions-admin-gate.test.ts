@@ -73,7 +73,8 @@ vi.mock("@/lib/object-history/restore-access", () => ({
   enforceUndoAccess: mocks.enforceUndoAccess,
   isHidden: (error: { statusCode?: number }) => error.statusCode === 404,
 }));
-vi.mock("@/lib/object-history/server-views", () => ({
+vi.mock("@/lib/object-history/server-views", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/object-history/server-views")>()),
   partitionEventsByReadAccess: mocks.partitionEventsByReadAccess,
 }));
 
@@ -134,8 +135,6 @@ describe("cinatra#2700 — restoreChangeSetAction requires the platform-admin se
   });
 });
 
-// The earlier action asked another function.
-// red-first-expect: No "assertChangeSetRestoreAccess" export is defined
 describe("a hidden change set gets the answer of a missing one (cinatra#7766)", () => {
   it("restoreChangeSetAction", async () => {
     mocks.requireAdminSession.mockResolvedValue(ADMIN_SESSION);
