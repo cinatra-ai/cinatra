@@ -30,8 +30,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openInPack } from "../pack-state";
 
-// Graded in the retro pack before the suite switched to the default pack; it
-// keeps that pack until it has a reading in the default pack (cinatra#5614).
+// The alert colour checks select each pack. Other checks use retro.
 openInPack(test, "retro");
 
 const HARNESS = "/design-fixtures/conformance";
@@ -59,17 +58,18 @@ const PALETTES = [
  * token instead states the clause as the drawing states it ("the dialog draws
  * --paper") and makes it gradable in both palettes with no second expectation.
  */
-async function token(page: Page, name: string): Promise<string> {
-  return page.evaluate((tokenName) => {
+async function token(page: Page, name: string, percent?: number): Promise<string> {
+  const colour = percent === undefined ? `var(${name})` : `color-mix(in oklab, var(${name}) ${percent}%, transparent)`;
+  return page.evaluate((value) => {
     const probe = document.createElement("div");
-    probe.style.color = `var(${tokenName})`;
+    probe.style.color = value;
     probe.style.position = "absolute";
     probe.style.pointerEvents = "none";
     document.body.appendChild(probe);
-    const value = getComputedStyle(probe).color;
+    const resolved = getComputedStyle(probe).color;
     probe.remove();
-    return value;
-  }, name);
+    return resolved;
+  }, colour);
 }
 
 const seam = (name: string) => `[data-wave-seam="${name}"]`;
@@ -308,20 +308,43 @@ for (const { name: palette, theme } of PALETTES) {
   });
 
   test.describe("alert — the section's rendered values", () => {
-    test('"tinted bg + border": each status alert draws a tint under a stroke at a higher alpha', async ({
-      page,
-    }) => {
-      await open(page, theme);
-      for (const variant of ["destructive", "warning", "success", "info"]) {
-        const alert = page.locator(`${seam("alert")} [data-wave-variant="${variant}"]`);
-        await expect(alert).toBeVisible();
-        const ground = await style(alert, "background-color");
-        const stroke = await style(alert, "border-top-color");
-        expect(alphaOf(ground)).toBeLessThan(1);
-        expect(alphaOf(stroke)).toBeGreaterThan(alphaOf(ground));
-        expect(await style(alert, "border-top-width")).toBe("1px");
-      }
-    });
+    for (const pack of ["neutral", "retro"] as const) {
+      test.describe(pack, () => {
+        openInPack(test, pack);
+
+        test("alert colours follow the theme", async ({ page }) => {
+          await open(page, theme);
+          await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
+          for (const variant of ["default", "destructive", "warning", "success", "info"]) {
+            const alert = page.locator(`${seam("alert")} [data-wave-variant="${variant}"]`);
+            await expect(alert).toBeVisible();
+            const tinted = pack === "retro" && variant !== "default";
+            const coloured = tinted || variant === "destructive";
+            const tone = `--${variant}`;
+            expect(await style(alert, "background-color")).toBe(
+              await (tinted ? token(page, tone, 10) : token(page, "--card")),
+            );
+            expect(await style(alert, "border-top-color")).toBe(
+              await (tinted ? token(page, tone, 30) : token(page, "--border")),
+            );
+            expect(await style(alert, "border-top-width")).toBe("1px");
+            const title = alert.locator('[data-slot="alert-title"]');
+            const description = alert.locator('[data-slot="alert-description"]');
+            const ink = await token(page, coloured ? tone : "--card-foreground");
+            expect(await style(alert, "color")).toBe(ink);
+            expect(await style(title, "color")).toBe(ink);
+            if (pack === "neutral") {
+              expect(await style(title, "font-size")).toBe("14px");
+              expect(await style(title, "font-weight")).toBe("500");
+              expect(await style(description, "font-size")).toBe("14px");
+            }
+            expect(await style(description, "color")).toBe(
+              await (coloured ? token(page, tone, 90) : token(page, "--muted-foreground")),
+            );
+          }
+        });
+      });
+    }
 
     test('"12–14px text": the alert body and its description sit inside the band', async ({
       page,

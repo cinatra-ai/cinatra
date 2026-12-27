@@ -201,7 +201,9 @@ describe("the served badge and alert take the status tones of the application", 
     const html = draw(HOST_DESIGN_PRIMITIVES.Alert, tone);
     expect(html).toContain('data-slot="alert"');
     expect(html).toContain(`data-tone="${tone}"`);
-    expect(html).toContain(`text-${tone}`);
+    const classes = html.match(/class="([^"]+)"/)?.[1];
+    expect(classes?.split(/\s+/)).toEqual(expect.arrayContaining(["bg-card", "border", "text-card-foreground"]));
+    expect(classes).not.toMatch(/\bborder-|warning|success|info/);
   });
 
   it("a stock variant gives the stock drawing", () => {

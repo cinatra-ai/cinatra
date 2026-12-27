@@ -5,20 +5,7 @@
 //
 //   pnpm exec vitest run src/components/ui/__tests__/alert-drawing-conformance.test.tsx
 //
-// The section's clauses, quoted verbatim:
-//
-//   "tinted bg + border"
-//   "12–14px text"
-//   "icon-led"
-//   "destructive = red"
-//   "Inline alerts for warnings and errors; AlertDialog for destructive
-//    confirmations. Use the destructive variant (red) for terminal failures,
-//    warning (mustard) for cautions, info (indigo) for neutral notices."
-//
-// Structure and the variant set are asserted here; the colour and type-scale
-// values the clauses name are read as computed styles on the live boot in
-// tests/e2e/design/conformance/primitive-wave-leg1.spec.ts, under the app's own
-// palette (this wave's method note of 2026-09-01).
+// The browser checks both themes in primitive-wave-leg1.spec.ts.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
@@ -27,9 +14,7 @@ import { StatusAlert } from "@/components/status-alert";
 
 import { RETRO_RULES, retroAdditiveOn, retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
 
-// The alert is the stock shadcn file (cinatra#5902): two variants, default
-// and destructive. The three status tones are host classes of `StatusAlert`.
-// The retro stylesheet gives the stock classes the values of the section.
+const STATUS_TONES = ["warning", "success", "info"] as const;
 const DESTRUCTIVE = '[data-slot="alert"]:is(.text-destructive)';
 
 afterEach(cleanup);
@@ -50,39 +35,52 @@ function renderAlert(variant?: Variant, withIcon = true) {
   return { container, alert };
 }
 
-describe('clause: "tinted bg + border"', () => {
-  it.each(["destructive", "warning", "success", "info"] as const)(
-    "draws the %s alert on a tint of its own colour with a border at a higher alpha",
+describe("alert colours", () => {
+  it.each(["default", "destructive", ...STATUS_TONES] as const)(
+    "uses the card and the stock border for %s by default",
     (variant) => {
       const { alert } = renderAlert(variant);
-      const cls = alert.className;
-      // The ground is the status colour at 10%, the stroke the same colour at
-      // 30% — a tint plus a border, never a solid fill. The computed rgba pair
-      // is read on the boot ("alert tint", primitive-wave-leg1.spec.ts).
-      if (variant === "destructive") {
-        // The stock destructive alert is on the card ground. The retro
-        // stylesheet gives it the tint and the border.
-        expect(cls.split(/\s+/)).toContain("bg-card");
-        expect(retroRemapOn(DESTRUCTIVE, "bg-card")).toBe(
-          "background-color: color-mix(in oklab, var(--destructive) 10%, transparent);",
-        );
-        expect(retroRemapOn(`${DESTRUCTIVE}:not([class*=" border-"])`, "border")).toBe(
-          "border-color: color-mix(in oklab, var(--destructive) 30%, transparent);",
-        );
-        return;
-      }
-      expect(cls).toContain(`bg-${variant}/10`);
-      expect(cls).toContain(`border-${variant}/30`);
-      expect(alert.getAttribute("data-tone")).toBe(variant);
+      const classes = alert.className.split(/\s+/);
+      expect(classes).toContain("bg-card");
+      expect(classes).toContain("border");
+      expect(alert.className).not.toMatch(/\bborder-|warning|success|info/);
+      if (variant === "destructive") return;
+      expect(classes).toContain("text-card-foreground");
+      expect(alert.querySelector('[data-slot="alert-description"]')?.className).toContain("text-muted-foreground");
+      if (variant !== "default") expect(alert.getAttribute("data-tone")).toBe(variant);
     },
   );
 
-  it("draws the neutral alert on the card surface with the shared hairline", () => {
-    const { alert } = renderAlert("default");
-    expect(alert.className).toContain("bg-card");
-    // The base recipe carries a plain `border`, so the stroke is the default
-    // border token rather than a status tint.
-    expect(alert.className).toContain("border");
+  it.each(["destructive", ...STATUS_TONES] as const)("tints %s in retro", (tone) => {
+    const key = tone === "destructive" ? DESTRUCTIVE : `[data-slot="alert"]:is([data-tone="${tone}"])`;
+    expect(retroRemapOn(key, "bg-card")).toBe(
+      `background-color: color-mix(in oklab, var(--${tone}) 10%, transparent);`,
+    );
+    expect(retroRemapOn(`${key}:not([class*=" border-"])`, "border")).toBe(
+      `border-color: color-mix(in oklab, var(--${tone}) 30%, transparent);`,
+    );
+    if (tone === "destructive") return;
+    expect(retroRemapOn(key, "text-card-foreground")).toBe(`color: var(--${tone});`);
+    const description = `[data-slot="alert-description"]:is([data-slot="alert"][data-tone="${tone}"] > *)`;
+    expect(retroRemapOn(description, "text-muted-foreground")).toBe(
+      `color: color-mix(in oklab, var(--${tone}) 90%, transparent);`,
+    );
+  });
+
+  it("keeps caller colours in place of the stock classes", () => {
+    const { container } = render(
+      <StatusAlert tone="info" className="bg-background border-primary text-foreground">
+        <AlertDescription className="text-primary" />
+      </StatusAlert>,
+    );
+    const alert = container.querySelector('[data-slot="alert"]')!;
+    expect(alert.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["bg-background", "border-primary", "text-foreground"]),
+    );
+    expect(alert.className).not.toMatch(/bg-card|text-card-foreground/);
+    const description = alert.querySelector('[data-slot="alert-description"]')!;
+    expect(description.className).toContain("text-primary");
+    expect(description.className).not.toContain("text-muted-foreground");
   });
 });
 
@@ -165,14 +163,7 @@ describe('clause: "destructive = red"', () => {
   });
 });
 
-describe('clause: "the destructive variant (red) for terminal failures, warning (mustard) for cautions, info (indigo) for neutral notices."', () => {
-  it("names all three roles the sentence asks for, each on its own colour", () => {
-    for (const variant of ["destructive", "warning", "info"] as const) {
-      const { alert } = renderAlert(variant);
-      expect(alert.className).toContain(`text-${variant}`);
-    }
-  });
-
+describe("accessibility", () => {
   it("announces itself to assistive technology as an alert", () => {
     const { alert } = renderAlert("warning");
     expect(alert.getAttribute("role")).toBe("alert");

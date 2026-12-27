@@ -1180,6 +1180,42 @@
   :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive):not([class*=" border-"])).border {
     border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
   }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="warning"])).bg-card {
+    background-color: color-mix(in oklab, var(--warning) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="warning"]):not([class*=" border-"])).border {
+    border-color: color-mix(in oklab, var(--warning) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="warning"])).text-card-foreground {
+    color: var(--warning);
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]:is([data-slot="alert"][data-tone="warning"] > *)).text-muted-foreground {
+    color: color-mix(in oklab, var(--warning) 90%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="success"])).bg-card {
+    background-color: color-mix(in oklab, var(--success) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="success"]):not([class*=" border-"])).border {
+    border-color: color-mix(in oklab, var(--success) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="success"])).text-card-foreground {
+    color: var(--success);
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]:is([data-slot="alert"][data-tone="success"] > *)).text-muted-foreground {
+    color: color-mix(in oklab, var(--success) 90%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="info"])).bg-card {
+    background-color: color-mix(in oklab, var(--info) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="info"]):not([class*=" border-"])).border {
+    border-color: color-mix(in oklab, var(--info) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="info"])).text-card-foreground {
+    color: var(--info);
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]:is([data-slot="alert"][data-tone="info"] > *)).text-muted-foreground {
+    color: color-mix(in oklab, var(--info) 90%, transparent);
+  }
   /* A link in a retro alert has no line of its own (a link with its own class
      keeps that class), and the text wraps as before. */
   :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline a:not([class*="underline"]) {
