@@ -4,12 +4,12 @@ import { envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const rule = "connected-address-path";
 
-function check(files, paths = []) {
+function check(files, paths = [], endpoints = {}) {
   const tree = {
     "package.json": { name: "core", dependencies: {} },
     [GATE_REL]: "// fixture",
     [ALLOW_REL]: {
-      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {},
+      categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": endpoints,
       "project-tooling-calls": [], "install-scripts": [],
     },
     [RECORDED_REL]: {
@@ -101,4 +101,37 @@ describe("compared path names", () => {
     ["a comparison with a value", 'url.pathname === expected; url.pathname.startsWith(expected); url.pathname.startsWith();'],
     ["another method", 'url.pathname.split("/kites/view"); url.pathname + "/kites/view" ;'],
   ])("accepts %s", (_, source) => accepts(source));
+});
+
+describe("address names of record types", () => {
+  const use = 'function open(row) { return row.kiteUrl + "/kites/view"; }';
+  it.each([
+    ["a type with a connection", "export type Kite = { connectionId: string; kiteUrl: string };"],
+    ["an interface with a key", "interface Kite { readonly kiteApiKey?: string; kiteUrl?: string }"],
+    ["an address that can be empty", 'type Kite = { "nangoConnectionId": string; "kiteUrl": string | null | undefined };'],
+    ["a type inside a type", "type Kites = { rows: Array<{ apiKey: string; kiteUrl: string }> };"],
+  ])("takes the name from %s", (_, type) => {
+    expectFound(check({ "src/kite.ts": type, "src/read.ts": use }), ["src/read.ts:1 open /kites/view"]);
+  });
+
+  it.each([
+    ["a type without connection and key", "type Kite = { id: string; kiteUrl: string };"],
+    ["a type that is no text", "type Kite = { apiKey: string; kiteUrl: URL | string };"],
+    ["a type that is only empty", "type Kite = { apiKey: string; kiteUrl: null };"],
+    ["a client file", '"use client"; type Kite = { apiKey: string; kiteUrl: string };'],
+  ])("takes no name from %s", (_, type) => {
+    expectFound(check({ "src/kite.ts": type, "src/read.ts": use, ...red }), ["src/red.ts:1 RED /kites/red"]);
+  });
+
+  it("takes only names that end in Url", () => {
+    const source = 'type Kite = { apiKey: string; kiteUrls: string }; row.kiteUrls + "/kites/view";';
+    accepts(source);
+    refuses(source.replaceAll("kiteUrls", "kiteUrl"), "/kites/view", "(module)");
+  });
+
+  it("takes no name from a first-party endpoint file", () => {
+    const type = "type Kite = { apiKey: string; kiteUrl: string };";
+    expectFound(check({ "src/kite.ts": type, "src/read.ts": use, ...red }, [], { "src/kite.ts": "own service" }),
+      ["src/red.ts:1 RED /kites/red"]);
+  });
 });

@@ -150,7 +150,17 @@ counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`,
 `trimEnd` or `slice` on an address keeps it an address. Property and method reads use
 dot notation or brackets containing text.
 
-The rule also follows these values in the same file. It reads no types.
+Stage 5 also takes address names from core's record types. These are the interfaces
+and object types in the files that this rule scans. On main they give only the
+three names above.
+
+| What the rule reads | Counts as an address | Does not count |
+|---|---|---|
+| A type with a property whose name ends in `connectionId` or `apiKey`, in upper or lower case. Each other property that ends in `Url` and has the type `string`, also with `null` or `undefined`, names an address. | `type Kite = { connectionId: string; kiteUrl: string \| null }` | `type Kite = { id: string; kiteUrl: string }` |
+
+Such a name counts in every file that this rule scans, as the three names do.
+
+The rule also follows these values in the same file.
 
 - A helper call counts if its first argument is an address and its function
   or method name starts with `trim`, `strip`, `normalize`, `normalise`,
@@ -303,7 +313,9 @@ that core does not serve.
   parameters taken apart in place; assignments other than `=`.
 - Declarations in other files.
 - Origin comparisons.
-- Address field names outside the three listed above.
+- Address names outside the three listed above and the record types: a record without
+  a connection or a key, a type made from other types, a type in a client file or in a
+  first-party endpoint file, and a column of a database table without such a type.
 
 ## Repository scripts (`fixed-outside-host-in-script`)
 

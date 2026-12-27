@@ -47,6 +47,29 @@ function pathname(text, joined) {
 
 const fields = new Set(["instanceUrl", "serverUrl", "siteUrl"]);
 
+// A record of a connected system holds its connection or its key beside its address.
+const recordMark = /(?:connectionId|apiKey)$/i;
+
+// `string`, also with `null` or `undefined`.
+function isText(type) {
+  const parts = type && ts.isUnionTypeNode(type) ? type.types : [type];
+  const empty = (t) => t.kind === K.UndefinedKeyword || (ts.isLiteralTypeNode(t) && t.literal.kind === K.NullKeyword);
+  return parts.some((t) => t?.kind === K.StringKeyword) && parts.every((t) => t.kind === K.StringKeyword || empty(t));
+}
+
+/** The names of saved addresses that the record types of one file declare. */
+export function recordAddressNames(sf) {
+  const names = [];
+  walk(sf, (n) => {
+    if (!ts.isInterfaceDeclaration(n) && !ts.isTypeLiteralNode(n)) return;
+    const members = n.members.filter((m) => ts.isPropertySignature(m) &&
+      (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)));
+    if (!members.some((m) => recordMark.test(m.name.text))) return;
+    for (const m of members) if (m.name.text.endsWith("Url") && isText(m.type)) names.push(m.name.text);
+  });
+  return names;
+}
+
 const helper = /^(?:trim|strip|normali[sz]e|canonicali[sz]e|parse|resolve|String$)/;
 
 function fileChecker(sf) {
@@ -69,7 +92,7 @@ const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.P
 // A template that holds values only, no text.
 const valuesOnly = (e) => ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.every((s) => !s.literal.text);
 
-function addressReader(sf, unwrap) {
+function addressReader(sf, unwrap, names) {
   let checker;
   let given;
   const known = new Set();
@@ -136,7 +159,7 @@ function addressReader(sf, unwrap) {
   function isAddress(expr) {
     const e = unwrap(expr);
     if (!e) return false;
-    if (ts.isIdentifier(e)) return fields.has(e.text) || followed(e);
+    if (ts.isIdentifier(e)) return names.has(e.text) || followed(e);
     if (ts.isBinaryExpression(e)) {
       if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) return isAddress(e.left);
       return addition(e) && isAddress(e.left) && isAddress(e.right);
@@ -155,7 +178,7 @@ function addressReader(sf, unwrap) {
     }
     const property = nameOf(e, unwrap);
     if (property === "origin" || property === "pathname") return isAddress(e.expression);
-    return fields.has(property);
+    return names.has(property);
   }
 
   return (expr) => {
@@ -260,8 +283,8 @@ function foreignPathname(e, unwrap) {
   return (ts.isIdentifier(url) ? url.text : nameOf(url, unwrap)) !== "nextUrl";
 }
 
-export function readPaths(sf, serves, unwrap, enclosingName) {
-  const savedAddress = addressReader(sf, unwrap);
+export function readPaths(sf, serves, unwrap, enclosingName, recordNames) {
+  const savedAddress = addressReader(sf, unwrap, new Set([...fields, ...recordNames]));
   const findings = [];
   const leftSpine = new WeakSet();
   function report(n, path, name = enclosingName(n)) {

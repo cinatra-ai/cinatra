@@ -4,11 +4,12 @@
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
 // stage 3). Connected systems' paths belong to their connectors.
 //
-// The connected-address-path rule (stage 4) checks untagged templates, + chains and
-// new URL expressions for paths on instanceUrl, serverUrl or siteUrl. It follows
-// selected helpers, the left side of ?? and ||, and local constants. It also reads
-// origin and pathname on any such address, with dots or brackets containing text, and
-// the paths in the object of a const.
+// The connected-address-path rule (stage 5) checks untagged templates, + chains and
+// new URL expressions for paths on instanceUrl, serverUrl or siteUrl, and on the
+// addresses that core's record types name. It follows selected helpers, the left side
+// of ?? and ||, and the values a file gives to a name or a parameter. It also reads
+// origin and pathname on any such address, with dots or brackets containing text, the
+// paths in the object of a const, and path names compared with a fixed path.
 // See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
@@ -117,7 +118,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
-import { coreRoutes, readPaths } from "./lib/connected-address-paths.mjs";
+import { coreRoutes, readPaths, recordAddressNames } from "./lib/connected-address-paths.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
@@ -889,10 +890,11 @@ function scanCode(repoRoot, endpointFiles) {
   const files = listHostScanFiles(repoRoot);
   const read = makeReader(repoRoot);
   const hosts = scanHosts(repoRoot, { endpointFiles, files, read });
-  const sources = files.map(read).filter((sf) => sf && !isUseClient(sf));
+  const sources = files.map(read)
+    .filter((sf) => sf && !isUseClient(sf) && !Object.hasOwn(endpointFiles, sf.fileName));
   const serves = coreRoutes(files);
-  const paths = sources.flatMap((sf) => Object.hasOwn(endpointFiles, sf.fileName)
-    ? [] : readPaths(sf, serves, unwrap, enclosingName));
+  const recordNames = sources.flatMap(recordAddressNames);
+  const paths = sources.flatMap((sf) => readPaths(sf, serves, unwrap, enclosingName, recordNames));
   return { hosts, paths };
 }
 
