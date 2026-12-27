@@ -564,14 +564,6 @@ export function useAgentHitlScreenState(params: {
  * spread it into its buffer would submit top-level keys with no field name —
  * merging into the wrong inputs, or leaving the setup loop paused for ever.
  *
- * ONE DIFFERENCE (cinatra#3562): on a gate that is not a setup gate, the run
- * panel also reads a `:list-picker` renderer as mid-run, as the stepper does,
- * and its outer Continue lifts the list step's picks into the approval note.
- * This card does not: its Continue lifts no approval note, so a list step
- * here keeps the setup-loop path it had. Moving it belongs with the later
- * work that holds this card's Continues, which do not read a renderer's
- * validity report yet.
- *
  * An output step is one whose binding declares an A2UI mid-run translator
  * (cinatra#5444), never one whose id ends in `:output`. The run panel still
  * reads that suffix; every first-party output binding declares the
@@ -1349,7 +1341,6 @@ export function AgentHitlScreenCard({
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
-        xRenderer: gate.xRenderer,
         schema: gate.inputSchema,
         payload: handedOver,
       });
@@ -1440,17 +1431,23 @@ export function AgentHitlScreenCard({
     [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf],
   );
 
+  // Both Continues check the form. Setup sends the staged answer.
+  const readFormForContinue = useCallback(async () => {
+    const box = await readGateBox(gateBoxRef);
+    if (box.kind === "unsendable") {
+      toast.error(GATE_ANSWER_MISSING_TEXT);
+      return null;
+    }
+    return box;
+  }, [gateBoxRef]);
+
   const onContinue = useCallback(
     async (payload: Record<string, unknown>) => {
-      // What stands in the drawn form goes with this press (cinatra#6168).
-      const box = await readGateBox(gateBoxRef);
-      if (box.kind === "unsendable") {
-        toast.error(GATE_ANSWER_MISSING_TEXT);
-        return;
-      }
+      const box = await readFormForContinue();
+      if (box === null) return;
       await submit(withGateBoxAnswer(payload, box), undefined);
     },
-    [submit, gateBoxRef],
+    [submit, readFormForContinue],
   );
 
   // WHERE THE CARD OWNS THE SEND, the setup field's own change STAGES instead of
@@ -1492,6 +1489,7 @@ export function AgentHitlScreenCard({
     const pressedFor = gateKey;
     setSubmitting(true);
     try {
+      if ((await readFormForContinue()) === null) return;
       // ASK THE FIELD FOR ITS VALUE, the way the field's own button asks it.
       //
       // WHAT IS ALREADY STAGED IS NOT THROWN AWAY FIRST. A renderer that emits
@@ -1524,7 +1522,7 @@ export function AgentHitlScreenCard({
       setSubmitting(false);
       setupPressRef.current = false;
     }
-  }, [submit, gateKey, takeSetupAnswer]);
+  }, [submit, gateKey, takeSetupAnswer, readFormForContinue]);
 
   // The grouped-setup form's own submit lands here: the SAME approved envelope
   // the Continue builds, from the buffer the form just wrote.
