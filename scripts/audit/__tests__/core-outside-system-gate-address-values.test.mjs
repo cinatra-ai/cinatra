@@ -16,7 +16,7 @@ function tree(version, paths, source) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [stage]: version, [rule]: paths, "fixed-outside-host-in-script": [],
+      [stage]: version, [rule]: paths, "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/health/route.ts": "",

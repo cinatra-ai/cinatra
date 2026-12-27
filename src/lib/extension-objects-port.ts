@@ -11,6 +11,8 @@ import "server-only";
 //     version and its own manifest block — and it must be of the agent kind.
 //   * THE READ admits by PROVENANCE: one object of the run's organisation whose
 //     run is the bound run or an ancestor of it through the parent-run link.
+//     A run that another run started (cinatra#6834) also reads the records of
+//     its starter that its own inputs name by id, and no other record of it.
 //   * THE SAVE admits by DECLARATION: the same dependency admission the artifact
 //     reads use, a type this process holds, and an identity the type's own key
 //     gives the record. It then goes through the host's own objects save, the
@@ -67,6 +69,9 @@ export type ExtensionObjectsPortRow = {
 export type ExtensionObjectsPortRun = {
   orgId?: string | null;
   parentRunId?: string | null;
+  /** The run whose tool call started this one, never its parent. */
+  startedByRunId?: string | null;
+  inputParams?: unknown;
 };
 
 /** What the port reads of one registered type. */
@@ -126,6 +131,38 @@ export type ExtensionObjectsPortInput = {
    */
   saveActor?: PrimitiveActorContext;
 };
+
+/** How many values a run's inputs may have, themselves included, to name a record. Inputs with more name nothing. */
+export const MAX_NAMING_VALUES = 100_000;
+
+/**
+ * Is `id` one whole text value of the inputs, at any depth? A key, or a part of a text, names nothing.
+ * A loop and not a recursion: stored inputs can be nested deeper than the call stack.
+ * The answer comes when every value was counted, so it does not depend on where the id
+ * stands. Values are counted before they are kept, so no more than the limit are kept.
+ */
+function namesId(inputs: unknown, id: string): boolean {
+  const open: unknown[] = [inputs];
+  let count = 1;
+  let named = false;
+  while (open.length > 0) {
+    const value = open.pop();
+    if (value === id) named = true;
+    if (typeof value !== "object" || value === null) continue;
+    if (Array.isArray(value)) {
+      count += value.length;
+      if (count > MAX_NAMING_VALUES) return false;
+      for (const entry of value) open.push(entry);
+      continue;
+    }
+    for (const key in value) {
+      count += 1;
+      if (count > MAX_NAMING_VALUES) return false;
+      open.push((value as Record<string, unknown>)[key]);
+    }
+  }
+  return named;
+}
 
 async function defaultReadObject(
   id: string,
@@ -374,12 +411,17 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     return input.actor;
   }
 
-  /** Is `runId` the bound run, or an ancestor of it in the run's organisation? */
-  async function inLineage(runId: string | null): Promise<boolean> {
-    if (!runId) return false;
-    if (runId === run.id) return true;
+  /** Is `row` of the bound run, of an ancestor of it, or a record of its starter that its inputs name? */
+  async function readable(row: ExtensionObjectsPortRow): Promise<boolean> {
+    if (!row.runId) return false;
+    if (row.runId === run.id) return true;
     const bound = await readRun(run.id);
     if (!bound || bound.orgId !== run.orgId) return false;
+    return (await isAncestor(bound, row.runId)) || (await namedByStarter(bound, row));
+  }
+
+  /** Is `runId` an ancestor of the bound run in the run's organisation? */
+  async function isAncestor(bound: ExtensionObjectsPortRun, runId: string): Promise<boolean> {
     const seen = new Set<string>([run.id]);
     let next = bound.parentRunId ?? null;
     for (let hop = 0; hop < MAX_ANCESTOR_HOPS && next; hop++) {
@@ -391,6 +433,17 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
       next = ancestor.parentRunId ?? null;
     }
     return false;
+  }
+
+  /**
+   * Is `row` a record of the run that started the bound run, which the bound run's
+   * inputs name (cinatra#6834)? Only the direct starter counts: not its own starter,
+   * not its parents, and no other run it started.
+   */
+  async function namedByStarter(bound: ExtensionObjectsPortRun, row: ExtensionObjectsPortRow): Promise<boolean> {
+    if (!row.runId || bound.startedByRunId !== row.runId) return false;
+    if (!namesId(bound.inputParams, row.id)) return false;
+    return (await readRun(row.runId))?.orgId === run.orgId;
   }
 
   async function read(request: Record<string, unknown>): Promise<unknown> {
@@ -416,8 +469,9 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     }
 
     const row = await readObject(objectId, { orgId: run.orgId }, actor);
-    if (!row || row.orgId !== run.orgId || !(await inLineage(row.runId))) {
-      // ONE sentence for a missing object, an object outside the lineage and an
+    if (!row || row.orgId !== run.orgId || !(await readable(row))) {
+      // ONE sentence for a missing object, an object outside the lineage (also one of
+      // the starter that the inputs do not name) and an
       // object of another organisation: no answer says whether it exists.
       await auditRow("objects_read", "denied", objectId, { reason: "not-in-lineage" });
       throw new ExtensionToolRefusal(

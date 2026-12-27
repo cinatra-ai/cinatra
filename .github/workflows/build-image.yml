@@ -968,6 +968,26 @@ jobs:
           VITEST_MAX_WORKERS: "1"
         run: pnpm test:async-notification-seam
 
+      - name: Usage ledger capture
+        shell: bash
+        run: pnpm test:usage-ledger
+
+      - name: Unknown cost aggregation
+        shell: bash
+        run: pnpm test:unknown-cost
+
+      - name: Weekly totals across time zones
+        shell: bash
+        run: pnpm test:week-window
+
+      - name: Agent run creation time stays fixed
+        shell: bash
+        run: pnpm test:created-at-immutable
+
+      - name: Extension installation rules
+        shell: bash
+        run: pnpm test:install-semantics
+
   # packages/agents INTEGRATION tier (cinatra#2226). Replaces the dead step that
   # used to live at the end of the `test` job:
   #
@@ -1008,53 +1028,17 @@ jobs:
   # Auth `public` tables first (the store DDL FKs into them), then the canonical
   # store bootstrap DDL. Both scripts are idempotent and fail closed.
   #
-  # NOT a `build` prerequisite — deliberately, and consistent with the sibling
-  # `extension-lifecycle-db-tests` job, which is likewise standalone: this is a
-  # NEW check context, kept NON-REQUIRED. No branch-protection change is made or
-  # implied by this PR.
+  # Five files still fail (cinatra#7527).
+  # extension-handler (5 of 8) mocks registries without vendorScopeOfPackage.
+  # store-auth-policy (6 of 22) gets no_actor or cross_org.
+  # trigger-gate (3 of 4) and trigger-handlers (16 of 16) get unknown_scope
+  # because the tests never store the template.
+  # trigger-gate-integration (6 of 14) fails before the gate because the
+  # scope check looks up the template in the database and refuses the request.
   #
-  # KNOWN-RED CARVE-OUT (`--exclude` below). With a real DB the tier runs 31
-  # files / 277 tests and 44 of them fail — pre-existing rot in 8 files that no
-  # CI job has ever executed, NOT a consequence of this wiring, and each
-  # reproducible in isolation on a clean DB:
-  #   * trigger-handlers / trigger-gate / trigger-schedule — the shared
-  #     `ensureParentRun` helper inserts an `agent_runs` row whose `templateId`
-  #     is a fresh `tmpl-<uuid>` that is never inserted into `agent_templates`,
-  #     so every case violates `agent_runs_template_id_fkey` (an FK added after
-  #     these suites were written; the sibling trigger-store suite, which DOES
-  #     create the template, passes).
-  #   * extension-handler — `vi.mock("@cinatra-ai/registries")` factory is
-  #     missing `vendorScopeOfPackage`, which the source now imports.
-  #   * trigger-gate-integration — `vi.mock("../wayflow-url")` factory is missing
-  #     `describeWayflowDispatchError` + `WAYFLOW_UNDICI_TIMEOUT_MS`.
-  #   * lifecycle-repair-dispatch (1/7) + lifecycle-repair-successor-batch (5/7)
-  #     — assertion drift against the org-write-kernel refusal path.
-  #   * store-auth-policy (1/22) — one AuthzError-shape assertion drift.
-  # Repairing them is test-health work with per-file causes, out of scope for a
-  # CI-wiring PR; carving them out is what lets the OTHER 23 files gate for real
-  # instead of the whole tier staying invisible. Same convention as
-  # `rbac-authz-unit`'s deliberate `--exclude` and vitest.config.ts's documented
-  # carve-outs: every entry names its reason, and shrinking this list is a
-  # follow-up, not a silent drift.
-  #
-  # The carve-out does NOT hide the debt: a scheduled diagnostic runs the WHOLE tier
-  # (all files, no exclude) in agents-integration-diagnostic.yml, so known-red files
-  # are named in the log each time — a green job here can never mean "the tier
-  # is fine", only "the gated set did not regress".
-  #
-  # HISTORICAL BASELINE before moving the informational pass (measured on a fresh
-  # postgres:18 + redis:8): gated step ~52 s, informational whole-tier step ~68 s,
-  # two DDL provisioning passes ~2 s each in CI. The prior whole job measured 3.0 min in
-  # CI before the serialisation flag and lands around 4-5 min with it — compare the
-  # sibling `extension-lifecycle-db-tests` DB job at 1.8 min. It is a NEW PARALLEL
-  # job and deliberately NOT a `build` prerequisite, so it adds nothing to the
-  # critical path of the required gate. The sibling `a2a-unit` job measured 0.5 min
-  # in CI (its suite is ~2 s; the job is checkout+install-dominated).
+  # agents-integration-diagnostic.yml runs the full tier separately.
   agents-integration-db:
-    # The name says GATED SET, not "the integration tier", on purpose: a green
-    # result here means "the 23-file gated set did not regress", never "all 31
-    # files pass". The full-tier report now runs in the scheduled diagnostic.
-    # Keep the existing public check name; diagnostics now have their own run.
+    # Keep the existing public check name.
     name: Agents integration — gated set (+ full-tier report)
     needs: detect
     if: ${{ needs.detect.outputs.skip != 'true' }}
@@ -1263,10 +1247,7 @@ jobs:
         # the canonical builder is TypeScript and imports `@/…`.
         run: node --import tsx scripts/ci/apply-store-schema.mjs
 
-      # (1) THE BLOCKING SIGNAL — the gated set. `--exclude` entries are the
-      # documented known-red carve-out in this job's header; do not add one
-      # without a reason there. A regression in any of these 23 files reds this
-      # job, which is the coverage this issue exists to create.
+      # All files except the five listed above must pass.
       #
       # `--no-file-parallelism` IS LOAD-BEARING, not a performance knob. These
       # suites were written for a per-developer schema, and several of them apply
@@ -1291,13 +1272,10 @@ jobs:
           --no-coverage
           --no-file-parallelism
           --exclude '**/extension-handler.integration.test.ts'
-          --exclude '**/lifecycle-repair-dispatch.integration.test.ts'
-          --exclude '**/lifecycle-repair-successor-batch.integration.test.ts'
           --exclude '**/store-auth-policy.integration.test.ts'
           --exclude '**/trigger-gate.integration.test.ts'
           --exclude '**/trigger-gate-integration.integration.test.ts'
           --exclude '**/trigger-handlers.integration.test.ts'
-          --exclude '**/trigger-schedule.integration.test.ts'
           --reporter=default
           --reporter=json
           --outputFile "$RUNNER_TEMP/agents-integration-gated.json"
