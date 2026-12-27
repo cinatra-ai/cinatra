@@ -57,7 +57,8 @@
     "vendor-name-in-package-folder",
     "vendor-name-in-stack-file",
     "vendor-client-in-bundle-externals",
-    "vendor-name-in-docker-and-config-file"
+    "vendor-name-in-docker-and-config-file",
+    "settings-id-key-in-core"
   ],
   "entries": [
     {
@@ -1799,6 +1800,11 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
+    },
+    {
+      "rule": "settings-id-key-in-core",
+      "key": "src/lib/connector-config-secret-fields.ts::google_oauth vs SECRET_CONFIG_FIELDS (object key)",
+      "reason": "The list of secret settings fields is keyed by the settings id of one connector. It stood in core when this rule landed (cinatra#7395). The declaration of the extension replaces it."
     },
     {
       "rule": "single-family-step-kind-in-core",

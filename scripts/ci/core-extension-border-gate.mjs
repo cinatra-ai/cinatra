@@ -4892,6 +4892,55 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
   return names;
 }
 
+/** cinatra#7395: the settings ids of the pinned extensions. A declared key of
+ *  `cinatra.secretSettingsFields`, and a connector slug of several words written with underscores. */
+export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
+  const names = new Map();
+  for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
+    const ids = new Set(Object.keys(manifest.cinatra?.secretSettingsFields ?? {}));
+    const leaf = pkg.replace(/^@[^/]+\//, "");
+    const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
+    if (slug !== leaf && slug.includes("-")) ids.add(slug.replaceAll("-", "_"));
+    for (const id of ids) {
+      if (!known.has(id)) names.set(id, { packages: [...(names.get(id)?.packages ?? []), pkg] });
+    }
+  }
+  return names;
+}
+
+/** A settings id as an own key of a table written at its declaration. The type checker reads the
+ *  declared type: one string index signature, no named member, nothing inherited. */
+function scanSettingsIdKeys(repoRoot, files, names) {
+  const rule = "settings-id-key-in-core";
+  const realRoot = realpathSync(repoRoot);
+  const rootNames = files.map((file) => join(realRoot, file));
+  const program = ts.createProgram({ rootNames, options: productCompilerOptions(realRoot) });
+  const checker = program.getTypeChecker();
+  const out = [];
+  for (const file of files) {
+    const sf = program.getSourceFile(join(realRoot, file));
+    const counts = new Map();
+    walk(sf, (node) => {
+      if (!ts.isVariableDeclaration(node) && !ts.isPropertyDeclaration(node)) return;
+      if (!node.type || !node.initializer || !ts.isObjectLiteralExpression(node.initializer)) return;
+      const type = checker.getTypeFromTypeNode(node.type);
+      const indexes = checker.getIndexInfosOfType(type);
+      if (type.isUnion() || indexes.length !== 1 || !(indexes[0].keyType.flags & ts.TypeFlags.String)) return;
+      if (checker.getPropertiesOfType(type).length || type.symbol?.declarations?.some((d) => d.heritageClauses?.length)) return;
+      for (const member of node.initializer.properties) {
+        const id = memberKey(member);
+        if (!names.has(id)) continue;
+        out.push(finding(
+          rule, file, sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
+          occurrenceDetail(counts, rule, `${id} vs ${node.name.getText(sf)} (object key)`),
+          `core keys a declared table by a settings id (${names.get(id).packages.join(", ")}). Read the extension's declaration instead.`,
+        ));
+      }
+    });
+  }
+  return out;
+}
+
 // Keep the matched literal available for filtering without changing the serialized finding.
 function vendorFinding(name, ...args) {
   return Object.defineProperty(finding(...args), "shortName", { value: name });
@@ -5915,6 +5964,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
   "vendor-name-in-docker-and-config-file",
+  // cinatra#7395: a settings id as a declared table key.
+  "settings-id-key-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -6197,6 +6248,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  settingsIdShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -6241,6 +6293,10 @@ export function scanRepository({
   const hostKeys = new Map([...declaredKeys].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name)));
   const literalKeys = new Map([...declaredKeys].filter(([name]) => !knownNames.has(name)));
   const literals = new Map([...knownNames, ...literalKeys]);
+  const settingsIds = settingsIdShortNames
+    ? new Map([...settingsIdShortNames].filter(([id]) => !literals.has(id)))
+    : vendors && !vendorShortNames ? deriveSettingsIdShortNames(repoRoot, pinnedPacks, literals) : new Map();
+  const settingsFiles = [];
   const keys = new Map([...literalKeys].filter(([, key]) => !key.literalOnly));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
@@ -6269,6 +6325,9 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
+      if (settingsIds.size && /\.(?:tsx?|[mc]ts)$/.test(file) && holdsName(text, settingsIds.keys()) && parseLiteralRuleFile(file, text)) {
+        settingsFiles.push(file);
+      }
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
@@ -6313,6 +6372,7 @@ export function scanRepository({
       findings.push(...scanPackLeafJson({ file, text: readFileSync(abs, "utf8"), packs }));
     }
   }
+  if (settingsFiles.length) findings.push(...scanSettingsIdKeys(repoRoot, settingsFiles, settingsIds));
   // cinatra#4531, stage 5: core's own JSON files at the repository root, minus the exact exclusions.
   for (const file of rootJsonFiles(repoRoot)) {
     findings.push(

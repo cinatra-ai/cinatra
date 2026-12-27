@@ -1734,6 +1734,51 @@ The Twenty and Plane connectors declare no connection key. The word `plane` also
 core's own execution plane. Both connectors need a manifest field naming the outside system
 for this check to identify it.
 
+### `settings-id-key-in-core` (cinatra#7395)
+
+Core must not key a table by one extension's settings id. The names come from the keys of
+`cinatra.secretSettingsFields` in pinned manifests and from pinned connector package names.
+Drop the scope and `-connector` or `-connectors` suffix. If the remaining slug contains a
+hyphen, replace every hyphen with an underscore. Exact vendor, provider and connection
+key names stay with their own rules.
+
+In product TypeScript under `src/` and `packages/`, the checker resolves the explicit type
+of a variable or class property. Only the direct object literal initializer's own keys count.
+The type must have one string index signature, no named members and no heritage clauses.
+
+| Form | Read or not read |
+|---|---|
+| Variable typed `Record<string, boolean>` | Read |
+| Class property typed `Record<string, boolean>` | Read |
+| Type literal with one string index signature | Read |
+| Interface with one string index signature | Read |
+| Alias of the table type imported from another file | Read |
+| `Readonly<Record<string, boolean>>` | Read |
+| Connector slug written with underscores | Read |
+| Local generic interface named `Record` with named members | Not read |
+| Inner key in `Record<"local", Record<string, boolean>>` | Not read |
+| Inner key in `Record<string, Record<string, boolean>>` | Not read |
+| Named member beside the index signature | Not read |
+| Two index signatures | Not read |
+| Number index signature | Not read |
+| Interface with an inherited index signature | Not read |
+| Literal wrapped in `satisfies` | Not read |
+| No explicit type | Not read |
+| JavaScript with a JSDoc type | Not read |
+
+#### Next stage
+
+- JavaScript JSDoc types
+- A literal wrapped in `as`, `satisfies`, a call or parentheses
+- Nested tables
+- A declared type that is a union
+- Named members beside the index signature
+- Inherited index signatures
+- Keys in a table without an explicit type
+- Lookups by a computed key
+- Template and number keys
+- A type the checker cannot resolve
+
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 
 These rules use one set of host-derived names, declared provider names and the connection
