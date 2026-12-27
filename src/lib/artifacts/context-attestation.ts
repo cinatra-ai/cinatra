@@ -47,8 +47,8 @@ export const CONTEXT_ATTESTATION_HEADER = "x-cinatra-context-attestation";
 // the non-atomic two-image (Next app vs wayflow container) deploy. v1 acceptance
 // is TRANSITIONAL — set CINATRA_CONTEXT_ATTEST_ACCEPT_V1=0 to enforce v2-only once
 // the wayflow image has rolled (see evaluateContextAttestation `acceptLegacyV1`).
-// Embedded injections use v3 with the same expiry window and append the
-// encoded record to the signed material after a newline.
+// A context step of an embedded agent that declares its slots uses v3 with the
+// same expiry window. The signed material ends with a newline and the encoded record.
 
 /** Grace applied to a v2/v3 expiry for verifier/minter clock skew — a token that
  *  expired within this window is still accepted. */

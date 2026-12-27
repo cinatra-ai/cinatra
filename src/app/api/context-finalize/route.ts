@@ -53,7 +53,7 @@ function answerSelectedBy(
 // ---------------------------------------------------------------------------
 
 const RequestSchema = z.object({
-  // Only an injected embedded step may send "" (checked by deriveContextRouteContext).
+  // A context step of an embedded agent that declares its slots may send "" with v3.
   parentRunId: z.string(),
   // The v3 attestation covers this encoded slot record.
   contextRecord: z.string().optional(),

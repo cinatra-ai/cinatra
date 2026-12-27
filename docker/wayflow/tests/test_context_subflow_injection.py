@@ -731,16 +731,12 @@ def test_context_slot_records(row):
 
     records = {}
     _, report = inject_context_subflows(row["flow"], row["name"], records=records)
-    nodes = [
-        f"ctx-{entry['slot']}-{kind}"
-        for entry in report
-        if "satisfies" not in entry and "filled" not in entry
-        for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")
-    ]
     assert all("record" not in entry for entry in report)
-    assert nodes == [s["nodeId"] for s in row["steps"]]
+    if row["name"] == "root only":
+        assert records == {}
     assert records == {s["nodeId"]: s["record"] for s in row["steps"] if s["record"] is not None}
-    for node_id, expected in zip(nodes, row["steps"]):
+    for expected in row["steps"]:
+        node_id = expected["nodeId"]
         record = records.get(node_id)
         encoded = encode_context_record(record) if record is not None else None
         assert (encoded or "") == expected["encoded"]
@@ -806,11 +802,63 @@ def test_mount_records_include_declared_author_placed_sibling(monkeypatch, tmp_p
     _, _, mounted = _mount(monkeypatch, tmp_path, doc)
     records = mounted.server.agent._cinatra_context_records
     assert isinstance(records, MappingProxyType)
-    expected = _RECORDS["rows"][1]["steps"][0]["record"]
-    assert records == {
-        f"ctx-first-{kind}": expected
-        for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")
+    assert records == {s["nodeId"]: s["record"] for s in _RECORDS["rows"][1]["steps"]}
+    assert records["ctx-first-resolve_context"]["slots"] is records["ctx-second-resolve_context"]["slots"]
+
+
+def test_parent_supplied_slot_with_a_placed_step_still_asks():
+    row = next(r for r in _RECORDS["rows"] if r["name"] == "parent supplies, author placed and injected")
+    doc = copy.deepcopy(row["flow"])
+    doc["metadata"]["cinatra"]["parentSatisfiedContextSlots"][0]["childSlotId"] = "b"
+    records = {}
+    inject_context_subflows(doc, row["name"], records=records)
+    assert [s["slotId"] for s in records["ctx-b-resolve_context"]["slots"]] == ["a", "b", "c"]
+
+
+def test_placed_marker_refuses_ambiguous_subflow():
+    row = next(r for r in _RECORDS["rows"] if r["name"] == "author placed")
+    doc = copy.deepcopy(row["flow"])
+    doc["$referenced_components"]["placed"] = {"component_type": "Flow", "id": "other"}
+    with pytest.raises(ContextInjectionError, match="more than one Flow"):
+        inject_context_subflows(doc, row["name"])
+
+
+def _placed_only():
+    row = next(row for row in _RECORDS["rows"] if row["name"] == "author placed")
+    doc = copy.deepcopy(row["flow"])
+    refs = doc["$referenced_components"]["leaf"]["$referenced_components"]
+    flow = refs["mark"]["subflow"] = refs.pop("placed")
+    node = {"component_type": "ApiNode", "id": "ctx-first-resolve_context", "url": "/api/context-resolve"}
+    flow["nodes"].append(node)
+    return doc, node
+
+
+def test_mount_placed_only_keeps_loaded_text(monkeypatch, tmp_path):
+    doc, node = _placed_only()
+    raw, loader, mounted = _mount(monkeypatch, tmp_path, doc)
+    assert loader.loaded == [raw]
+    assert mounted.composed_oas is None
+    assert mounted.context_injection is None
+    child = doc["$referenced_components"]["leaf"]["metadata"]["cinatra"]
+    assert mounted.server.agent._cinatra_context_records == {
+        node["id"]: {"packageName": child["packageName"], "slotId": "first", "slots": child["contextSlots"]}
     }
+
+
+@pytest.mark.parametrize("problem", ["other id", "wrong route", "duplicate id"])
+def test_mount_refuses_invalid_placed_step(monkeypatch, tmp_path, problem):
+    doc, node = _placed_only()
+    if problem == "other id":
+        node["id"] = "other"
+    elif problem == "wrong route":
+        node["url"] = "/api/context-finalize"
+    else:
+        doc["nodes"].append(dict(node, url="/api/other"))
+    message = "need the ids of the loader's context template"
+    with pytest.raises(ContextInjectionError, match=message):
+        inject_context_subflows(doc, "placed")
+    with pytest.raises(ContextInjectionError, match=message):
+        _mount(monkeypatch, tmp_path, doc)
 
 
 def test_mount_legacy_doc_reaches_load_json_byte_identical(

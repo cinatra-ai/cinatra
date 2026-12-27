@@ -365,7 +365,7 @@ def _read_parent_satisfied_lines(
 # ---------------------------------------------------------------------------
 
 
-def _collect_all_ids(doc: Any) -> set:
+def _collect_all_ids(doc: Any, api_counts: Optional[Dict[str, int]] = None) -> set:
     """Every ``id`` string and every $referenced_components key in the tree."""
     ids: set = set()
 
@@ -379,6 +379,8 @@ def _collect_all_ids(doc: Any) -> set:
         node_id = node.get("id")
         if isinstance(node_id, str):
             ids.add(node_id)
+            if api_counts is not None and node.get("component_type") == "ApiNode":
+                api_counts[node_id] = api_counts.get(node_id, 0) + 1
         refs = node.get("$referenced_components")
         if isinstance(refs, dict):
             ids.update(k for k in refs.keys() if isinstance(k, str))
@@ -389,16 +391,13 @@ def _collect_all_ids(doc: Any) -> set:
     return ids
 
 
-def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
-    """Slot ids carrying a context-resolution marker DIRECTLY owned by this
-    definition.
-
-    Definition-LOCAL: the scan does NOT descend into nested Flow definitions,
-    so a composed child's own marker for slot S can never suppress the
-    parent definition's injection of its own S (Codex round-0, decision 3).
-    Both marker families (author-placed + loader-injected) count.
+def _definition_local_marker_slots(
+    definition: Dict[str, Any],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Map marked slots to their local FlowNodes, whether placed or injected.
+    A nested definition's markers belong to that definition alone.
     """
-    slots: set = set()
+    slots: Dict[str, List[Dict[str, Any]]] = {}
 
     def scan(node: Any, is_definition_root: bool) -> None:
         if isinstance(node, list):
@@ -419,7 +418,9 @@ def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
                 if purpose.startswith(prefix):
                     slot = purpose[len(prefix):]
                     if slot:
-                        slots.add(slot)
+                        markers = slots.setdefault(slot, [])
+                        if node.get("component_type") == "FlowNode":
+                            markers.append(node)
         for value in node.values():
             scan(value, False)
 
@@ -920,7 +921,6 @@ def _inject_into_definition(
     all_ids: set,
     satisfied_slots: Optional[set] = None,
     hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
-    records: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Inject every not-yet-carried declared slot into one Flow definition.
 
@@ -1027,7 +1027,6 @@ def _inject_into_definition(
 
     report: List[Dict[str, Any]] = []
     consumer_edges: List[Dict[str, Any]] = []
-    requested = [s for s in slots if s["slotId"] not in satisfied]
     prev_node_id = start_ref
     for slot in pending:
         slot_id = slot["slotId"]
@@ -1092,10 +1091,6 @@ def _inject_into_definition(
                 "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
             }
         )
-        if definition is not doc and records is not None:
-            record = {"packageName": owner_package, "slotId": slot_id, "slots": requested}
-            for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous"):
-                records[f"ctx-{slot_id}-{kind}"] = record
 
     # Retarget the original start successors to run AFTER the last injected
     # context node (all other edge attributes preserved).
@@ -1218,6 +1213,78 @@ def _referenced_flow_definitions(doc: Dict[str, Any], key: str) -> List[Any]:
     return hits
 
 
+def _marker_subflow(
+    doc: Dict[str, Any], marker: Dict[str, Any], *, strict: bool = False
+) -> Optional[Dict[str, Any]]:
+    subflow = marker.get("subflow")
+    ref = _component_ref(subflow)
+    if ref is not None:
+        candidates = _referenced_flow_definitions(doc, ref)
+        if strict and len(candidates) > 1:
+            raise ContextInjectionError(f"Context subflow reference {ref!r} names more than one Flow.")
+        return candidates[0] if len(candidates) == 1 else None
+    if isinstance(subflow, dict) and subflow.get("component_type") == "Flow":
+        return subflow
+    return None
+
+
+def _local_api_nodes(subflow: Dict[str, Any]) -> List[Dict[str, Any]]:
+    local = list((subflow.get("$referenced_components") or {}).values())
+    local.extend(subflow.get("nodes") or [])
+    return [
+        n for n in local
+        if isinstance(n, dict) and n.get("component_type") == "ApiNode"
+        and isinstance(n.get("url"), str)
+    ]
+
+
+def _definition_records(
+    doc: Dict[str, Any],
+    definition: Dict[str, Any],
+    slots: List[Dict[str, Any]],
+    satisfied: set,
+    placed: Dict[str, List[Dict[str, Any]]],
+    api_counts: Dict[str, int],
+) -> Dict[str, Dict[str, Any]]:
+    """Share one ordered slot list across the embedded agent's context steps.
+    A placed step still asks even when a parent supplies its slot.
+    """
+    requested = [s for s in slots if s["slotId"] not in satisfied or s["slotId"] in placed]
+    owner = _resolve_owner_package(doc, definition, f"definition '{definition.get('id')}'")
+    records = {}
+    for slot in requested:
+        slot_id = slot["slotId"]
+        record = {"packageName": owner, "slotId": slot_id, "slots": requested}
+        routes = {
+            f"ctx-{slot_id}-resolve_context": _RESOLVE_ROUTE,
+            f"ctx-{slot_id}-finalize_interactive": _FINALIZE_ROUTE,
+            f"ctx-{slot_id}-finalize_autonomous": _FINALIZE_ROUTE,
+        }
+        if slot_id not in placed:
+            records.update(dict.fromkeys(routes, record))
+            continue
+        for marker in placed[slot_id]:
+            subflow = _marker_subflow(doc, marker, strict=True)
+            if subflow is None:
+                continue
+            for node in _local_api_nodes(subflow):
+                if not any(route in node["url"] for route in (_RESOLVE_ROUTE, _FINALIZE_ROUTE)):
+                    continue
+                node_id = node.get("id")
+                if (
+                    not isinstance(node_id, str)
+                    or node_id not in routes
+                    or routes[node_id] not in node["url"]
+                    or api_counts.get(node_id) != 1
+                ):
+                    raise ContextInjectionError(
+                        f"Context steps for slot {slot_id!r} need the ids of the loader's "
+                        "context template, each used once on its matching route."
+                    )
+                records[node_id] = record
+    return records
+
+
 def _plan_token_fill(
     doc: Dict[str, Any],
 ) -> List[Tuple[str, str, Dict[str, Any], List[Tuple[str, str]]]]:
@@ -1231,29 +1298,11 @@ def _plan_token_fill(
     plans: List[Tuple[str, str, Dict[str, Any], List[Tuple[str, str]]]] = []
     seen: set = set()
     for marker, slot, owner in _markers_with_definitions(doc):
-        subflow = marker.get("subflow")
-        ref = _component_ref(subflow)
-        if ref is not None:
-            candidates = _referenced_flow_definitions(doc, ref)
-            if len(candidates) != 1:
-                continue
-            subflow = candidates[0]
-        if not isinstance(subflow, dict) or subflow.get("component_type") != "Flow":
-            continue
-        if id(subflow) in seen:
+        subflow = _marker_subflow(doc, marker)
+        if subflow is None or id(subflow) in seen:
             continue
         seen.add(id(subflow))
-        # Definition-local: the subflow's own components and inline nodes.
-        local = list((subflow.get("$referenced_components") or {}).values())
-        local += [n for n in subflow.get("nodes") or [] if isinstance(n, dict)]
-        api = [
-            n
-            for n in local
-            if isinstance(n, dict)
-            and n.get("component_type") == "ApiNode"
-            and isinstance(n.get("url"), str)
-            and isinstance(n.get("id"), str)
-        ]
+        api = [n for n in _local_api_nodes(subflow) if isinstance(n.get("id"), str)]
         resolves = [n for n in api if n["url"].endswith(_RESOLVE_ROUTE)]
         finalizes = [n for n in api if n["url"].endswith(_FINALIZE_ROUTE)]
         dfc = subflow.get("data_flow_connections")
@@ -1366,7 +1415,7 @@ def inject_context_subflows(
     """Inject the canonical context subflow for every declared-but-not-carried
     slot in ``doc`` (the parsed, PRE-placeholder-substitution OAS).
 
-    If supplied, ``records`` maps each injected embedded step id to its slot record.
+    If supplied, ``records`` maps each embedded context step id to its slot record.
     Returns ``(document, report)``. When no slot needed injection and no
     marked subflow lacked the allocation token, the ORIGINAL ``doc`` object is
     returned untouched with an empty report — the caller keeps the raw-text
@@ -1404,19 +1453,22 @@ def inject_context_subflows(
     # validated there, so a malformed or unkeepable declaration fails the mount
     # before anything is copied.
     satisfied_by_definition = _satisfied_child_slots(doc, label)
+    api_counts: Dict[str, int] = {}
+    all_ids = _collect_all_ids(doc, api_counts)
+    needs_injection = False
+    for definition, slots in validated:
+        placed = _definition_local_marker_slots(definition)
+        if any(s["slotId"] not in placed for s in slots):
+            needs_injection = True
+        if definition is not doc:
+            satisfied = satisfied_by_definition.get(id(definition), set())
+            steps = _definition_records(doc, definition, slots, satisfied, placed, api_counts)
+            if records is not None:
+                records.update(steps)
     declares_hand_down = any(
         _read_parent_satisfied_lines(definition, label) for definition, _ in carriers
     )
 
-    # Anything to actually inject? (Definition-local marker check on the
-    # ORIGINAL doc so a fully-legacy spec never pays the deepcopy.)
-    needs_injection = any(
-        any(
-            s["slotId"] not in _definition_local_marker_slots(definition)
-            for s in slots
-        )
-        for definition, slots in validated
-    )
     if not needs_injection and not declares_hand_down:
         return doc, fill_report
 
@@ -1426,7 +1478,6 @@ def inject_context_subflows(
     # The satisfaction map is keyed by identity, so it is re-resolved on the
     # copy the surgery mutates.
     copy_satisfied = _satisfied_child_slots(composed, label)
-    all_ids = _collect_all_ids(composed)
     # Which definition each line's child IS, on the copy — resolved once, by the
     # same rule the map above used.
     copy_owned = []
@@ -1477,7 +1528,6 @@ def inject_context_subflows(
                 all_ids,
                 copy_satisfied.get(id(definition), set()),
                 hand_down,
-                records=records,
             )
         )
     return composed, fill_report + report

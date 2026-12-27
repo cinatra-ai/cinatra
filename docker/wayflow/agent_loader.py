@@ -115,7 +115,7 @@ except Exception:  # pragma: no cover — host-side typecheck fallback
 #: cinatra#3745: the source binding of the assistant that executes the current
 #: task (set per task in the patched run_task, read when a step is signed).
 _WAYFLOW_EXECUTED_SOURCE: contextvars.ContextVar[Optional[Mapping[str, str]]] = contextvars.ContextVar("_WAYFLOW_EXECUTED_SOURCE", default=None)
-#: cinatra#5944: node id -> slot record for steps injected into an embedded agent.
+#: cinatra#5944: node id -> slot record for embedded agents that declare slots.
 #: Records from one definition share a slots list. Encode only the record being signed.
 _WAYFLOW_CONTEXT_RECORDS: contextvars.ContextVar[Mapping[str, Dict[str, Any]]] = contextvars.ContextVar(
     "_WAYFLOW_CONTEXT_RECORDS", default=MappingProxyType({})
@@ -1776,10 +1776,10 @@ def _patch_api_call_step_bridge_token() -> None:
                 request["headers"]["X-Cinatra-Run-Token"] = _run_tok
             # #907/#1192: sign WHICH context step of WHICH run is calling: `self.id` is the
             # executing compiled step's own id, which the flow's author cannot substitute at
-            # call time. For a step the loader injected into an embedded agent it also signs
-            # the slot record of the executing mount (cinatra#5944): the owner package and the
-            # slots that agent still asks for, with their limits. Drop any node and
-            # attestation headers and any contextRecord body field declared by the flow.
+            # call time. For a context step of an embedded agent that declares its slots,
+            # the loader also signs the mount's slot record (cinatra#5944). It names the
+            # owner package and the slots the agent still asks for, with their limits.
+            # Drop the flow's node and attestation headers and contextRecord body field.
             if _route == "context":
                 body = request.get("json")
                 if isinstance(body, dict):
@@ -6675,10 +6675,10 @@ def _mount_one_sync(
     if getattr(agent, "_cinatra_executed_source", None) is not source_binding:
         raise ValueError("executed_source_sidecar_unavailable")
 
-    if injection_report:
-        if records:
-            setattr(agent, "_cinatra_context_records", MappingProxyType(records))
+    if records:
+        setattr(agent, "_cinatra_context_records", MappingProxyType(records))
 
+    if injection_report:
         # Per-run template-version logging needs the injection info at
         # run_task time, where only the deserialized assistant is in scope.
         # Attach it as a plain attribute; verify it stuck (some model classes

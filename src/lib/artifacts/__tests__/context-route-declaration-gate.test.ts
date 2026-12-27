@@ -55,16 +55,18 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),
 }));
 vi.mock("../context-mcp", () => ({ getInstalledExtensionDescriptors: () => [] }));
-vi.mock("../context-resolver", () => ({
-  resolveContextSlot: () => Array.from({ length: 5 }, (_, i) => ({
+function candidates(length: number, extension: string) {
+  return Array.from({ length }, (_, i) => ({
     artifactId: String(i),
     representationRevisionId: "revision",
     semanticAssertionId: "assertion",
     sourceScope: "user",
     ownerId: "user-1",
-    extension: slot.acceptedArtifactExtensions[0],
-  })),
-}));
+    extension,
+  }));
+}
+const resolveContextSlot = vi.fn(() => candidates(5, slot.acceptedArtifactExtensions[0]));
+vi.mock("../context-resolver", () => ({ resolveContextSlot }));
 vi.mock("../object-content-snapshot", () => ({
   captureSnapshotsForContextSlot: async () => ({ pins: new Map() }),
 }));
@@ -332,6 +334,72 @@ describe("embedded context slots", () => {
       clock.mockRestore();
       vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
     }
+  });
+
+  it("allocates different items to placed and injected steps when the parent supplies a", async () => {
+    const row = fixture.rows.find(row => row.name === "parent supplies, author placed and injected")!;
+    const refs = row.flow.$referenced_components;
+    if (!("leaf" in refs) || !refs.leaf) throw new Error("Missing embedded agent");
+    const dir = join(MOUNT_ROOT, "example-org", "leaf", "cinatra");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "oas.json"), JSON.stringify(refs.leaf));
+    const slots = refs.leaf.metadata.cinatra.contextSlots;
+    expect(slots.map(s => s.slotId)).toEqual(["a", "b", "c"]);
+    resolveContextSlot.mockReturnValue(candidates(2, slots[0].acceptedArtifactExtensions[0]));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(fixture.expiry * 1000);
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", fixture.key);
+
+    const send = (slotId: string, answer?: { allocationToken: string; plannedRefs: unknown[] }) => {
+      const kind = answer ? "finalize" : "resolve";
+      const node = `ctx-${slotId}-${answer ? "finalize_interactive" : "resolve_context"}`;
+      const step = row.steps.find(s => s.nodeId === node)!;
+      const route = answer ? finalize : resolve;
+      return route(new Request(`http://localhost/api/context-${kind}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-cinatra-run-token": "raw-token",
+          "x-cinatra-a2a-context-id": fixture.contextId,
+          "x-cinatra-context-node": node,
+          "x-cinatra-context-attestation": step.attestation,
+        },
+        body: JSON.stringify({
+          parentRunId: "", parentPackageName: step.record!.packageName, slotId,
+          contextRecord: step.encoded,
+          allocationToken: answer?.allocationToken,
+          selectionMode: "interactive",
+          userResponse: JSON.stringify({ slotId, resolutionMode: "accumulate", selectedRefs: answer?.plannedRefs }),
+        }),
+      }));
+    };
+    try {
+      const answers: Array<{ slotId: string; answer: { allocationToken: string; plannedRefs: unknown[] } }> = [];
+      for (const [slotId, artifactId] of [["b", "0"], ["c", "1"]]) {
+        const response = await send(slotId);
+        expect(response.status).toBe(200);
+        const answer = await response.json();
+        expect(answer.plannedRefs).toEqual([expect.objectContaining({ artifactId })]);
+        answers.push({ slotId, answer });
+      }
+      for (const { slotId, answer } of answers) {
+        expect((await send(slotId, answer)).status).toBe(200);
+      }
+    } finally {
+      resolveContextSlot.mockImplementation(() => candidates(5, slot.acceptedArtifactExtensions[0]));
+      clock.mockRestore();
+      vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    }
+  });
+
+  it.each(["resolve", "finalize"] as const)("rejects a numeric contextRecord on %s", async kind => {
+    const signed = signedRequest(kind, RUN.id, "token");
+    const body = { ...await signed.json(), contextRecord: 42 };
+    const route = kind === "resolve" ? resolve : finalize;
+    const response = await route(new Request(signed.url, {
+      method: "POST", headers: signed.headers, body: JSON.stringify(body),
+    }));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_body" });
   });
 
   it("a call of an embedded agent's step binds the declaring package and its signed slots on both routes", async () => {

@@ -25,8 +25,8 @@ import {
 // ---------------------------------------------------------------------------
 // THE GATE HALF of the manifest-wide planner (cinatra#2815 S3 part 3).
 //
-// Resolve every slot in the verified embedded record or, for other steps,
-// the installed package's manifest. Plan the entire set together.
+// For a context step of an embedded agent that declares its slots, plan the
+// slots in the verified record together. Other steps use the installed manifest.
 //
 // CACHED PER GATE. One human gate produces several callbacks (a resolve for
 // the slot being drawn, then the finalize when the human answers, and in a

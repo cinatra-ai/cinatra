@@ -398,6 +398,142 @@
    "steps": []
   },
   {
+   "name": "parent supplies, author placed and injected",
+   "flow": {
+    "component_type": "Flow",
+    "id": "root",
+    "metadata": {
+     "madeUpFlow": true,
+     "cinatra": {
+      "packageName": "@example-org/root",
+      "contextSlots": [{"slotId":"outer","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate"}],
+      "parentSatisfiedContextSlots": [{"parentSlotId":"outer","childPackage":"@example-org/leaf","childSlotId":"a"}]
+     }
+    },
+    "start_node": {"$component_ref":"root-start"},
+    "nodes": [{"$component_ref":"root-start"},{"$component_ref":"root-work"},{"$component_ref":"root-call-leaf"}],
+    "control_flow_connections": [
+     {"from_node":{"$component_ref":"root-start"},"to_node":{"$component_ref":"root-work"}},
+     {"from_node":{"$component_ref":"root-work"},"to_node":{"$component_ref":"root-call-leaf"}}
+    ],
+    "$referenced_components": {
+     "root-start": {"component_type":"StartNode","id":"root-start"},
+     "root-work": {"component_type":"ApiNode","id":"root-work","inputs":[{"title":"outerContextSlotBindings","type":"string"}]},
+     "leaf": {
+      "component_type": "Flow",
+      "id": "leaf",
+      "metadata": {
+       "madeUpFlow": true,
+       "cinatra": {
+        "packageName": "@example-org/leaf",
+        "contextSlots": [
+         {"slotId":"a","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},
+         {"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},
+         {"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}
+        ]
+       }
+      },
+      "start_node": {"$component_ref":"leaf-start"},
+      "nodes": [{"$component_ref":"leaf-start"},{"$component_ref":"context_b"},{"$component_ref":"leaf-work"}],
+      "control_flow_connections": [
+       {"from_node":{"$component_ref":"leaf-start"},"to_node":{"$component_ref":"context_b"}},
+       {"from_node":{"$component_ref":"context_b"},"to_node":{"$component_ref":"leaf-work"}}
+      ],
+      "$referenced_components": {
+       "leaf-start": {"component_type":"StartNode","id":"leaf-start"},
+       "leaf-work": {
+        "component_type": "ApiNode",
+        "id": "leaf-work",
+        "inputs": [{"title":"aContextSlotBindings","type":"string"},{"title":"bContextSlotBindings","type":"string"},{"title":"cContextSlotBindings","type":"string"}]
+       },
+       "context_b": {
+        "component_type": "FlowNode",
+        "id": "context_b",
+        "name": "Resolve b",
+        "subflow": {"$component_ref":"context-b-subflow"},
+        "metadata": {"cinatra":{"purpose":"author-placed-context-resolution-for-b"}}
+       },
+       "context-b-subflow": {
+        "agentspec_version": "26.1.0",
+        "component_type": "Flow",
+        "id": "context-b-subflow",
+        "name": "Context Agent (b)",
+        "inputs": [{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""}],
+        "outputs": [{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}],
+        "start_node": {"$component_ref":"ctx-b-start"},
+        "nodes": [
+         {"$component_ref":"ctx-b-start"},
+         {"$component_ref":"ctx-b-resolve_context"},
+         {"$component_ref":"ctx-b-select_mode"},
+         {"$component_ref":"ctx-b-emit_context_payload"},
+         {"$component_ref":"ctx-b-context_select_gate"},
+         {"$component_ref":"ctx-b-finalize_interactive"},
+         {"$component_ref":"ctx-b-finalize_autonomous"},
+         {"$component_ref":"ctx-b-end"}
+        ],
+        "control_flow_connections": [
+         {"component_type":"ControlFlowEdge","name":"ctx-b-start_to_resolve","from_node":{"$component_ref":"ctx-b-start"},"to_node":{"$component_ref":"ctx-b-resolve_context"}},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-resolve_to_select","from_node":{"$component_ref":"ctx-b-resolve_context"},"to_node":{"$component_ref":"ctx-b-select_mode"}},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-select_default_to_emit","from_node":{"$component_ref":"ctx-b-select_mode"},"to_node":{"$component_ref":"ctx-b-emit_context_payload"},"from_branch":"default"},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-emit_to_gate","from_node":{"$component_ref":"ctx-b-emit_context_payload"},"to_node":{"$component_ref":"ctx-b-context_select_gate"}},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-gate_to_finalize_interactive","from_node":{"$component_ref":"ctx-b-context_select_gate"},"to_node":{"$component_ref":"ctx-b-finalize_interactive"}},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-finalize_interactive_to_end","from_node":{"$component_ref":"ctx-b-finalize_interactive"},"to_node":{"$component_ref":"ctx-b-end"}},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-select_autonomous_to_finalize","from_node":{"$component_ref":"ctx-b-select_mode"},"to_node":{"$component_ref":"ctx-b-finalize_autonomous"},"from_branch":"autonomous"},
+         {"component_type":"ControlFlowEdge","name":"ctx-b-finalize_autonomous_to_end","from_node":{"$component_ref":"ctx-b-finalize_autonomous"},"to_node":{"$component_ref":"ctx-b-end"}}
+        ],
+        "data_flow_connections": [
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_parentRunId_to_resolve","source_node":{"$component_ref":"ctx-b-start"},"source_output":"parentRunId","destination_node":{"$component_ref":"ctx-b-resolve_context"},"destination_input":"parentRunId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_parentPackageName_to_resolve","source_node":{"$component_ref":"ctx-b-start"},"source_output":"parentPackageName","destination_node":{"$component_ref":"ctx-b-resolve_context"},"destination_input":"parentPackageName"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_slotId_to_resolve","source_node":{"$component_ref":"ctx-b-start"},"source_output":"slotId","destination_node":{"$component_ref":"ctx-b-resolve_context"},"destination_input":"slotId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_projectId_to_resolve","source_node":{"$component_ref":"ctx-b-start"},"source_output":"projectId","destination_node":{"$component_ref":"ctx-b-resolve_context"},"destination_input":"projectId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_selectionMode_to_select","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"selectionMode","destination_node":{"$component_ref":"ctx-b-select_mode"},"destination_input":"selectionMode"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_candidates_to_emit","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"plannedRefs","destination_node":{"$component_ref":"ctx-b-emit_context_payload"},"destination_input":"candidates"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_slotMeta_to_emit","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"slotMeta","destination_node":{"$component_ref":"ctx-b-emit_context_payload"},"destination_input":"slotMeta"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_selectedRefs_to_emit","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"plannedRefs","destination_node":{"$component_ref":"ctx-b-emit_context_payload"},"destination_input":"selectedRefs"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-gate_userResponse_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-context_select_gate"},"source_output":"userResponse","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"userResponse"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_parentRunId_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-start"},"source_output":"parentRunId","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"parentRunId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_parentPackageName_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-start"},"source_output":"parentPackageName","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"parentPackageName"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_slotId_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-start"},"source_output":"slotId","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"slotId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_projectId_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-start"},"source_output":"projectId","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"projectId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_selectionMode_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"selectionMode","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"selectionMode"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_parentRunId_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-start"},"source_output":"parentRunId","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"parentRunId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_parentPackageName_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-start"},"source_output":"parentPackageName","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"parentPackageName"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_slotId_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-start"},"source_output":"slotId","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"slotId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-start_projectId_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-start"},"source_output":"projectId","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"projectId"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_selectionMode_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"selectionMode","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"selectionMode"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_resolutionMode_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"resolutionMode","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"resolutionMode"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_selectedRefs_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"plannedRefs","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"plannedRefs"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-finalize_interactive_to_end","source_node":{"$component_ref":"ctx-b-finalize_interactive"},"source_output":"contextSlotBindings","destination_node":{"$component_ref":"ctx-b-end"},"destination_input":"contextSlotBindings"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-finalize_autonomous_to_end","source_node":{"$component_ref":"ctx-b-finalize_autonomous"},"source_output":"contextSlotBindings","destination_node":{"$component_ref":"ctx-b-end"},"destination_input":"contextSlotBindings"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_allocationToken_to_finalize_interactive","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"allocationToken","destination_node":{"$component_ref":"ctx-b-finalize_interactive"},"destination_input":"allocationToken"},
+         {"component_type":"DataFlowEdge","name":"ctx-b-resolve_allocationToken_to_finalize_autonomous","source_node":{"$component_ref":"ctx-b-resolve_context"},"source_output":"allocationToken","destination_node":{"$component_ref":"ctx-b-finalize_autonomous"},"destination_input":"allocationToken"}
+        ],
+        "$referenced_components": {
+         "ctx-b-start": {"component_type":"StartNode","id":"ctx-b-start","name":"Inputs","metadata":{"cinatra":{"required":["parentRunId","parentPackageName","slotId"],"hidden":["parentRunId","parentPackageName","slotId","projectId"]}},"inputs":[{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""}]},
+         "ctx-b-resolve_context": {"component_type":"ApiNode","id":"ctx-b-resolve_context","name":"Resolve context candidates","url":"{{CINATRA_BASE_URL}}/api/context-resolve","http_method":"POST","data":{"parentRunId":"{{ parentRunId }}","parentPackageName":"{{ parentPackageName }}","slotId":"{{ slotId }}","projectId":"{{ projectId }}"},"inputs":[{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""}],"outputs":[{"title":"candidates","type":"array","json_schema":{"items":{"type":"object"}}},{"title":"slotMeta","type":"object"},{"title":"selectedRefs","type":"array","json_schema":{"items":{"type":"object"}}},{"title":"selectionMode","type":"string"},{"title":"resolutionMode","type":"string"},{"title":"allocationToken","type":"string"},{"title":"plannedRefs","type":"array","json_schema":{"items":{"type":"object"}}}]},
+         "ctx-b-select_mode": {"component_type":"BranchingNode","id":"ctx-b-select_mode","name":"Branch on selection mode","metadata":{"cinatra":{"purpose":"route-autonomous-slots-around-the-HITL-gate"}},"inputs":[{"title":"selectionMode","type":"string"}],"outputs":[],"branches":["default","autonomous"],"mapping":{"autonomous":"autonomous"}},
+         "ctx-b-emit_context_payload": {"component_type":"OutputMessageNode","id":"ctx-b-emit_context_payload","name":"Emit resolved context as agent message","inputs":[{"title":"candidates","type":"array","json_schema":{"items":{"type":"object"}}},{"title":"slotMeta","type":"object"},{"title":"selectedRefs","type":"array","json_schema":{"items":{"type":"object"}}}],"message":"{# pyagentspec-input-hint (do not remove): {{ candidates }} {{ slotMeta }} {{ selectedRefs }} #}{\"candidates\":{{ candidates | tojson }},\"slotMeta\":{{ slotMeta | tojson }},\"selectedRefs\":{{ selectedRefs | tojson }}}"},
+         "ctx-b-context_select_gate": {"component_type":"InputMessageNode","id":"ctx-b-context_select_gate","name":"Select context","metadata":{"cinatra":{"riskClass":"read_only","requiresApproval":true,"renderer":"@example-org/picker:context-selector","a2uiSurfaceId":"context-selection:select"}},"outputs":[{"title":"userResponse","type":"string"}]},
+         "ctx-b-finalize_interactive": {"component_type":"ApiNode","id":"ctx-b-finalize_interactive","name":"Finalize selected context (interactive)","url":"{{CINATRA_BASE_URL}}/api/context-finalize","http_method":"POST","data":{"parentRunId":"{{ parentRunId }}","parentPackageName":"{{ parentPackageName }}","slotId":"{{ slotId }}","projectId":"{{ projectId }}","selectionMode":"{{ selectionMode }}","userResponse":"{{ userResponse }}","allocationToken":"{{ allocationToken }}"},"inputs":[{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""},{"title":"selectionMode","type":"string"},{"title":"userResponse","type":"string"},{"title":"allocationToken","type":"string"}],"outputs":[{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}]},
+         "ctx-b-finalize_autonomous": {"component_type":"ApiNode","id":"ctx-b-finalize_autonomous","name":"Finalize selected context (autonomous)","url":"{{CINATRA_BASE_URL}}/api/context-finalize","http_method":"POST","data":{"parentRunId":"{{ parentRunId }}","parentPackageName":"{{ parentPackageName }}","slotId":"{{ slotId }}","projectId":"{{ projectId }}","selectionMode":"{{ selectionMode }}","userResponse":"{# pyagentspec-input-hint (do not remove): {{ slotId }} {{ resolutionMode }} {{ plannedRefs }} #}{\"slotId\":{{ slotId | tojson }},\"resolutionMode\":{{ resolutionMode | tojson }},\"selectedRefs\":{{ plannedRefs | tojson }}}","allocationToken":"{{ allocationToken }}"},"inputs":[{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""},{"title":"selectionMode","type":"string"},{"title":"resolutionMode","type":"string"},{"title":"allocationToken","type":"string"},{"title":"plannedRefs","type":"array","json_schema":{"items":{"type":"object"}}}],"outputs":[{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}]},
+         "ctx-b-end": {"component_type":"EndNode","id":"ctx-b-end","name":"Outputs","outputs":[{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}],"inputs":[{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}]}
+        }
+       }
+      }
+     },
+     "root-call-leaf": {"component_type":"FlowNode","id":"root-call-leaf","subflow":{"$component_ref":"leaf"},"metadata":{"cinatra":{"packageName":"@example-org/leaf"}}}
+    }
+   },
+   "steps": [
+    {"nodeId":"ctx-b-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"b","slots":[{"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},{"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiYiIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiYiJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjEsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImMifV19","attestation":"v3:1900000000:44cf73dcc66e943f653283a9545f4138fee77b75534921f1e5e3d25cf7f0f6ee"},
+    {"nodeId":"ctx-b-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"b","slots":[{"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},{"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiYiIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiYiJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjEsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImMifV19","attestation":"v3:1900000000:7bdeb57bc49615cafcf8c71895722f121f214365f210b52d19ccb4c4fe465cf3"},
+    {"nodeId":"ctx-b-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"b","slots":[{"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},{"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiYiIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiYiJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjEsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImMifV19","attestation":"v3:1900000000:830aa9bfdca34c5bbb639a3751f7a3b747b71d79fd1950adab45a9ee5f276e49"},
+    {"nodeId":"ctx-c-resolve_context","record":{"packageName":"@example-org/leaf","slotId":"c","slots":[{"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},{"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiYyIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiYiJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjEsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImMifV19","attestation":"v3:1900000000:68386ded7e867d3cb138682a0705a4766e216c5f094160b415c0c1e060558a9e"},
+    {"nodeId":"ctx-c-finalize_interactive","record":{"packageName":"@example-org/leaf","slotId":"c","slots":[{"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},{"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiYyIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiYiJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjEsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImMifV19","attestation":"v3:1900000000:4756870b37ed3be732897658ce11c7642e4fa3d06052362e37edb8ea8b55a76b"},
+    {"nodeId":"ctx-c-finalize_autonomous","record":{"packageName":"@example-org/leaf","slotId":"c","slots":[{"slotId":"b","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1},{"slotId":"c","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"accumulate","maxItems":1}]},"encoded":"eyJwYWNrYWdlTmFtZSI6IkBleGFtcGxlLW9yZy9sZWFmIiwic2xvdElkIjoiYyIsInNsb3RzIjpbeyJhY2NlcHRlZEFydGlmYWN0RXh0ZW5zaW9ucyI6WyJAZXhhbXBsZS1vcmcvbm90ZSJdLCJtYXhJdGVtcyI6MSwicmVzb2x1dGlvbk1vZGUiOiJhY2N1bXVsYXRlIiwic2VsZWN0aW9uTW9kZSI6ImludGVyYWN0aXZlIiwic2xvdElkIjoiYiJ9LHsiYWNjZXB0ZWRBcnRpZmFjdEV4dGVuc2lvbnMiOlsiQGV4YW1wbGUtb3JnL25vdGUiXSwibWF4SXRlbXMiOjEsInJlc29sdXRpb25Nb2RlIjoiYWNjdW11bGF0ZSIsInNlbGVjdGlvbk1vZGUiOiJpbnRlcmFjdGl2ZSIsInNsb3RJZCI6ImMifV19","attestation":"v3:1900000000:3f7ab5ca45e7d0902fdb9fa8626904392244188ad6314ec01378f00bec246900"}
+   ]
+  },
+  {
    "name": "also mapped",
    "flow": {
     "component_type": "Flow",

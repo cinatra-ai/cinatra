@@ -221,8 +221,8 @@ function enforceContextAttestation(input: {
 }
 
 /** Resolve the run by token, build the run-user actor and verify slot ownership.
- *  Embedded injections carry signed records. Author-placed child steps require
- *  an installed marker. Throws ContextRouteError on failure.
+ *  A context step of an embedded agent that declares its slots carries a signed
+ *  record. Throws ContextRouteError on failure.
  *
  *  `expectedKind` is the endpoint this call serves ("resolve" for
  *  /api/context-resolve, "finalize" for /api/context-finalize) — bound into the
@@ -238,8 +238,7 @@ export async function deriveContextRouteContext(
   },
   expectedKind: ContextNodeKind,
 ): Promise<DerivedContext> {
-  // Only a v3 proof identifies an injected embedded step. It requires a signed
-  // record and may leave the run id empty because the token names the run.
+  // A v3 proof requires a signed record. The run id may be empty because the token names the run.
   const attestationHeader = req.headers.get(CONTEXT_ATTESTATION_HEADER);
   const embedded = attestationHeader?.startsWith("v3:");
   if (!embedded && !body.parentRunId) {
@@ -384,7 +383,7 @@ export async function deriveContextRouteContext(
     trustedSlotPackageName = body.parentPackageName; // matched the signed owner
     verifiedSlots = result.slots;
   } else if (body.parentPackageName !== runPackageName) {
-    // #822/#907: an author-placed step of an embedded agent. The run package's own installed
+    // A placed step in an embedded copy that declares no slots uses v2. The run's installed
     // flow must bind this slot to exactly the named package, and the signed step must be
     // that slot's marked step.
     const runOas = await readInstalledOas(runPackageName);
