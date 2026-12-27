@@ -319,12 +319,13 @@ test("queue reuse leaves cancellation-only contexts mandatory on PRs and merge g
 
 const repository = "org/repo";
 const sha = "a".repeat(40);
+const base = "c".repeat(40);
 const run = {
   id: 17, created_at: "2026-09-10T12:00:00Z", head_sha: sha, event: "merge_group",
   status: "completed", conclusion: "success", path: ".github/workflows/build-image.yml",
-  head_repository: { full_name: repository }, head_branch: "gh-readonly-queue/main/pr-7",
+  head_repository: { full_name: repository }, head_branch: `gh-readonly-queue/main/pr-7-${base}`,
 };
-const mainPush = { event: "push", ref: "refs/heads/main", repository, sha,
+const mainPush = { event: "push", ref: "refs/heads/main", repository, sha, before: base,
   workflowRef: "org/repo/.github/workflows/build-image.yml@refs/heads/main" };
 const listing = (...runs) => async () => Response.json({ total_count: runs.length, workflow_runs: runs });
 
@@ -363,7 +364,8 @@ test("missing, incomplete, untrusted or unsuccessful queue evidence keeps the te
     duplicate: listing(run, run),
     missingCount: async () => Response.json({ workflow_runs: [run] }),
     event: listing({ ...run, event: "push" }),
-    branch: listing({ ...run, head_branch: "gh-readonly-queue/main-fork/pr-7" }),
+    branch: listing({ ...run, head_branch: `gh-readonly-queue/main-fork/pr-7-${base}` }),
+    unnamedBase: listing({ ...run, head_branch: "gh-readonly-queue/main/pr-7" }),
     fork: listing({ ...run, head_repository: { full_name: "fork/repo" } }),
     newer: listing(run, { ...failed, id: 12, created_at: "2026-09-11T12:00:00Z" }),
     tie: listing({ ...failed, id: 19 }, run),
@@ -379,6 +381,24 @@ test("missing, incomplete, untrusted or unsuccessful queue evidence keeps the te
     assert.equal(result.group_run, "", label);
     assert.ok(result.group_reason, label);
   }
+});
+
+test("queue evidence counts only when the queue compared with the base this push compares with", async () => {
+  // A gate such as the schema migration gate judges the difference to a base.
+  const other = await groupTestResult({ ...mainPush, before: "d".repeat(40), request: listing(run) });
+  assert.equal(other.tested_in_group, false);
+  assert.equal(other.group_run, "");
+  assert.match(other.group_reason, /another base/);
+  for (const before of [undefined, "", "0".repeat(40), base.slice(1)]) {
+    const result = await groupTestResult({ ...mainPush, before, request: listing(run) });
+    assert.equal(result.tested_in_group, false, String(before));
+  }
+  // The base of every diff-reading step comes from these two event fields only.
+  const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
+  assert.match(buildJob("detect"), /^          CI_PUSH_BEFORE: \$\{\{ github\.event\.before \}\}$/m);
+  const assigned = [...workflow.matchAll(/^ +base="(.*)"$/gm)].map((match) => match[1]);
+  assert.deepEqual([...new Set(assigned)].sort(), ["$head", "${{ github.event.before }}",
+    "${{ github.event.merge_group.base_sha }}", "origin/${{ github.event.pull_request.base.ref }}", "origin/main"]);
 });
 
 test("every build-image test and gathering job honors queue evidence, with no exceptions for new jobs", () => {

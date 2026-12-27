@@ -127,8 +127,9 @@ jobs:
   # detect — classify the complete PR inventory before paying for builds.
   # Unknown/shared inputs retain every gate. Drafts keep type/unit feedback;
   # expensive runtime jobs remain deferred until ready_for_review. Only a
-  # push to main with a successful queue run for this exact SHA reuses tests.
-  # The image and its boot check still run before publishing.
+  # push to main with a successful queue run for this exact SHA, compared with
+  # the same base, reuses tests. The image and its boot check still run before
+  # publishing.
   detect:
     name: Detect CI impact (build-image)
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
@@ -162,6 +163,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_PR_DRAFT: ${{ github.event.pull_request.draft }}
+          CI_PUSH_BEFORE: ${{ github.event.before }}
         run: node scripts/ci/ci-impact.mjs
 
   # ---------------------------------------------------------------------------
