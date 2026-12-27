@@ -210,7 +210,7 @@
       "@cinatra-ai/text-artifact": 1
     },
     "packages/agents/src/__tests__/grouped-setup-form-renderer.test.tsx": {
-      "@cinatra-ai/email-outreach-agent": 1
+      "@cinatra-ai/email-outreach-agent": 2
     },
     "packages/agents/src/__tests__/hitl-context-parked-on-produced-review.test.ts": {
       "@cinatra-ai/context-selection-agent": 1
