@@ -62,7 +62,7 @@ function mount(decision: RunRecommendationDecision) {
     <LifecycleCardSurfaceProvider host="run_card">
       <RunRecommendationChipRow
         runId="run-3047-no-card"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         decision={decision}
         holdRef="hold-ref-3047"
         initialRecommendations={CANDIDATES.map((c) => ({

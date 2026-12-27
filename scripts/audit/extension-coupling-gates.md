@@ -206,7 +206,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
-     URLs in network calls in core's code. It runs as a unit test in the job
+     URLs in network calls in core's code. It also checks direct `fetch` calls
+     under `scripts/` (`fixed-outside-host-in-script`), fixed outside addresses
+     in `.sh` files there (`fixed-outside-host-in-shell-script`) and selected install
+     commands by exact text (`install-script-text`). It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
@@ -215,6 +218,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `new URL` expressions for paths on `instanceUrl`, `serverUrl` or `siteUrl`.
      See “Connected system addresses” in
      [core-outside-system-gate.md](core-outside-system-gate.md).
+   - See [the gate page](core-outside-system-gate.md) for the files, calls,
+     address forms and install commands covered by each rule.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
@@ -329,7 +334,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
      (all of them) accepts one other conclusion: `skipped`, which their `if:`
-     guard gives when the change needs no runtime jobs.
+     guard gives on every pull request or when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
      answers `BLOCKED` for a failed or missing `merge-readiness /
@@ -366,31 +371,33 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      enforce and those whose caller is too old: the shared rules at the commit
      it pins lack a rule that core has had for more than 30 days. The age of the
      pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
-     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
-     readable day fails, and so does a pinned commit whose rules cannot be read.
+     of `packages/extensions/check/src/conformance-rules.mjs`. A rule without a
+     readable day fails. An unreadable caller pin or rule file fails the pack
+     unless another caller passes.
      Not caught here: a correction inside a rule the pinned commit already has,
      and a changed list in the SDK. Core's own run over the pinned extensions
-     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
-     for a pull request or a push to the default branch does not enforce. The
-     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
-     the expression; never runs), and a comparison of `github.event_name`
-     with a single-quoted string (`==` or `!=`, either way round), alone or
-     joined by `&&` and `||` when every part is such a comparison, evaluated
-     for `pull_request` and for `push`. The lexical rules are GitHub's: the
-     keywords `true` and `false`, the context name and the compared strings
-     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
-     white space is free around the operators and inside `${{ }}`; an
-     operator inside a quoted string is no operator. The YAML reader is the
-     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
-     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
-     quoted spelling are strings. Any other form (another context, an indexed
-     context such as `github['event_name']`, `!`, parentheses, a function,
-     `needs.*`, a literal mixed with a comparison, a string with an escaped
-     quote) is not read and counts as it did before: the job runs (next
-     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     catches both, because it applies core's current rules.
+
+     The gate checks for a job-level `if:` key on the job that calls the
+     shared conformance workflow. Only a caller job without that key can
+     enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
+     even if the value is `true` or empty. The gate counts only jobs in
+     workflows that run on every pull request and every push to the default
+     branch (`main`). Neither trigger may have `paths` or `paths-ignore`.
+     `pull_request` must omit `branches` and `branches-ignore` regardless of
+     value, and any `types` list must include `opened`, `synchronize` and
+     `reopened`. Any `push` branch filter must cover main. A `push` with
+     `tags` or `tags-ignore` alone does not cover main. A package passes if
+     at least one such caller job has no `if:` key, sets `enforce: true`
+     (boolean), and uses a current pin, even if another caller job has an
+     `if:` key. If all counted callers are readable and none passes,
+     the gate reports the gaps of the caller with the fewest gaps.
+
+     A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
-     schedule) is read already: it has no caller (`no-caller`). `needs` and a
-     matrix are not read. One pack that gains a gap while another loses one
+     schedule) is read already: it has no caller (`no-caller`). The gate does
+     not read `needs` or a matrix. Checking a condition on a job the caller
+     needs is a next stage. One pack that gains a gap while another loses one
      in the same change passes, because each count is a number (a stated
      limit); core keeps no list that names a pack. Each count must equal the
      recorded number, and the recorded numbers may not grow against the base.
@@ -893,8 +900,9 @@ with the TypeScript compiler API and refuses a new occurrence of:
 3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
    (`scripts/ci/core-extension-border-baseline.json`) records under
    `pack-type-id-in-core`. Each such module carries a ceiling: its count of
-   top-level value declarations (the names of top-level functions, classes and
-   variables, exported or not). The set of ceilings is derived from that
+   top-level value declarations (the names of top-level functions, classes,
+   enums and variables, exported or not; a `declare` or `const enum`
+   declaration is not counted). The set of ceilings is derived from that
    ledger, not listed: every file it records under that rule which is
    application code in scope, not exempt and present. The floor holds exactly
    those keys. A missing key fails at any count (a module that measures 0 needs

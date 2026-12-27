@@ -2,12 +2,15 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Three rules apply.
+Six rules apply.
 
 - The dependency rule keeps vendor SDKs out of core.
 - The host rule (`fixed-outside-host-in-call`, stage 3) prevents writing a fixed outside URL
   into a network call.
 - The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
+- The script rule checks direct `fetch` calls for fixed outside URLs (`fixed-outside-host-in-script`).
+- The shell rule checks written-out outside hosts in `.sh` files under `scripts/` (`fixed-outside-host-in-shell-script`).
+- Core install scripts match reviewed text (`install-script-text`).
 
 ## The dependency rule
 
@@ -22,15 +25,10 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. |
+| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 2). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
-The recorded dependencies today:
-
-| Package | Manifest | Issue |
-|---|---|---|
-| `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
-| `octokit` | `packages/skills/package.json` | cinatra#5069 |
+The recorded dependencies today: none. A new one is not recorded; it fails.
 
 ## What the dependency rule reads
 
@@ -50,9 +48,11 @@ The recorded dependencies today:
 
 Talking to an outside system is connector work, so a network call in core takes no fixed
 outside URL. The check names no host and holds no list of vendors or words. A URL is
-outside when it is an absolute `http://` or `https://` URL whose host
+outside when `new URL(text)` without a base parses it with protocol `http:` or
+`https:` and the resulting hostname, after removal of one final dot,
 
-- contains a dot (a host without a dot is a service name of the deployment and passes), and
+- contains a dot,
+- has none of the reserved suffixes `.localhost`, `.invalid` or `.internal`, and
 - is not loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) and not a literal private
   IPv4 address (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`).
 
@@ -144,16 +144,32 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 ## Connected system addresses (`connected-address-path`)
 
 The rule scans host files except client files and first-party endpoint files.
-The listed names are `instanceUrl`, `serverUrl` and `siteUrl`.
+Text is a string literal or a template without substitutions.
+An identifier or property named `instanceUrl`, `serverUrl` or `siteUrl` always
+counts as an address, however declared. Calling `replace`, `replaceAll`, `trim`
+or `trimEnd` on an address keeps it an address. Property and method reads use
+dot notation or brackets containing text.
 
-- **Text** is a string literal or a template without substitutions.
-- **Address** is an identifier with a listed name, a property read with a listed
-  name, or a call of `replace`, `replaceAll`, `trim` or `trimEnd` on an address.
-  Property and method reads use dot notation or brackets containing text.
+Stage 2 also follows these values in the same file. It reads no types.
+
+- A helper call counts if its first argument is an address and its function
+  or method name starts with `trim`, `strip`, `normalize`, `normalise`,
+  `canonicalize`, `canonicalise`, `parse` or `resolve`, or is exactly `String`.
+- For `??` and `||`, only the left operand decides.
+- For other names, the compiler resolves each use to a declaration in one file.
+  The rule follows a plain `const name = initializer` only when the initializer
+  is an address as described above, including another such constant. Cycles
+  stop the read. A `+` chain or template does not supply an address. The rule
+  still checks the join where the constant is declared.
 
 Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
 non-null assertions) around an expression do not change it.
 The examples assume core serves only `/api/a2a`.
+
+| Address source | Refused | Accepted |
+|---|---|---|
+| Helper | `trimSlash(siteUrl) + "/kites/view"` | `cacheKey(siteUrl) + "/kites/view"` |
+| Local constant | `const base = serverUrl; new URL("/kites/view", base)` | `const base = other; new URL("/kites/view", base)` |
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
@@ -165,10 +181,9 @@ Every template is checked independently against A, even at the start of an exclu
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 
-The URL class normalizes the pathname. A and B require a leading `/` and append
-the prefix to `http://core.invalid`. C resolves against `http://core.invalid/`
-and keeps only same-origin results. A–C require a first nonempty segment that
-does not start with the marker.
+A and B require the added text to start with `/`. C resolves the first argument
+against `http://core.invalid/` and keeps only same-origin results. The URL class
+normalizes the pathname. The first nonempty segment must not start with the marker.
 
 Skip paths matched by a `src/app` page or route file in the host scan list (`.ts`, `.tsx`, `.js`,
 `.jsx`), client pages included. Ignore empty path segments, route groups and parallel slots. Static
@@ -188,15 +203,20 @@ that core does not serve.
 
 ### Not read, next stage
 
+- `new URL(address)` with or without additional arguments, and the resulting
+  URL's `origin`, `href`, `pathname` and `toString()`, directly or through a constant.
+- Uses of a constant made by appending a path, query, fragment or suffix to
+  an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
 - A `+` chain beginning with a template with substitutions, in any position.
 - The operands of a right-side addition as part of the outer path.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
   `URL`, and any first argument outside C's forms.
-- Text values of object literal properties, an object written directly into a constant included.
-- Indirect values reached through variables, parameters, returns, lists,
-  fallbacks or parsed URLs.
+- Values stored in object literals, tables or lists.
+- Parameters and return values under other names. The rule does not inspect
+  a helper's body to decide what its call returns.
+- Values assigned to `let` or `var`, and declarations in other files.
 - Pathname and origin comparisons.
 - Address field names outside the three listed above.
 
@@ -205,7 +225,6 @@ These paths remain in core. This stage does not find them.
 | File | Function or constant | Path |
 |---|---|---|
 | `src/lib/assistant-remote-target.ts` | `buildRemoteChatHref` | `/wp-admin/` |
-| `src/lib/blog/wordpress.ts` | `buildWordPressAdminEditUrl` | `/wp-admin/post.php` |
 | `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | `/wp-admin/admin-post.php` |
 | `src/lib/connect-provisioning.ts` | `CLIENT_CALLBACK_CONTRACT` | the Drupal CMS callback path |
 | `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
@@ -213,12 +232,138 @@ These paths remain in core. This stage does not find them.
 | `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
 | `src/lib/external-mcp-registry.ts` | `normalizeTwentyInstanceUrl` | `/mcp` |
 | `src/lib/external-mcp-registry.ts` | `probeTwentyKey` | `/rest/companies` |
-| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpEndpoint` | `/wp-json` |
-| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpFallbackEndpoint` | `/index.php` |
+
+## Repository scripts (`fixed-outside-host-in-script`)
+
+In a checkout the reader uses existing paths from Git (tracked and non-ignored
+untracked files). The fallback directory walk skips `node_modules`, `.next` and `dist`.
+
+Each example stands alone without an allowance or record. Where used, `OUT`
+means a single declaration `const OUT = "https://api.example.com"`.
+The reader unwraps parentheses, type assertions, `satisfies` and non-null
+assertions on the callee, first argument and constant initializer.
+It passes the literal text to `new URL(text)` without a base. The parser strips
+surrounding ASCII spaces and C0 controls and removes tabs, carriage returns and
+line feeds throughout. The check takes only `http:` and `https:`, drops one final
+dot from the parsed hostname and applies the host rule's exclusions above.
+After the scheme and its slashes, a template head must contain a slash,
+backslash, question mark, hash, or the colon that starts a port. A colon in
+user information before the `@` does not end the host.
+
+| Scope | Refused | Accepted |
+|---|---|---|
+| Under `scripts/`, read `.js`, `.mjs`, `.cjs`, `.ts` and `.mts`. | `fetch(OUT)` in `scripts/a.cjs` | Same call in `scripts/a.cts` |
+| Skip `.d.ts`, `.d.mts`, and `.test` or `.spec` before the extension. | `fetch(OUT)` in `scripts/a.ts` | Same call in `scripts/a.test.ts` |
+| Skip folders named `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, or singular or plural `test`, `mock`, `fixture`, `stub`. | `fetch(OUT)` in `scripts/stubs-tool/a.js` | Same call in `scripts/stubs/a.js` |
+| Read argument one of identifier `fetch` only if the reader finds no binding for `fetch` in the file. | `(fetch)(OUT)` | `const fetch = console.log; fetch(OUT)` |
+| Unwrap the callee and first argument | `(fetch!)(OUT as string)` | `(globalThis.fetch!)(OUT as string)` |
+| String literal | `fetch("https://api.example.com")` | `fetch("/items")` |
+| Template without substitutions | `` fetch(`https://api.example.com`) `` | `` fetch(`/items`) `` |
+| Template head with a complete host | `` fetch(`https://api.example.com./${id}`) `` | `` fetch(`https://api.example.com${suffix}`) `` |
+| Port in a template head | `` fetch(`https://api.example.com:${port}`) `` | `` fetch(`https://${host}:443`) `` |
+| Unique plain-name `const` with a string literal | `fetch(OUT)` | `const u = OUT; fetch(u)` |
+| Same with a template without substitutions | `` const u = `https://api.example.com`; fetch(u) `` | `` const u = `/items`; fetch(u) `` |
+| Same with a template head | `` const u = `https://api.example.com/${id}`; fetch(u) `` | `` const u = `${OUT}/items`; fetch(u) `` |
+| Unwrap the initializer | `const u = ("https://api.example.com" satisfies string); fetch(u)` | `const u = (OUT satisfies string); fetch(u)` |
+| HTTP or HTTPS without a base | `fetch("http:api.example.com")` | `fetch("ftp://api.example.com")` |
+| Surrounding whitespace | `fetch(" https://api.example.com ")` | `fetch(" /items ")` |
+| Internal tabs and newlines | `fetch("https://api.\texam\nple.com")` | `fetch("https://local\thost")` |
+| Final dot and dotted hostname | `fetch("https://api.example.com.")` | `fetch("http://localhost.")` |
+| Parsed IPv4 address | `fetch("http://192.0.2.1")` | `fetch("http://10.0.0.1.")` |
+
+Bindings include variables, destructuring bindings, parameters (including catch
+parameters), named functions and classes (including expressions), local import
+names, enums and namespaces. The reader counts bindings across scopes.
+
+The script rule uses `outsideHostOf` without the product endpoint exemption.
+A finding uses the file and the constant's name, or `enclosingName(call)`
+for a direct literal or template. An unlisted finding fails. Each entry in
+`project-tooling-calls` needs a reason. Both allowed and recorded entries
+must match a finding. Duplicate and overlapping keys fail.
+
+The recorded call is `fetch(url, …)` in `scripts/vendor-anthropic-skills.mjs`
+(cinatra#5320). Its template head starts with `https://codeload.github.com/`.
+
+### What the script rule skips
+
+- Calls through properties, aliases or wrappers, including `globalThis.fetch`,
+  and calls to other clients such as `http.request` and `https.get`.
+- Files with a detected `fetch` binding, even a parameter in another function.
+- An IPv6 literal host, whose parsed hostname has no dot.
+- A template starting with a substitution, `this.u`, parameter defaults,
+  imported values, joined strings, repeated bindings, const chains, `using`,
+  `await using` and expressions such as
+  `fetch(process.env.URL ?? "https://api.example.com")`.
+
+Everything outside the listed forms is a next stage for the script rule.
+
+## Shell scripts
+
+`fixed-outside-host-in-shell-script` reads each line of the script rule's `.sh` files under `scripts/` unless the first non-whitespace character is `#`.
+After each `http://` or `https://` in any case, it takes the run `[A-Za-z0-9][A-Za-z0-9.-]*` and passes `https://<run>` to `outsideHostOf`.
+Each outside host it returns is a finding, keyed by file and lowercase host (`name` in both records and `project-tooling-calls`).
+
+| Case | Example | Findings |
+|---|---|---|
+| Any command | `git clone https://api.example.com` | `api.example.com` |
+| Text for a person | `echo "see https://api.example.com for help"` | `api.example.com` |
+| Here-document | `cat <<EOF`<br>`https://api.example.com`<br>`EOF` | `api.example.com` |
+| Default | `curl ${URL:-https://api.example.com/a}` | `api.example.com` |
+| After a command and # | `echo ok # https://api.example.com` | `api.example.com` |
+| Uppercase scheme and host | `curl HTTPS://API.EXAMPLE.COM` | `api.example.com` |
+| Port | `curl https://api.example.com:8443` | `api.example.com` |
+| Shell sign | `curl https://api.example.com;echo ok` | `api.example.com` |
+| Nested variable in the path | `curl https://api.example.com/${ID:-${DEFAULT_ID}}` | `api.example.com` |
+| List | `X=http://localhost:3000,https://api.example.com` | `api.example.com` |
+| Public IPv4 | `curl http://8.8.8.8` | `8.8.8.8` |
+| Two hosts | `curl https://api.example.com https://tools.example.com` | `api.example.com`, `tools.example.com` |
+| Comment | `# https://api.example.com` | None |
+| Indented comment | `  # https://api.example.com` | None |
+| Localhost | `http://localhost:3000` | None |
+| Service name | `http://wayflow:3010` | None |
+| Loopback IPv4 | `http://127.0.0.1` | None |
+| Private IPv4 | `http://192.168.1.1` | None |
+| .localhost | `http://app.localhost` | None |
+| .invalid | `http://app.invalid` | None |
+| .internal | `http://app.internal` | None |
+| Variable first | `https://${HOST}/a` | None |
+| Bracket first | `http://[::1]:80` | None |
+| Wildcard first | `https://*.example.com` | None |
+| Variable inside the host | `https://api.${ZONE}/a` | None |
+| User part | `https://user@api.example.com` | None |
+
+### Not read
+
+- A host starting with a variable, bracket or other sign gives no run and no finding.
+- A character outside the run ends the read. In `https://api.${ZONE}/a` only `api.` is checked.
+- The reader does not follow a user part past `@`. In `https://user@api.example.com` only `user` is checked.
+- Other schemes, addresses put together from parts and shell files outside `scripts/` are not read.
+
+## Install scripts (`install-script-text`)
+
+The check reads selected [pnpm lifecycle scripts](https://pnpm.io/scripts#lifecycle-scripts)
+from the `scripts` field.
+
+- In the root `package.json` and every `packages/<name>/package.json` it reads
+  `preinstall`, `install`, `postinstall`, `preprepare`, `prepare` and `postprepare`.
+- In the root `package.json` alone it also reads `pnpm:devPreinstall`.
+
+Each manifest and script name needs one entry in `install-scripts` in the allow file.
+The exact recorded `postinstall` text passes. Adding one space fails.
+The failure prints a JSON entry with empty `starts` and `reason` fields.
+Remove or update the entry when a script disappears or changes.
+
+A reviewer judges what the command does, gives a one-line reason and lists each
+file under `scripts/` that it starts in `starts`. Use repository-relative paths
+or an empty array if there are none. The check compares strings and takes
+`starts` from the entry. It does not interpret commands. Each listed file must
+exist and fall within either script rule's scope. Both rules check those files
+independently. The install rule skips scripts of extension
+packages and dependencies, and skips `.pnpmfile.cjs`.
 
 ## Base guard
 
-All three recorded lists only shrink against the base branch. A new recorded entry fails.
+All five recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -233,7 +378,12 @@ If the checkout does not have the base of 2 or 3, the guard fetches it one commi
 Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
-  head must always have that array, even when empty.
+  head must always have that array, even when empty. Its
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (2).
+  A missing stage on the base means stage 1. When the base stage is lower,
+  the guard prints one line and skips the path comparison for that run.
+  At the same or a higher base stage, each new path entry fails.
+  The host and dependency checks still apply independently.
 
 - If the base holds neither the script nor the list, this is the change that introduces
   the check, and nothing is compared.
@@ -242,6 +392,8 @@ Special cases:
 - If the base's recorded list has no `fixed-outside-host-in-call` key, this is the change
   that introduces the host rule, and those entries are not compared. The key is required on
   the head, so once on main it cannot be dropped.
+- The same rule applies independently to `fixed-outside-host-in-script` and
+  `fixed-outside-host-in-shell-script`.
 - If the base's recorded list names a lower host rule stage than the head
   (`fixed-outside-host-in-call-stage`; a list without the key is stage 1), this is the
   change that introduces the head's stage: the reader reads more places and its findings
@@ -250,8 +402,8 @@ Special cases:
   sees. Stated limit: an unrelated entry added in the same change is not refused by the
   guard; the review of that change sees it.
 
-The allow list is not guarded against the base. A dependency of core's own, or an endpoint
-file, is added in the pull request that needs it, and the reviewer sees it there.
+The base guard excludes the allow list. Review dependencies, endpoint files and
+project tooling calls and install scripts in the pull request that adds them.
 
 ## What the dependency rule does not read (stated limits)
 
@@ -270,12 +422,12 @@ file, is added in the pull request that needs it, and the reviewer sees it there
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # dependencies, hosts and paths
+node scripts/audit/core-outside-system-gate.mjs --census   # all six rules, with allowed tooling calls marked
 ```
 
 Tests:
 
-- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers the rule on fixture
+- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers all six rules on fixture
   trees, plus one run over the real tree.
 - `scripts/audit/__tests__/core-outside-system-gate-base.test.mjs` covers the base guard in
   git fixtures.

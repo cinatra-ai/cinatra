@@ -204,7 +204,8 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
     // injected (= the run's own id); keep it as a defensive fallback so a
     // future re-introduction of an un-injected source can't regress
     // trigger_config_set's Zod `runId: z.string().min(1)` to `too_small`.
-    const rawRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
+    const body: { runId?: unknown } & Record<string, unknown> = raw;
+    const rawRunId = typeof body.runId === "string" ? body.runId.trim() : "";
     const runId = rawRunId.length > 0 ? rawRunId : agentRunId.trim();
     const userResponse = typeof raw.userResponse === "string" ? raw.userResponse : "";
     let parsed: Record<string, unknown> = {};
@@ -492,6 +493,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // confines that role to the agent's anchored scope.
       ...(membershipOrgRole ? { orgRole: membershipOrgRole } : {}),
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+      // cinatra#6464: an object this call saves is the run's own agent's, so its
+      // row keeps the origin a save of the run's model step over MCP keeps
+      // (`agent`), and the graph projector takes it. Only a call whose
+      // executing step and source verified above is one; the call's own `source`,
+      // its authority and its audit rows stay as they are.
+      ...(verifiedExecutedSource ? { storedSource: "agent" as const } : {}),
     };
   } catch (err) {
     // cinatra#4223: a fixed sentence for every error, never the exception's
