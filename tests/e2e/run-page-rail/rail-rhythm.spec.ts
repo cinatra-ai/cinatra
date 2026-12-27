@@ -133,16 +133,74 @@ async function setPalette(page: Page, want: "light" | "dark"): Promise<string> {
   return current();
 }
 
+async function openRun(page: Page) {
+  await page.goto(RUN_PATH, { waitUntil: "domcontentloaded" });
+  if (page.url().includes("sign-in") && EMAIL) {
+    await page.locator('input[name="email"]').first().fill(EMAIL);
+    await page.locator('input[name="password"]').first().fill(PASSWORD);
+    await page.locator('button[type="submit"]').first().click();
+    await page.waitForURL((url) => !url.pathname.includes("sign-in"), { timeout: 120_000 });
+  }
+}
+
+// Use a paused run with a text decision, optional work output, an empty result and the current step.
+test("finished steps open in place and the current step returns to the detail", async ({ page }) => {
+  const answer = process.env.E2E_RUN_PAGE_RAIL_ANSWER ?? "";
+  const output = process.env.E2E_RUN_PAGE_RAIL_OUTPUT ?? "";
+  test.skip(!answer, "Set E2E_RUN_PAGE_RAIL_ANSWER to the stored decision");
+  await openRun(page);
+  const rows = page.locator('[data-run-step-rail] [data-rail-kind="step"]');
+  const decision = rows.nth(0).getByRole("tab");
+  const emptyIndex = output ? 2 : 1;
+  const current = rows.nth(emptyIndex + 1).getByRole("tab");
+  const detail = page.locator("[data-run-detail-column]");
+  const field = detail.locator("fieldset[disabled] input, fieldset[disabled] textarea").first();
+  const marked = async (row: typeof current) => {
+    await expect(row).toHaveAttribute("aria-current", "step");
+    await expect(row).toHaveAttribute("data-run-surface-rail-selected", "true");
+    await expect(page.locator('[data-run-surface-rail-selected="true"]')).toHaveCount(1);
+    await expect(page.locator('[data-run-step-rail-column] [aria-current="step"]')).toHaveCount(1);
+  };
+
+  await decision.click();
+  await marked(decision);
+  await expect(field).toHaveValue(answer);
+  await expect(field).toBeDisabled();
+  const key = await detail.getAttribute("data-run-surface-selected-step");
+  const url = new URL(page.url());
+  url.searchParams.set("step", key!);
+  await page.goto(url.href);
+  await page.reload();
+  await marked(decision);
+  await expect(field).toHaveValue(answer);
+
+  if (output) {
+    const work = rows.nth(1).getByRole("tab");
+    await expect(work).toHaveAttribute("tabindex", "0");
+    await work.press("Enter");
+    await marked(work);
+    await expect(detail).toContainText(output);
+  }
+  await expect(rows.nth(emptyIndex)).toHaveAttribute("data-rail-openable", "false");
+  await expect(rows.nth(emptyIndex).locator("button")).toHaveCount(0);
+
+  await current.press("Space");
+  await marked(current);
+  await expect(detail).toHaveAttribute("data-run-surface-selected-step", "detail");
+  await expect(decision).toHaveAttribute("tabindex", "0");
+  await decision.press("Enter");
+  await marked(decision);
+  await current.click();
+  await decision.press("Space");
+  await expect(field).toHaveValue(answer);
+  await current.click();
+  await marked(current);
+});
+
 test.describe("the run page's rail composes the drawing's rhythm on a wrapped row", () => {
   test("reads C1, C3, C4 and C5 off a real layout, in both palettes", async ({ page }) => {
     test.slow();
-    await page.goto(RUN_PATH, { waitUntil: "domcontentloaded" });
-    if (page.url().includes("sign-in") && EMAIL) {
-      await page.locator('input[name="email"]').first().fill(EMAIL);
-      await page.locator('input[name="password"]').first().fill(PASSWORD);
-      await page.locator('button[type="submit"]').first().click();
-      await page.waitForURL((url) => !url.pathname.includes("sign-in"), { timeout: 120_000 });
-    }
+    await openRun(page);
 
     const described: string[] = [];
     const recorded: RailReading[] = [];

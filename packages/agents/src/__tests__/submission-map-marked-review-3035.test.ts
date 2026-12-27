@@ -98,6 +98,7 @@ const artifactService = vi.hoisted(() => ({ readArtifactForDetail: vi.fn() }));
 
 vi.mock("@/lib/auth-session", () => authSession);
 vi.mock("@/lib/authz", () => ({ AuthzError: class AuthzError extends Error {} }));
+vi.mock("../agent-run-hitl-prompts", () => ({ readReplayGates: async () => new Map() }));
 vi.mock("../store", () => store);
 vi.mock("@/lib/objects-store", () => objectsStore);
 vi.mock("@/lib/artifacts/artifact-service", () => artifactService);

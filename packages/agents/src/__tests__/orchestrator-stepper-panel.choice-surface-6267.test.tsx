@@ -214,3 +214,53 @@ describe("OrchestratorStepperPanel - a paused step's choice surface (cinatra#626
     expect(surfaceRegion()).toBeNull();
   });
 });
+
+describe("completed questions", () => {
+  const props = {
+    runId: "run", templateId: "template", isLoading: false, error: null,
+    xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+  };
+
+  it("shows facts in order and locks the chosen title without a submit button", async () => {
+    const { ReadOnlyHitlReplay } = await import("../orchestrator-stepper-panel");
+    const schema = {
+      type: "object", required: ["decision"],
+      properties: {
+        decision: { type: "string", title: "Decision", "x-required": true, oneOf: [
+          { const: "send", title: "Send now" },
+          { const: "do_not_send", title: "Keep draft" },
+        ] },
+        subject: { type: "string", title: "Subject", readOnly: true },
+        missing: { type: "string", title: "Missing", readOnly: true },
+        body: { type: "string", title: "Body", readOnly: true },
+      },
+    };
+    const view = render(<ReadOnlyHitlReplay {...props} schema={schema}
+      replayFacts={{ body: "Draft text", subject: "Update" }} submittedValues={{ decision: "do_not_send" }} />);
+    expect(view.container.textContent).toMatch(/SubjectUpdateBodyDraft textDecisionSend nowKeep draft/);
+    expect(view.container.textContent).not.toMatch(/Missing|do_not_send|\(optional\)/);
+    expect(view.queryByRole("textbox")).toBeNull();
+    expect(view.queryByRole("button")).toBeNull();
+    const chosen = view.getByRole("radio", { name: "Keep draft", checked: true });
+    const other = view.getByRole("radio", { name: "Send now", checked: false });
+    expect(other.matches(":disabled")).toBe(true);
+    fireEvent.click(other);
+    fireEvent.keyDown(chosen, { key: "ArrowUp" });
+    expect(chosen.getAttribute("aria-checked")).toBe("true");
+    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
+
+    const withNote = { ...schema, properties: { ...schema.properties, note: { type: "string", title: "Note" } } };
+    view.rerender(<ReadOnlyHitlReplay {...props} schema={withNote}
+      submittedValues={{ decision: "send", note: "Ready" }} />);
+    expect(view.container.textContent).not.toMatch(/Subject|Body|Missing/);
+    expect(view.getByDisplayValue("Ready").matches(":disabled")).toBe(true);
+    expect(view.getByRole("radio", { name: "Send now", checked: true })).toBeTruthy();
+  });
+
+  it("keeps the existing field view without a decision", async () => {
+    const { ReadOnlyHitlReplay } = await import("../orchestrator-stepper-panel");
+    const schema = { type: "object", properties: { note: { type: "string", title: "Note" } } };
+    const view = render(<ReadOnlyHitlReplay {...props} schema={schema} submittedValues={{ note: "Saved" }} />);
+    expect(view.getByDisplayValue("Saved").closest("fieldset")?.disabled).toBe(true);
+  });
+});

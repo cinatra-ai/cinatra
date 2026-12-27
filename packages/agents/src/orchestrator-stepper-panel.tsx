@@ -117,6 +117,9 @@ import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
+import { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";
+import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { translateFormStepToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
@@ -149,6 +152,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  readSchemaFieldGateForm,
 } from "./hitl-gate-submit";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
 // reads back under the SAME label the field was asked under, and it comes from
@@ -174,6 +178,7 @@ import {
   ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
   SCHEMA_FIELD_FALLBACK_RENDERER_ID,
 } from "./agent-builder-ids";
+import { visibleReplayEntries } from "./run-surface-rail-step";
 import type { RunStepRailEntry } from "./run-step-rail";
 // DOES THE RUN SURFACE'S FRAME ALREADY DRAW THE RAIL (cinatra#3478)? Asked of
 // the composition itself, so this column and the frame's can never both draw.
@@ -2228,7 +2233,8 @@ function StepperColumn({
 // Copy strings are LOCKED — do not edit without design sign-off.
 // ---------------------------------------------------------------------------
 
-function ReadOnlyHitlReplay(props: {
+export function ReadOnlyHitlReplay(props: {
+  replayFacts?: Record<string, string>;
   submittedValues: Record<string, unknown> | null;
   xRenderer: string | undefined;
   schema: Record<string, unknown> | undefined;
@@ -2237,6 +2243,7 @@ function ReadOnlyHitlReplay(props: {
   runId: string;
   templateId: string;
 }) {
+  useRuntimeFieldRendererBindings(Boolean(props.xRenderer && props.schema));
   if (props.isLoading) {
     return (
       <div
@@ -2262,6 +2269,33 @@ function ReadOnlyHitlReplay(props: {
         No captured submission for this step
       </div>
     );
+  }
+
+  const form = readSchemaFieldGateForm({
+    schema: props.schema,
+    values: props.replayFacts ?? {},
+    replayAnswers: props.submittedValues,
+    reviewTaskId: "replay",
+  });
+  const decision = form?.fields.find(field => field.kind === "decision");
+  if (form && decision) {
+    const answer = props.submittedValues[decision.name];
+    const messages = translateFormStepToA2Ui(a2uiGateSurfaceId(props.runId, "replay"), form);
+    if (messages && typeof answer === "string" && decision.options.some(option => option.value === answer)) {
+      return (
+        <Card>
+          <CardContent className="flex flex-col gap-4 p-6">
+            <A2UiSurfaceRenderer
+              frames={messages.map(message => readA2UiFrame(message, props.runId))}
+              disabled
+              replayDecision={answer}
+              floor={() => null}
+              onAction={() => undefined}
+            />
+          </CardContent>
+        </Card>
+      );
+    }
   }
 
   // schema_snapshot is persisted. Use the field-renderer path (mode="view"
@@ -2328,10 +2362,7 @@ function ReadOnlyHitlReplay(props: {
 
   // Fallback: key-value summary for older submissions (schema_snapshot IS NULL)
   // or when no renderer is registered for this xRenderer.
-  const INTERNAL_KEYS = new Set(["approved", "approvedAt", "stepNumber", "approvalNote"]);
-  const displayEntries = Object.entries(props.submittedValues).filter(
-    ([k]) => !INTERNAL_KEYS.has(k),
-  );
+  const displayEntries = visibleReplayEntries(props.submittedValues);
 
   if (displayEntries.length === 0) {
     return (
@@ -3727,6 +3758,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         // One step's answer never stands in the fields of another's.
         key={replayStepIndex}
         submittedValues={entry?.submittedValues ?? null}
+        replayFacts={entry?.replayFacts}
         xRenderer={typeof drawnWith === "string" ? drawnWith : stepperEntry?.xRenderer}
         schema={entry?.schemaSnapshot ?? undefined}
         isLoading={replayLoading && !liveSubmissionMap.has(replayStepIndex)}
@@ -3744,19 +3776,9 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // else — the same handover `embedMode` and the step-less branch above already
   // make, for the same reason: the chrome belongs to whoever draws the frame.
   //
-  // AND WHAT DOES NOT TRAVEL WITH THE ROWS, WRITTEN DOWN WHERE IT IS LOST.
-  // The rows come back in the frame's column from the page-level rail, which is
-  // SERVER-rendered and reaches the frame as a fixed node — so on this branch
-  // the rail no longer carries this column's client affordances: the
-  // completed-step replay click, the active-step exit-replay click, the dev
-  // stepper click, the per-step tooltip, the pause glyph, and a highlight that
-  // follows the live run stream (it follows the server's `activeOrdinal`, i.e.
-  // the next server render). Carrying them across would mean the rail's rows
-  // becoming client-fed data rather than a node the frame is handed — a change
-  // to the rail's own composition, which cinatra#3478 does not ask for. Every
-  // branch where the frame draws no rows keeps this column exactly as
-  // cinatra#2739 left it, and the gates stay reachable on both (their rows are
-  // deep links, drawn by the same shared row component).
+  // The frame opens stored steps and returns to the current step. Its rows
+  // follow the server render. Dev controls, tooltips and the pause glyph
+  // stay in the local column.
   if (railFrameDrawsTheRail) {
     return <div className="flex min-w-0 flex-1 flex-col gap-6">{rightColumn}</div>;
   }

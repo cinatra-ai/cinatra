@@ -65,16 +65,13 @@ export function RunStepRailPanel({
   reviewHrefBase,
   stepOffset = 0,
   runPaused = false,
+  runRunning = false,
 }: {
   entries: RunStepRailEntry[];
   activeOrdinal: number | null;
   reviewHrefBase: string;
-  /**
-   * True while the run waits on a person at a step (`pending_approval`,
-   * cinatra#3035). Only then does the active step row open the run detail: the
-   * active row of a running run is a step still being worked, not a pause.
-   */
   runPaused?: boolean;
+  runRunning?: boolean;
   /**
    * How many rows this rail is renumbered by (cinatra#2788, S9d).
    *
@@ -88,9 +85,6 @@ export function RunStepRailPanel({
    */
   stepOffset?: number;
 }) {
-  // cinatra#3035: inside a frame the step row the run is paused on opens the run
-  // detail, unless a pending review-gate row already stands for it (that row
-  // opens the detail itself, in the step's place or after the spine).
   const selection = useRunStepSelection();
   if (entries.length === 0) return null;
   const railCarriesPendingGate = entries.some(
@@ -188,20 +182,16 @@ export function RunStepRailPanel({
             // derive it (`run-step-rail-extra-entry`): an entry the run has not
             // got to yet is not reached, and an entry whose state is terminal
             // -- resolved, completed or skipped -- is settled.
-            const railReached = entry.status !== "upcoming";
-            const railSettled =
-              entry.status === "resolved" || entry.status === "completed" || entry.status === "skipped";
-            // AND "CURRENT" IS THE `isActive` READING THIS FILE ALREADY
-            // COMPUTES, taken with the rail's own reached vocabulary — because
-            // the stepper's active INDEX can sit on a step the run has not got
-            // to yet, and a step still ahead is not a step anyone is standing
-            // on. That is the frame's own rule where it decides the same thing
-            // ("neither does a row its page has said the run has not reached",
-            // `emphasised`, run-surface-rail.tsx), and it is what the parked
-            // review's reading states in its own words: with the review on the
-            // detail, no spine row reads current
-            // (`run-page-parked-review-opens-in-place.test.tsx`).
-            const railSelected = isActive && railReached;
+            const opensTheRunDetail =
+              (runPaused || runRunning) &&
+              displayStep === activeIndex &&
+              !railCarriesPendingGate;
+            const target = opensTheRunDetail ? "detail" : entry.replayKey;
+            const railReached = entry.status !== "upcoming" || opensTheRunDetail;
+            const railSettled = isCompleted || isSkipped;
+            const railSelected = selection && selection.selected !== "detail"
+              ? selection.selected === entry.replayKey
+              : isActive && railReached && !railCarriesPendingGate;
 
             const titleNode = (
               <StepperTitle
@@ -221,22 +211,14 @@ export function RunStepRailPanel({
               </StepperIndicator>
             );
 
-            // The press opens the run detail and changes no mark: aria-current and
-            // data-run-surface-rail-selected keep main's meaning, the current
-            // reached step (cinatra#3449, cinatra#4095).
-            const opensTheRunDetail =
-              runPaused &&
-              selection !== null &&
-              displayStep === activeIndex &&
-              !railCarriesPendingGate;
-            const pausedStepPress = opensTheRunDetail
+            const stepPress = selection && target
               ? {
-                  onClick: () => selection?.select("detail"),
+                  onClick: () => selection.select(target),
                   // Capture phase, so the trigger's own arrow, Home and End navigation still runs.
                   onKeyDownCapture: (event: KeyboardEvent<HTMLButtonElement>) => {
                     if (event.key !== "Enter" && event.key !== " ") return;
                     event.preventDefault();
-                    selection?.select("detail");
+                    selection.select(target);
                   },
                 }
               : {};
@@ -309,7 +291,7 @@ export function RunStepRailPanel({
                     <StepperTrigger
                       className={RUN_PAGE_RAIL_ROW_CLASS}
                       aria-label={`${displayStep} ${entry.label}`}
-                      tabIndex={opensTheRunDetail ? 0 : -1}
+                      tabIndex={selection && target ? 0 : -1}
                       // THE ROW IS WHERE THE RAIL'S STATE IS MARKED
                       // (cinatra#3449), and it is THIS node rather than the box
                       // around it: the row a reading of the rail already finds
@@ -320,7 +302,7 @@ export function RunStepRailPanel({
                       data-run-surface-rail-settled={railSettled ? "true" : "false"}
                       aria-current={railSelected ? "step" : undefined}
                       data-run-surface-rail-selected={railSelected ? "true" : "false"}
-                      {...pausedStepPress}
+                      {...stepPress}
                     >
                       {indicatorNode}
                       {titleNode}

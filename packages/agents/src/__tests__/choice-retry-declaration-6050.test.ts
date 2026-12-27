@@ -13,6 +13,7 @@ import path from "node:path";
 
 const ports = vi.hoisted(() => ({ session: vi.fn(), run: vi.fn(), prompts: vi.fn() }));
 vi.mock("@/lib/auth-session", () => ({ requireAuthSession: ports.session, isPlatformAdmin: () => false }));
+vi.mock("../agent-run-hitl-prompts", () => ({ readReplayGates: async () => new Map() }));
 vi.mock("../store", () => ({ readAgentRunById: ports.run, readAllHitlPromptsForRun: ports.prompts }));
 
 import { __resetRegistryCacheForTests, compileOasAgentJson } from "../oas-compiler";

@@ -1250,6 +1250,7 @@ export function readSchemaFieldGateForm(gate: {
   schema: unknown;
   values: unknown;
   reviewTaskId: string;
+  replayAnswers?: Record<string, unknown>;
 }): FormStep | null {
   if (isSetupGateTaskId(gate.reviewTaskId)) return null;
   const reading = readSchemaFieldGate(gate.schema);
@@ -1280,11 +1281,15 @@ export function readSchemaFieldGateForm(gate: {
   const order = [...reading.fields.filter(isFact), ...asked.filter((name) => !isFact(name))];
   const fields: FormStepEntry[] = [];
   for (const name of order) {
+    // Replay fills ordinary inputs from the answer. The picker shows its
+    // selection separately because a live decision must start unselected.
+    const source = gate.replayAnswers && !isFact(name) && !isDecisionProperty(properties, name)
+      ? gate.replayAnswers : values;
     const field = readGateFormField(
       name,
       ownValue(properties, name) as Record<string, unknown>,
       required.includes(name),
-      ownValue(values, name),
+      ownValue(source, name),
     );
     if (field === null) return null;
     fields.push(field);

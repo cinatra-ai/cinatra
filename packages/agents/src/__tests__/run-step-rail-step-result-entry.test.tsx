@@ -104,15 +104,21 @@ describe("the step-result rail row (cinatra#3002)", () => {
     expect(rail.entries.length).toBe(0);
   });
 
-  it("leaves a template-derived step row openable as before", async () => {
+  it("closes a declared row with only bookkeeping and opens one with text output", async () => {
     const { buildRunStepRail } = await import("../run-step-rail");
-    const rail = buildRunStepRail({
-      templateSteps: [{ index: 1, stepNumber: 10, label: "Draft" }],
-      stepResults: [{ ok: true }],
-    });
-
-    expect(rail.entries.length).toBe(1);
-    expect(rail.entries[0].openable).not.toBe(false);
+    const { buildDeclaredStepReplays } = await import("../instance-screens");
+    const templateSteps = [
+      { index: 1, stepNumber: 10, label: "Draft" },
+      { index: 2, stepNumber: 20, label: "Check" },
+    ];
+    const stepResults = [{ ok: true }, { output: "four findings" }];
+    const rail = buildRunStepRail({ templateSteps, stepResults });
+    const { rows, selections } = buildDeclaredStepReplays(
+      rail.entries, templateSteps, [], stepResults, "run", "template",
+    );
+    expect(rows[0].openable).toBe(false);
+    expect(rows[1].replayKey).toBe("step:20");
+    expect(selections.map((step) => step.key)).toEqual(["step:20"]);
   });
 
   it("draws the marked row with no trigger, and keeps the others' triggers", async () => {
@@ -121,7 +127,7 @@ describe("the step-result rail row (cinatra#3002)", () => {
     const rail = buildRunStepRail({
       templateSteps: [{ index: 1, stepNumber: 10, label: "Draft" }],
       stepResults: [
-        { ok: true },
+        { output: "Draft ready" },
         {
           kind: "wayflow_response",
           output: "four findings",

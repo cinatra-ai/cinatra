@@ -1,7 +1,8 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
 // The actual policy cursor consumes stored prompt records. Only its session/run
 // authorization and persistence ports are mocked; the cursor/predicate stay real.
-const ports=vi.hoisted(()=>({session:vi.fn(),run:vi.fn(),prompts:vi.fn()}));
+const ports=vi.hoisted(()=>({session:vi.fn(),run:vi.fn(),prompts:vi.fn(),gates:vi.fn()}));
+vi.mock("../agent-run-hitl-prompts", () => ({ readReplayGates: ports.gates }));
 vi.mock("@/lib/auth-session",()=>({requireAuthSession:ports.session,isPlatformAdmin:()=>false}));
 vi.mock("../store",()=>({readAgentRunById:ports.run,readAllHitlPromptsForRun:ports.prompts}));
 import {buildSubmissionMapByStepIndex} from "../run-actions";
@@ -13,6 +14,45 @@ const reviewA=row("review-A",{decision:"approve-A"});
 const reviewB=row("review-B",{decision:"approve-B"});
 async function read(rows:unknown[]){ports.prompts.mockResolvedValue(rows);return buildSubmissionMapByStepIndex("run","agent",policy,steps);}
 beforeEach(()=>{vi.clearAllMocks();ports.session.mockResolvedValue({user:{id:"reader"}});ports.run.mockResolvedValue({id:"run",orgId:"org"});});
+it("reads gates once and keeps only each answer's declared read-only texts", async () => {
+  const schemaSnapshot = { type: "object", properties: {
+    summary: { type: "string", readOnly: true },
+    details: { type: "string", readOnly: true },
+    note: { type: "string" },
+  } };
+  const first = { ...reviewA, schemaSnapshot };
+  const second = { ...reviewB, schemaSnapshot };
+  ports.gates.mockResolvedValue(new Map([
+    ["wayflow-review-B", {
+      schema: { properties: { note: { readOnly: true } } },
+      values: { summary: "Second", details: 3, note: "private", raw: "hidden" },
+    }],
+  ]));
+  expect(await read([first, second])).toEqual([
+    [3, first],
+    [7, { ...second, replayFacts: { summary: "Second" } }],
+  ]);
+  expect(ports.gates).toHaveBeenCalledExactlyOnceWith("run", ["wayflow-review-A", "wayflow-review-B"]);
+  expect(second.submittedValues).toEqual({ decision: "approve-B" });
+});
+
+it("replays a chat answer with its gate schema and only its read-only texts", async () => {
+  const first = { ...reviewA, schemaSnapshot: null };
+  const second = { ...reviewB, schemaSnapshot: null };
+  const schema = { type: "object", properties: {
+    summary: { type: "string", readOnly: true },
+    decision: { type: "string" },
+  } };
+  ports.gates.mockResolvedValue(new Map([
+    ["wayflow-review-A", { schema, values: { summary: "First", decision: "private" } }],
+  ]));
+  expect(await read([first, second])).toEqual([
+    [3, { ...first, schemaSnapshot: schema, replayFacts: { summary: "First" } }],
+    [7, second],
+  ]);
+  expect(ports.gates).toHaveBeenCalledExactlyOnceWith("run", ["wayflow-review-A", "wayflow-review-B"]);
+});
+
 describe("context answers never advance the policy prompt cursor",()=>{
   it("excludes the exact persisted plain envelope before and between policy answers",async()=>{
     const value=await read([row("context-A",context),reviewA,row("context-B",{...context,slotId:"imageContext"}),reviewB]);

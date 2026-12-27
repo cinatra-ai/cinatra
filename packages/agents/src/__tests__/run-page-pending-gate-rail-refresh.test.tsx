@@ -30,7 +30,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
@@ -39,7 +39,8 @@ import { RunStepRailPanel } from "../run-step-rail-panel";
 import { RunSurfaceRail } from "../run-surface-rail";
 import { buildRunInputRailSteps } from "../run-input-rail-steps";
 import type { RunInputStep } from "../run-input-steps";
-import { runDetailInitialStep, screenDrawsPageRail } from "../instance-screens";
+import { parseRunStepSelection } from "../run-surface-rail-step";
+import { buildDeclaredStepReplays, runDetailInitialStep, screenDrawsPageRail } from "../instance-screens";
 
 /** ONE router for the whole page, so the refresh it is asked for can be counted. */
 const router = vi.hoisted(() => ({
@@ -226,6 +227,112 @@ function answeredSetupStep(): RunInputStep {
     answers: [{ field: "idea", label: "Idea", value: "A post about review gates" }],
   };
 }
+
+describe("finished steps in the run frame", () => {
+  function frame(status: "completed" | "running" | "pending_approval", address = "detail") {
+    const templateSteps = [
+      { index: 1, stepNumber: 10, label: "Decide" },
+      { index: 2, stepNumber: 20, label: "Draft" },
+      { index: 3, stepNumber: 30, label: "Check" },
+      { index: 4, stepNumber: 40, label: "Private" },
+      ...(status === "completed" ? [] : [{ index: 5, stepNumber: 50, label: "Publish" }]),
+    ];
+    const stepResults = [
+      { output: "unused" },
+      { output_data: { title: "First draft" }, history: ["internal"] },
+      { a2aTaskId: "internal" },
+      { output: "withheld" },
+    ];
+    const rail = buildRunStepRail({ templateSteps, stepResults, submissions: [{ stepIndex: 1, answered: true }] });
+    const { rows, selections } = buildDeclaredStepReplays(rail.entries, templateSteps, [
+      [1, {
+        stepKey: "step-10",
+        submittedValues: { note: "Proceed" },
+        schemaSnapshot: {
+          type: "object",
+          "x-renderer": SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+          properties: { note: { type: "string", title: "Decision" } },
+        },
+      }],
+      [4, { stepKey: "step-40", submittedValues: null, schemaSnapshot: null }],
+    ], stepResults, RUN_ID, "template");
+    return (
+      <RunSurfaceRail
+        steps={selections}
+        initialSelection={parseRunStepSelection(address) ?? "detail"}
+        detail={DETAIL}
+        rail={<RunStepRailPanel entries={rows} activeOrdinal={rail.activeOrdinal} reviewHrefBase=""
+          runPaused={status === "pending_approval"} runRunning={status === "running"} />}
+      />
+    );
+  }
+
+  function marked(row: HTMLElement) {
+    expect(document.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-run-surface-rail-selected="true"]')).toHaveLength(1);
+    expect(row.getAttribute("aria-current")).toBe("step");
+    expect(row.getAttribute("data-run-surface-rail-selected")).toBe("true");
+  }
+
+  it("opens the stored decision read-only, including on first paint after reload", () => {
+    const view = render(frame("completed"));
+    const decision = view.getByRole("tab", { name: "1 Decide" });
+    fireEvent.click(decision);
+    marked(decision);
+    expect(view.getByDisplayValue("Proceed").closest("fieldset[disabled]")).not.toBeNull();
+    expect(view.queryByTestId("run-detail")).toBeNull();
+    view.unmount();
+    const reload = render(frame("completed", "step:10"));
+    marked(reload.getByRole("tab", { name: "1 Decide" }));
+    expect(reload.getByDisplayValue("Proceed").closest("fieldset[disabled]")).not.toBeNull();
+  });
+
+  it("opens only the work output and leaves missing or hidden answers inert", () => {
+    const view = render(frame("completed"));
+    const draft = view.getByRole("tab", { name: "2 Draft" });
+    fireEvent.click(draft);
+    marked(draft);
+    expect(view.getByText("First draft")).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/internal|withheld|unused/);
+    for (const label of ["Check", "Private"]) {
+      const row = view.getByText(label).closest('[data-rail-openable="false"]');
+      expect(row).not.toBeNull();
+      expect(row!.querySelector("button")).toBeNull();
+    }
+  });
+
+  it.each([
+    { kind: "wayflow_response", output: "The run's last answer" },
+    { kind: "external_a2a_response", output_data: { title: "Final report" } },
+    { output_data: { approved: true, stepNumber: 10 } },
+  ])("closes a step with only a run response or bookkeeping (%j)", (result) => {
+    const templateSteps = [{ index: 1, stepNumber: 10, label: "Decide" }];
+    const stepResults = [result];
+    const rail = buildRunStepRail({ templateSteps, stepResults });
+    const { rows, selections } = buildDeclaredStepReplays(rail.entries, templateSteps, [], stepResults, RUN_ID, "template");
+    expect(rows[0]).toMatchObject({ status: "completed", openable: false });
+    expect(selections).toHaveLength(0);
+  });
+
+  it.each(["Enter", " "])("opens and returns with %j while the run advances", (key) => {
+    const view = render(frame("running"));
+    const draft = view.getByRole("tab", { name: "2 Draft" });
+    expect(draft.tabIndex).toBe(0);
+    draft.focus();
+    fireEvent.keyDown(draft, { key });
+    marked(draft);
+    view.rerender(frame("pending_approval"));
+    expect(view.getByText("First draft")).toBeTruthy();
+    marked(draft);
+    const current = view.getByRole("tab", { name: "5 Publish" });
+    fireEvent.keyDown(current, { key });
+    marked(current);
+    expect(view.getByTestId("run-detail")).toBeTruthy();
+    fireEvent.click(draft);
+    view.rerender(frame("pending_approval", "step:10"));
+    marked(view.getByRole("tab", { name: "1 Decide" }));
+  });
+});
 
 describe("the page's rail for a run with ONE pending review gate (cinatra#3007, F3)", () => {
   it("the page's rail for a run with ONE pending review gate draws that gate's entry, pending and current", () => {

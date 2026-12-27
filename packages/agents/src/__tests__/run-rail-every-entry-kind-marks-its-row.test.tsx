@@ -514,6 +514,28 @@ const KINDS: EntryKind[] = [
       "context:task-answer",
     ),
   },
+  // A finished work step that opens its stored answer or result (cinatra#7474).
+  {
+    id: "frame:step:*",
+    name: "a finished work step, opened",
+    where: "packages/agents/src/run-step-rail-panel.tsx, the row of an entry with a replay key",
+    rowClass: RUN_PAGE_RAIL_ROW_CLASS,
+    reached: "true",
+    settled: "true",
+    selected: "true",
+    stepKey: null,
+    mount: async () =>
+      entryWrapper(
+        frameRow(
+          <RunStepRailPanel
+            entries={[step({ status: "completed", replayKey: "step:1" })]}
+            activeOrdinal={null}
+            reviewHrefBase="/agents/v/p/run/review"
+          />,
+          "step:1",
+        ),
+      ),
+  },
   // The panel's ordinary work-step rows, in each status the kind takes.
   {
     id: "panel:step",

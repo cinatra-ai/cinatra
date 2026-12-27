@@ -278,6 +278,19 @@ function table(name: string): string {
 const receiptQuery: HitlGateQuery = async <T>(text: string, values: readonly unknown[]) => {
   const result = await agentBuilderPool.query(text, values as unknown[]); return result.rows as T[];
 };
+export async function readReplayGates(runId: string, taskIds: string[]) {
+  const rows = await receiptQuery<{
+    review_task_id: string;
+    input_schema: Record<string, unknown> | null;
+    gate_values: Record<string, unknown>;
+  }>(
+    `SELECT review_task_id, input_schema, gate_values FROM ${table("agent_run_hitl_gates")}
+     WHERE run_id = $1 AND review_task_id = ANY($2::text[])`,
+    [runId, taskIds],
+  );
+  return new Map(rows.map(row => [row.review_task_id, { schema: row.input_schema, values: row.gate_values }]));
+}
+
 export async function recordSuccessfulContinue(input: {
   promptId: string; gate: ContinueGateSnapshot; receipt: ContinueReceipt;
   submittedValues: Record<string,unknown>;

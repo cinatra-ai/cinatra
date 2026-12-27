@@ -45,7 +45,7 @@ import {
   type ReviewGateRow,
 } from "./artifact-review-gate-store";
 import { readLifecycleDecisionsForRun } from "./lifecycle-policy-store";
-import { buildRunStepRail, electCurrentReviewGate, type RailGate, type RailMessage } from "./run-step-rail";
+import { buildRunStepRail, electCurrentReviewGate, type RailGate, type RailMessage, type RunStepRailEntry } from "./run-step-rail";
 import { reviewSettledOutcomeFromDisposition } from "@/lib/artifacts/review-surface-model";
 import { RunStepRailPanel } from "./run-step-rail-panel";
 import { readRecommendationParkForRun } from "./recommendation-hold";
@@ -112,7 +112,7 @@ import { canRespondInRunWindow } from "@/lib/lifecycle/run-window-turn";
 import { TriggerStepWatcher } from "./trigger-step-watcher";
 import { type SerializedAgentRunMessage } from "./agentic-run-panel";
 import { AgentPageLayout, AgentPanelBody } from "./agent-page-layout";
-import { OrchestratorStepperPanel } from "./orchestrator-stepper-panel";
+import { OrchestratorStepperPanel, ReadOnlyHitlReplay, type StepperStep } from "./orchestrator-stepper-panel";
 import { TriggerScreenClient } from "./trigger-screen-client";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 // §VI's card on the `run_card` host (cinatra#2788, epic #2784 S9d), reached
@@ -141,6 +141,7 @@ import { RunStopFollower, RunSurfaceRail, RunSurfaceRailRow } from "./run-surfac
 // answer (`instance-screens-client-boundary.test.ts`).
 import {
   isRunSurfaceStepSelectable,
+  visibleReplayEntries,
   runSurfaceRailNumberedCount,
   runSurfaceRailNumerals,
   runSurfaceStepDrawsGlyph,
@@ -583,6 +584,65 @@ export function screenDrawsPageRail(params: {
     stepperStepCount: params.stepperStepCount,
   });
 }
+
+// Only the output belongs in the replay. A result can also hold history and task ids.
+function stepOutput(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object") return null;
+  const { kind, output_data, output } = result as Record<string, unknown>;
+  // These responses belong to the whole run.
+  if (kind === "wayflow_response" || kind === "external_a2a_response") return null;
+  const fields = output_data && typeof output_data === "object" && !Array.isArray(output_data)
+    ? output_data as Record<string, unknown>
+    : null;
+  if (output == null || (typeof output === "string" && !output.trim())) return fields;
+  if (typeof output === "object" && !Object.keys(output).length) return fields;
+  return { output, ...fields };
+}
+
+export function buildDeclaredStepReplays(
+  entries: RunStepRailEntry[],
+  steps: readonly StepperStep[],
+  submissions: SubmissionMapEntries,
+  results: readonly unknown[],
+  runId: string,
+  templateId: string,
+) {
+  const answers = new Map(submissions);
+  const selections: RunSurfaceRailStep[] = [];
+  const rows = entries.map((entry) => {
+    if (entry.kind !== "step" || entry.status !== "completed") return entry;
+    const step = steps[entry.ordinal - 1];
+    if (!step || entry.key !== `step:${step.stepNumber}`) return entry;
+    const answer = answers.get(step.index);
+    const values = answer ? answer.submittedValues : stepOutput(results[step.index - 1]);
+    if (!values || visibleReplayEntries(values).length === 0) return { ...entry, openable: false };
+    const schema = answer?.schemaSnapshot ?? undefined;
+    const renderer = schema?.["x-renderer"];
+    const replayKey = `step:${step.stepNumber}` as const;
+    selections.push({
+      key: replayKey,
+      row: null,
+      reached: true,
+      settled: true,
+      surface: (
+        <ReadOnlyHitlReplay
+          key={entry.key}
+          submittedValues={values}
+          replayFacts={answer?.replayFacts}
+          schema={schema}
+          xRenderer={typeof renderer === "string" ? renderer : step.xRenderer}
+          isLoading={false}
+          error={null}
+          runId={runId}
+          templateId={templateId}
+        />
+      ),
+    });
+    return { ...entry, replayKey };
+  });
+  return { rows, selections };
+}
+
 /**
  * The statuses that ARE an execution: the run fired and is in it, or died in it.
  *
@@ -2396,10 +2456,15 @@ export async function SetupScreen({
       />
     ),
   }));
+  const { rows: pageRailEntries, selections: declaredSelectionSteps } = run
+    ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults, run.id, template.id)
+    : { rows: rail.entries, selections: [] };
   const reviewSelectionSteps: RunSurfaceRailStep[] = [
     ...settledGateSelectionSteps,
     ...auditSelectionSteps,
     ...optionalStepFailureSelectionSteps,
+    // The finished declared steps follow the same rule: the page's rail draws their rows.
+    ...declaredSelectionSteps,
   ];
   // cinatra#2739 — the merged rail's NON-SPINE entries: review gates, their
   // verifications, lifecycle policy decisions, and any surplus stepResult row
@@ -3504,7 +3569,7 @@ export async function SetupScreen({
               });
               const railNode = railDraws ? (
                 <RunStepRailPanel
-                  entries={rail.entries}
+                  entries={pageRailEntries}
                   activeOrdinal={rail.activeOrdinal}
                   reviewHrefBase={reviewHrefBase}
                   // AND THE WORK STEPS START AFTER THE NUMBERED GATE ROWS
@@ -3513,8 +3578,8 @@ export async function SetupScreen({
                   // step "1" — the drawing's own rail — instead of the "2" the
                   // re-shoot photographed.
                   stepOffset={runSurfaceRailNumberedCount(railSteps.map((step) => step.key))}
-                  // Only a run waiting on a person opens its active row (cinatra#3035).
                   runPaused={run.status === "pending_approval"}
+                  runRunning={run.status === "running"}
                 />
               ) : null;
               // Review is a forecast after the work, never a head row above

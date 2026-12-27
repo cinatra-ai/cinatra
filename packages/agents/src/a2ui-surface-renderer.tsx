@@ -68,6 +68,8 @@ export type A2UiSurfaceRendererProps = {
   onAction: (action: A2UiSurfaceAction) => void;
   /** Disables every option and every button. */
   disabled: boolean;
+  /** The saved pick of a disabled decision form. */
+  replayDecision?: string;
   /**
    * The design spec anchor of the reading the caller draws (cinatra#5785). It
    * is put on the drawn surface only, never on the line for a view that cannot
@@ -463,7 +465,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
 /** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
 const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.component, f.id, f.valuePath]);
 
-export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId, floor }: A2UiSurfaceRendererProps) {
+export function A2UiSurfaceRenderer({ frames, onAction, disabled, replayDecision, conformanceId, floor }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
@@ -486,8 +488,13 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId,
   const model = read.model;
   const pickers = pickersOf(model.root);
   // Picks no longer among the options (the rows changed) are dropped.
-  const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
-  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
+  const selectionOf = (p: Picker) => {
+    const selected = disabled && replayDecision !== undefined ? [replayDecision] : picks.get(p.id) ?? p.selected;
+    return selected.filter((v) => p.options.some((o) => o.value === v));
+  };
+  const pick = (p: Picker, next: string[]) => {
+    if (!disabled) setPicks((prev) => new Map(prev).set(p.id, next));
+  };
   const fields = fieldsOf(model.root);
   // The person's value of an input while it is current, else undefined.
   const keptOf = (f: A2UiFieldNode): string | boolean | undefined => {
