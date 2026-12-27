@@ -5,6 +5,7 @@ import { detectSpdxLicense, LicenseDetectionRejectedError, type LicenseDetection
 import { mkdirSync, mkdtempSync, promises, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { readPackageManifest } from "@cinatra-ai/extensions/license-files";
 
 /** A file of the package: its content, a folder (null) or a link to another file of the package. */
 type Files = Record<string, string | Buffer | null | { link: string }>;
@@ -26,6 +27,13 @@ function createPackageDir(
   }
   return dir;
 }
+
+it("readPackageManifest accepts a leading UTF-8 byte order mark", async () => {
+  const manifest = { name: "x", license: "MIT" };
+  const dir = createPackageDir(undefined, { "package.json": "\uFEFF" + JSON.stringify(manifest) });
+  const outcome = await readPackageManifest(dir).catch((error: unknown) => error);
+  expect(outcome).toEqual(manifest);
+});
 
 describe("detectSpdxLicense - permissive", () => {
   for (const id of ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unlicense", "0BSD"]) {

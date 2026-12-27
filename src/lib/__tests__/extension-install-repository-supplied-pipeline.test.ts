@@ -14,7 +14,7 @@
  * declared would not match the digest of what was materialized, and the pipeline
  * would refuse. It matching is the proof.
  */
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,7 +25,8 @@ import { installGitHubSuppliedPackage } from "@/lib/repository-supplied-install"
 import { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
-import { installExtensionFromSuppliedSnapshot, type SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import type { SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import { writeSuppliedSnapshot } from "@/lib/extension-package-store";
 
 const COMMIT = "9".repeat(40);
 const OTHER_COMMIT = "8".repeat(40);
@@ -399,28 +400,51 @@ describe("a preview-to-install mismatch is refused (criterion 7)", () => {
   });
 });
 
+describe("supplied package activation on restart", () => {
+  it("still activates a stored snapshot that predates the license requirement", async () => {
+    const client = makeClient(fixtureFor("skill", false));
+    const tree = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
+    const root = await mkdtemp(path.join(tmpdir(), "cinatra-restart-"));
+    try {
+      vi.stubEnv("CINATRA_SUPPLIED_SNAPSHOT_ROOT", root);
+      const { packageName, version, contentDigest } = tree;
+      const snapshot = await writeSuppliedSnapshot(contentDigest, buildNpmLayoutTarball(tree.deliveredEntries));
+      const row = {
+        id: "iext_1",
+        packageName,
+        version,
+        kind: "skill",
+        status: "active",
+        organizationId: null,
+        source: { type: "local", path: snapshot, resolvedCommitOrTreeHash: contentDigest, contentDigest },
+      };
+      vi.doMock("@cinatra-ai/extensions/canonical-store", () => ({
+        readInstalledExtensionsByPackageName: async () => [row],
+      }));
+      vi.doMock("@/lib/extension-install-anchor", () => ({
+        pickSingleActiveRow: (rows: unknown[]) => rows[0] ?? null,
+      }));
+      vi.doMock("@/lib/extension-install-pipeline-deps", () => ({
+        makeDefaultSuppliedInstallPipelineDeps: async () => realDigestDeps().deps,
+      }));
+      const { runHostExtensionInstallAndActivate } = await import("@/lib/extension-runtime-activate");
+      const result = await runHostExtensionInstallAndActivate(packageName, null, version);
+      expect(result).toMatchObject({ finalized: true });
+    } finally {
+      vi.doUnmock("@/lib/extension-install-pipeline-deps");
+      vi.doUnmock("@/lib/extension-install-anchor");
+      vi.doUnmock("@cinatra-ai/extensions/canonical-store");
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // The packer, proven against the digest rather than against itself
 // ---------------------------------------------------------------------------
 
 describe("the packed tarball reproduces the previewed tree (criterion 20)", () => {
-  it("still activates a stored snapshot that predates the license requirement", async () => {
-    const client = makeClient(fixtureFor("skill", false));
-    const tree = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
-    const { deps } = realDigestDeps();
-    const result = await installExtensionFromSuppliedSnapshot({
-      packageName: tree.packageName,
-      version: tree.version,
-      orgId: null,
-      expectedKind: "skill",
-      supplied: {
-        tarball: buildNpmLayoutTarball(tree.deliveredEntries),
-        provenance: { type: "local", path: `${tree.contentDigest}.tgz`, contentDigest: tree.contentDigest },
-      },
-    }, deps);
-    expect(result.installed).toBe(true);
-  });
-
   it("extracts, under node-tar, to exactly the digest the intake declared", async () => {
     for (const kind of ["agent", "skill", "connector", "artifact"] as const) {
       const { preview } = await previewOf(kind);

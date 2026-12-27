@@ -56,9 +56,10 @@ export async function readLicenseFile(packageDir: string, name: string): Promise
 
 /** The folder's package.json, or null when there is none. */
 export async function readPackageManifest(packageDir: string): Promise<{ name?: unknown; license?: unknown } | null> {
-  const text = await fs.readFile(join(packageDir, "package.json"), "utf8").catch(absentOr("package.json", null));
-  if (text === null) return null;
+  const bytes = await fs.readFile(join(packageDir, "package.json")).catch(absentOr("package.json", null));
+  if (bytes === null) return null;
   try {
+    const text = new TextDecoder("utf-8").decode(bytes);
     return JSON.parse(text) as { name?: unknown; license?: unknown } | null;
   } catch {
     throw new LicenseFileUnreadableError("package.json");

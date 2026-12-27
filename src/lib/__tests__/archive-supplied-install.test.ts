@@ -11,10 +11,13 @@
  *     it rejects stages no snapshot and installs nothing;
  *   - a preview-to-install byte swap is refused.
  */
+import { once } from "node:events";
+import * as tar from "tar";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildStoredZip } from "@cinatra-ai/agents/upload-archive";
 import {
+  checkSuppliedPackageLicense,
   installSuppliedArchivePackage,
   prepareSuppliedArchiveSnapshot,
   previewSuppliedArchive,
@@ -66,6 +69,13 @@ function depsAgreeingWithDigest(digest: string, over: Record<string, unknown> = 
 }
 
 describe("the File road reads every live kind (criteria 1, 2)", () => {
+  it("accepts a licensed package.json with a leading UTF-8 byte order mark", async () => {
+    const manifest = "\uFEFF" + JSON.stringify({ name: "@acme/a", version: "1.0.0", license: "MIT" });
+    const entries = new Map([["package.json", Buffer.from(manifest)]]);
+    const outcome = await checkSuppliedPackageLicense(entries).catch((error: unknown) => error);
+    expect(outcome).toBeUndefined();
+  });
+
   for (const kind of ["agent", "skill", "connector", "artifact"] as const) {
     // red-first-expect: instead of rejecting
     it(`refuses a ${kind} without a license at preview and preparation`, async () => {
@@ -226,9 +236,10 @@ describe("the File road feeds leg 1's pipeline entry (criteria 18, 20)", () => {
   it.each(["BUSL-1.1", "UNLICENSED", "MIT OR Apache-2.0", "Acme Terms", "SEE LICENSE IN TERMS", "GPL-3.0-only"])(
     "preserves %s without requiring acknowledgement",
     async (license) => {
+      const terms = { name: license === "UNLICENSED" ? "LICENSE" : "TERMS", content: "Acme terms\r\n" };
       const archive = zipWith(
         { name: "@acme/a", version: "1.0.0", license, cinatra: { kind: "skill" } },
-        [{ name: "SKILL.md", content: "# A" }, { name: license === "UNLICENSED" ? "LICENSE" : "TERMS", content: "Acme terms" }],
+        [{ name: "SKILL.md", content: "# A" }, terms],
       );
       const prepared = await prepareSuppliedArchiveSnapshot({
         archive,
@@ -236,6 +247,16 @@ describe("the File road feeds leg 1's pipeline entry (criteria 18, 20)", () => {
         stageSnapshot: async (digest) => `${digest}.tgz`,
       });
       expect(JSON.parse(prepared.package.packageJson).license).toBe(license);
+      const chunks: Buffer[] = [];
+      const reader = tar.t({
+        onReadEntry(entry) {
+          if (entry.path === `package/${terms.name}`) entry.on("data", (chunk) => chunks.push(chunk));
+        },
+      });
+      const done = once(reader, "end");
+      reader.end(Buffer.from(prepared.tarball));
+      await done;
+      expect(Buffer.concat(chunks)).toEqual(Buffer.from(terms.content));
     },
   );
 
