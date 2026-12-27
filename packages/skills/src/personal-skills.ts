@@ -194,32 +194,28 @@ async function pageSkillKeyFor(packageName: string) {
   return own && agents.filter((agent) => agent.id === own.id).length === 1 ? own.id : null;
 }
 
-/**
- * The skill the person made on the skills page for this package's agent, which
- * an autosave updates instead of adding a second one. Only one that its owner
- * alone reads is taken.
- */
-async function getPageSkillForAutosave(packageName: string, ownerUserId: string) {
-  const key = await pageSkillKeyFor(packageName);
-  if (!key) return null;
-  const skill = await getCustomSkillForAgent({ ownerUserId, agentId: key });
-  return skill && (await isReadByItsOwnerOnly(skill, ownerUserId)) ? skill : null;
-}
-
-/**
- * The write's own check of what was decided before the model call: the slug
- * still names only the run's agent (read just before the write; the installed
- * agents are not one table), and, under the catalog's lock, the skill is the row
- * that was read and is still read by its owner alone.
- */
-async function guardPageSkillWrite(
-  packageName: string,
-  ownerUserId: string,
-  read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
-) {
-  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
-  if ((await pageSkillKeyFor(packageName)) !== (read.agentId ?? "")) throw new Error(PRIVATE_SKILL_CHANGED);
-  return guardPrivateSkillWrite(ownerUserId, read);
+async function chooseAutosaveTarget(agentId: string, owner: string, existingId?: string) {
+  const { readAutosaveTarget, newAutosaveTarget, PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  const key = await pageSkillKeyFor(agentId);
+  if (key) {
+    const page = await getCustomSkillForAgent({ ownerUserId: owner, agentId: key }).catch(() => null);
+    const target = page && await readAutosaveTarget(page.id, owner, key);
+    if (target?.skill) return {
+      ...target,
+      guardWrite: async () => {
+        if ((await pageSkillKeyFor(agentId)) !== key) throw new Error(PRIVATE_SKILL_CHANGED);
+        return target.guardWrite();
+      },
+    };
+  }
+  const { createHash } = await import("node:crypto");
+  const hash = createHash("sha256").update(owner + "\n" + agentId).digest("hex").slice(0, 12);
+  const id = `custom:personal-skills:autosave-${hash}`;
+  if (existingId && existingId !== id) {
+    const target = await readAutosaveTarget(existingId, owner, agentId);
+    if (target?.skill) return target;
+  }
+  return (await readAutosaveTarget(id, owner, agentId)) ?? newAutosaveTarget(owner);
 }
 
 async function guardPrivateSkillWrite(
@@ -318,11 +314,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   promptEntries: SavedDraftUpdatePrompt[];
   skillName: string;
   existingSkillId?: string;
-  /**
-   * Set by the run-completion autosave: a skill the person made on the skills
-   * page for this agent is updated, under the key and name it has there.
-   */
-  updatePageSkill?: boolean;
+  automaticSave?: boolean;
   connection?: CampaignStore["openAIConnection"];
   userId?: string;
   // Optional run id; when set, the resolver reads run.projectId from the
@@ -344,9 +336,22 @@ export async function createOrUpdateCustomSkillForAgent(input: {
 
   const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");
 
-  const pageSkill =
-    input.updatePageSkill && input.userId ? await getPageSkillForAutosave(input.agentId, input.userId) : null;
-  const savedUnder = pageSkill?.agentId ?? input.agentId;
+  let ownerId = input.userId;
+  if (!ownerId) {
+    if (process.env.BETTER_AUTH_DEV_BYPASS === "true") {
+      const constants = await import("./constants");
+      ownerId = constants.LOCAL_USER_ID;
+    } else {
+      throw new Error(
+        "createOrUpdateCustomSkillForAgent: input.userId is required.",
+      );
+    }
+  }
+
+  const target = input.automaticSave
+    ? await chooseAutosaveTarget(input.agentId, ownerId, input.existingSkillId)
+    : null;
+  const pageSkill = target?.skill && target.skill.agentId !== input.agentId ? target.skill : null;
 
   const [allAgents, assignedSkillIds, installedSkills, existingPersonalSkill] = await Promise.all([
     readAgentsForSkillMatching(),
@@ -355,8 +360,8 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     // so system-level skills are not exposed without authorization.
     getAssignedSkillIdsForAgent(input.agentId, input.actor),
     listInstalledSkills(),
-    pageSkill
-      ? Promise.resolve(pageSkill)
+    target
+      ? Promise.resolve(target.skill)
       : input.existingSkillId
         ? listCustomSkillsForCurrentUserAndAgent(input.agentId, input.userId).then((skills) => skills.find((skill) => skill.id === input.existingSkillId) ?? null)
         : Promise.resolve(null),
@@ -516,17 +521,30 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   const basedOnIds = matchedSkills.map((skill) => skill.id);
   const contentWithBasedOn = injectBasedOnFrontmatter(normalizedContent, basedOnIds);
 
-  let resolvedOwnerUserId = input.userId;
-  if (!resolvedOwnerUserId) {
-    if (process.env.BETTER_AUTH_DEV_BYPASS === "true") {
-      const constants = await import("./constants");
-      resolvedOwnerUserId = constants.LOCAL_USER_ID;
-    } else {
-      throw new Error(
-        "createOrUpdateCustomSkillForAgent: input.userId is required.",
-      );
+  const write = {
+    ownerUserId: ownerId,
+    name,
+    description,
+    content: contentWithBasedOn,
+    basedOnSkillId: matchedSkills[0]?.id,
+    basedOnSkillIds: basedOnIds,
+    createdBy: ownerId,
+  };
+  if (target) {
+    const { PRIVATE_SKILL_CHANGED, newAutosaveTarget } = await import("./skill-packages");
+    const save = (autosave: import("./skill-packages").AutosaveTarget) => upsertCustomSkill({
+      ...write, ownerType: "user", ownerId, ownerOnly: true,
+      agentId: autosave.skill?.agentId ?? input.agentId,
+      skillId: autosave.id, guardWrite: autosave.guardWrite,
+    });
+    try {
+      return await save(target);
+    } catch (err) {
+      if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+      return save(newAutosaveTarget(ownerId));
     }
   }
+
   // Resolve ownership scope (project > team > org > user) and forward it to
   // upsertCustomSkill so the custom_skill_assignments row is written.
   // Without this, getAssignedSkillIdsForAgent cannot see the newly-saved
@@ -534,42 +552,19 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   let resolvedOwner: { ownerType: "user" | "team" | "project" | "organization" | "workspace"; ownerId: string };
   try {
     resolvedOwner = resolveCustomSkillOwner({
-      actor: { principalId: resolvedOwnerUserId },
+      actor: { principalId: ownerId },
       agent: getAgentOwnership(agent),
       // run.projectId could be threaded via input.runId in the future;
       // omitted today because the run lookup is not yet wired here.
       run: undefined,
     });
   } catch {
-    resolvedOwner = { ownerType: "user", ownerId: resolvedOwnerUserId };
+    resolvedOwner = { ownerType: "user", ownerId };
   }
-  const ownerId = resolvedOwnerUserId;
-  const write = {
-    skillId: existingPersonalSkill?.id,
-    ownerUserId: resolvedOwnerUserId,
-    agentId: savedUnder,
-    name,
-    description,
-    content: contentWithBasedOn,
-    basedOnSkillId: matchedSkills[0]?.id,
-    basedOnSkillIds: basedOnIds,
-    ownerType: resolvedOwner.ownerType,
-    ownerId: resolvedOwner.ownerId,
-    createdBy: resolvedOwnerUserId,
-  };
-  if (!pageSkill) return upsertCustomSkill(write);
-  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
-  try {
-    return await upsertCustomSkill({
-      ...write,
-      guardWrite: () => guardPageSkillWrite(input.agentId, ownerId, pageSkill),
-    });
-  } catch (err) {
-    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
-    // The page's skill changed during the model call: it is left as it is, and
-    // the autosave goes its own road.
-    return createOrUpdateCustomSkillForAgent({ ...input, updatePageSkill: false });
-  }
+  return upsertCustomSkill({
+    ...write, skillId: existingPersonalSkill?.id, agentId: input.agentId,
+    ownerType: resolvedOwner.ownerType, ownerId: resolvedOwner.ownerId,
+  });
 }
 
 /** @deprecated Use createOrUpdateCustomSkillForAgent instead. */

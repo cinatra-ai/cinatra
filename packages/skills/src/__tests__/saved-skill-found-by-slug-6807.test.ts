@@ -67,7 +67,15 @@ vi.mock("@/lib/database", () => ({
     }
     const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
     const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
-    if (id) {
+    if (own?.text.includes("extension_co_owners")) {
+      const [, , payload, packageId, packagePayload] = own.values ?? [];
+      const row = db.catalog.skills.find((s) => s.id === id);
+      const pkg = (db.catalog.skillPackages as { id: string }[]).find((p) => p.id === packageId);
+      if (JSON.stringify(row) !== payload || JSON.stringify(pkg) !== (packagePayload ?? undefined) ||
+          db.coOwners.some((c) => c.skill_id === id && c.user_id !== owner)) {
+        throw new Error("cinatra.private_skill_changed");
+      }
+    } else if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
       const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
       const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
@@ -95,7 +103,11 @@ vi.mock("@/lib/database-metadata", async (orig) => ({
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values?: unknown[] }> }) =>
     queries.map((q) => ({
-      rows: q.text.includes("skill_co_owners") ? db.coOwners.filter((row) => row.skill_id === q.values?.[0]) : [],
+      rows: q.text.includes("skill_co_owners")
+        ? db.coOwners.filter((row) => row.skill_id === q.values?.[0] && row.user_id !== q.values?.[1])
+        : q.text.includes("skill_packages")
+          ? (db.catalog.skillPackages as { id: string }[]).map((p) => ({ id: p.id, payload: JSON.stringify(p) }))
+          : db.catalog.skills.filter((s) => s.id === q.values?.[0]).map((s) => ({ payload: JSON.stringify(s) })),
     })),
 }));
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({

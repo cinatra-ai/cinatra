@@ -132,6 +132,7 @@ describe("runSkillAutosaveOnRunCompletion userId threading", () => {
           agentId?: string;
         }
       | undefined;
+    expect(arg).toMatchObject({ automaticSave: true });
     const passedUserId = arg?.userId ?? arg?.ownerUserId;
     expect(passedUserId).toBe("real-user-42");
     // Defensive: must NOT be the legacy single-tenant constant.

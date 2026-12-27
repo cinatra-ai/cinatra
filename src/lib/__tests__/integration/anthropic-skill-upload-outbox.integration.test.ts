@@ -22,6 +22,7 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -884,7 +885,16 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
-describe.skipIf(!hasDb)("guarded chat saves", () => {
+vi.mock("@/lib/agents-store", () => ({
+  readAgentsForSkillMatching: async () => [{
+    id: "review", packageId: "@test/review", identifier: "review",
+    humanReadableName: "Review", description: "Review drafts", content: "Review the draft.",
+  }],
+  readAgentSkillMatches: async () => ({ matches: [] }),
+  getAssignedSkillIdsForAgent: async () => ["custom:personal-skills:review-base"],
+}));
+
+describe.skipIf(!hasDb)("guarded personal skill saves", () => {
   let storePath: string;
   let db: Database;
   const cleanup = new Client({ connectionString: dbUrl });
@@ -900,6 +910,119 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     writeSkillsStorageConfig({ storePath, dataPath: join(storePath, "legacy") });
   }, 120_000);
 
+  function readCatalog() {
+    // Database reads return untyped payloads. Validate the id required by the writer.
+    const withId = (row: Record<string, unknown>): Record<string, unknown> & { id: string } => {
+      if (typeof row.id !== "string") throw new Error("Missing catalog id");
+      return { ...row, id: row.id };
+    };
+    const catalog = db.readSkillCatalogFromDatabase();
+    return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
+  }
+
+  describe("review answers", () => {
+    const agentId = "@test/review";
+    const packageId = "custom:personal-skills";
+    const privateAccess = skillPackages.OWNER_ONLY_SKILL_ACCESS;
+
+    beforeAll(async () => {
+      const { upsertSkill } = await import("../../../../packages/skills/src/skills-store");
+      await upsertSkill({
+        type: "personal", packageName: "Custom Skills", skillId: packageId + ":review-base",
+        ownerUserId: "base-owner", name: "Review base", content: "Check wording.",
+      });
+    }, 120_000);
+
+    function seed(userId: string, accessPolicy: unknown, missingDescription = false) {
+      const catalog = readCatalog();
+      const base = catalog.skills.find((row) => row.id === packageId + ":review-base")!;
+      const id = packageId + ":" + userId;
+      const row = {
+        ...base, id, agentId, ownerUserId: userId, scope: userId, name: userId, slug: userId,
+        description: missingDescription ? undefined : "Preferences", content: "Original delta", accessPolicy,
+      };
+      db.replaceSkillCatalogInDatabase({ ...catalog, skills: [...catalog.skills, row] });
+      return id;
+    }
+
+    async function save(userId: string, existingSkillId: string, prompt = "Use metric units.") {
+      const { createOrUpdateCustomSkillForAgent } = await import("../../../../packages/skills/src/personal-skills");
+      const { FIXT_ADMIN } = await import("../../authz/__tests__/fixtures");
+      return createOrUpdateCustomSkillForAgent({
+        agentId, userId, actor: { ...FIXT_ADMIN, principalId: userId },
+        skillName: userId, existingSkillId, automaticSave: true,
+        promptEntries: [{ id: "answer", kind: "initial", prompt, savedAt: new Date().toISOString() }],
+      });
+    }
+
+    const stored = (id: string) => readCatalog().skills.find((row) => row.id === id);
+    const shared = (grant: string) => ({ ...privateAccess.accessPolicy, runListVisibility: ["owner", grant] });
+
+    it.each(["team:t1", "project:p1", "org:o1", "workspace"])(
+      "keeps answers private after sharing with %s", async (grant) => {
+        const user = "review-" + grant.replace(":", "-");
+        const id = seed(user, shared(grant));
+        const before = stored(id);
+        const hash = createHash("sha256").update(user + "\n" + agentId).digest("hex").slice(0, 12);
+        const next = await save(user, id);
+        expect(next.id).toBe(packageId + ":autosave-" + hash);
+        expect(distill.mock.calls.at(-1)?.[0].user).not.toContain("Original delta");
+        expect(stored(next.id)).toMatchObject({
+          ...privateAccess, level: "personal", scope: user, ownerUserId: user,
+          content: expect.stringContaining("Use metric units."),
+        });
+        expect((await save(user, id, "Use headings.")).id).toBe(next.id);
+        expect(distill.mock.calls.at(-1)?.[0].user).toContain(next.content);
+        expect(stored(next.id)?.content).toContain("Use headings.");
+        expect(stored(id)).toEqual(before);
+      }, 120_000,
+    );
+
+    it.each(["invalid override", "missing description"])("saves separately for a skill with %s", async (problem) => {
+      const missing = problem === "missing description";
+      const user = missing ? "missing-description" : "invalid-override";
+      const id = seed(user, missing ? privateAccess.accessPolicy : {}, missing);
+      const catalog = readCatalog();
+      const pkg = catalog.skillPackages.find((p) => p.id === packageId)!;
+      pkg.accessPolicy = shared("workspace");
+      db.replaceSkillCatalogInDatabase(catalog);
+      try {
+        const next = await save(user, id);
+        expect(next.id).not.toBe(id);
+        expect(stored(next.id)).toMatchObject({
+          ...privateAccess, ownerUserId: user, content: expect.stringContaining("Use metric units."),
+        });
+        expect(distill.mock.calls.at(-1)?.[0].user).not.toContain("Original delta");
+        if (!missing) expect(stored(id)?.content).toBe("Original delta");
+      } finally {
+        const current = readCatalog();
+        delete current.skillPackages.find((p) => p.id === packageId)!.accessPolicy;
+        db.replaceSkillCatalogInDatabase(current);
+      }
+    }, 120_000);
+
+    it("saves once in a new skill if the named skill changes before the write", async () => {
+      const user = "during-save";
+      const id = seed(user, privateAccess.accessPolicy);
+      distill.mockClear();
+      let changed: unknown;
+      beforeNextReplace = () => {
+        const catalog = readCatalog();
+        catalog.skills.find((row) => row.id === id)!.accessPolicy = shared("workspace");
+        db.replaceSkillCatalogInDatabase(catalog);
+        changed = stored(id);
+      };
+      const next = await save(user, id);
+      expect(distill).toHaveBeenCalledTimes(1);
+      expect(distill.mock.calls[0][0].user).toContain("Original delta");
+      expect(next.id).not.toBe(id);
+      expect(stored(next.id)).toMatchObject({
+        ...privateAccess, ownerUserId: user, content: expect.stringContaining("Use metric units."),
+      });
+      expect(stored(id)).toEqual(changed);
+    }, 120_000);
+  });
+
   async function createChatSkill(ownerUserId: string) {
     beforeNextReplace = undefined;
     distill.mockClear();
@@ -912,15 +1035,6 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const first = await save("Use short sentences.", "one");
     if (!first) throw new Error("Initial chat skill was not saved");
 
-    // Database reads return untyped payloads. Validate the id required by the writer.
-    const withId = (row: Record<string, unknown>): Record<string, unknown> & { id: string } => {
-      if (typeof row.id !== "string") throw new Error("Missing catalog id");
-      return { ...row, id: row.id };
-    };
-    const readCatalog = () => {
-      const catalog = db.readSkillCatalogFromDatabase();
-      return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
-    };
     return { first, save, readCatalog };
   }
 

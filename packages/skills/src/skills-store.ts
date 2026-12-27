@@ -1328,7 +1328,7 @@ export async function upsertSkill(input: {
     // Access-configuration preservation on an existing-skill upsert
     // (cinatra#1416, AC1/AC8) - carry the canonical accessPolicy + projected
     // (level, scope) forward so a metadata/markdown edit never narrows grants.
-    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && !existingSkill ? OWNER_ONLY_SKILL_ACCESS : {}),
+    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && existingSkill?.packageId !== packageId ? OWNER_ONLY_SKILL_ACCESS : {}),
     basedOnSkillId: input.basedOnSkillId ?? existingSkill?.basedOnSkillId,
     basedOnSkillIds: input.basedOnSkillIds ?? existingSkill?.basedOnSkillIds,
     prefillText: input.prefillText ?? existingSkill?.prefillText,
@@ -1411,7 +1411,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
+  createdBy?: string | null; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1453,7 +1453,7 @@ export async function upsertCustomSkill(input: {
     description: input.description,
     content: input.content,
     basedOnSkillId: input.basedOnSkillId,
-    basedOnSkillIds: input.basedOnSkillIds, guardWrite: input.guardWrite,
+    basedOnSkillIds: input.basedOnSkillIds, ownerOnly: input.ownerOnly, guardWrite: input.guardWrite,
   }));
 
   // Write the ownership-scoped assignment row.

@@ -16,6 +16,7 @@
     { "file": "packages/skills/src/actions.ts", "context": "createSkillAction basedOn-skill policy gate", "status": "pure-read" },
     { "file": "packages/skills/src/actions.ts", "context": "GitHub install server action (post-install)", "status": "explicit-rebuild-trigger" },
     { "file": "packages/skills/src/extension-handler.ts", "context": "skill extension handler install/update/uninstall", "status": "explicit-rebuild-trigger" },
+    { "file": "packages/skills/src/skill-packages.ts", "context": "readAutosaveTarget reads stored skill and package payloads for the write guard", "status": "pure-read" },
     { "file": "packages/skills/src/personal-skills.ts", "context": "matched-skill leak-guard package-inheritance filter", "status": "pure-read" },
     { "file": "packages/skills/src/skill-access-actions.ts", "context": "per-skill manage-gate policy resolution", "status": "pure-read" },
     { "file": "packages/skills/src/skills-store.ts", "context": "listCustomSkills / getCustomSkillById / getCustomSkillForAgent / listCustomSkillsForAgent (custom rows are DB-authoritative)", "status": "pure-read" },

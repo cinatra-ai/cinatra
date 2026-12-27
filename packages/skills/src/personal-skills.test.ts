@@ -12,6 +12,7 @@
  * The prompt assertions go beyond just /delta/i — also assert
  * "do not reproduce / never reproduce", "additions", "amendments".
  */
+import { createHash } from "node:crypto";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ---------------------------------------------------------------------------
@@ -96,7 +97,7 @@ const {
     getAssignedSkillIdsForAgentMock: vi.fn(async () => [
       "@cinatra-ai/asset-blog:generate-blog-ideas",
     ]),
-    listPersonalSkillsForCurrentUserAndAgentMock: vi.fn(async () => []),
+    listPersonalSkillsForCurrentUserAndAgentMock: vi.fn(async (): Promise<unknown[]> => []),
   };
 });
 
@@ -122,7 +123,13 @@ vi.mock("./skills-store", () => ({
   upsertCustomSkill: upsertCustomSkillMock,
   getCustomSkillForAgent: vi.fn(async () => null),
   listCustomSkills: vi.fn(async () => []),
-  listCustomSkillsForAgent: vi.fn(async () => []),
+  listCustomSkillsForAgent: listPersonalSkillsForCurrentUserAndAgentMock,
+}));
+
+const readAutosaveTarget = vi.hoisted(() => vi.fn());
+vi.mock("./skill-packages", async (orig) => ({
+  ...(await orig<typeof import("./skill-packages")>()),
+  readAutosaveTarget,
 }));
 
 vi.mock("./constants", () => ({
@@ -192,6 +199,30 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       },
     ]);
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
+  });
+
+  it("uses the private delta only for autosave and honors the explicit update", async () => {
+    const input = {
+      agentId: "agent-x", userId: "user-1", existingSkillId: "shared", skillName: "Test",
+      promptEntries: [{ id: "p", kind: "initial" as const, prompt: "Write less", savedAt: "today" }],
+    };
+    const id = "custom:personal-skills:autosave-" + createHash("sha256").update("user-1\nagent-x").digest("hex").slice(0, 12);
+    listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([{ id: "shared", content: "Shared delta" }]);
+    readAutosaveTarget.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id, skill: { id, agentId: input.agentId, content: "Private delta" }, guardWrite: async () => [],
+    });
+
+    await createOrUpdateCustomSkillForAgent({ ...input, automaticSave: true });
+    expect(readAutosaveTarget).toHaveBeenLastCalledWith(id, input.userId, input.agentId);
+    expect(upsertCustomSkillMock.mock.calls[0][0].skillId).toBe(id);
+    const calls = runResolvedDeterministicLlmTaskMock.mock.calls as unknown as [{ user: string }][];
+    expect(calls[0][0].user).toContain("Private delta");
+    expect(calls[0][0].user).not.toContain("Shared delta");
+
+    await createOrUpdateCustomSkillForAgent(input);
+    expect(calls[1][0].user).toContain("Shared delta");
+    expect(upsertCustomSkillMock.mock.calls[1][0].skillId).toBe("shared");
+    expect(readAutosaveTarget).toHaveBeenCalledTimes(2);
   });
 
   it("emits a system prompt that instructs delta-only output and forbids reproducing base content", async () => {

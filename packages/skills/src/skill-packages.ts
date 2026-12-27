@@ -1018,6 +1018,85 @@ export async function removeSkillCoOwner(
   return { ok: true };
 }
 
+type StoredRow = { id: string; payload: string };
+export type AutosaveTarget = {
+  id: string;
+  skill?: PersistedSkill;
+  guardWrite: () => Promise<Array<{ text: string; values: unknown[] }>>;
+};
+
+function otherSkillOwners(s: string) {
+  return `SELECT user_id FROM ${s}."skill_co_owners" WHERE skill_id = $1 AND user_id <> $2
+    UNION ALL SELECT user_id FROM ${s}."extension_co_owners"
+    WHERE resource_kind = 'skill' AND resource_id = $1 AND user_id <> $2`;
+}
+
+export function newAutosaveTarget(owner: string, id = `custom:personal-skills:${randomUUID()}`): AutosaveTarget {
+  return {
+    id,
+    guardWrite: async () => {
+      const { postgresSchema } = await loadDb();
+      const s = `"${postgresSchema.replaceAll('"', '""')}"`;
+      return [{
+        text: `SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM ${s}."skills" WHERE id = $1)
+          AND NOT EXISTS (${otherSkillOwners(s)})
+          THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+        values: [id, owner],
+      }];
+    },
+  };
+}
+
+export async function readAutosaveTarget(id: string, owner: string, agentId: string): Promise<AutosaveTarget | null> {
+  try {
+    const store = await loadSkillsStore();
+    const { postgresSchema } = await loadDb();
+    const s = `"${postgresSchema.replaceAll('"', '""')}"`;
+    const [skills, packages, others] = await runRows(() => [
+      { text: `SELECT payload FROM ${s}."skills" WHERE id = $1`, values: [id] },
+      { text: `SELECT id, payload FROM ${s}."skill_packages"`, values: [] },
+      { text: otherSkillOwners(s), values: [id, owner] },
+    ]);
+    if (others.rows.length) return null;
+    if (!skills.rows.length) return newAutosaveTarget(owner, id);
+    const { payload } = skills.rows[0] as { payload: string };
+    const skill = store.normalizeStoredSkill(JSON.parse(payload));
+    if (!skill?.isCustomSkill || skill.id !== id || skill.ownerUserId !== owner || skill.agentId !== agentId ||
+        skill.level !== "personal" || (skill.scope && skill.scope !== owner)) return null;
+
+    let pkg: PersistedSkillPackage | null = null;
+    let packagePayload: string | null = null;
+    for (const row of packages.rows as StoredRow[]) {
+      const raw = JSON.parse(row.payload);
+      if (row.id !== skill.packageId && raw.id !== skill.packageId && raw.packageId !== skill.packageId) continue;
+      if (pkg) return null;
+      pkg = store.normalizeStoredSkillPackage(raw);
+      if (!pkg || pkg.id !== row.id) return null;
+      packagePayload = row.payload;
+    }
+    const policy = resolveEffectiveSkillAccessPolicy(skill, pkg ? [pkg] : []);
+    if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return null;
+
+    const packageId = pkg?.id ?? skill.packageId;
+    return {
+      id, skill,
+      guardWrite: async () => [
+        { text: `SELECT id FROM ${s}."skills" WHERE id = $1 FOR UPDATE`, values: [id] },
+        { text: `SELECT id FROM ${s}."skill_packages" WHERE id = $1 FOR UPDATE`, values: [packageId] },
+        {
+          text: `SELECT CASE WHEN (SELECT payload FROM ${s}."skills" WHERE id = $1) = $3
+            AND (SELECT payload FROM ${s}."skill_packages" WHERE id = $4) IS NOT DISTINCT FROM $5
+            AND NOT EXISTS (${otherSkillOwners(s)})
+            THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+          values: [id, owner, payload, packageId, packagePayload],
+        },
+      ],
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The marker a guarded catalog write fails with; see buildPrivateSkillUnchangedGuard. */
 export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
 
