@@ -268,8 +268,9 @@ describe("completed questions", () => {
 describe("OrchestratorStepperPanel - a finished step opened on the page's rail (cinatra#7474)", () => {
   it("draws the step's stored answer in place of the run detail, and gives it back", async () => {
     const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
-    const { RunStepSelectionProvider } = await import("../run-step-rail-extra-entry");
+    const { RunStepSelectionProvider, RunSurfaceRailFrameProvider } = await import("../run-step-rail-extra-entry");
     const at = (selected: "detail" | "step:0") => (
+      <RunSurfaceRailFrameProvider value>
       <RunStepSelectionProvider
         value={{ selected, select: () => {}, skillsReleased: false, releaseSkills: () => {}, releasedInputStep: null }}
       >
@@ -279,6 +280,7 @@ describe("OrchestratorStepperPanel - a finished step opened on the page's rail (
           stepReplays={{ "step:0": { submittedValues: { note: "Proceed" }, schema: undefined, xRenderer: undefined } }}
         />
       </RunStepSelectionProvider>
+      </RunSurfaceRailFrameProvider>
     );
     const view = render(at("detail"));
     expect(view.queryByText("Proceed")).toBeNull();
