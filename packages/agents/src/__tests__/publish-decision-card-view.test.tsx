@@ -1214,6 +1214,10 @@ describe("the XV.1 empty items panel", () => {
       });
       expect(root.querySelector('[data-conformance-id="review-target-island-timeout"]')).not.toBeNull();
       expect(root.textContent).toContain("The preview did not load");
+      // red-first-expect: publish cannot continue without the preview
+      expect(root.textContent, "publish cannot continue without the preview").not.toContain("This does not block your decision below");
+      expect(root.querySelector('button[data-action="retry-review-target-island -> reload"]')?.textContent).toBe("Try again");
+      expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
       expect(root.querySelector('[data-conformance-id="publish-row-items-empty"]')).toBeNull();
       expect(root.querySelector('[data-conformance-id="publish-row-items"]')).not.toBeNull();
     } finally {

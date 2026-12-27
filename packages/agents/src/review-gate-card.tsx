@@ -2607,6 +2607,7 @@ function ReviewTargetIsland({
       : load.timedOut
         ? "timed-out"
         : "loading";
+  const publishTimeout = state === "timed-out" && onSettledEmpty !== undefined;
   const height = measured.fits && measured.height !== null
     ? measured.height
     : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
@@ -2711,7 +2712,7 @@ function ReviewTargetIsland({
           className={`w-full border-0 bg-surface-strong transition-opacity duration-200 ${
             load.loaded && !load.empty ? "opacity-100" : "pointer-events-none opacity-0"
           }`}
-          style={{ height }}
+          style={{ height, position: publishTimeout ? "absolute" : undefined }}
           onLoad={(event) => {
             announcePalette();
             // READ THE FRAME NOW, inside the handler (cinatra#4188). React sets
@@ -2756,18 +2757,17 @@ function ReviewTargetIsland({
           }}
         />
       )}
-      {/* Overlays the iframe's own box exactly (same height) — never the
-          footer below, so neither state changes the card's footprint. The
-          iframe stays mounted underneath while timed out: a late `onLoad`
-          self-heals the display instead of leaving a reviewer stuck on a
-          retry panel for content that did, eventually, arrive. */}
+      {/* Keep the iframe mounted for late loads. On publish timeout the message sizes the panel. */}
       {state !== "loaded" && state !== "empty" ? (
-        // An island with no frame has nothing to overlay, so its panel holds the box.
-        <div className={framed ? "absolute inset-x-0 top-0" : undefined} style={{ height }}>
+        <div
+          className={framed && !publishTimeout ? "absolute inset-x-0 top-0" : undefined}
+          style={publishTimeout ? undefined : { height }}
+        >
           {state === "loading" ? (
             <IslandLoadingSkeleton />
           ) : (
             <IslandLoadTimedOut
+              publish={publishTimeout}
               onRetry={() => {
                 // A RETRY RE-RESOLVES FIRST (cinatra#2754). A credentialed src
                 // that failed has very likely expired, and remounting the frame
@@ -2876,33 +2876,31 @@ function IslandLoadingSkeleton(): ReactElement {
   );
 }
 
-/**
- * The island's past-the-bound presentation (cinatra#2713) — reuses
- * `ReviewGateBlocked`'s exact visual shape (icon circle, title/body, `link`
- * retry) rather than the component itself; see the doc above
- * `ReviewTargetIsland` for why the reason enum does not fit. The decision
- * floor below is untouched and still live — a preview that did not load is
- * never drawn as a reason the reviewer cannot decide.
- */
-function IslandLoadTimedOut({ onRetry }: { onRetry: () => void }): ReactElement {
+function IslandLoadTimedOut({ publish, onRetry }: { publish: boolean; onRetry: () => void }): ReactElement {
   return (
     <div
       data-conformance-id="review-target-island-timeout"
-      className="grid h-full place-items-center px-4 text-center"
+      className={publish ? "px-3 py-3.5 text-center" : "grid h-full place-items-center px-4 text-center"}
     >
-      <div>
-        <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
-          <CircleX aria-hidden="true" className="size-[18px]" />
-        </div>
-        <p className="font-sans text-sm font-semibold text-foreground">The preview did not load</p>
-        <p className="mx-auto mt-1 max-w-[46ch] text-xs text-muted-foreground">
-          This does not block your decision below — try again, or continue without it.
+      <div className={publish ? "grid place-items-center gap-1" : undefined}>
+        {!publish && (
+          <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
+            <CircleX aria-hidden="true" className="size-[18px]" />
+          </div>
+        )}
+        <p className={publish ? "font-sans text-sm font-medium text-foreground" : "font-sans text-sm font-semibold text-foreground"}>
+          The preview did not load
         </p>
+        {!publish && (
+          <p className="mx-auto mt-1 max-w-[46ch] text-xs text-muted-foreground">
+            This does not block your decision below — try again, or continue without it.
+          </p>
+        )}
         <Button
           type="button"
           variant="link"
-          size="sm"
-          className="mt-1"
+          size={publish ? "xs" : "sm"}
+          className={publish ? undefined : "mt-1"}
           data-action="retry-review-target-island -> reload"
           onClick={onRetry}
         >
