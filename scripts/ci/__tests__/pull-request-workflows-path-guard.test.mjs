@@ -58,11 +58,9 @@ const CONDITIONAL = [
   "codeql.yml",
   "crm-migration-gate.yml",
   "dashboard-live-verify.yml",
-  "doc-code-value-gate.yml",
   "e2e-app-suites.yml",
   "gates.yml",
   "knip-report.yml",
-  "mcp-route-gate.yml",
   "org-write-boundary-gate.yml",
   "works-after-proof.yml",
   "wp-drupal-rename-gate.yml",
@@ -324,6 +322,16 @@ describe("the record and live-config readers stay unconditional", () => {
       }
     });
   }
+});
+
+describe("the two checks that had workflows of their own", () => {
+  it("has neither workflow file, and the merge list names none of the removed jobs", () => {
+    for (const removed of ["doc-code-value-gate.yml", "mcp-route-gate.yml"]) {
+      expect(fs.existsSync(path.join(WORKFLOWS_DIR, removed)), removed).toBe(false);
+    }
+    const mergeList = fs.readFileSync(path.join(REPO_ROOT, ".github/merge-readiness.json"), "utf8");
+    expect(mergeList).not.toMatch(/Actions SHA-pin gate|actions-pin-gate|mcp-route-gate|doc-code-value-gate/);
+  });
 });
 
 describe("changed-path detection uses one pinned action", () => {
