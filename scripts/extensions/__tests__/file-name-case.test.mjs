@@ -154,11 +154,24 @@ describe("a name that differs from an expected one only in capitals", () => {
   it.each([
     ["Skills/made-up/SKILL.md", "Skills", "skills", ["agent"], ["connector", "artifact", "skill"]],
     ["Src/notes.md", "Src", "src", ["agent"], ["connector", "artifact", "skill"]],
-    ["src/Components/ui/button.ts", "src/Components/ui", "src/components/ui", ["agent", "skill"], ["connector", "artifact"]],
+    ["src/Components/ui/button.ts", "src/Components/ui", "src/components/ui", ["agent", "skill", "workflow"], ["connector", "artifact"]],
   ])("asks for the folder of %s only the kinds the check reads it from", (file, spelled, exact, read, unread) => {
     const of = (kind) => named(inList(packageOf(kind, { files: { [file]: "" } })));
     for (const kind of read) expect(of(kind), kind).toEqual([[spelled, exact]]);
     for (const kind of unread) expect(of(kind), kind).toEqual([]);
+  });
+
+  it.each([
+    ["the logo", { logo: "./assets/logo.svg" }, "assets/Logo.svg", "assets/logo.svg"],
+    ["the server entry", { serverEntry: "./lib/register.ts" }, "lib/Register.ts", "lib/register.ts"],
+    ["the entry of a chat view", view("./lib/view.tsx"), "lib/View.tsx", "lib/view.tsx"],
+    ["the agent definition", {}, "cinatra/OAS.json", "cinatra/oas.json"],
+    ["the folder of a flow file", {}, "Cinatra/flow.json", "cinatra/flow.json"],
+  ])("asks every kind for %s", (_, cinatra, spelled, exact) => {
+    const expected = spelled === "Cinatra/flow.json" ? ["Cinatra", "cinatra"] : [spelled, exact];
+    for (const kind of ["agent", "connector", "artifact", "skill", "workflow"]) {
+      expect(named(inList(packageOf(kind, { cinatra, files: { [spelled]: "{}" } }))), kind).toEqual([expected]);
+    }
   });
 });
 
@@ -208,6 +221,7 @@ describe("the check of a folder", () => {
     ["Cinatra/config.json", "connector", { "cinatra/config.json": null }, "cinatra/config.json", ACCESS],
     ["cinatra/OAS.json", "agent", {}, "cinatra/oas.json", "{}"],
     ["cinatra/Agent.json", "agent", {}, "cinatra/agent.json", "{}"],
+    ["Readme.md", "skill", { "README.md": null }, "README.md", README],
   ])("reports %s", (spelled, kind, files, exact, text) => {
     const manifest = { files: ["cinatra", "Cinatra"] };
     expect(named(inFolder(packageOf(kind, { manifest, files: { ...files, [spelled]: text } })))).toEqual([[spelled, exact]]);
