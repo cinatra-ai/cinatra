@@ -22,7 +22,9 @@
 // contract IS the surface a Nango major most commonly breaks, and is what this
 // proves; the credential-crypto envelope is out of scope for the secret-free arm.
 //
-// Uses @nangohq/node (a direct repo dep) pointed at the LOCAL server with a
+// Uses @nangohq/node, loaded from the installed nango-connector package (core
+// declares no dependency on it; extensions/ must be cloned before
+// `pnpm install`), pointed at the LOCAL server with a
 // THROWAWAY secret key + a per-run throwaway NANGO_ENCRYPTION_KEY — never an ops
 // secret. The secret key is the seeded dev-environment key the harness reads
 // from the throwaway nango DB and passes via NANGO_SECRET_KEY.
@@ -31,7 +33,22 @@
 // Env: NANGO_SERVER_URL (required), NANGO_SECRET_KEY (required),
 //      WORKS_AFTER_NONCE (required — the metadata value to round-trip).
 
-import { Nango } from "@nangohq/node";
+import { createRequire } from "node:module";
+
+// The part of the client this proof calls. The package's own types are not
+// resolvable from here: it is installed for the connector, not for core.
+type NangoClient = {
+  createIntegration: (body: { provider: string; unique_key: string }) => Promise<unknown>;
+  setMetadata: (providerConfigKey: string, connectionId: string, metadata: Record<string, unknown>) => Promise<unknown>;
+  getConnection: (providerConfigKey: string, connectionId: string, forceRefresh?: boolean) => Promise<unknown>;
+};
+
+const requireFromConnector = createRequire(
+  new URL("../../../../extensions/cinatra-ai/nango-connector/package.json", import.meta.url),
+);
+const { Nango } = requireFromConnector("@nangohq/node") as {
+  Nango: new (options: { host: string; secretKey: string }) => NangoClient;
+};
 
 const HOST = process.env.NANGO_SERVER_URL;
 const SECRET = process.env.NANGO_SECRET_KEY;
@@ -56,7 +73,7 @@ async function ensureIntegration(): Promise<void> {
     await nango.createIntegration({
       provider: "unauthenticated",
       unique_key: PROVIDER_CONFIG_KEY,
-    } as Parameters<typeof nango.createIntegration>[0]);
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!/exist|conflict|409|duplicate/i.test(msg)) throw new Error(`createIntegration failed: ${msg}`);
@@ -88,14 +105,10 @@ async function main(): Promise<void> {
       `connection import failed: HTTP ${importRes.status} ${(await importRes.text()).slice(0, 300)}`,
     );
   }
-  const sdk = nango as unknown as {
-    setMetadata: (providerConfigKey: string, connectionId: string, metadata: Record<string, unknown>) => Promise<unknown>;
-    getConnection: (providerConfigKey: string, connectionId: string, forceRefresh?: boolean) => Promise<unknown>;
-  };
   console.log(`nango-roundtrip: imported synthetic connection '${CONNECTION_ID}' on '${PROVIDER_CONFIG_KEY}'`);
 
   // Write connection metadata (store) through the @nangohq/node client.
-  await sdk.setMetadata(PROVIDER_CONFIG_KEY, CONNECTION_ID, METADATA);
+  await nango.setMetadata(PROVIDER_CONFIG_KEY, CONNECTION_ID, METADATA);
   console.log(`nango-roundtrip: wrote metadata via setMetadata`);
 
   // Read it back (store → retrieve) and assert byte-equality. This round-trips
@@ -103,7 +116,7 @@ async function main(): Promise<void> {
   // major that breaks the schema, the store, or the client/server contract fails
   // here. (Metadata is the synthetic-safe payload — see the SCOPE note in the
   // header for why the AES-GCM credential envelope is out of scope.)
-  const conn = (await sdk.getConnection(PROVIDER_CONFIG_KEY, CONNECTION_ID)) as { metadata?: Record<string, unknown> };
+  const conn = (await nango.getConnection(PROVIDER_CONFIG_KEY, CONNECTION_ID)) as { metadata?: Record<string, unknown> };
   const got = conn?.metadata ?? {};
   if (got.worksAfterNonce !== NONCE) {
     throw new Error(

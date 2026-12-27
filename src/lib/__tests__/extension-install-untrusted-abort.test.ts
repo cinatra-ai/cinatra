@@ -176,6 +176,55 @@ describe("install pipeline: an UNTRUSTED fresh install never commits", () => {
   });
 });
 
+describe("install pipeline: a package from a registry other than the marketplace (cinatra#5565)", () => {
+  const NAME = "@acme/made-up-connector";
+  const OTHER_REGISTRY = "https://packages.acme.example";
+  const signer = generateExtensionSigningKeyPair();
+  const signed = (over: Partial<{ packageName: string; version: string; integrity: string }> = {}) =>
+    signExtension({ packageName: NAME, version: VER, integrity: INTEGRITY, ...over }, signer.privateKeyPkcs8DerB64);
+  /** The host names the marketplace only, and the unsigned opt-in is ON: neither admits another registry. */
+  const fromOtherRegistry = (signature: string | null) =>
+    harness({
+      ...trustsTheRegistry,
+      resolveIntegrity: async () => ({ integrity: INTEGRITY, registryUrl: OTHER_REGISTRY, signature }),
+    });
+  const install = (deps: InstallPipelineDeps) =>
+    installExtensionFromRegistry({ packageName: NAME, version: VER, orgId: "org-1" }, deps);
+
+  // red-first-expect: was refused before anything was committed
+  it("INSTALLS when it is signed with a key the operator trusts, and records that registry", async () => {
+    process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = signer.publicKeyDerB64;
+    const signature = signed();
+    const { deps, durable, gcd } = fromOtherRegistry(signature);
+
+    const result = await install(deps);
+
+    expect(result.installed).toBe(true);
+    expect(durable.recordProvenance).toEqual([
+      expect.objectContaining({ packageName: NAME, registryUrl: OTHER_REGISTRY, signature }),
+    ]);
+    expect(durable.finalizeInstallOp).toHaveLength(1);
+    expect(gcd).toEqual([]);
+  });
+
+  it.each<[string, () => string | null, "signer" | "other" | "none"]>([
+    ["unsigned", () => null, "signer"],
+    ["signed with a key the host does not trust", () => signed(), "other"],
+    ["signed, but no key is configured", () => signed(), "none"],
+    ["a signature for another package name", () => signed({ packageName: "@acme/another-package" }), "signer"],
+    ["a signature for another version", () => signed({ version: "9.9.9" }), "signer"],
+    ["a signature for other bytes", () => signed({ integrity: "sha512-other-bytes" }), "signer"],
+  ])("REFUSES and commits nothing: %s", async (_name, signature, trusted) => {
+    if (trusted !== "none") {
+      process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS =
+        trusted === "signer" ? signer.publicKeyDerB64 : generateExtensionSigningKeyPair().publicKeyDerB64;
+    }
+    const { deps, durable } = fromOtherRegistry(signature());
+    await expect(install(deps)).rejects.toThrow(/packages\.acme\.example is not a trusted activation host/);
+    expect(nothingWritten(durable)).toEqual([]);
+  });
+});
+
 describe("install pipeline: a FRESH install that cannot activate never commits", () => {
   it("the pre-finalize probe now runs for a fresh install and aborts it", async () => {
     // Trusted bytes, but the probe proves the module does not register.

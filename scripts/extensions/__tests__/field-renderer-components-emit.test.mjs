@@ -2,9 +2,9 @@
 // Pins the committed generated file byte-for-byte against the emitter output for
 // the CURRENT presence universe (a local proxy for the fail-closed `--check`
 // staleness gate) and the per-claimant emission mechanics (the literal-import
-// loader shape). The first claimant migration (list-curator-agent) populated the
-// map, so the byte-proxy now reflects those two entries; the empty-input unit
-// case below still holds independently.
+// loader shape). The record below is empty while no pinned
+// extension declares a component; the empty-input unit case below still holds
+// independently.
 //
 // The committed file is generated for the extensions present (cinatra#5324): a
 // job with only the required extensions writes it again for that set. The
@@ -26,94 +26,21 @@ import { absentPinnedPackages, entriesExcludingAbsentPins, readAbsentPinnedPacka
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const COMMITTED = join(REPO_ROOT, "src/lib/generated/field-renderer-components.ts");
 
-// The migrated S8/M3 claimant entries (cinatra#1625) — list-curator-agent (the
-// retiring auditor claimant left this set with the cinatra#1796 teardown;
-// blog-wordpress-publish-agent left it with cinatra#3650 and
-// blog-linkedin-publish-agent with cinatra#4150, and the blog pipeline with its
-// idea step as a declared choice; their pinned packs declare no field renderer at
-// all) —
-// in the generator's bindingId-sorted order. This mirrors what
-// generate-extension-manifest derives from the extensions'
-// cinatra.fieldRenderers[].component declarations. Append the next claimant here.
-const MIGRATED_ENTRIES = [
-  {
-    bindingId: "@cinatra-ai/email-delivery-agent:output",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/send-confirmation",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-delivery-agent:send-confirmation",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/send-confirmation",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-drafting-agent:email-drafts-review",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/email-drafts-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-drafting-agent:follow-up-cadence",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/follow-up-cadence",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-follow-up-agent:email-drafts-review",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/email-drafts-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-follow-up-agent:follow-up-cadence",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/follow-up-cadence",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-outreach-agent:gmail-sender",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/gmail-sender",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/campaign-recipients-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-test-delivery-agent:input",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/test-delivery-input",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/list-curator-agent:final-list-review",
-    packageName: "@cinatra-ai/list-curator-agent",
-    specifier: "@cinatra-ai/list-curator-agent/src/list-curator-final-list-renderer",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/list-curator-agent:scrape-schema-review",
-    packageName: "@cinatra-ai/list-curator-agent",
-    specifier: "@cinatra-ai/list-curator-agent/src/list-curator-scrape-schema-renderer",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-];
+// The claimant entries (cinatra#1625): what generate-extension-manifest derives
+// from the extensions' cinatra.fieldRenderers[].component declarations, in its
+// bindingId-sorted order. No pinned extension declares a component now: the last
+// claimant, list-curator-agent, draws its review steps as host forms
+// (cinatra#5851). Append the next claimant here.
+const MIGRATED_ENTRIES = [];
+
+// Two entries of one made-up package, for the cases that need entries to act on.
+const SAMPLE_ENTRIES = ["one", "two"].map((name) => ({
+  bindingId: `@example-org/claimant:${name}`,
+  packageName: "@example-org/claimant",
+  specifier: `@example-org/claimant/src/${name}-renderer`,
+  resolution: "guardedOptional",
+  propsApiVersion: 1,
+}));
 
 describe("emitFieldRendererComponents", () => {
   it("emits the current presence universe byte-identical to the committed generated file (--check proxy)", () => {
@@ -123,15 +50,15 @@ describe("emitFieldRendererComponents", () => {
 
   it("leaves out only the entries whose package a lock pins and the disk lacks (cinatra#5324)", () => {
     expect(typeof entriesExcludingAbsentPins).toBe("function");
-    const names = [...new Set(MIGRATED_ENTRIES.map((e) => e.packageName))];
+    const names = [...new Set(SAMPLE_ENTRIES.map((e) => e.packageName))];
     const locks = [{ packages: names.map((packageName) => ({ packageName })) }];
     // The full tree: nothing is absent, every entry stays.
-    expect(entriesExcludingAbsentPins(MIGRATED_ENTRIES, absentPinnedPackages(locks, new Set(names)))).toEqual(MIGRATED_ENTRIES);
+    expect(entriesExcludingAbsentPins(SAMPLE_ENTRIES, absentPinnedPackages(locks, new Set(names)))).toEqual(SAMPLE_ENTRIES);
     // A pinned package missing on disk: its entries leave.
-    expect(entriesExcludingAbsentPins(MIGRATED_ENTRIES, absentPinnedPackages(locks, new Set()))).toEqual([]);
+    expect(entriesExcludingAbsentPins(SAMPLE_ENTRIES, absentPinnedPackages(locks, new Set()))).toEqual([]);
     // A package retired from every lock and from disk: its entries stay, so a stale record still fails.
     const otherLocks = [{ packages: [{ packageName: "@example-org/other" }] }];
-    expect(entriesExcludingAbsentPins(MIGRATED_ENTRIES, absentPinnedPackages(otherLocks, new Set(["@example-org/other"])))).toEqual(MIGRATED_ENTRIES);
+    expect(entriesExcludingAbsentPins(SAMPLE_ENTRIES, absentPinnedPackages(otherLocks, new Set(["@example-org/other"])))).toEqual(SAMPLE_ENTRIES);
   });
 
   it("emits an empty object literal (no entries) for the empty presence universe", () => {

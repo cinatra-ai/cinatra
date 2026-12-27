@@ -1,6 +1,7 @@
 // Hosted-runner build swap shape (cinatra#3316): the two hosted, build-carrying
-// verify workflows must provision the SAME 16G swapfile under /mnt that the
-// image build already provisions, not a 4G file on the root disk.
+// verify workflows, and the refresh workflow that redraws the goldens of one of
+// them with the same build, must provision the SAME 16G swapfile under /mnt that
+// the image build already provisions, not a 4G file on the root disk.
 //
 // Measured cause (pull request 3386s sampler, run 34558946726): during
 // "Build app (production)" mem_available_mb sat between 122 and 400 for six
@@ -9,7 +10,7 @@
 // received a shutdown signal"). The hosted runners /mnt temp volume has the
 // room the root disk lacks.
 //
-// Read from the real workflow files. Scoped to EXACTLY these two workflows:
+// Read from the real workflow files. Scoped to EXACTLY these three workflows:
 // build-image.yml carries same-named steps with a deliberately different,
 // disk-aware shape, and e2e-app-suites.yml is out of this changes scope. The
 // part at the end of this file reads the compressed swap in memory (zswap,
@@ -30,7 +31,20 @@ const REPO_ROOT = path.resolve(
   "..",
 );
 
-const WORKFLOWS = ["dashboard-live-verify.yml", "design-visual-verify.yml"];
+const WORKFLOWS = [
+  "dashboard-live-verify.yml",
+  "design-visual-verify.yml",
+  "design-baselines-refresh.yml",
+];
+
+/** A workflow's text with its job steps at six spaces (the refresh workflow writes them at four). */
+function verifyWorkflow(file) {
+  const text = fs.readFileSync(
+    path.join(REPO_ROOT, ".github", "workflows", file),
+    "utf8",
+  );
+  return /^ {4}- name: /m.test(text) ? text.replace(/^(?= {4})/gm, "  ") : text;
+}
 
 const STEP_NAME = "Add CI build swap";
 
@@ -53,19 +67,23 @@ function swapSteps(workflowText) {
   return steps.map((s) => ({ name: s.name, text: s.body.join("\n") }));
 }
 
-describe("hosted build swap: 16G under /mnt in both hosted verify workflows", () => {
+describe("hosted build swap: 16G under /mnt in every hosted verify workflow", () => {
   for (const file of WORKFLOWS) {
     describe(file, () => {
-      const text = fs.readFileSync(
-        path.join(REPO_ROOT, ".github", "workflows", file),
-        "utf8",
-      );
+      const text = verifyWorkflow(file);
       const steps = swapSteps(text);
 
       it("has exactly one CI build swap step", () => {
         expect(steps.map((s) => s.name)).toEqual([
           "Add CI build swap (default-runner only)",
         ]);
+      });
+
+      it("adds the swap before the build", () => {
+        const swap = text.indexOf(`      - name: ${STEP_NAME}`);
+        expect(swap).toBeGreaterThan(-1);
+        expect(text.indexOf("hosted-build-memory-cap.sh run", swap)).toBeGreaterThan(swap);
+        expect(text.slice(0, swap)).not.toContain("hosted-build-memory-cap.sh run");
       });
 
       it("allocates a 16G swapfile under /mnt, never on the root disk", () => {
@@ -107,16 +125,12 @@ describe("hosted build swap: 16G under /mnt in both hosted verify workflows", ()
     });
   }
 
-  it("both workflows carry byte-identical swap run blocks", () => {
+  it("the workflows carry byte-identical swap run blocks", () => {
     const blocks = WORKFLOWS.map((file) => {
-      const text = fs.readFileSync(
-        path.join(REPO_ROOT, ".github", "workflows", file),
-        "utf8",
-      );
-      const step = swapSteps(text)[0];
-      return step.text.slice(step.text.indexOf("        run: |"));
+      const step = swapSteps(verifyWorkflow(file))[0];
+      return step?.text.slice(step.text.indexOf("        run: |")).trimEnd();
     });
-    expect(blocks[0]).toEqual(blocks[1]);
+    expect(blocks).toEqual(WORKFLOWS.map(() => blocks[0]));
   });
 });
 

@@ -138,6 +138,14 @@ export function agentRunPauseSendAliveSchemaQueries(schemaName: string): { text:
   return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS pause_send_alive_at timestamptz` }];
 }
 
+// cinatra#7240: working seconds saved while a run waits for an answer.
+// Nullable with no default, backfill, index or constraint. The bootstrap
+// alone adds it (migrations/README.md, "Additive").
+export function agentRunExecutionSecondsLeftSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS execution_seconds_left double precision` }];
+}
+
 // `agent_run_waiting_conversations` (cinatra#5989). Operator-upgrade twin: migrations/core/core__0144.
 //
 // WHAT ONE ROW IS. The paused conversation of ONE run that waits at a question, as the flow runtime serialized it,
@@ -191,5 +199,23 @@ export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { 
     { text: `CREATE INDEX IF NOT EXISTS agent_run_optional_step_failures_org_idx ON "${s}"."agent_run_optional_step_failures" (org_id)` },
     // One row per run, attempt and failing call: a replay of the same signed record adds none.
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_optional_step_failures_once_idx ON "${s}"."agent_run_optional_step_failures" (run_id, execution_attempt_id, node_id)` },
+  ];
+}
+
+// `agent_run_models` (cinatra#6978). A new table: the bootstrap carries it, and no migration artifact is required
+// (migrations/README.md, "Additive").
+//
+// WHAT ONE ROW IS. The models one run keeps (packages/agents/src/run-model-store.ts): `models` maps each provider the run
+// uses to the model of its first call there. One row per run and one value per provider, so two calls at once cannot keep
+// two.
+//
+// HOW LONG IT LIVES. As long as its run (ON DELETE CASCADE).
+export function agentRunModelSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_models" (
+  run_id     text PRIMARY KEY REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  models     jsonb NOT NULL
+)` },
   ];
 }

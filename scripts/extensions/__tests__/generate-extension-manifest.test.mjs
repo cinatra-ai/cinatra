@@ -24,6 +24,7 @@ import {
   emitArtifactKindLabels,
   MAX_LOGO_BYTES,
 } from "../generate-extension-manifest.mjs";
+import * as generator from "../generate-extension-manifest.mjs";
 import { GENERATED_MANIFEST_FILES } from "../generated-manifest-files.mjs";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,6 +69,8 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // HITL field-renderer modules. Empty until a claimant declares
       // cinatra.fieldRenderers[].component.
       "src/lib/generated/field-renderer-components.ts",
+      // The server-only dependencies the installed connectors declare (cinatra#5318).
+      "src/lib/generated/server-external-packages.json",
       // Neutral stream primitives capability (cinatra#344): the host-owned
       // generated maps for the generic /api/streams/<slug> route (dispatch map +
       // slug-only public-path list). Inert until an extension declares
@@ -617,7 +620,7 @@ describe("external-MCP toolbox capability marker + loader map", () => {
 });
 
 describe("widget-stream agent map (cinatra.widgetStream)", () => {
-  it("emits one slug-keyed entry per declaring connector with a resolved create*WidgetChatTool factory", async () => {
+  it("emits one slug-keyed entry per declaring connector, declared data only", async () => {
     const { records, widgetStreamAgents } = await buildManifest();
     expect(widgetStreamAgents.length).toBeGreaterThanOrEqual(2);
     const connectorByPackage = new Set(
@@ -626,7 +629,8 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     for (const w of widgetStreamAgents) {
       expect(connectorByPackage.has(w.packageName)).toBe(true);
       expect(w.agentSlug).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-      expect(w.factory).toMatch(/^create[A-Za-z0-9]*WidgetChatTool$/);
+      // red-first-expect: to not include 'factory'
+      expect(Object.keys(w)).not.toContain("factory");
       expect(w.label.length).toBeGreaterThan(0);
       expect(w.subjectNoun.length).toBeGreaterThan(0);
       expect(w.skillCapability.length).toBeGreaterThan(0);
@@ -645,6 +649,86 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     expect(new Set(slugs).size).toBe(slugs.length);
   });
 
+  describe("generation from fixture connectors", () => {
+    const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    const declaration = {
+      agentSlug: "fixture-editor",
+      label: "Fixture CMS",
+      subjectNoun: "page",
+      skillCapability: "widget-chat.fixture-editor",
+      contextFields: [{ key: "pageId", maxLength: 32 }],
+      auth: {
+        tokenConfigKey: "fixture_widget_auth",
+        instancesConfigKey: "fixture",
+        requiredInstanceFields: ["id"],
+      },
+    };
+    let root;
+    beforeAll(() => {
+      root = mkdtempSync(path.join(tmpdir(), "widget-stream-fixture-"));
+    });
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+    function fixture(name, widgetStream, { chatToolSource } = {}) {
+      const dir = path.join(root, name);
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: `@example/${name}`, cinatra: { kind: "connector", widgetStream } }),
+      );
+      if (chatToolSource !== undefined) {
+        writeFileSync(path.join(dir, "src", "widget-chat-tool.ts"), chatToolSource);
+      }
+      return {
+        kind: "connector",
+        packageName: `@example/${name}`,
+        sourceDir: path.relative(REPO_ROOT, dir),
+        resolution: "guardedOptional",
+      };
+    }
+
+    it("a connector that declares widgetStream without a chat tool module generates", () => {
+      // red-first-expect: to include 'deriveWidgetStreamAgents'
+      expect(Object.keys(generator)).toContain("deriveWidgetStreamAgents");
+      const agents = generator.deriveWidgetStreamAgents([fixture("no-module", declaration)]);
+      expect(agents).toEqual([
+        {
+          ...declaration,
+          relayAgentPackage: undefined,
+          packageName: "@example/no-module",
+          resolution: "guardedOptional",
+        },
+      ]);
+      const body = generator.emitWidgetStreamAgentEntries(agents);
+      expect(body).toContain('"fixture-editor": { resolution: "guardedOptional", "packageName":"@example/no-module"');
+      expect(body).not.toMatch(/import\(|load:|factory|widget-chat-tool/);
+    });
+
+    it("a chat tool module that a connector still ships is ignored, whatever it exports", () => {
+      const plain = generator.deriveWidgetStreamAgents([fixture("same", declaration)]);
+      const shipped = generator.deriveWidgetStreamAgents([
+        fixture("same", declaration, { chatToolSource: "export const notAFactory = 1;" }),
+      ]);
+      expect(shipped).toEqual(plain);
+    });
+
+    it("a malformed declaration still fails generation", () => {
+      for (const [name, bad, message] of [
+        ["bad-slug", { ...declaration, agentSlug: "Not A Slug" }, /agentSlug: must be a kebab-case slug/],
+        ["bad-auth", { ...declaration, auth: undefined }, /auth: must be an object/],
+        ["bad-null", null, /must be an object/],
+      ]) {
+        expect(() => generator.deriveWidgetStreamAgents([fixture(name, bad)]), name).toThrow(message);
+      }
+    });
+
+    it("two connectors that claim one slug still fail generation", () => {
+      expect(() =>
+        generator.deriveWidgetStreamAgents([fixture("first", declaration), fixture("second", declaration)]),
+      ).toThrow(/duplicate widgetStream agentSlug "fixture-editor"/);
+    });
+  });
+
   it("validateWidgetStreamDeclaration: valid declaration → no errors", () => {
     expect(
       validateWidgetStreamDeclaration("@x/p", {
@@ -660,6 +744,87 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
         },
       }),
     ).toEqual([]);
+  });
+
+  const siteProblems = (facts) => validateWidgetStreamDeclaration("@example/site-connector", {
+    agentSlug: "examplesite-editor",
+    label: "Example site",
+    subjectNoun: "page",
+    skillCapability: "widget-chat.examplesite-editor",
+    contextFields: [{ key: "pageId", maxLength: 32 }],
+    auth: {
+      instancesConfigKey: "examplesite",
+      tokenConfigKey: "examplesite_widget_auth",
+      requiredInstanceFields: ["id"],
+    },
+    ...facts,
+  });
+
+  // red-first-pin: accepts a site callback with exact query parameters and chat on the front page
+  it("accepts a site callback with exact query parameters and chat on the front page", () => {
+    expect(siteProblems({
+      connectCallback: { path: "/panel/a_b-~.js/", query: { action: "example_connect_callback" } },
+      remoteChatPath: "/",
+    })).toEqual([]);
+    expect(siteProblems({ connectCallback: { path: "/" }, remoteChatPath: "/" + "a".repeat(199) })).toEqual([]);
+  });
+
+  it.each([
+    ["host", "//other.example/x"],
+    ["full URL", "https://other.example/x"],
+    ["scheme", "javascript:alert(1)"],
+    ["backslash", "/a\\b"],
+    ["parent", "/../x"],
+    ["embedded double dot", "/a..b"],
+    ["encoded parent", "/%2e%2e"],
+    ["current directory", "/./"],
+    ["control character", "/chat\n"],
+    ["query", "/chat?x=1"],
+    ["fragment", "/chat#x"],
+    ["space", "/chat room"],
+    ["empty segment", "/a//b"],
+    ["missing slash", "chat"],
+    ["empty path", ""],
+    ["overlong path", "/" + "a".repeat(200)],
+    ["number", 7],
+    ["null", null],
+  ])("explains how to correct both site paths for a %s", (_, path) => {
+    const problems = siteProblems({ remoteChatPath: path, connectCallback: { path } });
+    for (const key of ["remoteChatPath", "connectCallback.path"]) {
+      const problem = problems.find((p) => p.startsWith(`@example/site-connector cinatra.widgetStream.${key}:`));
+      expect(problem).toEqual(expect.stringContaining("write a path on the site's own origin"));
+      if (key === "connectCallback.path") expect(problem).toContain("connectCallback.query");
+    }
+  });
+
+  it.each([
+    ["null", null],
+    ["array", []],
+    ["string", "action=go"],
+    ["empty object", {}],
+    ["nine entries", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`key${i}`, "a"]))],
+    ["leading digit", { "1action": "go" }],
+    ["dot in name", { "a.b": "go" }],
+    ["long name", { ["a".repeat(65)]: "go" }],
+    ["empty value", { action: "" }],
+    ["long value", { action: "a".repeat(129) }],
+    ["numeric value", { action: 1 }],
+    ["double dot", { action: "a..b" }],
+    ["extra parameter", { action: "go&x=y" }],
+  ])("explains how to correct a callback query with %s", (_, query) => {
+    const problems = siteProblems({ connectCallback: { path: "/answer", query } });
+    expect(problems).toContainEqual(expect.stringMatching(/connectCallback\.query(?:\.action)?: write /));
+  });
+
+  it.each([
+    ["unknown key", { path: "/answer", extra: true }],
+    ["null callback", null],
+    ["array callback", []],
+    ["string callback", "/answer"],
+  ])("explains the callback object for a rejected %s", (_, connectCallback) => {
+    expect(siteProblems({ connectCallback })).toContainEqual(
+      expect.stringContaining("connectCallback: write an object with only path and optional query."),
+    );
   });
 
   it("validateWidgetStreamDeclaration: FAILS CLOSED on malformed declarations", () => {
@@ -707,15 +872,15 @@ describe("widget-stream agent map (cinatra.widgetStream)", () => {
     ).toEqual(expect.arrayContaining([expect.stringContaining("requiredInstanceFields")]));
   });
 
-  it("extractFactoryExport with the widget RE: none → null, one → name, two → ambiguous", () => {
-    const re = /export\s+function\s+(create[A-Za-z0-9]*WidgetChatTool)\s*\(/g;
+  it("extractFactoryExport with a factory RE: none → null, one → name, two → ambiguous", () => {
+    const re = /export\s+function\s+(create[A-Za-z0-9]*ExampleTool)\s*\(/g;
     expect(extractFactoryExport("export const x = 1;", re, "ctx")).toBeNull();
     expect(
-      extractFactoryExport("export function createXWidgetChatTool() {}", re, "ctx"),
-    ).toBe("createXWidgetChatTool");
+      extractFactoryExport("export function createXExampleTool() {}", re, "ctx"),
+    ).toBe("createXExampleTool");
     expect(() =>
       extractFactoryExport(
-        "export function createXWidgetChatTool() {}\nexport function createYWidgetChatTool() {}",
+        "export function createXExampleTool() {}\nexport function createYExampleTool() {}",
         re,
         "ctx",
       ),
@@ -1455,7 +1620,6 @@ describe("the generated display map imports through package exports, never a hos
   });
 
   it("the generated alias file carries exactly the emitted specifiers, each into its own package (cinatra#5318)", () => {
-    // red-first-expect: artifact-renderer-aliases.json
     const generated = JSON.parse(
       readFileSync(path.join(REPO_ROOT, "src/lib/generated/artifact-renderer-aliases.json"), "utf8"),
     ).tsconfigPaths;
@@ -1468,21 +1632,17 @@ describe("the generated display map imports through package exports, never a hos
     }
   });
 
-  it("the blog-idea display's two renderer subpaths carry the guarded-optional alias road", () => {
-    // Acceptance item 2: `config/build-config.manifest.json` contains the exact
-    // detail and preview aliases and the generated `tsconfig.json` matches it.
-    // Without both, the packaging rule refuses the companion's tip with "has no
-    // resolution road" and the rolling dev-lock bump stops.
-    const manifest = JSON.parse(
-      readFileSync(path.join(REPO_ROOT, "config/build-config.manifest.json"), "utf8"),
-    );
-    const targets = new Map((manifest.tsconfigPaths ?? []).map((e) => [e.alias, e.target]));
+  it("the blog-idea display's two renderer subpaths need no hand-written alias", () => {
+    // The pinned pack declares no display today, so no generated map imports
+    // these two subpaths and no alias for them exists anywhere; this case shows
+    // only that core names neither. That a pack which declares them resolves is
+    // shown by a whole generator run on a made-up pack in
+    // extension-import-aliases.test.mjs ("an artifact pack that declares its
+    // displays needs no line in core").
+    const aliases = buildConfigAliases();
     for (const which of ["detail", "preview"]) {
       const spec = `@cinatra-ai/blog-idea-artifact/src/renderers/${which}`;
-      expect(targets.get(spec), spec).toBe(
-        `./extensions/cinatra-ai/blog-idea-artifact/src/renderers/${which}.tsx`,
-      );
-      expect(tsconfigResolves(spec), spec).toBe(true);
+      expect(aliases.has(spec), spec).toBe(false);
     }
     // Acceptance item 4: no package-name conditional — the generator judges the
     // resolution road, never the package's name.

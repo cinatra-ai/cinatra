@@ -301,6 +301,8 @@ export function startKeyFlow(deps: {
       readonly startedByRunId?: string | null;
       readonly oboCeiling: OboCeilingChain | null | undefined;
       readonly startRefusal: { readonly error: string } | null;
+      /** A start at a later time: its first run is never put in the queue again here. */
+      readonly later?: boolean;
     }) {
       const bound = startKeyForCaller({ orgId: deps.orgId, ...input });
       if (!bound) return { error: AGENT_RUN_START_KEY_NO_SCOPE };
@@ -308,7 +310,7 @@ export function startKeyFlow(deps: {
       const prior = await deps.findByKey(bound, deps.orgId);
       if (prior) {
         const first = await answer(prior.id);
-        if ("error" in first || first.status !== "queued") return first;
+        if ("error" in first || input.later || first.status !== "queued") return first;
       }
       return input.startRefusal ? refuse(input.startRefusal) : undefined;
     },

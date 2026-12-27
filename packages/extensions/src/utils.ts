@@ -4,6 +4,7 @@ import {
   getPublishedExtensionSummary,
   type PublishedExtensionSummary,
 } from "@cinatra-ai/registries";
+import { readManifestOrigin } from "./package-visibility";
 
 /**
  * Test/DI seam for the gatekept-install metadata path. Production code leaves
@@ -187,16 +188,7 @@ export async function resolveExtensionPackageForLifecycle(
   // agent-only because that path extracts the tarball + reads cinatra/oas.json, so it
   // never populates `origin` for non-agent kinds. Reading directly from the
   // packument's manifest closes that gap uniformly.
-  const cinatraBlock = (summary.manifest as { cinatra?: Record<string, unknown> } | null)?.cinatra;
-  const originRaw = cinatraBlock?.origin as
-    | { visibility?: unknown; scope?: unknown }
-    | undefined;
-  const origin: LifecycleResolution["origin"] = originRaw
-    ? {
-        visibility: typeof originRaw.visibility === "string" ? originRaw.visibility : undefined,
-        scope: typeof originRaw.scope === "string" ? originRaw.scope : undefined,
-      }
-    : null;
+  const origin: LifecycleResolution["origin"] = readManifestOrigin(summary.manifest);
 
   return {
     typeId: deriveTypeId(safeKind),

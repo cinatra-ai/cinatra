@@ -226,6 +226,8 @@ describe("an agent that shipped with the instance (cinatra#6407)", () => {
   });
 
   it("a pipeline install that fails the trust check is still refused when nothing shipped", async () => {
+    // Unsigned: a verified signature would answer the origin (cinatra#5565).
+    signature.resolveSignatureVerdict.mockReturnValue(undefined);
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => liveAgentRow,
       resolveAnchor: async () => anchor("https://unknown-registry.example/"),

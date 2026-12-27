@@ -235,6 +235,17 @@ async function assertRootKind(
 }
 
 /**
+ * cinatra#4920: refuse a root that is private to another vendor, for every
+ * caller. Nothing is installed or recorded yet when this runs.
+ */
+async function assertRootVisible(packageName: string, summary: MemberSummary): Promise<void> {
+  const { assertPackageVisible, readManifestOrigin } = await import(
+    "@cinatra-ai/extensions/package-visibility"
+  );
+  await assertPackageVisible(readManifestOrigin(summary.manifest), packageName);
+}
+
+/**
  * cinatra#4920: refuse a plan in which this batch would create a row for a
  * package of a kind that needs an access target (`accessTargets: "require"`).
  * `createsRow` answers for a member the batch will act on (not already
@@ -326,6 +337,8 @@ export type InstallBatchSagaDeps = {
     /** #1039 Option B (update-time): the root is a committed in-place update
      *  (dev/non-gatekept path) rather than a fresh install. */
     rootAction?: "install" | "update";
+    /** cinatra#4920: refuses the root from its registry summary (visibility). */
+    checkRoot?: (summary: MemberSummary) => Promise<void>;
   }) => Promise<DependencyInstallPlan>;
   /**
    * Run `fn` with the SAGA-OWNED-FAN-OUT context active (#157). The agent
@@ -1408,6 +1421,11 @@ export async function installExtensionWithDependencies(
         // dev/non-gatekept path (the only path an update is routed here); on the
         // gatekept path the planner defensively ignores this (closure != null).
         rootAction: input.rootAction ?? "install",
+        // cinatra#4920: visibility of the requested package. On the gatekept
+        // path the marketplace decided it when it authorized the root.
+        ...(resolution
+          ? {}
+          : { checkRoot: (summary: MemberSummary) => assertRootVisible(input.packageName, summary) }),
       });
 
       await assertRootKind(

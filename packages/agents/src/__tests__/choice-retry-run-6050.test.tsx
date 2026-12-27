@@ -19,11 +19,9 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// red-first-expect: the failed read offers Try again
-// red-first-pin: a declaration without a retry value draws the failed read as before
 // red-first-pin: a row whose id is the retry value is sent as a pick
 
 vi.mock("@cinatra-ai/sdk-ui", () => ({ LoadingSpinner: () => null, PromptField: () => null }));
@@ -173,6 +171,8 @@ import { CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-ga
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import type { AgentRunRecord } from "../store";
 
+configure({ asyncUtilTimeout: 10_000 });
+
 type Case = { name: string; reads: unknown[]; pauses: Array<Record<string, unknown>> };
 type FlowDoc = {
   control_flow_connections: Array<{ from_node: { $component_ref: string }; to_node: { $component_ref: string }; from_branch?: string }>;
@@ -245,10 +245,11 @@ async function startRun(name: string, opts: { declared?: boolean; pauses?: Case[
     run: { ...world.run } as unknown as AgentRunRecord, fromStatus: "running", task: served.read() as never,
   });
   render(<AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />);
-  await settle();
+  await waitFor(() => expect(region()?.querySelector('[role="alert"], [role="radio"]') ?? null, "the panel draws the first pause").not.toBeNull());
   return served;
 }
 
+/** Only before a check that nothing happened. A result is waited for itself (`waitFor`), however slow the machine is. */
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const button = (text: string) =>
@@ -266,9 +267,19 @@ function lastFrame() {
 }
 
 async function pressTryAgain() {
-  await waitFor(() => expect(button("Try again"), "the failed read offers Try again").toBeDefined());
-  fireEvent.click(button("Try again")!);
-  await settle();
+  await waitFor(() => expect(button("Try again")?.disabled, "the failed read offers Try again").toBe(false));
+  const pressed = button("Try again")!;
+  fireEvent.click(pressed);
+  return pressed;
+}
+
+/** The run parked at its n-th read, and the panel put that pause in the place of the one the button was pressed in. */
+async function nextPause(n: number, pressed: HTMLElement) {
+  await waitFor(() => {
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: `task-${n}` });
+    expect(lastFrame().surfaceId).toBe(`${RUN}:hitl:wayflow-task-${n}`);
+    expect(pressed.isConnected, "the next pause is drawn").toBe(false);
+  });
 }
 
 class EventSourceStub {
@@ -325,7 +336,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
     });
     expect(frame.components.find((c) => c.id === "retry_btn_label")?.text).toBe("Try again");
     expect(frame.data).toEqual({ selection: "one", read: "failed", rows: [], retry: RETRY });
-    expect(alertText()).toContain("The quills could not be read.");
+    expect(alertText()).toContain("This list could not be read.");
     expect(region()!.querySelector('[role="alert"]')!.contains(button("Try again")!)).toBe(true);
     expect(button("Try again")!.disabled).toBe(false);
     expect(button("Continue")!.disabled).toBe(true);
@@ -342,18 +353,16 @@ describe("cinatra#6050: a run whose list read fails", () => {
       expect(button("Try again")).toBeUndefined();
     }],
     ["failed again", () => {
-      expect(alertText()).toContain("The quills could not be read.");
+      expect(alertText()).toContain("This list could not be read.");
       expect(button("Try again")!.disabled).toBe(false);
     }],
   ])("a press makes the run read again, and the next pause shows its list: %s", async (name, shows) => {
     const { steps } = await startRun(name);
     expect(steps.reads).toBe(1);
-    await pressTryAgain();
+    await nextPause(2, await pressTryAgain());
     // The run got exactly the declared value, and read once more.
     expect(world.sent).toEqual([RETRY]);
     expect(steps.reads).toBe(2);
-    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
-    expect(lastFrame().surfaceId).toBe(`${RUN}:hitl:wayflow-task-2`);
     await waitFor(shows);
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -362,7 +371,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
     const failed = caseOf("rows").pauses[0]!;
     const { steps } = await startRun("rows", { pauses: [failed, failed, failed, caseOf("rows").pauses[1]!] });
     for (let n = 2; n <= 4; n += 1) {
-      await pressTryAgain();
+      await nextPause(n, await pressTryAgain());
       expect(steps.reads).toBe(n);
     }
     expect(world.sent).toEqual([RETRY, RETRY, RETRY]);
@@ -371,7 +380,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
 
   it("is recorded under a key of its own, so that it is not read as the step's answer", async () => {
     await startRun("rows");
-    await pressTryAgain();
+    await nextPause(2, await pressTryAgain());
     expect(vi.mocked(captureHitlPromptForContinue)).toHaveBeenCalledTimes(1);
     const recorded = vi.mocked(captureHitlPromptForContinue).mock.calls[0]![0];
     expect(recorded).toMatchObject({ stepKey: "task-1", submittedValues: { [CHOICE_RETRY_RECORD_KEY]: RETRY }, excluded: true });
@@ -384,6 +393,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
     const again = button("Try again")!;
     fireEvent.click(again);
     fireEvent.click(again);
+    await nextPause(2, again);
     await settle();
     expect(world.sent).toEqual([RETRY]);
     expect(steps.reads).toBe(2);
@@ -397,16 +407,17 @@ describe("cinatra#6050: a run whose list read fails", () => {
     const { steps } = await startRun("rows");
     world.run.status = "stopped";
     await pressTryAgain();
+    await waitFor(() => expect(button("Try again")).toBeUndefined());
+    await settle();
     expect(world.sent).toEqual([]);
     expect(steps.reads).toBe(1);
     expect(world.run.status).toBe("stopped");
-    await waitFor(() => expect(button("Try again")).toBeUndefined());
     expect(region()?.textContent ?? "").not.toBe("");
   });
 
   it("a declaration without a retry value draws the failed read as before", async () => {
     await startRun("rows", { declared: false });
-    expect(alertText()).toContain("The quills could not be read.");
+    expect(alertText()).toContain("This list could not be read.");
     expect(Array.from(region()!.querySelectorAll("button")).map((b) => [b.textContent, b.disabled])).toEqual([["Continue", true]]);
     expect(lastFrame().data).toEqual({ selection: "one", read: "failed", rows: [] });
     expect(lastFrame().components.map((c) => c.id)).toEqual(["root", "question", "error"]);
@@ -418,6 +429,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
     fireEvent.click(region()!.querySelector('[role="radio"]')!);
     await waitFor(() => expect(button("Continue")!.disabled).toBe(false));
     fireEvent.click(button("Continue")!);
+    await waitFor(() => expect(world.sent, "the answer is sent").toHaveLength(1));
     await settle();
     expect(world.sent).toEqual([JSON.stringify({ selected: [{ id: RETRY, title: "Odd" }] })]);
     expect(steps.reads).toBe(1);

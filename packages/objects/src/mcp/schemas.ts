@@ -86,6 +86,14 @@ export const objectsSaveSchema = z.object({
   // `orgId` remains actor-derived and is deliberately NOT accepted from the
   // caller on this or any other objects primitive.
   projectId: projectIdField().nullish(),
+  // CREATE ONLY IF ABSENT (cinatra#6285). With `ifAbsent: true` the save writes
+  // a record only when no record of the type with the same identity exists in
+  // the caller's organisation. When one exists, nothing is written and the
+  // answer is that record, unchanged, with `isNew: false`. Of two concurrent
+  // saves of one identity exactly one inserts; the other answers the record
+  // the first wrote. A type with no identity key has nothing to be absent by,
+  // so such a save is refused. Omitted or false: the ordinary upsert.
+  ifAbsent: z.boolean().optional(),
 }).strict();
 
 export const objectsListSchema = z.object({

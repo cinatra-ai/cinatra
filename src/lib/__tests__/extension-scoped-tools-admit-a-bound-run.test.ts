@@ -522,6 +522,35 @@ describe("dispatchExtensionScopedTool — objects_read (cinatra#5107)", () => {
     expect(outcome.error).toMatch(/^extension_tool: objects\.read: .* is no agent package/);
     expect(getObjectById).not.toHaveBeenCalled();
   });
+
+  // cinatra#6285: the read by identity. Its own rules are pinned in
+  // extension-objects-port-read-by-identity-6285.test.ts; these hold the routing.
+  it("routes `{ type, identity }` to the read by identity, under the run's declaration", async () => {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    const outcome = await dispatchExtensionScopedTool({
+      tool: "objects_read",
+      input: { type: TYPE, identity: { key: "k-1" } },
+      run: RUN,
+      actor: ACTOR,
+      saveActor: { actorType: "human", userId: "user-1", source: "a2a", orgId: RUN.orgId } as never,
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    // The fixture agent declares no artifact dependency, so the declared-type rule refuses it.
+    expect(outcome.error).toMatch(/^extension_tool: objects\.read: .* declares no artifact dependency that owns/);
+    expect(getObjectById).not.toHaveBeenCalled();
+  });
+
+  it("refuses an id and an identity in one call, and reads nothing", async () => {
+    const outcome = await read({ objectId: "obj-1", type: TYPE, identity: { key: "k-1" } });
+    expect(outcome).toEqual({
+      ok: false,
+      status: 403,
+      error: "objects_read: name the object either by `objectId` or by `type` and `identity`, not both",
+    });
+    expect(getObjectById).not.toHaveBeenCalled();
+  });
 });
 
 describe("dispatchExtensionScopedTool — a flow step's stated refusal (cinatra#5107)", () => {

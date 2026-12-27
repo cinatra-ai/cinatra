@@ -4,7 +4,6 @@
 // and no binding of an older spec (upstreamMessageProblems). Made-up inputs,
 // one per state each translator has.
 //
-// red-first-expect: the translator's messages are valid under the upstream checks
 import { describe, expect, it } from "vitest";
 import { installedUpstreamFolder, upstreamMessageProblems } from "./upstream-spec-support";
 import { translateHintToA2UiMessages, translateSetupGroupToA2UiMessages } from "../a2ui-translator";
@@ -61,7 +60,7 @@ const outputs: [string, () => A2UiMessage[]][] = [
   ["the grouped setup form", () => translateSetupGroupToA2UiMessages(SID, { properties: { name: { type: "string", title: "Name" }, count: { type: "integer" }, hidden: { type: "string", "x-hidden": true } }, required: ["name"] }, { name: "Z", count: 2 }, "task-1")],
   ["a choice gate over rows", () => translateChoiceGateToA2Ui(gate)],
   ["a choice gate with no row", () => translateChoiceGateToA2Ui({ ...gate, rows: [] })],
-  ["a choice gate whose read failed, with a retry", () => translateChoiceGateToA2Ui({ ...gate, rows: [], read: "failed", errorText: "Not read.", retryAction: { name: "retry", label: "Try again" } })],
+  ["a choice gate whose read failed, with a retry", () => translateChoiceGateToA2Ui({ ...gate, rows: [], read: "failed", retryAction: { name: "retry", label: "Try again" } })],
   ["a choice step", () => translateChoiceStepToA2Ui(SID, { declaration, rows })],
   ["a choice step whose rows cannot be read", () => translateChoiceStepToA2Ui(SID, { declaration, rows: "none" })],
   ["a form step with every field kind", () => translateFormStepToA2Ui(SID, form) ?? []],
@@ -81,6 +80,11 @@ describe("every message the translators emit is valid under the upstream package
       expect(await upstreamMessageProblems(messages), "the translator's messages are valid under the upstream checks").toEqual([]);
     });
   }
+
+  it("the failed read's checked messages hold the host's message component", () => {
+    const [, update] = translateChoiceGateToA2Ui({ ...gate, rows: [], read: "failed" }) as [A2UiMessage, { updateComponents: { components: Record<string, unknown>[] } }];
+    expect(update.updateComponents.components.find((c) => c.id === "error")).toEqual({ id: "error", component: "Text", text: "This list could not be read." });
+  });
 
   it("the checks find an older binding, an unknown property and a Text variant the spec does not have", async (ctx) => {
     if (!folder) {

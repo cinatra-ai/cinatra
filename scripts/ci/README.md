@@ -90,11 +90,11 @@ The eight arms (each a standalone script under `scripts/ci/works-after/`):
 | --- | --- | --- |
 | `redis` | enqueue → worker runs → completion (3-way: state + returned nonce + worker-written key), via `bullmq` + `ioredis` (the repo deps) | `REDIS_TAG` |
 | `postgres` | data survives a documented `pg_dump`/`pg_restore` into a NEW PGDATA volume; the bare same-mount tag bump REFUSES to start (negative). Also runs `upgrade-proof.sh` when `PREV_IMAGE` is set | `PG_FROM_TAG`, `PG_TO_TAG` |
-| `nango` | a synthetic connection round-trips byte-equal through the records-DB store + the `@nangohq/node` API contract (create integration → import connection → `setMetadata` → `getConnection`). Hermetic, no egress; the AES-GCM credential envelope is out of scope for the secret-free arm | `NANGO_SERVER_IMAGE` |
+| `nango` | a synthetic connection round-trips byte-equal through the records-DB store + the `@nangohq/node` API contract (create integration → import connection → `setMetadata` → `getConnection`), with the client taken from the Nango connector's installed dependencies. Hermetic, no egress; the AES-GCM credential envelope is out of scope for the secret-free arm | `NANGO_SERVER_IMAGE` |
 | `graphiti` | object projection → store → search round-trip through `graphiti-client.ts`. **Needs a real `OPENAI_API_KEY`** (graphiti does LLM extraction before the Neo4j write, and the image doesn't honor a custom LLM base-URL) — so it is NOT secret-free: it runs in the major lane / `workflow_dispatch` with a key, and SKIPs otherwise | `NEO4J_TAG`, `GRAPHITI_IMAGE`, `OPENAI_API_KEY` |
 | `wayflow` | agent execution over A2A (`message/send` → `completed` task, nonce surfaced) using a committed no-LLM echo-flow fixture, building `docker/wayflow` at candidate pins. (The candidate wayflow runtime is blocking-only — its A2A server does not implement `message/stream`; the SSE streaming surface is a node/stack-layer concern proven by full CI, not this docker arm) | `PYTHON_TAG`, `WAYFLOWCORE_VERSION`, `PYAGENTSPEC_VERSION` |
 | `verdaccio` | publish → install round-trip (mint a throwaway user via the repo's `createNpmUser`, publish `@works-after/proof`, install it back, assert the sentinel), with the real immutability `config.yaml` mounted | `VERDACCIO_TAG` |
-| `upgrade-redis` | UPGRADE-FROM fixture (cinatra#1421/#1422): the guarded redis 7→8 family path (`scripts/upgrade/redis-upgrade-major.sh`) against a data-bearing prior-version AOF volume — positive commit, pre-commit failure injection (lands on the intact source volume with the source ledger entry), post-commit interruption (pending journal retained), fail-closed downgrade/valkey negatives. Source+target images digest-pinned | `REDIS_FROM_TAG`, `REDIS_TO_TAG` |
+| `upgrade-redis` | UPGRADE-FROM fixture (cinatra#1421/#1422): the guarded redis 7→8 family path (`scripts/upgrade/redis-upgrade-major.sh`) against a data-bearing prior-version AOF volume — positive commit, pre-commit failure injection (lands on the intact source volume with the source ledger entry), post-commit interruption (pending journal retained), fail-closed downgrade/unlisted-hop negatives. Source+target images digest-pinned | `REDIS_FROM_TAG`, `REDIS_TO_TAG` |
 | `upgrade-mariadb` | UPGRADE-FROM fixture (cinatra#1421/#1422): the guarded MariaDB in-place family path (`scripts/upgrade/mariadb-upgrade-major.sh`, explicit `mariadb-upgrade` on a CANDIDATE volume) — positive commit, pre-commit failure injection, dump/restore fallback, quiesce + sequential-only fail-closed negatives. Source+target images digest-pinned | `MARIADB_FROM_TAG`, `MARIADB_TO_TAG` |
 | `upgrade-postgres` | UPGRADE-FROM fixture (cinatra#1422 / cinatra-cli#129): the guarded Postgres logical dump→fresh-target-volume→restore family path (`scripts/upgrade/postgres-upgrade-major.sh`) for the two cinatra#1417 transitions — Case A platform-postgres 17→18 (the pg18 mount-layout move; full battery: negatives, quiesce, pre-commit failure-injection rollback onto the intact source, positive commit, post-commit interruption) and Case B nango-postgres 15→17 (case-scoped exception, skipped major). Target images digest-pinned (the matrix pins); field sources are bare majors | `PG_CASEA_FROM_TAG`, `PG_CASEA_TO_TAG`, `PG_CASEB_FROM_TAG`, `PG_CASEB_TO_TAG` |
 
@@ -187,9 +187,13 @@ A job whose `runs-on` reads a runner class variable (`vars.CI_RUNNER_<CLASS>`)
 other than the gate, end-to-end, heavy and pool classes (`GATE`, `E2E`,
 `HEAVY`, `POOL`) runs for every event that is not a pull request, and for pull
 requests from branches of this repository; a pull request from another
-repository skips it. Today these jobs are `pixel-diff` in
-`design-visual-verify.yml` (class `PIXEL`) and `build-and-smoke-worker` in
-`build-exec-images.yml` (class `SMOKE`). When a pull request from another
+repository skips it. Today the one such job is `build-and-smoke-worker` in
+`build-exec-images.yml` (class `SMOKE`). `pixel-diff` in
+`design-visual-verify.yml` carries the same condition but reads no class: it
+names the pinned GitHub-hosted image `ubuntu-26.04`, as the `refresh` job of
+`design-baselines-refresh.yml` does, which draws the committed goldens. Both
+lines change only together and with a re-draw on the new image
+(`__tests__/design-select-workflow.test.mjs`). When a pull request from another
 repository changes the design pages, `pixel-diff` is skipped and the design
 suite verdict reports the selected suite as not passed. The condition is
 written once in `runner-class-own-branches.mjs` and joined with the job's own
@@ -203,9 +207,9 @@ the condition with `&&` at any depth of plain parentheses, with no `||` above
 it. Its `runs-on` reads each runner variable only behind the condition, as in
 `${{ CONDITION && fromJSON(vars.CI_RUNNER_<CLASS> || '"ubuntu-latest"') || 'ubuntu-latest' }}`.
 
-A workflow without a pull request trigger needs no condition, so
-`design-baselines-refresh.yml` and `hosted-build-size-trial.yml`, both started
-by hand only, carry none. `__tests__/runner-class-own-branches.test.mjs` reads
+A workflow without a pull request trigger needs no condition, so the manual
+`design-baselines-refresh.yml` workflow carries none.
+`__tests__/runner-class-own-branches.test.mjs` reads
 every workflow and refuses, by name, such a job without the condition; each job
 carries it itself, and a job that only needs one that carries it does not
 count.

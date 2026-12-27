@@ -2,11 +2,13 @@
 // Starts the development services the cloned connectors declare (cinatra#5374).
 //
 // A connector names one compose file in `cinatra.devServices`. The demo setup
-// (`scripts/setup.sh`, after the clone and the install) runs this script, which
+// (`scripts/setup.sh`, after the clones and the install) runs this script, which
 //   1. reads the field from every extension of `cinatra.devExtensions`,
 //   2. checks each file (`composeIssues` below) against a fixed list of permitted
 //      keys and refuses a file with any other key or an unsafe value,
-//   3. runs `docker compose up -d --wait` for each accepted file, so the file's
+//   3. puts the clone of a development app (`cinatra.devApps`) in the place of
+//      each mount that means one (`appMounts` below),
+//   4. runs `docker compose up -d --wait` for each accepted file, so the file's
 //      own health checks decide when its services are ready.
 // Core names no connector and no outside system here.
 //
@@ -21,7 +23,7 @@
 // 1 when one was refused or did not become healthy. The others still start.
 
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -148,12 +150,15 @@ const ports = (value) =>
         'write it as "127.0.0.1:<host port>:<container port>"',
     );
 
+/** Whether the source of a mount is a path, and not the name of a volume. */
+const isPath = (source) => /^[.~]|[\\/]/.test(source);
+
 function mountIssue(entry, { folder, volumes }) {
   if (hasVariable(entry)) return `is written with a variable (${entry}); write it out`;
   const source = typeof entry === "string" ? /^([^:]+):\/[^:]*(:ro)?$/.exec(entry)?.[1] : undefined;
   if (source === undefined) return `is not written as "<source>:/<target>", with or without ":ro" (${shown(entry)})`;
   // The path first: Compose reads such a source as a folder, also when a volume has the same name.
-  if (/^[.~]|[\\/]/.test(source)) return hostPathIssue(folder, source);
+  if (isPath(source)) return hostPathIssue(folder, source);
   return Object.hasOwn(volumes, source) ? null : `uses the volume "${source}", which this file does not declare`;
 }
 const mounts = (value, file) =>
@@ -245,6 +250,14 @@ const RESERVED_NETWORKS = ["host", "none", "bridge", "default"];
 const isOwnName = (name) => /^[a-z0-9][a-z0-9-]+$/.test(name);
 const NAME_FORM = "two or more lower case letters, digits and `-`";
 
+/** One compose file's text as data, with merge keys resolved. Throws on what this reading cannot judge. */
+function parseCompose(text) {
+  const parsed = parseDocument(text, { merge: true });
+  const problem = parsed.errors[0] ?? parsed.warnings[0];
+  if (problem) throw problem;
+  return parsed.toJS();
+}
+
 /**
  * Read one compose file's text, with merge keys (`<<`) resolved, and list what
  * is not permitted in it. `folder` is the folder the file lies in. Anything
@@ -258,10 +271,7 @@ const NAME_FORM = "two or more lower case letters, digits and `-`";
 export function composeIssues(text, folder) {
   let doc;
   try {
-    const parsed = parseDocument(text, { merge: true });
-    const problem = parsed.errors[0] ?? parsed.warnings[0];
-    if (problem) throw problem;
-    doc = parsed.toJS();
+    doc = parseCompose(text);
   } catch (err) {
     return { name: null, issues: [`cannot be read: ${String(err?.message ?? err).split("\n")[0]}`] };
   }
@@ -315,10 +325,84 @@ export function coreProjectNames(repoRoot, env = process.env) {
   return new Set(names.filter(Boolean));
 }
 
+/** Whether a folder has nothing in it but a git folder. Throws when it is no folder. */
+const isBare = (dir) => readdirSync(dir).every((name) => name === ".git");
+
+/** The place in the clone of a development app that a mount means: `{ source }`, or `{ problem }`. */
+function placeInClone([app, { path: clone }], below, repoRoot) {
+  let base;
+  try {
+    base = realpathSync(path.resolve(repoRoot, clone));
+    if (isBare(base)) throw new Error("no files");
+  } catch {
+    return { problem: `the clone of ${app} is missing at ${clone}; run \`pnpm setup:dev\` first` };
+  }
+  const wanted = below.join("/");
+  let source;
+  try {
+    source = realpathSync(path.join(base, ...below));
+  } catch {
+    return { problem: `${app} has no ${wanted} in its clone at ${clone}` };
+  }
+  if (!staysInside(base, source)) return { problem: `${wanted} leads out of the clone of ${app} at ${clone}` };
+  if (statSync(source).isDirectory() && isBare(source)) return { problem: `${wanted} is empty in the clone of ${app} at ${clone}` };
+  return { source };
+}
+
+/**
+ * The mounts of an accepted compose file that mean a development app. A mount
+ * means one when its folder beside the compose file has the app's package name
+ * without the scope: `./acme-plugin` means `@acme/acme-plugin` of
+ * `cinatra.devApps`, `./acme-plugin/src` the folder `src` in it. That folder
+ * need not exist, and nothing is copied into it: `override` is a second compose
+ * file that mounts the clone at the same target, and Compose lets the later of
+ * two mounts with one target win. It is null when no mount means an app.
+ */
+function appMounts(text, folder, repoRoot) {
+  const manifest = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  const apps = Object.entries(manifest.cinatra?.devApps ?? {});
+  const services = {};
+  const notes = new Set();
+  const problems = new Set();
+  for (const [service, { volumes }] of Object.entries(parseCompose(text).services)) {
+    for (const mount of asList(volumes ?? [])) {
+      const [written, target, mode] = mount.split(":");
+      if (!isPath(written)) continue;
+      const [name, ...below] = path.relative(folder, path.resolve(folder, written)).split(path.sep);
+      const meant = apps.filter(([app]) => app.split("/").pop() === name);
+      if (meant.length === 0) continue;
+      if (meant.length > 1) {
+        problems.add(`the mount ${written} can mean ${meant.map(([app]) => app).join(" or ")}`);
+        continue;
+      }
+      const { source, problem } = placeInClone(meant[0], below, repoRoot);
+      if (problem) {
+        problems.add(`the mount ${written} cannot be served: ${problem}`);
+        continue;
+      }
+      notes.add(`${written} is ${source}, from the clone of ${meant[0][0]}`);
+      services[service] ??= { volumes: [] };
+      services[service].volumes.push({
+        type: "bind",
+        source: source.replaceAll("$", () => "$$"), // Compose reads a single `$` as a variable
+        target: path.posix.resolve(target), // without a last `/`, or Compose sees two mounts and stops
+        read_only: mode === "ro",
+        bind: { create_host_path: false },
+      });
+    }
+  }
+  return {
+    override: notes.size > 0 ? JSON.stringify({ services }) : null,
+    notes: [...notes],
+    problems: [...problems],
+  };
+}
+
 /**
  * Read the declarations of every cloned extension: `{ packageName, file,
- * project }` for a file that may start, `{ packageName, problems }` for one
- * that is refused. An extension that declares nothing is not listed.
+ * project, override, notes }` for a file that may start (the last two are from
+ * `appMounts`), `{ packageName, problems }` for one that is refused. An
+ * extension that declares nothing is not listed.
  */
 export function readDeclaredDevServices(repoRoot, env = process.env) {
   const config = readDevExtensionsConfig(repoRoot) ?? {};
@@ -360,15 +444,21 @@ export function readDeclaredDevServices(repoRoot, env = process.env) {
       refuse(...issues.map((issue) => `${declared}: ${issue}`));
       continue;
     }
+    const { override, notes, problems } = appMounts(text, path.dirname(file), repoRoot);
+    if (problems.length > 0) {
+      refuse(...problems.map((problem) => `${declared}: ${problem}`));
+      continue;
+    }
     projects.set(name, packageName);
-    out.push({ packageName, file, project: name });
+    out.push({ packageName, file, project: name, override, notes });
   }
   return out;
 }
 
-/** The `docker` arguments that start one file and wait for its health checks. */
-export function upArgs({ project, file }) {
-  return ["compose", "-p", project, "-f", file, "up", "-d", "--wait", "--wait-timeout", String(WAIT_TIMEOUT_SECONDS)];
+/** The `docker` arguments that start one file and wait for its health checks. `-f -` reads the override from the input. */
+export function upArgs({ project, file, override }) {
+  const files = ["-f", file, ...(override ? ["-f", "-"] : [])];
+  return ["compose", "-p", project, ...files, "up", "-d", "--wait", "--wait-timeout", String(WAIT_TIMEOUT_SECONDS)];
 }
 
 /** Start every accepted file, one after the other. Returns the exit code. */
@@ -376,7 +466,11 @@ export function startDeclaredDevServices({
   repoRoot,
   env = process.env,
   // In the file's own folder, so that Compose never reads the application's `.env`.
-  run = (args, cwd) => spawnSync("docker", args, { cwd, stdio: "inherit" }).status,
+  run = (args, cwd, override) =>
+    spawnSync("docker", args, {
+      cwd,
+      ...(override ? { input: override, stdio: ["pipe", "inherit", "inherit"] } : { stdio: "inherit" }),
+    }).status,
   log = console.log,
   logError = console.error,
 }) {
@@ -386,7 +480,7 @@ export function startDeclaredDevServices({
     return 0;
   }
   let code = 0;
-  for (const { packageName, problems, project, file } of declared) {
+  for (const { packageName, problems, project, file, override, notes } of declared) {
     if (problems) {
       code = 1;
       logError(`[dev-services] REFUSED ${packageName}: nothing of it was started.`);
@@ -395,7 +489,8 @@ export function startDeclaredDevServices({
     }
     const byHand = `docker compose -p ${project} -f ${file}`;
     log(`[dev-services] Starting the development services of ${packageName} (compose project ${project})...`);
-    if (run(upArgs({ project, file }), path.dirname(file)) === 0) {
+    for (const note of notes) log(`[dev-services]   ${note}`);
+    if (run(upArgs({ project, file, override }), path.dirname(file), override) === 0) {
       log(`[dev-services] ${packageName}: ready. To stop its services: ${byHand} down`);
     } else {
       code = 1;

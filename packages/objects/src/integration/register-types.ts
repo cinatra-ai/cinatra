@@ -291,6 +291,10 @@ function registerEmailObjectTypes(): void {
       auditId: z.string().min(1),
       idempotencyKey: z.string().min(1),
       connectorId: z.string().min(1),
+      // The package the provider that sent registered under (cinatra#5121): a
+      // neutral reference, never interpreted here. It tells two providers that
+      // share a connector id apart. Absent on a record written without it.
+      providerPackageName: z.string().optional(),
       fromEmail: z.string().optional(),
       toEmail: z.string().min(1),
       subject: z.string().min(1),

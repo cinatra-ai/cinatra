@@ -680,6 +680,11 @@ export type PlanDependencyInstallInput = {
    *    `action:"install"` there and is never routed through this planner.
    */
   rootAction?: "install" | "update";
+  /**
+   * cinatra#4920: called with the ROOT's registry summary as soon as it is read,
+   * before any dependency is looked at. It throws to refuse the root.
+   */
+  checkRoot?: (summary: MemberSummary) => Promise<void>;
 };
 
 /**
@@ -830,6 +835,7 @@ export async function planDependencyInstall(
         if (installed === null) throw err;
         return await resolveInstalledRangeMember(packageName, installed, requestedBy!, err);
       }
+      if (packageName === root.packageName) await input.checkRoot?.(summary);
       pin = summary.resolvedVersion;
       // Memoize the summary-derived fields below via the same fetch.
       const edges = deps.parseEdges(summary.manifest, packageName);
@@ -839,6 +845,7 @@ export async function planDependencyInstall(
 
     if (requestedBy) assertPinSatisfiesConstraint(requestedBy.from, requestedBy.edge, pin);
     const summary = await deps.fetchSummary(packageName, pin);
+    if (packageName === root.packageName) await input.checkRoot?.(summary);
     if (summary.resolvedVersion !== pin) {
       throw new DependencyPlanError(
         "MEMBER_UNRESOLVABLE",

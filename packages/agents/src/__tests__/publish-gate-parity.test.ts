@@ -53,10 +53,10 @@ async function compiledPublishingSteps(fixtureFlow: Record<string, unknown>): Pr
 }
 
 describe("cinatra#4150 PR 4: host-derived gate ids equal the loader's (A3)", () => {
-  it("the fixture holds both publish pack shapes and a flow with two publishing steps", () => {
+  it("the fixture holds one step on a straight path, one behind a branch, and two publishing steps", () => {
     expect(parity.flows.map((f) => f.name)).toEqual([
-      "wordpress-publish-shape",
-      "linkedin-publish-shape",
+      "one-publishing-step",
+      "publishing-step-behind-a-branch",
       "two-publishing-steps",
     ]);
   });

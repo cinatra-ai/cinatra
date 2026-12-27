@@ -675,10 +675,9 @@ def test_the_website_reading_of_the_blog_pipeline_is_wrapped_as_optional() -> No
     assert flow is not None
 
 
-# cinatra#4150 PR 4 (A1-A3 in the runtime). The shared parity fixture stands in
-# for the two publish packs (it was copied by hand from their node ids and their
-# edges into the publishing step at the lock pins; each pack declares
-# `metadata.cinatra.publishes` itself at its pin). Each flow must load through the same
+# cinatra#4150 PR 4 (A1-A3 in the runtime). The shared parity fixture holds
+# made-up flows, none a copy of an agent of the tree; each agent declares
+# `metadata.cinatra.publishes` itself. Each flow must load through the same
 # pre-load pipeline with one gate in front of each declared step, the gates must
 # be the ids the host derives from the compiler's publishingSteps (the fixture
 # lists them; packages/agents/src/__tests__/publish-gate-parity.test.ts reads the

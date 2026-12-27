@@ -288,19 +288,18 @@ describe("cinatra#5666 — a root gate's choice is compiled and published at its
     expect((await pauseAt(policy, gateMessage(listA)))[5]).toBeUndefined();
   });
 
-  it("the host shows the empty text for a null rows value (the render of every falsy value) and the error text for a value that is no list of rows", async () => {
+  it("the host shows the empty text for a null rows value (the render of every falsy value) and its own failed-read message for a value that is no list of rows", async () => {
     const policy = await compiledPolicy();
     const empty = await publishedSurface(policy, gateMessage(null));
     expect(empty.data).toEqual({ selection: "one", read: "ok", rows: [] });
     expect(empty.text("empty")).toBe(declaration.emptyText);
     const failed = await publishedSurface(policy, gateMessage("not rows"));
     expect(failed.data).toEqual({ selection: "one", read: "failed", rows: [] });
-    expect(failed.text("error")).toBe(declaration.errorText);
+    expect(failed.text("error")).toBe("This list could not be read.");
   });
 
   // cinatra#5951: a step pause carries the drawing hint key, null when the step
   // has none; a choice step still publishes its choice surface with it.
-  // red-first-expect: expected undefined to be null
   it("a choice step's pause carries the drawing hint key as null and still publishes its choice surface", async () => {
     const policy = await compiledPolicy();
     const args = await pauseAt(policy, gateMessage(listA));

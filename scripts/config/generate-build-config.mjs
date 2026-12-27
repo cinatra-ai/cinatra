@@ -20,10 +20,20 @@
 // One input is generated, not hand-kept (cinatra#5318): the committed
 // src/lib/generated/artifact-renderer-aliases.json, which
 // scripts/extensions/generate-extension-manifest.mjs writes from the extension
-// manifests (one alias per artifact renderer specifier it imports). Its entries
+// manifests: one alias per artifact renderer specifier it imports
+// (tsconfigPaths) and, since cinatra#5367, one per other extension specifier
+// its generated maps import (extensionImportPaths). Its entries
 // are merged into the manifest's tsconfigPaths without moving or changing a
 // line the manifest already holds (see withGeneratedTsconfigPaths). It is a
 // committed file, so this generator still reads no extension tree.
+//
+// A second generated input works the same way (cinatra#5318): the committed
+// src/lib/generated/server-external-packages.json, the server-only
+// dependencies the installed connectors declare in
+// `cinatra.serverExternalPackages`. Its packages are appended to the
+// manifest's nextServerExternalPackages (see
+// withGeneratedServerExternalPackages), so the manifest names no package a
+// connector owns; a hand line that names a declared package is refused.
 //
 // The generator OWNS the formatting of the two regions it writes (it normalizes
 // the previously hand-aligned whitespace), exactly like
@@ -45,6 +55,7 @@ const MANIFEST_PATH = join(REPO_ROOT, "config", "build-config.manifest.json");
 const TSCONFIG_PATH = join(REPO_ROOT, "tsconfig.json");
 const NEXT_CONFIG_PATH = join(REPO_ROOT, "next.config.ts");
 const GENERATED_PATHS_PATH = join(REPO_ROOT, "src", "lib", "generated", "artifact-renderer-aliases.json");
+const GENERATED_SERVER_EXTERNALS_PATH = join(REPO_ROOT, "src", "lib", "generated", "server-external-packages.json");
 
 // ---------------------------------------------------------------------------
 // Manifest loading + validation
@@ -120,7 +131,8 @@ function aliasPackage(alias) {
  * result. No manifest entry moves or changes, and the last manifest entry keeps
  * its place (it renders without a trailing comma, so an alias written after it
  * would change its line): the diff of the rendered tsconfig.json against the
- * file before the generator emitted an alias is only added lines.
+ * file before the generator emitted an alias is only added lines. An alias the
+ * file already lists then keeps its place there (keepGeneratedPlaces).
  *
  * A generated entry the manifest already holds with the same target is kept
  * once, at the manifest's position; the same alias with another target is
@@ -128,16 +140,25 @@ function aliasPackage(alias) {
  * directly before the first manifest alias that sorts after it among the
  * manifest aliases of a package the generator also writes, else directly after
  * the last such manifest alias, else directly before the last manifest entry.
+ * The file's two lists (tsconfigPaths, and the optional extensionImportPaths)
+ * are merged as one; an alias in both is refused as a duplicate.
  * Pure; exported for unit testing.
  */
 export function withGeneratedTsconfigPaths(manifest, generated) {
   if (generated === null || typeof generated !== "object" || !Array.isArray(generated.tsconfigPaths)) {
     throw new Error("the generated tsconfig paths file must be an object with a tsconfigPaths array");
   }
+  if (generated.extensionImportPaths !== undefined && !Array.isArray(generated.extensionImportPaths)) {
+    throw new Error("the generated tsconfig paths file: extensionImportPaths must be an array");
+  }
+  const generatedEntries = [
+    ...generated.tsconfigPaths,
+    ...(generated.extensionImportPaths ?? []).map(extensionImportPathEntry),
+  ];
   const hand = manifest.tsconfigPaths;
   const handTargets = new Map(hand.map((e) => [e.alias, e.target]));
   const added = [];
-  for (const entry of generated.tsconfigPaths) {
+  for (const entry of generatedEntries) {
     const handTarget = handTargets.get(entry?.alias);
     if (handTarget === undefined) {
       added.push(entry);
@@ -147,7 +168,7 @@ export function withGeneratedTsconfigPaths(manifest, generated) {
       );
     }
   }
-  const generatedPackages = new Set(generated.tsconfigPaths.map((e) => aliasPackage(e.alias)));
+  const generatedPackages = new Set(generatedEntries.map((e) => aliasPackage(e.alias)));
   const anchors = hand.flatMap((e, i) => (generatedPackages.has(aliasPackage(e.alias)) ? [i] : []));
   const before = new Map(); // manifest index -> generated entries written directly before it
   const slotOf = (alias) => {
@@ -165,7 +186,107 @@ export function withGeneratedTsconfigPaths(manifest, generated) {
     merged.push(...(before.get(i) ?? []));
     if (i < hand.length) merged.push(hand[i]);
   }
-  return validateManifest({ ...manifest, tsconfigPaths: merged });
+  return validateManifest({
+    ...manifest,
+    tsconfigPaths: merged,
+    generatedAliases: added.map((e) => e.alias),
+  });
+}
+
+/** An extensionImportPaths line (alias, file inside the package) as a tsconfig path entry. */
+function extensionImportPathEntry(entry) {
+  const [, scope, name] = /^@([^/]+)\/([^/]+)/.exec(entry?.alias) ?? [];
+  if (scope === undefined || typeof entry.file !== "string" || entry.file.length === 0) {
+    throw new Error(
+      `the generated tsconfig paths file: an extensionImportPaths entry needs a scoped alias and a file (${JSON.stringify(entry)})`,
+    );
+  }
+  return { alias: entry.alias, target: `./extensions/${scope}/${name}/${entry.file}` };
+}
+
+/**
+ * The merged paths in the order tsconfig.json is written: a generated alias the
+ * file already lists keeps its place there (behind the same hand-kept alias), so
+ * regeneration moves no line; a new one goes where the merge put it. Hand-kept
+ * aliases always follow the manifest's order. `currentAliases` are the aliases
+ * of the file as it stands. Pure; exported for unit testing.
+ */
+export function keepGeneratedPlaces(manifest, currentAliases) {
+  const generated = new Set(manifest.generatedAliases ?? []);
+  const entries = new Map(manifest.tsconfigPaths.map((e) => [e.alias, e]));
+  const kept = new Map(); // hand-kept alias (null = top of the file) -> generated entries behind it
+  const placed = new Set();
+  let behind = null;
+  for (const alias of currentAliases) {
+    if (!entries.has(alias)) continue;
+    if (!generated.has(alias)) {
+      behind = alias;
+    } else if (!placed.has(alias)) {
+      kept.set(behind, [...(kept.get(behind) ?? []), entries.get(alias)]);
+      placed.add(alias);
+    }
+  }
+  const out = [...(kept.get(null) ?? [])];
+  for (const entry of manifest.tsconfigPaths) {
+    if (placed.has(entry.alias)) continue;
+    out.push(entry);
+    if (!generated.has(entry.alias)) out.push(...(kept.get(entry.alias) ?? []));
+  }
+  return out;
+}
+
+/** The aliases the paths object of a tsconfig.json text lists, in file order. */
+function listedAliases(content) {
+  const lines = content.split("\n");
+  const open = lines.findIndex((l) => l.trim() === `"paths": {`);
+  const aliases = [];
+  for (let i = open + 1; open !== -1 && i < lines.length && lines[i].trim() !== "}"; i++) {
+    const m = /^\s*("(?:[^"\\]|\\.)*")\s*:/.exec(lines[i]);
+    if (m) aliases.push(JSON.parse(m[1]));
+  }
+  return aliases;
+}
+
+/**
+ * Append the generated server externals (the packages the installed connectors
+ * declare) to the manifest's nextServerExternalPackages and validate the
+ * result. No manifest entry moves or changes; the generated packages follow
+ * them under one comment, in the order of the generated file. A package the
+ * manifest also names by hand is refused: the connector that depends on it
+ * owns that line. Pure; exported for unit testing.
+ */
+export function withGeneratedServerExternalPackages(manifest, generated) {
+  if (
+    generated === null ||
+    typeof generated !== "object" ||
+    !Array.isArray(generated.nextServerExternalPackages)
+  ) {
+    throw new Error("the generated server externals file must be an object with a nextServerExternalPackages array");
+  }
+  const handPackages = new Set(manifest.nextServerExternalPackages.filter((i) => i.package).map((i) => i.package));
+  const added = [];
+  for (const [i, entry] of generated.nextServerExternalPackages.entries()) {
+    if (entry === null || typeof entry !== "object" || typeof entry.package !== "string" || entry.package.length === 0) {
+      throw new Error(`the generated server externals file: entry ${i} must carry a non-empty package name`);
+    }
+    if (handPackages.has(entry.package)) {
+      throw new Error(
+        `config/build-config.manifest.json names ${entry.package} in nextServerExternalPackages, ` +
+          `which an installed connector declares in cinatra.serverExternalPackages: remove the hand line`,
+      );
+    }
+    added.push({ package: entry.package });
+  }
+  if (added.length === 0) return validateManifest(manifest);
+  return validateManifest({
+    ...manifest,
+    nextServerExternalPackages: [
+      ...manifest.nextServerExternalPackages,
+      { comment: "Server-only dependencies the installed connectors declare (cinatra.serverExternalPackages)," },
+      { comment: "generated into src/lib/generated/server-external-packages.json: never add one by hand." },
+      ...added,
+    ],
+  });
 }
 
 function readJson(path, label) {
@@ -178,9 +299,12 @@ function readJson(path, label) {
 
 function loadManifest() {
   const manifest = validateManifest(readJson(MANIFEST_PATH, "config/build-config.manifest.json"));
-  return withGeneratedTsconfigPaths(
-    manifest,
-    readJson(GENERATED_PATHS_PATH, "src/lib/generated/artifact-renderer-aliases.json"),
+  return withGeneratedServerExternalPackages(
+    withGeneratedTsconfigPaths(
+      manifest,
+      readJson(GENERATED_PATHS_PATH, "src/lib/generated/artifact-renderer-aliases.json"),
+    ),
+    readJson(GENERATED_SERVER_EXTERNALS_PATH, "src/lib/generated/server-external-packages.json"),
   );
 }
 
@@ -271,7 +395,7 @@ export function renderTsconfig(currentContent, manifest) {
     currentContent,
     `"paths": {`,
     `}`,
-    renderTsconfigPathsBody(manifest.tsconfigPaths),
+    renderTsconfigPathsBody(keepGeneratedPlaces(manifest, listedAliases(currentContent))),
   );
 }
 

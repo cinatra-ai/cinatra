@@ -20,10 +20,15 @@ const uiCardStub = path.join(__dirname, "tests/__stubs__/ui-card.tsx");
 // mocks the module.
 const llmProviderSurfacesStub = path.join(__dirname, "tests/__stubs__/llm-provider-surfaces.ts");
 
+// The record that a price list was stored is a value of the host database
+// (cinatra#5066). This sandbox has no host tree; the stand-in keeps none.
+const databaseStub = path.join(__dirname, "tests/__stubs__/database.ts");
+
 export default defineConfig({
   resolve: {
     alias: {
       "server-only": serverOnlyStub,
+      "@/lib/database": databaseStub,
       "@/lib/llm-provider-surfaces": llmProviderSurfacesStub,
       "@/components/ui/table": uiTableStub,
       "@/components/ui/paginated-table": uiTableStub,

@@ -32,7 +32,7 @@
 import "server-only";
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { LIFECYCLE_REF_MAX_LENGTH } from "@/lib/assistant-runtime/lifecycle-view-envelope";
 import { resolveBoundTurnActor } from "@/lib/lifecycle/bound-turn-actor";
@@ -282,6 +282,7 @@ export function registerBoundScreenFillPrimitive(server: McpRuntimeToolServer): 
       title: BOUND_SCREEN_FILL_PRIMITIVE,
       description: BOUND_SCREEN_FILL_TOOL_DESCRIPTION,
       inputSchema,
+      annotations: { title: "Fill in a form", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } satisfies McpToolMarkings,
     },
     (async (input: unknown) => handleBoundScreenFill(input)) as never,
   );

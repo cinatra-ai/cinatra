@@ -220,15 +220,15 @@ describe("deriveRunHitlContext — both stores miss", () => {
   });
 });
 
-// cinatra#5951: A PAUSE FROM BEFORE THE DRAWING HINT KEY, RESTORED. A step pause
-// the previous version wrote has no drawing hint key in its schema and its hint
-// in its values. Restored through either store, it still draws its hint and is
-// out of the rule that waits for a renderer's value, so it can be continued.
-describe("deriveRunHitlContext — a step pause written before the drawing hint key", () => {
+// cinatra#5971: A STORED PAUSE WITHOUT THE DRAWING HINT KEY HAS NO HINT. Its
+// values may hold the old key `presentation`; restored through either store,
+// that is an ordinary value and the step draws its ordinary screen.
+describe("deriveRunHitlContext — a stored step pause without the drawing hint key", () => {
   const HINT = { type: "card_list", title: "Plinths", items: [{ title: "Plinth one" }] };
   const OLD_SCHEMA = { type: "object", properties: { approve: { type: "boolean" } } };
 
-  it("draws its hint when restored from the event log", async () => {
+  // red-first-expect: expected { type: 'card_list', …(2) } to be null
+  it("reads no hint from its values when restored from the event log", async () => {
     readLatestAgUiInterrupt.mockResolvedValue({
       schema: OLD_SCHEMA,
       xRenderer: WAYFLOW_RENDERER,
@@ -239,11 +239,13 @@ describe("deriveRunHitlContext — a step pause written before the drawing hint 
     const { gateDrawingHint, gateCarriesPresentationHint } = await import("../hitl-gate-submit");
     const ctx = await deriveRunHitlContext(wayflowRun(), { template });
 
-    expect(gateDrawingHint(ctx!)).toEqual(HINT);
-    expect(gateCarriesPresentationHint(ctx!)).toBe(true);
+    expect(ctx!.currentValues.presentation).toEqual(HINT);
+    expect(gateDrawingHint(ctx!)).toBeNull();
+    expect(gateCarriesPresentationHint(ctx!)).toBe(false);
   });
 
-  it("draws its hint when restored from the durable row", async () => {
+  // red-first-expect: expected { type: 'card_list', …(2) } to be null
+  it("reads no hint from its values when restored from the durable row", async () => {
     readLatestAgUiInterrupt.mockResolvedValue(null);
     readLatestDurableHitlGateArtifact.mockResolvedValue({
       ...DURABLE_ROW,
@@ -254,11 +256,11 @@ describe("deriveRunHitlContext — a step pause written before the drawing hint 
     const { gateDrawingHint, gateCarriesPresentationHint } = await import("../hitl-gate-submit");
     const ctx = await deriveRunHitlContext(wayflowRun(), { template });
 
-    expect(gateDrawingHint(ctx!)).toEqual(HINT);
-    expect(gateCarriesPresentationHint(ctx!)).toBe(true);
+    expect(ctx!.currentValues.presentation).toEqual(HINT);
+    expect(gateDrawingHint(ctx!)).toBeNull();
+    expect(gateCarriesPresentationHint(ctx!)).toBe(false);
   });
 
-  // The old reading never reaches a step pause made after the change.
   it("the synthetic step identity reads no hint from a run input named like it", async () => {
     readLatestAgUiInterrupt.mockResolvedValue(null);
     const { deriveRunHitlContext } = await import("../hitl-context");

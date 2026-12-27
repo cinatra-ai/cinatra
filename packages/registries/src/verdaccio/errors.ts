@@ -1,9 +1,8 @@
 // -----------------------------------------------------------------------------
 // Typed errors for the Verdaccio loader and HTTP helpers.
 //
-// InstanceNamespaceNotConfiguredError is the discriminator the publish-guard at
-// packages/agents/src/actions.ts:publishToRegistry catches to return a
-// structured failure to the UI.
+// InstanceNamespaceNotConfiguredError is the typed signal that the instance has
+// no package namespace yet; the registry roads recognise it by class or code.
 //
 // VerdaccioUnexpectedResponseError is thrown by createNpmUser when
 // the live registry response shape diverges from the documented form.

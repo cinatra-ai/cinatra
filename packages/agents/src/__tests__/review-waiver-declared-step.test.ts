@@ -42,6 +42,14 @@ describe("a declared review step under a person's waiver (cinatra#6436)", () => 
     expect(await decideDeclaredReviewForGate({ ...REQUEST, targets: [A, B] })).toMatchObject({ review: true, targets: [B] });
   });
 
+  // red-first-expect: AssertionError
+  it("names the artifact a waiver covers beside the one it asks about (cinatra#6846)", async () => {
+    takeWaiver.mockImplementation(async (question) => (question.artifactId === B.artifactId ? { waiverId: "waiver-1" } : null));
+    expect(await decideDeclaredReviewForGate({ ...REQUEST, targets: [A, B] })).toMatchObject({
+      review: true, targets: [A], answerOrder: [{ ...A, waived: false }, { ...B, waived: true }],
+    });
+  });
+
   it.each(["required", "forbidden"] as const)("an organization rule (%s) decides alone", async (bound) => {
     readOrgRule.mockResolvedValue({ bound });
     expect(await decideDeclaredReviewForGate(REQUEST)).toMatchObject({ review: bound === "required" });

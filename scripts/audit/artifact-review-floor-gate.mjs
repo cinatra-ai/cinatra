@@ -89,8 +89,10 @@
 // BASELINE. Shrink-only, exactly like the sibling artifact ratchets: the live
 // floor set must EQUAL the committed baseline (a new floor type fails; a stale
 // entry fails and must be deleted), and the committed baseline may only shrink
-// against the base branch. So the gate "lands immediately as no new fallbacks"
-// and can only ever "finish at none". The one admitted exception is a
+// against the base branch (against the merge base when the base moved and the
+// change does not touch the baseline: lib/floor-base-guard.mjs). So the gate
+// "lands immediately as no new fallbacks" and can only ever "finish at none".
+// The one admitted exception is a
 // DECLARED one-for-one rename (the baseline's `renames` list, cinatra#4366):
 // the old id stands on the base floor and leaves, the new id keeps its package
 // and form, so the count cannot grow (see `readDeclaredRenames`).
@@ -111,6 +113,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -593,34 +596,24 @@ export function baselineGrowth(committed, base, live = null) {
 
 /**
  * The base branch's baseline, or `null` when the path genuinely does not exist
- * there (this gate's own first landing). FAIL CLOSED otherwise: an unresolvable
- * ref, an unreadable blob or invalid JSON is an InfraError, never a silently
- * skipped monotonic guard.
+ * there (this gate's own first landing). When the base moved after the change
+ * branched off and the change left the baseline file as it was, the copy is the
+ * merge base's (`floorComparisonBase`). FAIL CLOSED otherwise: an unresolvable
+ * ref, an unreadable blob, invalid JSON or JSON that holds no `floorTypes` list
+ * is an InfraError, never a silently skipped monotonic guard.
  */
 export function readBaseBaseline(repoRoot, baseRef, relPath) {
-  const git = (args) =>
-    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   try {
-    git(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]);
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
   } catch {
     throw new InfraError(`base ref '${baseRef}' does not resolve — cannot check the shrink-only guard`);
   }
-  try {
-    git(["cat-file", "-e", `${baseRef}:${relPath}`]);
-  } catch {
-    return null; // genuinely absent on the base branch: first landing.
-  }
-  let text;
-  try {
-    text = git(["show", `${baseRef}:${relPath}`]);
-  } catch {
-    throw new InfraError(`could not read ${relPath} at '${baseRef}'`);
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new InfraError(`the baseline at '${baseRef}' is not valid JSON`);
-  }
+  const base = readBaseFloor(repoRoot, floorComparisonBase(repoRoot, baseRef, relPath), relPath, { arrayAt: "floorTypes" });
+  if (base.problem !== undefined) throw new InfraError(base.problem);
+  return base.value ?? null; // absent on the base branch: first landing.
 }
 
 // ---------------------------------------------------------------------------

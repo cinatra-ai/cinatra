@@ -994,14 +994,14 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // The root integration files list (cinatra#5528): each member runs alone, with its own variables.
     describe("the root integration files, one by one", () => {
       const C = "src/lib/__tests__/integration/c.test.ts";
-      const rfRun = (members, statuses, { env = null, extra = {}, over = null, job = {} } = {}) => {
+      const rfRun = (members, statuses, { env = null, extra = {}, over = null, job = {}, shard = null } = {}) => {
         const root = setup(doc([], null), statuses, null, over);
         write(root, RF_LIST, rfDoc(members, env, extra));
         const seen = join(root, "seen.ndjson");
         const keep = Object.fromEntries([SEEN, ...Object.keys(job)].map((k) => [k, process.env[k]]));
         Object.assign(process.env, { [SEEN]: seen }, job);
         try {
-          const r = runSuite({ root, env: {}, suite: "root-integration-files" });
+          const r = runSuite({ root, env: {}, suite: "root-integration-files", shard });
           const runs = existsSync(seen) ? readFileSync(seen, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
           return { ...r, text: r.lines.join("\n"), runs };
         } finally {
@@ -1026,6 +1026,15 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
           { files: [RF_B], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "cinatra", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_READERS: "named" } },
         ]);
         expect(r.text).toMatch(/a\.integration\.test\.ts\] pass 1 OK — 1 test file\(s\) ran/);
+      });
+
+      it("under --shard, each part runs only its own members of the list", async () => {
+        await readyRf();
+        for (const [index, member] of [[1, RF_A], [2, RF_B]]) {
+          const r = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "pass", [RF_B]: "pass", [C]: "pass" }, { shard: { index, count: 2 } });
+          expect(r.ok, r.text).toBe(true);
+          expect(r.runs.flatMap((run) => run.files)).toEqual([member]);
+        }
       });
 
       it("a failing member that is not listed is reported with the row to add", async () => {
@@ -1314,6 +1323,17 @@ describe("the environment of the full-tree proof", () => {
 });
 
 describe("--shard", () => {
+  it("splits a made-up list so that each member stands in exactly one part", async () => {
+    await load();
+    const { shareOf, judgeShares } = await import("../required-only-root-suite.mjs");
+    const members = ["c", "a", "e", "b", "d"];
+    const shares = [1, 2].map((index) => shareOf(members, { index, count: 2 }));
+    expect(shares).toEqual([["a", "c", "e"], ["b", "d"]]);
+    expect(judgeShares(members, shares)).toEqual({ ok: true, errors: [] });
+    expect(judgeShares(members, [shares[0], ["b"]]).errors).toEqual(["d occurs 0 times"]);
+    expect(judgeShares(members, [shares[0], ["a", "b", "d", "x"]]).errors).toEqual(["unknown member: x", "a occurs 2 times"]);
+  });
+
   it("takes <i>/<n> with 1 <= i <= n", async () => {
     await load();
     expect(parseShard("2/2")).toEqual({ index: 2, count: 2 });
@@ -1366,12 +1386,47 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
+  const plainGuard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
+
+  // Only formatting may vary. Equivalent reorderings and extra parentheses intentionally fail.
+  function normalizeCondition(condition) {
+    if (typeof condition !== "string") return null;
+    return condition.trim()
+      .replace(/^\$\{\{(.*)\}\}$/s, "$1")
+      .replace(/'(?:''|[^'])*'|\s+/g, (part) => part.startsWith("'") ? part : "");
+  }
+
+  it.each([
+    ["${{ " + plainGuard + " }}", true],
+    [plainGuard, true],
+    ["${{ github.event_name!='pull_request' && needs.detect.outputs.skip_runtime!='true' }}", true],
+    ["github.event_name!='pull_request'&&needs.detect.outputs.skip_runtime!='true'", true],
+    ["needs.detect.outputs.skip_runtime != 'true'", false],
+    [plainGuard.replace("!=", "=="), false],
+    [plainGuard.replace("pull_request", "push"), false],
+    [plainGuard.replace("pull_request", "pull_request "), false],
+    [false, false],
+  ])("normalizes presence condition %s (matches=%s)", (condition, matches) => {
+    expect(normalizeCondition(condition) === normalizeCondition(plainGuard)).toBe(matches);
+  });
+
+  it("excludes only pull_request from every presence-degraded job, including the gathering jobs", () => {
+    const jobs = Object.entries(parseYaml(workflow).jobs).filter(([id]) => id.startsWith("presence-degraded-"));
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const [id, job] of jobs) {
+      const gather = Array.isArray(job.needs) && job.needs.some((need) => need.startsWith("presence-degraded-"));
+      const expected = gather ? `always() && ${plainGuard}` : plainGuard;
+      expect(normalizeCondition(job.if), `${id}: ${job.if}`).toBe(normalizeCondition(expected));
+    }
+  });
+
   // The packages suite (cinatra#5310) runs the same way in its own job (cinatra#3477).
   const PACKAGES = "presence-degraded-packages-suite";
   it.each([
     [SHARDS[0], "", " --shard 1/2"],
     [SHARDS[1], "", " --shard 2/2"],
-    [ID, " --suite agents", ""],
+    [`${ID}-1`, " --suite agents", " --shard 1/2"],
+    [`${ID}-2`, " --suite agents", " --shard 2/2"],
     [PACKAGES, " --suite packages", ""],
   ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
     const block = job(id);
@@ -1510,10 +1565,10 @@ describe("the workflow jobs", () => {
           ...prune.slice(1),
           "node scripts/apply-public-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
+          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration --shard ${{ matrix.shard }}/2",
           "node --import tsx scripts/ci/apply-store-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files",
+          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files --shard ${{ matrix.shard }}/2",
         ]);
         expect(block).not.toContain("/tmp/");
       });
@@ -1541,7 +1596,7 @@ describe("the workflow jobs", () => {
 
       it("merge-readiness lists it under the name the workflow produces", () => {
         const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
-        expect(contexts).toContain(nameOf(RI));
+        expect(contexts).toContain(nameOf(`${RI}-verdict`));
       });
     });
   });

@@ -46,6 +46,7 @@ export {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   CONNECTION_SERVICE_SETUP_CAPABILITY,
   SIGN_IN_CLIENT_CAPABILITY,
+  MODEL_PRICE_LIST_CAPABILITY,
 } from "./host-connector-services-contract";
 
 export { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";

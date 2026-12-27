@@ -183,10 +183,11 @@ function PickRenderer({ onChange, onApply, value }: FieldRendererProps) {
   );
 }
 
-/** The current values of a gate that carries a presentation hint: such a gate is
+/** The declaring gate with a drawing hint, in its schema as the host writes it:
  *  drawn through the generic dispatch renderer, which writes nothing. */
-const HINT_VALUES: Record<string, unknown> = {
-  presentation: {
+const HINT_SCHEMA: Record<string, unknown> = {
+  ...DECLARING_SCHEMA,
+  "x-gate-drawing-hint": {
     type: "card_list",
     title: "Review ideas",
     items: [{ title: "Idea one", description: "First" }],
@@ -355,7 +356,7 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
   });
 
   it("keeps a gate with a presentation hint out of the hold: its Continue is available before any write and sends", async () => {
-    await mountGate(DECLARING_SCHEMA, undefined, HINT_VALUES);
+    await mountGate(HINT_SCHEMA);
 
     await waitFor(() => expect(gateContinue()).not.toBeNull());
     expect(document.querySelector('[data-testid="pick-row-2"]')).toBeNull();
@@ -368,11 +369,10 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
   it("lets the published submit send at once on a gate with a presentation hint", async () => {
     const published: { submit: GateSubmit | null } = { submit: null };
     await mountGate(
-      DECLARING_SCHEMA,
+      HINT_SCHEMA,
       (_runId, gate) => {
         if (gate) published.submit = gate.submit;
       },
-      HINT_VALUES,
     );
 
     await waitFor(() => expect(published.submit).not.toBeNull());
@@ -657,7 +657,7 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
 
   // cinatra#3380: every gate gets a new renderer.
   it("mounts a new presentation-hint renderer for a later gate with the same hint type", async () => {
-    const view = await mountGate(DECLARING_SCHEMA, undefined, HINT_VALUES);
+    const view = await mountGate(HINT_SCHEMA);
 
     const hintSection = () =>
       Array.from(document.querySelectorAll("h3"))
@@ -666,7 +666,7 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
     await waitFor(() => expect(hintSection()).not.toBeNull());
     const earlier = hintSection();
 
-    await view.moveToGate("wayflow-task-3380-next", HINT_VALUES);
+    await view.moveToGate("wayflow-task-3380-next");
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     await waitFor(() => expect(hintSection()).not.toBeNull());

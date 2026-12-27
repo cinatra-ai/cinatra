@@ -34,6 +34,8 @@ export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
 
 export type ConnectorReadiness = {
   connected: boolean;
+  /** The check failed. The badge shows disconnected, but this cannot block a start. */
+  unknown?: true;
   connectedLabel?: string;
 };
 
@@ -244,7 +246,14 @@ function resolveSetupPageLoader(
  * come from the URL, and only a registered name may pick a probe. On a plain
  * object `constructor`, `toString` or `__proto__` would pick an inherited member.
  */
-const READINESS_PROBES = new Map<string, ConnectorReadinessProbe>();
+// One registry per process. Next.js compiles the boot code, the routes and the
+// pages apart, so a plain module constant would hold the probes of one of them.
+const READINESS_PROBES_KEY = Symbol.for("@cinatra-ai/host:connector-readiness-probes/v1");
+const probesHolder = globalThis as unknown as {
+  [k: symbol]: Map<string, ConnectorReadinessProbe> | undefined;
+};
+const READINESS_PROBES: Map<string, ConnectorReadinessProbe> =
+  (probesHolder[READINESS_PROBES_KEY] ??= new Map());
 
 export function registerConnectorReadinessProbe(
   packageId: string,
@@ -440,12 +449,13 @@ export async function hasConnectorReadinessProbe(
  * lock-step because both read this probe.
  *
  * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
- * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}),
- * and a probe that THROWS (the connector's host deps were never registered, a
- * status read fails) degrades to "not connected" rather than 500-ing the setup
- * page. A runtime-only connector (no catalog descriptor, hence no built-in
- * probe) reads its own `connector-readiness` provider where it registered one,
- * else a disconnected badge — exactly as its card does.
+ * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}). A
+ * probe that THROWS (the connector's host deps were never registered, a status
+ * read fails) leaves the badge disconnected too rather than 500-ing the setup
+ * page, and the answer says that the connection is unknown. A runtime-only
+ * connector (no catalog descriptor, hence no built-in probe) reads its own
+ * `connector-readiness` provider where it registered one, else a disconnected
+ * badge — exactly as its card does.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch
@@ -467,7 +477,7 @@ export async function resolveConnectorBadgeState(
       packageId,
       errorName(err),
     );
-    return { connected: false };
+    return { connected: false, unknown: true };
   }
 }
 

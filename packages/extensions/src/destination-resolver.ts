@@ -84,8 +84,8 @@ export class PublishDestinationNotConfiguredError extends Error {
 // agent_registry_publish in packages/agents/src/mcp/handlers.ts) each carry a
 // catch-based copy of this fallback; hoisting it INSIDE the canonical
 // resolvePublishDestination() gives the UI import path
-// (packages/agents/src/import-agent-core.ts) and publishToRegistry the same
-// behavior without a fourth copy. The handlers' catch blocks are preserved for
+// (packages/agents/src/import-agent-core.ts) the same behavior
+// without a third copy. The handlers' catch blocks are preserved for
 // the non-dev wired-Verdaccio case and simply never fire in dev now.
 //
 // Gated on CINATRA_RUNTIME_MODE === "development" so production keeps the hard

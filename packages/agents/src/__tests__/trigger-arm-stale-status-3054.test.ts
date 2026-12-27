@@ -201,13 +201,9 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
       jobSchedulerId: "sched-3054",
       triggerType: "scheduled",
     });
-    // …and no row is left that could name one.
-    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(TEST_RUN_ID);
-    expect(
-      triggerStore.createOrUpdateRunTrigger.mock.calls.some(
-        ([row]) => row.jobSchedulerId !== null,
-      ),
-    ).toBe(false);
+    // …and no row was ever written, so the schedule there was before, if any, stands.
+    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
+    expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
     // Nothing is mirrored outward for a schedule that did not arm.
     expect(pm.syncRunTriggerPmTask).not.toHaveBeenCalled();
   });
@@ -228,7 +224,8 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
       jobSchedulerId: "sched-3054",
       triggerType: "recurring",
     });
-    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(TEST_RUN_ID);
+    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
+    expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
   });
 
   it("the conversation card's Confirm renders `movedOn` rather than a success", async () => {
@@ -256,14 +253,11 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
     });
 
     expect(result.ok).toBe(false);
-    // The row is NOT deleted — the orphan has to stay nameable, which is the
-    // same shape the stop path relies on: the first tick reads the stamp,
-    // refuses to fire and tears the scheduler down.
+    // No row names the scheduler that stayed: its first tick starts nothing and removes
+    // it (a-changed-schedule-loses-nothing-6981.test.ts). So no row is touched.
+    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
     expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
-    const lastWrite = triggerStore.createOrUpdateRunTrigger.mock.calls.at(-1)?.[0];
-    expect(lastWrite?.jobSchedulerId).toBe("sched-3054");
-    expect(lastWrite?.enabled).toBe(false);
-    expect(triggerStore.stopRunTriggerInDb).toHaveBeenCalledWith(TEST_RUN_ID);
+    expect(triggerStore.stopRunTriggerInDb).not.toHaveBeenCalled();
   });
 
   it("still succeeds when the run is ALREADY armed — the postcondition asks the RUN, not the compare-and-set", async () => {
@@ -335,7 +329,8 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
     let reads = 0;
     store.readAgentRunById.mockImplementation(async () => {
       reads += 1;
-      if (reads > 1) throw new Error("read timed out");
+      // The first read, and the one under the claim, answer; the settlement's does not.
+      if (reads > 2) throw new Error("read timed out");
       return runRow();
     });
 
@@ -356,7 +351,8 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
     let reads = 0;
     store.readAgentRunById.mockImplementation(async () => {
       reads += 1;
-      if (reads > 1) throw new Error("read timed out");
+      // The first read, and the one under the claim, answer; the settlement's does not.
+      if (reads > 2) throw new Error("read timed out");
       return runRow();
     });
 
@@ -375,17 +371,10 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
     });
   });
 
-  it("cancels the scheduler when the FINAL row write fails, so nothing fires behind a reported failure", async () => {
-    // The status settles before this write now, so the run is `armed` when it
-    // throws. The run cannot be un-armed, but the scheduler can be taken back —
-    // and taking it back is what keeps the schedule from firing a run whose
-    // caller was told the call failed.
-    let writes = 0;
-    triggerStore.createOrUpdateRunTrigger.mockImplementation(async () => {
-      writes += 1;
-      if (writes > 1) throw new Error("write failed");
-      return undefined;
-    });
+  it("cancels the scheduler when the row write fails, so nothing fires behind a reported failure", async () => {
+    // The status settles before this write, so the run is `armed` when it throws. The
+    // scheduler is taken back, and the run, which has no schedule, goes back too.
+    triggerStore.createOrUpdateRunTrigger.mockRejectedValue(new Error("write failed"));
 
     await expect(
       setRunTriggerForActor(actor, {
@@ -433,7 +422,7 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
     ).toBe(false);
   });
 
-  it("leaves an IN-FLIGHT run paused at a trigger step alone — its resume rides this very row", async () => {
+  it("leaves an IN-FLIGHT run paused at a trigger step alone: a time cannot start it -6981", async () => {
     currentStatus = "waiting_trigger";
 
     const result = await setRunTriggerForActor(actor, {
@@ -443,7 +432,9 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
       timezone: "UTC",
     });
 
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/already started/i) });
+    expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
+    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
     expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
     expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalled();
   });
@@ -564,40 +555,5 @@ describe("cinatra#3054 — the shared setter does not report a stale status as a
     expect(flip).toBeGreaterThan(-1);
     expect(order.events.indexOf("claim:held")).toBeLessThan(flip);
     expect(order.events.indexOf("claim:released")).toBeGreaterThan(flip);
-  });
-
-  it("reports an orphaned scheduler the row could not NAME, even when the stopped stamp landed", async () => {
-    // The cancel fails, so the repair is the nameable-and-dead row. The naming
-    // write fails and the stamp succeeds: the row then reads stopped but cannot
-    // tell the release job which scheduler to cancel, so a live scheduler
-    // survives and has to be reported as one.
-    stopLandsWhileTheScheduleIsRegistered();
-    schedule.cancelTriggerSchedule.mockImplementation(async () => {
-      throw new Error("redis is unreachable");
-    });
-    triggerStore.createOrUpdateRunTrigger.mockImplementation(async (row: TriggerRowWrite) => {
-      if (row.jobSchedulerId) throw new Error("the row could not be written");
-      return undefined;
-    });
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const result = await setRunTriggerForActor(actor, {
-      runId: TEST_RUN_ID,
-      triggerType: "recurring",
-      cronExpression: "0 9 * * 1",
-      timezone: "UTC",
-    });
-
-    expect(result.ok).toBe(false);
-    expect(result.ok === false && result.error).toBe(ARM_SCHEDULE_REFUSALS.movedOn);
-    // The stamp DID land…
-    expect(triggerStore.stopRunTriggerInDb).toHaveBeenCalledWith(TEST_RUN_ID);
-    // …and the unnameable live scheduler is still reported.
-    expect(
-      errors.mock.calls.some(([first]) =>
-        typeof first === "string" && first.includes("could not be recorded on its row"),
-      ),
-    ).toBe(true);
-    errors.mockRestore();
   });
 });

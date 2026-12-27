@@ -132,7 +132,7 @@ describe("gateAwaitsRendererValue (cinatra#3380)", () => {
 
   // cinatra#5951: the hint is read from the pause's own road (its schema), never
   // from its values, and a setup question has none.
-  // red-first-expect: expected false to be true
+  // It failed first with cinatra#5951.
   it("reads a drawing hint only from the pause's schema, as an object with a string type, and never on a setup question", () => {
     const step = (hint: unknown) => ({ inputSchema: { type: "object", [GATE_DRAWING_HINT]: hint }, reviewTaskId: "wayflow-t-1" });
     const carries = gateCarriesPresentationHint as unknown as (gate: unknown) => boolean;
@@ -149,22 +149,18 @@ describe("gateAwaitsRendererValue (cinatra#3380)", () => {
     expect(carries({ ...step({ type: "card_list", items: [] }), reviewTaskId: "setup-run-1" })).toBe(false);
   });
 
-  // cinatra#5951: a step pause written before the key (no key in its schema)
-  // is read as the previous version read it, from its values; nothing else is.
-  // red-first-expect: expected false to be true
-  it("reads a step pause written before the key the previous way, and no other pause", () => {
+  // cinatra#5971: a pause without the hint key in its schema has no hint; the
+  // old key in its values is an ordinary value.
+  // red-first-expect: expected true to be false
+  it("reads no hint from the values of a pause without the hint key", () => {
     const carries = gateCarriesPresentationHint as unknown as (gate: unknown) => boolean;
     const old = (reviewTaskId: string, presentation: unknown) => ({
       inputSchema: { type: "object" },
       currentValues: { presentation },
       reviewTaskId,
     });
-    expect(carries(old("wayflow-t-1", { type: "card_list", items: [] }))).toBe(true);
-    expect(carries(old("wayflow-t-1", { title: "no type" }))).toBe(false);
-    expect(carries(old("wayflow-t-1", [{ type: "card_list" }]))).toBe(false);
-    // A setup question from before the key never draws a hint.
+    expect(carries(old("wayflow-t-1", { type: "card_list", items: [] }))).toBe(false);
     expect(carries(old("setup-run-1", { type: "card_list", items: [] }))).toBe(false);
-    // Only a step pause took a hint from its values before the key.
     expect(carries(old("recommendation:run-start:run-1", { type: "card_list", items: [] }))).toBe(false);
   });
 

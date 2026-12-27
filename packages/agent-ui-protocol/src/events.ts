@@ -97,7 +97,7 @@ export type InterruptEvent = BaseAgUiEvent & {
   runId: string;
   /** JSON Schema describing the input the renderer needs. */
   schema: Record<string, unknown>;
-  /** Namespaced renderer ID, e.g. "@cinatra-ai/email-delivery-agent:send-confirmation". */
+  /** Namespaced renderer ID, e.g. "@scope/agent:local-id". */
   xRenderer: string;
   /**
    * Current field values pre-populated for the renderer. Empty object when none.
@@ -586,8 +586,8 @@ export function readResumeEntries(
 // carrier because every road stores it whole (the interrupt, the durable gate
 // row, the polled context, the run stream), like the host's other `x-` keys.
 // Only the host writes the key: a schema source that already holds it loses it.
-// On a step pause the key is always there, the hint or null, so its absence
-// marks a pause written before the key existed.
+// On a step pause the key is always there, the hint or null. A pause without it
+// has no hint (cinatra#5971).
 // ---------------------------------------------------------------------------
 
 /** Schema key under which the host hands a paused step's drawing hint. */
@@ -602,20 +602,9 @@ export function readDrawingHint(value: unknown): GateDrawingHint | null {
   return typeof (value as { type?: unknown }).type === "string" ? (value as GateDrawingHint) : null;
 }
 
-/**
- * `true` when a pause's schema holds GATE_DRAWING_HINT as its own key, the hint
- * or null. The host writes the key on every step pause it emits, so a step pause
- * without it was written before the key existed (`gateDrawingHint` in the agents
- * package reads such a pause the previous way).
- */
-export function gateSchemaHasDrawingHintKey(schema: unknown): boolean {
-  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
-  return Object.prototype.hasOwnProperty.call(schema, GATE_DRAWING_HINT);
-}
-
 /** The drawing hint a pause's schema carries under GATE_DRAWING_HINT, or null. */
 export function readGateDrawingHint(schema: unknown): GateDrawingHint | null {
   if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return null;
-  if (!gateSchemaHasDrawingHintKey(schema)) return null;
+  if (!Object.prototype.hasOwnProperty.call(schema, GATE_DRAWING_HINT)) return null;
   return readDrawingHint((schema as Record<string, unknown>)[GATE_DRAWING_HINT]);
 }

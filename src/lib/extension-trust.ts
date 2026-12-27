@@ -9,8 +9,8 @@
 //   2. its tarball integrity was verified (SRI matched the recorded digest);
 //   3. its resolved registry host is in `trustedActivationHosts` — sourced ONLY
 //      from the deployment's `publicRegistryUrl` (the marketplace), NEVER the
-//      instance's own publish target (see extension-trust-config.ts). An
-//      instance-local / private-Verdaccio host is simply absent → denied;
+//      instance's own publish target (see extension-trust-config.ts). This
+//      factor is asked of a package WITHOUT a verified signature (cinatra#5565);
 //   4. EITHER a cryptographic signature verified against a host-trusted key
 //      (`trusted-signed` — the vendor-agnostic root), OR — ONLY when the operator
 //      has explicitly opted in via `allowMarketplaceBootstrapTrust`
@@ -31,6 +31,14 @@
 // the privileged tier. The input is opt-IN per call and absent by default, so no
 // registry-road classification can reach it: only the supplied pipeline entry
 // passes it.
+//
+// A VERIFIED SIGNATURE ANSWERS THE ORIGIN (cinatra#5565). For a package whose
+// signature verified against a host-trusted key, the registry address plays NO
+// role: not its host, not whether it parses, not whether the deployment names a
+// marketplace host. The signature covers the bytes, the name and the version, and
+// the key is the operator's own configuration. With no trusted key configured no
+// signature verifies, so an instance without that configuration stays closed. A
+// package without a verified signature is judged by its origin as before.
 //
 // A signed marketplace artifact verified against a host-configured key is NOT
 // untrusted code — the signature is the boundary that lets ANY marketplace vendor
@@ -145,8 +153,8 @@ const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", truste
  *   persistedTrustDecision === false                 → untrusted (revoked — wins)
  *   !integrityVerified                               → untrusted
  *   persistedTrustDecision !== true                  → untrusted (before host/sig)
- *   host ∉ trustedActivationHosts && !operatorSuppliedOrigin && !instanceLocal
- *                                                    → untrusted (config-driven; local host absent → denied)
+ *   signatureVerified !== true && host ∉ trustedActivationHosts
+ *     && !operatorSuppliedOrigin && !instanceLocal   → untrusted (config-driven; local host absent → denied)
  *   signatureVerified === false                      → untrusted (tampered / wrong key)
  *   signatureVerified === true                       → trusted-signed
  *   else && operatorSuppliedOrigin                   → trusted-bootstrap (the supplied road's own standing)
@@ -188,7 +196,11 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
     host === local.host.toLowerCase() &&
     /^@[^/]+$/.test(local.scope) &&
     input.packageName.startsWith(`${local.scope}/`);
-  if (!operatorSupplied && !instanceLocal && (!host || !allow.includes(host))) {
+  const onActivationHost = host !== null && allow.includes(host);
+  // cinatra#5565: a signature verified against a host-trusted key answers the
+  // origin by itself. The registry address plays no role for such a package.
+  const signedByTrustedKey = input.signatureVerified === true;
+  if (!operatorSupplied && !instanceLocal && !signedByTrustedKey && !onActivationHost) {
     return untrusted(
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,
     );
@@ -204,7 +216,10 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
     return {
       tier: "trusted-signed",
       trusted: true,
-      reason: "verified signature from a trusted activation host (integrity + persisted decision)",
+      reason:
+        operatorSupplied || onActivationHost
+          ? "verified signature from a trusted activation host (integrity + persisted decision)"
+          : "verified signature from a key this host trusts (integrity + persisted decision)",
     };
   }
   // No signature present, and the bytes came from the operator-supplied road: the

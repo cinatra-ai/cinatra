@@ -162,7 +162,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative, sep } from "node:path";
-import { compareFloorWithBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, floorComparisonBase, readBaseFloor, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
@@ -1041,6 +1041,8 @@ async function main() {
 
   const baseline = existsSync(BASELINE_FILE) ? JSON.parse(readFileSync(BASELINE_FILE, "utf8")) : {};
   let baselineAbsentOnBase = false;
+  // The tool-owner class is compared with the same commit as the other classes.
+  let toolGuardEnv = process.env;
 
   // Base-ref ratchet: block the regenerate-to-pass bypass (add an undeclared
   // produces edge + `--write-baseline` in the same PR). Mirrors the sibling
@@ -1068,17 +1070,19 @@ async function main() {
       );
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // ref resolves but the file is absent → this PR introduces the gate
+    // The commit is chosen first: the merge base when the base moved and the
+    // change left the baseline as it was. Only the copy at the chosen commit is
+    // judged. A base branch without the file stays the gate's own bootstrap.
+    const chosen = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const tip = readBaseFloor(REPO_ROOT, baseRef, BASELINE_REL, "object");
+    const ref = tip.absent ? baseRef : chosen;
+    const base = ref === baseRef ? tip : readBaseFloor(REPO_ROOT, ref, BASELINE_REL, "object");
+    toolGuardEnv = { ...process.env, EXTENSION_PRODUCES_DEPS_BASE: ref };
+    if (base.problem !== undefined) {
+      console.error(`[extension-produces-deps] FAIL — ${base.problem}. Failing closed.`);
+      process.exit(1);
     }
-    if (baseText === null) {
+    if (base.absent) {
       baselineAbsentOnBase = true;
       console.log(
         `[extension-produces-deps] gate bootstrap: ${FINDING_CLASSES.reduce((n, c) => n + countPairs(baseline[c]), 0)} ` +
@@ -1086,20 +1090,20 @@ async function main() {
           `the growth guard; every later addition fails).`,
       );
     } else {
-      const baseJson = JSON.parse(baseText);
+      const baseJson = base.value;
       const grew = [];
       for (const cls of FINDING_CLASSES) {
         const res = classGrowth(baseJson, baseline, cls);
         if (res.bootstrap !== null) {
           console.log(
             `[extension-produces-deps] ${cls} class bootstrap: ${res.bootstrap} grandfathered entries (class absent ` +
-              `from ${baseRef}; the one-time introducing write is exempt from the growth guard).`,
+              `from ${ref}; the one-time introducing write is exempt from the growth guard).`,
           );
         }
         for (const pair of res.grew) grew.push(`[${cls}] ${pair}`);
       }
       if (grew.length) {
-        console.error(`[extension-produces-deps] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
+        console.error(`[extension-produces-deps] FAIL — committed baseline GREW vs ${ref} (regenerate-to-pass bypass):`);
         for (const g of grew) console.error(`  + ${g}`);
         process.exit(1);
       }
@@ -1122,6 +1126,7 @@ async function main() {
       parse: (text) => JSON.parse(text),
       grown: toolClassGrowth,
       repoRoot: REPO_ROOT,
+      env: toolGuardEnv,
     });
     toolGuardOk = reportFloorGuard(guard);
     if (guard.baseFloor !== undefined) {

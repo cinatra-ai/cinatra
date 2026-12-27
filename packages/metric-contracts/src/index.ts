@@ -4,5 +4,6 @@ export type {
   LlmUsageOperation,
   ApolloUsageEvent,
   GraphitiUsageEvent,
+  ServiceUsageEvent,
 } from "./events";
 export { emitUsageEvent, onUsageEvent } from "./bus";

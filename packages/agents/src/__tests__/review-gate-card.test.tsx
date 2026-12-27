@@ -47,6 +47,7 @@ afterEach(() => {
   // cinatra#2713 — a test that installs fake timers to cross the island's
   // bounded timeout must not leak them into the next test.
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const VIEW = {
@@ -416,7 +417,6 @@ describe("§III the target island", () => {
     // EXACTLY these three tokens. `allow-downloads` is the one permission the
     // owner added (cinatra#3459): the download links the island draws are dead
     // without it. Anything more would widen what a type renderer may do.
-    // red-first-expect: expected 'allow-scripts allow-same-origin' to be
     expect(frame.getAttribute("sandbox")).toBe(
       "allow-scripts allow-same-origin allow-downloads",
     );
@@ -541,6 +541,191 @@ describe("§III the target island", () => {
     expect(
       container.querySelector('[data-conformance-id="review-target-island-timeout"]'),
     ).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------
+  // cinatra#6757 — the initial-response bound of a LAZY frame runs from the
+  // moment the frame comes into view, because the browser may not have
+  // requested it before that.
+  // ---------------------------------------------------------------------
+
+  /** A controlled `IntersectionObserver`: nothing is in view until `report`. */
+  function controlIntersection() {
+    const live = new Map<IntersectionObserverCallback, Element>();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private readonly callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          live.set(this.callback, target);
+        }
+        disconnect() {
+          live.delete(this.callback);
+        }
+      },
+    );
+    return {
+      report(isIntersecting: boolean) {
+        act(() => {
+          for (const [callback, target] of [...live]) {
+            callback(
+              [{ isIntersecting, target } as unknown as IntersectionObserverEntry],
+              {} as IntersectionObserver,
+            );
+          }
+        });
+      },
+    };
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  async function renderLazyCard() {
+    vi.useFakeTimers();
+    mockResolve({ state: "pending", canDecide: true, canComment: true });
+    const { container } = renderOn("chat_thread");
+    await advance(0);
+    expect(container.querySelector("iframe")?.getAttribute("loading")).toBe("lazy");
+    return container;
+  }
+
+  const loadState = (container: HTMLElement) =>
+    island(container).getAttribute("data-island-load-state");
+
+  it("a lazy frame that never comes into view keeps loading, never the retry panel", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    // The observer's first answer for an off-screen frame.
+    view.report(false);
+    await advance(60_000);
+    expect(loadState(container)).toBe("loading");
+    expect(
+      container.querySelector('[data-conformance-id="review-target-island-timeout"]'),
+    ).toBeNull();
+  });
+
+  it("the bound of a lazy frame runs from its first time in view, once", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    await advance(30_000);
+    expect(loadState(container)).toBe("loading");
+
+    view.report(true);
+    await advance(6_000);
+    // Leaving the view and coming back does not start the clock again.
+    view.report(false);
+    view.report(true);
+    await advance(5_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("a lazy frame scrolled into view after twelve seconds loads and shows the content, no retry panel", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    const frame = container.querySelector("iframe")!;
+    await advance(20_000);
+    expect(loadState(container)).toBe("loading");
+    // The frame the browser will fetch is still the mounted one.
+    expect(container.querySelector("iframe")).toBe(frame);
+    view.report(true);
+    await advance(500);
+    fireEvent.load(frame);
+    expect(loadState(container)).toBe("loaded");
+    await advance(30_000);
+    expect(loadState(container)).toBe("loaded");
+    expect(
+      container.querySelector('[data-conformance-id="review-target-island-timeout"]'),
+    ).toBeNull();
+  });
+
+  it("a lazy frame that loads before it comes into view is loaded", async () => {
+    controlIntersection();
+    const container = await renderLazyCard();
+    fireEvent.load(container.querySelector("iframe")!);
+    expect(loadState(container)).toBe("loaded");
+    await advance(30_000);
+    expect(loadState(container)).toBe("loaded");
+  });
+
+  it("a lazy frame that reports ready before it comes into view gets the idle bound", async () => {
+    controlIntersection();
+    const container = await renderLazyCard();
+    await advance(20_000);
+    const frame = container.querySelector("iframe")!;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { channel: "cinatra-review-island-progress", type: "island-ready", attempt: 0 },
+          origin: window.location.origin,
+          source: frame.contentWindow,
+        }),
+      );
+    });
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("a retry of a lazy frame gets its full budget from its own time in view", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    view.report(true);
+    await advance(12_000);
+    expect(loadState(container)).toBe("timed-out");
+
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await advance(5_000);
+    view.report(true);
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("an eager (credentialed) frame times out from its mount, with no time in view", async () => {
+    controlIntersection();
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ...(reviewEnvelope({ state: "pending", canDecide: true, canComment: true }) as object),
+            islandSrc: `${REVIEW_TARGET_ISLAND_PATH}?ref=${encodeURIComponent(VIEW.ref)}&ic=AAAA-sealed-BBBB`,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    ) as unknown as typeof fetch;
+    const { container } = render(
+      <LifecycleCardSurfaceProvider
+        host="site_widget"
+        auth={WIDGET_AUTH}
+        frame={{ assistant: "wordpress", instanceId: "inst-1" }}
+      >
+        <ReviewGateCard view={VIEW} />
+      </LifecycleCardSurfaceProvider>,
+    );
+    await advance(0);
+    expect(container.querySelector("iframe")?.getAttribute("loading")).toBe("eager");
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("without an IntersectionObserver a lazy frame times out from its mount", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const container = await renderLazyCard();
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
   });
 
   it("no layout shift: loading, loaded and timed-out all hold the SAME clamped height", async () => {

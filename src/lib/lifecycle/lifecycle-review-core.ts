@@ -37,6 +37,7 @@
 import {
   normalizeReviewTargets,
   type ArtifactReviewTarget,
+  type ReviewAnswerEntry,
 } from "@/lib/artifacts/artifact-review-target";
 
 import {
@@ -337,6 +338,14 @@ export type DeclaredReviewDecision =
       readonly review: true;
       readonly targets: readonly ArtifactReviewTarget[];
       readonly reason: string;
+      /**
+       * What the answer of the step states, in the order the step named it: `targets`
+       * and the artifacts whose review a person's setting takes away while the others
+       * keep theirs (cinatra#6846), by the same rule as `waived` below. Absent when no
+       * review is taken away. A target dropped for another reason (an agent's own
+       * declared skip) is not in it.
+       */
+      readonly answerOrder?: readonly ReviewAnswerEntry[];
     }
   /**
    * No review. The caller falls open to its ordinary human gate — the run is a
@@ -353,6 +362,11 @@ export type DeclaredReviewDecision =
    * throws.
    */
   | { readonly review: false; readonly why: string; readonly waived: boolean };
+
+/** THE PERSON'S WAIVER, told from every other decline by the policy's own answer: an
+ * organization bound that forbids the review, or a waiver of the run's scope. */
+const isWaived = (decision: PolicyDecision): boolean =>
+  (decision.outcome === "forbidden" && decision.decidedBy === "org-bound") || decision.decidedBy === "waiver";
 
 /**
  * Decide a declared review from a proved binding and one policy answer per
@@ -390,9 +404,10 @@ export function decideDeclaredReview(input: {
     };
   }
   const firing: ArtifactReviewTarget[] = [];
+  const answerOrder: ReviewAnswerEntry[] = [];
   let firedReason: string | null = null;
-  binding.targets.forEach((target, i) => {
-    const decision = input.perTarget[i];
+  binding.targets.forEach((target, index) => {
+    const decision = input.perTarget[index];
     // NO ANSWER IS NOT A REFUSAL. A caller that resolved fewer answers than
     // targets has failed to decide, not decided against — and dropping a target
     // for a resolver fault would quietly narrow what a person reviews. The
@@ -400,7 +415,10 @@ export function decideDeclaredReview(input: {
     // as an unfiltered target rather than an invisible omission.
     if (decision === undefined || decision.fired) {
       firing.push(target);
+      answerOrder.push({ ...target, waived: false });
       if (decision?.fired && firedReason === null) firedReason = decision.reason;
+    } else if (isWaived(decision)) {
+      answerOrder.push({ ...target, waived: true });
     }
   });
   if (firing.length === 0) {
@@ -410,22 +428,17 @@ export function decideDeclaredReview(input: {
       why: first
         ? `the policy opens no review for this work: ${first.reason}`
         : "no policy answer was resolved for the named artifacts",
-      // THE PERSON'S WAIVER, told from every other decline by the policy's own
-      // answer, for every target: an organization bound that forbids the review, or
-      // a waiver of the run's scope.
+      // The person's waiver, for every target.
       waived:
         input.perTarget.length === binding.targets.length &&
         input.perTarget.length > 0 &&
-        input.perTarget.every(
-          (decision) =>
-            (decision.outcome === "forbidden" && decision.decidedBy === "org-bound") ||
-            decision.decidedBy === "waiver",
-        ),
+        input.perTarget.every(isWaived),
     };
   }
   return {
     review: true,
     targets: firing,
     reason: firedReason ?? "the policy opens a review for this work",
+    ...(answerOrder.some((entry) => entry.waived) ? { answerOrder } : {}),
   };
 }

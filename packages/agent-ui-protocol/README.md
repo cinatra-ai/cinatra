@@ -80,7 +80,9 @@ declarations under `metadata.cinatra`:
 
 **Choice.** `rowsFrom` names an input of the step. Its value is a list of `{ "id", "title", "detail" }`; `detail` is
 optional and each `id` occurs once. `selection` is `one` or `several`. An empty list draws `emptyText`. A value that is no
-such list, or a list with fewer rows than `minSelected`, draws `errorText`. The run's step card draws its own Continue in
+such list, or a list with fewer rows than `minSelected`, is a failed read: the host draws its own message, `This list
+could not be read.`, never a text of the agent. The key `errorText` is still accepted and is not read. Next stage:
+remove the key once the agents that declare it no longer do. The run's step card draws its own Continue in
 place of the surface's submit button, so `submitLabel` is not seen there. The compiler refuses a choice on a step of a
 subflow and on a step that also declares a review.
 
@@ -94,8 +96,7 @@ subflow and on a step that also declares a review.
     "minSelected": 1,
     "question": "Which one?",
     "submitLabel": "Use it",
-    "emptyText": "There is nothing to choose from.",
-    "errorText": "The list cannot be read."
+    "emptyText": "There is nothing to choose from."
   }
 }
 ```

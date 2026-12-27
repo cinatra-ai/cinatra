@@ -47,8 +47,9 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // `responseText` is the STRUCTURALLY-DISTINCT typed envelope the decision core
 // built (an approve envelope stamps `approved:true`; a reject envelope carries
 // NO `approved` key and `review.decision === "rejected"`). The worker forwards
-// that text verbatim as the WayFlow resume message, so a reject can never travel
-// the approve wire.
+// that text as the WayFlow resume message, every field unchanged, so a reject can
+// never travel the approve wire. It adds one part, `review.artifacts`: the decision
+// on each artifact of the review step (cinatra#6846, declared-review-decisions.ts).
 // ---------------------------------------------------------------------------
 
 import {
@@ -86,6 +87,7 @@ import {
   declaredReviewFamilyState,
   isDeclaredReviewTaskId,
 } from "@/lib/artifacts/artifact-review-target";
+import { withReviewedArtifacts } from "@/lib/artifacts/artifact-review-rejection";
 import { isAutoReviewTaskId, isRepairSuccessorTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { laterDeclaredPause } from "./declared-review-pause";
 
@@ -576,7 +578,12 @@ async function deliverWayflowResume(
       const { written } = await updateAgentRunA2ATaskId(run.id, taskId, { pauseClaimToken: pause.token });
       if (!written) return null;
     }
-    // Deliver the typed decision verbatim as the WayFlow resume message. Dynamic
+    // cinatra#6846: the stored answer names one artifact; the flow also gets the
+    // decision on each artifact of the step. The reviews are settled here (the family
+    // check above), so a re-send reads the same.
+    const { readReviewedArtifacts } = await import("./declared-review-decisions");
+    const answerText = withReviewedArtifacts(responseText, await readReviewedArtifacts({ runId: run.id, reviewTaskId }));
+    // Deliver the typed decision as the WayFlow resume message. Dynamic
     // import mirrors review-task-actions.ts (circular-dep avoidance:
     // agents ← @cinatra-ai/a2a ← mcp-server ← agent-builder).
     const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
@@ -588,7 +595,7 @@ async function deliverWayflowResume(
     // #1193 resume carrier: mint this leg's per-run credential and persist its hash
     // BEFORE the blocking sendTask, then carry the RAW token in the A2A message
     // METADATA. Metadata is required here rather than the text: this path delivers
-    // the typed decision VERBATIM by contract, so the text cannot be wrapped.
+    // the typed decision by contract, so the text cannot be wrapped.
     //
     // Rotation is ADDITIVE (agent_run_tokens keeps earlier legs valid), which
     // matters most on THIS path — delivery is at-least-once by design, so a lease
@@ -599,7 +606,7 @@ async function deliverWayflowResume(
     // cinatra#4150 (A5): the hold read again under the claim and before the send. A
     // decision parked after the first read above refuses the send.
     if (recheckHold) await recheckPublishHoldUnderClaim(run.id);
-    return { client: preWireClient, resumeMetadata: metadata };
+    return { client: preWireClient, resumeMetadata: metadata, answerText };
   };
   let ready: Awaited<ReturnType<typeof preWire>>;
   try {
@@ -621,7 +628,7 @@ async function deliverWayflowResume(
     // cleared it: nothing to give back, nothing moved.
     return deferIntent(gateId, leaseToken, run.id, "lost the pause claim before its fence");
   }
-  const { client, resumeMetadata } = ready;
+  const { client, resumeMetadata, answerText } = ready;
 
   // THE FENCE: the claim of the run, under the live pause claim and this intent's
   // lease, bound to the gate read above. It starts a leg of the run's execution
@@ -705,7 +712,7 @@ async function deliverWayflowResume(
           // redelivery cases.
           messageId: `artifact-review-resume-${gateId}`,
           contextId: run.a2aContextId,
-          parts: [{ kind: "text", text: responseText }],
+          parts: [{ kind: "text", text: answerText }],
         },
         configuration: { acceptedOutputModes: ["text"] },
       });

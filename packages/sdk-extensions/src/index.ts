@@ -50,6 +50,7 @@ export type {
   HostUsageEvent,
   HostLlmUsageEvent,
   HostApolloUsageEvent,
+  HostServiceUsageEvent,
   ExtensionHostContext,
   HostPortName,
   HostPortTier,
@@ -784,6 +785,7 @@ export type {
   AppointmentScheduleEntry,
   AppointmentSchedulesProvider,
 } from "./appointment-schedules-contract";
+export type { ModelPriceListRow, ModelPriceListProvider } from "./model-price-list-contract";
 
 // Provider shapes for four capability ids (SDK ABI 2.13.0, cinatra#5329 S1,
 // S2, S3, S5): `connector-readiness`, `connection-service-setup`,

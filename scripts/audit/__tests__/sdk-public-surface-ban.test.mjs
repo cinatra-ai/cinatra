@@ -83,8 +83,8 @@ test("findLeaks does NOT flag legitimate author value exports", () => {
   assert.deepEqual(leaks, []);
 });
 
-test("FENCED_CONSTANTS lists exactly 22 known host capability ids", () => {
-  assert.equal(FENCED_CONSTANTS.length, 22);
+test("FENCED_CONSTANTS lists exactly 23 known host capability ids", () => {
+  assert.equal(FENCED_CONSTANTS.length, 23);
 });
 
 // ---------------------------------------------------------------------------

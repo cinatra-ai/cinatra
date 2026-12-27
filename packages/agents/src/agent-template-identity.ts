@@ -390,8 +390,8 @@ export async function claimAgentTemplateIdentity<TCreated>(
 // readAgentTemplateOrigin — used by resolveInstallEnvironment to determine
 // which registry URL + routing topology to use for a given extension.
 //
-// updateAgentTemplateOrigin — called by every publish path (publishToRegistry,
-// handleAgentBuilderGitPublish, importAgentTemplateCore) after a successful
+// updateAgentTemplateOrigin — called by the publish paths
+// (handleAgentBuilderGitPublish, importAgentTemplateCore) after a successful
 // publish to persist coordinates. Tokens MUST NOT appear in origin; the caller
 // writes only an opaque destinationId.
 //
@@ -453,44 +453,6 @@ export async function updateAgentTemplateOrigin(
   const written = await db
     .update(agentTemplates)
     .set({ origin })
-    .where(claimedByPackageName(packageName, claim))
-    .returning({ id: agentTemplates.id });
-  if (written.length === 0) await assertRowMissingOrThrowConflict(packageName);
-}
-
-/**
- * Updates the visibility field on the origin JSONB of an agent_templates row
- * after a successful promotion.
- *
- * Preserves all other origin fields (importedFrom, version, scope, etc.).
- * Current behavior supports only private→public. Callers are responsible for
- * enforcing that direction; this helper does NOT guard direction.
- *
- * Called exclusively by promoteExtensionToPublicAction after a successful
- * registry publish.
- */
-export async function updateAgentTemplateVisibility(
-  packageName: string,
-  visibility: "public" | "private",
-  registryUrl: string,
-  claim: AgentTemplateIdentityClaim,
-): Promise<void> {
-  const existing = await readAgentTemplateOrigin(packageName);
-  if (!existing) {
-    throw new Error(`No origin row found for package ${packageName}`);
-  }
-  const updated: ExtensionOrigin = {
-    ...existing,
-    visibility,
-    // When promoting to public, clear the private destinationId; it is no
-    // longer the routing destination. When demoting (future), callers must
-    // supply the destinationId explicitly.
-    destinationId: visibility === "private" ? existing.destinationId : null,
-    registryUrl,
-  };
-  const written = await db
-    .update(agentTemplates)
-    .set({ origin: updated })
     .where(claimedByPackageName(packageName, claim))
     .returning({ id: agentTemplates.id });
   if (written.length === 0) await assertRowMissingOrThrowConflict(packageName);

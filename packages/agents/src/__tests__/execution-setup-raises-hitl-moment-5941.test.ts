@@ -38,6 +38,12 @@ const triggerStoreMock = vi.hoisted(() => ({
   readRunTriggerByRunId: vi.fn(async (): Promise<{ triggerType: string } | null> => null),
 }));
 vi.mock("../trigger-store", () => triggerStoreMock);
+// The setup hand-off decides under the trigger claim (cinatra#6940); here nobody else asks for it.
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (_runId: string, body: (live: unknown) => Promise<unknown>) =>
+    body(await triggerStoreMock.readRunTriggerByRunId()),
+}));
 vi.mock("../agent-run-serde", async (orig) => ({
   ...(await orig<typeof import("../agent-run-serde")>()),
   assertAgentRunScopeAuthorized: vi.fn(async () => undefined),

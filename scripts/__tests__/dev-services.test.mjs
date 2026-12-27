@@ -2,7 +2,18 @@
 // declare, and refuses a file that reaches beyond its own folder or beyond this
 // machine. No Docker here: the runner is replaced.
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +99,8 @@ function start(options = {}) {
   const code = startDeclaredDevServices({
     repoRoot: root,
     env: { COMPOSE_PROJECT_NAME: "core" },
-    run: (args, cwd) => {
+    run: (args, cwd, override) => {
+      options.onRun?.(args, override);
       runs.push({ args, cwd });
       return options.status ?? 0;
     },
@@ -181,6 +193,156 @@ describe("starting what the cloned connectors declare", () => {
     const name = nameOf();
     checkout({ "a-connector": { cinatra: { kind: "connector", devServices: FILE }, files: { [FILE]: compose(name) } } });
     expect(readDeclaredDevServices(root, env)[0].problems?.join("\n")).toMatch(/already used by the application itself/);
+  });
+});
+
+describe("a mount that means a development app", () => {
+  const folder = () => path.join(root, "extensions/acme/a-connector/dev-services");
+  const PLUGIN = { "@acme/acme-plugin": "dev/plugin" };
+
+  /** A connector that mounts `mount`, and the apps `{ name: path }` in the root manifest. */
+  function connector(mount = "./acme-plugin:/plugins/acme", apps = PLUGIN) {
+    const text = compose().replace("./init:/docker-entrypoint-initdb.d:ro", mount);
+    checkout({ "a-connector": { cinatra: { kind: "connector", devServices: FILE }, files: { [FILE]: text } } });
+    const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+    manifest.cinatra.devApps = Object.fromEntries(
+      Object.entries(apps).map(([name, at]) => [name, { url: "https://example.test/none.git", path: at }]),
+    );
+    write("package.json", JSON.stringify(manifest));
+  }
+  /** The clone of an app: a git folder, `plugin.php` and `src/app.php`. */
+  function clone(at = "dev/plugin") {
+    for (const dir of [".git", "src"]) mkdirSync(path.join(root, at, dir), { recursive: true });
+    write(`${at}/plugin.php`, "the app");
+    write(`${at}/src/app.php`, "in src");
+  }
+  /** What a developer put at the place the compose file names. */
+  function folderBesideTheFile() {
+    mkdirSync(path.join(folder(), "acme-plugin"));
+    writeFileSync(path.join(folder(), "acme-plugin", "plugin.php"), "mine");
+  }
+  /** Every entry of the checkout, no link followed: identity, mode, time, and bytes or link text. */
+  const tree = (dir = root) =>
+    readdirSync(dir).flatMap((name) => {
+      const at = path.join(dir, name);
+      const found = lstatSync(at);
+      const content = found.isFile() ? readFileSync(at, "base64") : found.isSymbolicLink() ? readlinkSync(at) : "";
+      return [[at, found.ino, found.mode, found.mtimeMs, content], ...(found.isDirectory() ? tree(at) : [])];
+    });
+
+  /** A run that must start, and write nothing. `entry` is read in the mounted folder at the moment of the call. */
+  function started(entry) {
+    const before = tree();
+    let call;
+    const { code, runs, output } = start({
+      onRun: (args, override) => {
+        expect(override).toEqual(expect.any(String));
+        const { services } = JSON.parse(override);
+        const [mount] = services.db.volumes;
+        const content = readFileSync(path.join(mount.source.replaceAll("$$", () => "$"), entry), "utf8");
+        call = { args, services, mount, content };
+      },
+    });
+    expect({ code, started: runs.length }).toEqual({ code: 0, started: 1 });
+    expect(tree()).toEqual(before);
+    return { ...call, output };
+  }
+  /** A run that must refuse: nothing starts, and nothing in the whole checkout changes. */
+  function refused() {
+    const before = tree();
+    const { code, runs, output } = start();
+    expect({ code, runs }).toEqual({ code: 1, runs: [] });
+    expect(tree()).toEqual(before);
+    expect(output).toContain("REFUSED @acme/a-connector: nothing of it was started.");
+    return output;
+  }
+
+  it("mounts the clone itself at the same target, and writes nothing", () => {
+    connector();
+    clone();
+    const { args, services, content, output } = started("plugin.php");
+    expect(content).toBe("the app");
+    const file = path.join(folder(), "compose.yml");
+    expect(args.slice(0, 8)).toEqual(["compose", "-p", "acme-demo", "-f", file, "-f", "-", "up"]);
+    const source = path.join(root, "dev/plugin");
+    const volumes = [
+      { type: "bind", source, target: "/plugins/acme", read_only: false, bind: { create_host_path: false } },
+    ];
+    expect(services).toEqual({ db: { volumes }, web: { volumes } }); // `web` has the mounts of `db` by a merge key
+    expect(output).toContain(`./acme-plugin is ${source}, from the clone of @acme/acme-plugin`);
+  });
+
+  it("mounts a folder inside the app, read-only when the file says so, also with a last `/` in the target", () => {
+    connector("./acme-plugin/src:/plugins/acme/:ro");
+    clone();
+    const { mount, content } = started("app.php");
+    expect(content).toBe("in src");
+    expect(mount).toMatchObject({ source: path.join(root, "dev/plugin/src"), target: "/plugins/acme", read_only: true });
+  });
+
+  it("mounts the clone also when the folder beside the file exists, and leaves that folder alone", () => {
+    connector();
+    clone();
+    folderBesideTheFile();
+    expect(started("plugin.php").content).toBe("the app");
+  });
+
+  it("takes an app with a link that leads nowhere as it is, and doubles a `$` in the path for Compose", () => {
+    connector(undefined, { "@acme/acme-plugin": "dev/a$b" });
+    clone("dev/a$b");
+    symlinkSync("plugin.php/../src", path.join(root, "dev/a$b/unused"));
+    const { mount, content } = started("plugin.php");
+    expect({ source: mount.source, content }).toEqual({ source: path.join(root, "dev/a$$b"), content: "the app" });
+  });
+
+  it("adds no second file when no mount means an app", () => {
+    connector("./init:/init");
+    clone();
+    let call;
+    expect(start({ onRun: (args, override) => (call = { args, override }) }).code).toBe(0);
+    expect(call.override).toBeNull();
+    expect(call.args.filter((arg) => arg === "-f")).toHaveLength(1);
+  });
+
+  it("refuses a missing clone, also when the folder beside the file has content", () => {
+    connector();
+    const reason = /the clone of @acme\/acme-plugin is missing at dev\/plugin; run `pnpm setup:dev` first/;
+    expect(refused()).toMatch(reason);
+    folderBesideTheFile();
+    expect(refused()).toMatch(reason);
+    mkdirSync(path.join(root, "dev/plugin/.git"), { recursive: true });
+    expect(refused()).toMatch(reason);
+  });
+
+  it("refuses a mounted path that the clone does not have, or has only as a link that leads nowhere", () => {
+    connector("./acme-plugin/lib:/plugins/acme");
+    clone();
+    const reason = /@acme\/acme-plugin has no lib in its clone at dev\/plugin/;
+    expect(refused()).toMatch(reason);
+    symlinkSync("plugin.php/../src", path.join(root, "dev/plugin/lib"));
+    expect(refused()).toMatch(reason);
+  });
+
+  it("refuses a mounted folder that is empty in the clone, as a submodule is that nobody fetched", () => {
+    connector("./acme-plugin/lib:/plugins/acme");
+    clone();
+    mkdirSync(path.join(root, "dev/plugin/lib"));
+    expect(refused()).toMatch(/lib is empty in the clone of @acme\/acme-plugin at dev\/plugin/);
+  });
+
+  it("refuses a mounted path that is a link out of the clone", () => {
+    connector("./acme-plugin/lib:/plugins/acme");
+    clone();
+    mkdirSync(path.join(root, "outside"));
+    symlinkSync("../../outside", path.join(root, "dev/plugin/lib"));
+    expect(refused()).toMatch(/lib leads out of the clone of @acme\/acme-plugin at dev\/plugin/);
+  });
+
+  it("refuses a mount that can mean two apps", () => {
+    connector(undefined, { ...PLUGIN, "@other/acme-plugin": "dev/other" });
+    clone();
+    clone("dev/other");
+    expect(refused()).toMatch(/the mount \.\/acme-plugin can mean @acme\/acme-plugin or @other\/acme-plugin/);
   });
 });
 
@@ -399,13 +561,16 @@ describe("scripts/setup.sh", () => {
   const setup = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "setup.sh"), "utf8");
   const at = setup.search(/^ *node .*scripts\/dev-services\.mjs/m);
 
-  it("starts the declared services after the clone and the install, on a demo install only", () => {
+  it("starts the declared services after the clones and the install, on a demo install only", () => {
     const clone = setup.indexOf("node scripts/ci/sync-dev-extensions.mjs --pinned");
     const install = setup.indexOf("\npnpm install\n");
     expect(clone).toBeGreaterThan(-1);
     expect(install).toBeGreaterThan(clone);
     expect(at).toBeGreaterThan(install);
-    expect(at).toBeLessThan(setup.indexOf("pnpm setup:dev 2>&1"));
+    // `pnpm setup:dev` clones the development apps, which the services mount.
+    const apps = setup.indexOf("\n  pnpm setup:dev 2>&1");
+    expect(apps).toBeGreaterThan(install);
+    expect(at).toBeGreaterThan(apps);
     const guard = setup.slice(setup.lastIndexOf("\nif ", at), at);
     expect(guard).toContain('if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then');
   });

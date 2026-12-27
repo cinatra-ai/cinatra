@@ -545,13 +545,21 @@ type IslandLoadState = "loading" | "loaded" | "timed-out" | "empty";
  * Restarted on every retry and on every new `src` — a different target
  * document gets its own full budget, never the remainder of the last one's.
  *
- * KNOWN RESIDUAL: the iframe below keeps `loading="lazy"` (a chat thread can
- * mount several of these off screen at once), so a card that never scrolls
- * into view can reach this bound before the browser has even started
- * fetching it. The bug this slice fixes is the ON-SCREEN island painting
- * blank while it loads (the proof round's evidence); gating the timer on
- * real intersection is a further refinement the acceptance criteria here do
- * not ask for, and is left as a follow-up rather than folded in silently.
+ * WHERE THE CLOCK STARTS. An eager (credentialed) frame is fetched when it
+ * mounts, so its bound starts there. A LAZY frame is fetched when the browser
+ * decides to, so its bound starts when the frame first comes into view: a frame
+ * that nobody has requested has not failed, and never shows the plate.
+ *
+ * The clock starts at REAL view, with no margin, on purpose. The browser
+ * fetches a lazy frame some way before it is in view, but that distance changes
+ * with the connection and the page cannot read it: Chromium 149 fetched up to
+ * about 3900 px below the fold on a fast link, 3400 px on 3g and 7900 px on a
+ * slow 2g link, in a nested scroller too. A margin above the real distance
+ * would start the clock on a frame that is not requested, which is the false
+ * plate again. The cost: a frame that was fetched off screen and hung shows the
+ * loading state for up to this bound after the reader reaches it.
+ *
+ * Without an `IntersectionObserver` the bound starts when the frame mounts.
  */
 const ISLAND_LOAD_TIMEOUT_MS = 12_000;
 
@@ -2352,6 +2360,8 @@ function ReviewTargetIsland({
     timedOut: false,
     /** Has the island answered at all yet (`island-ready`)? */
     ready: false,
+    /** Has this attempt's lazy frame come into view yet? */
+    seen: false,
     /** How many panels it has reported since — the idle bound's restart count. */
     progress: 0,
     /** The frame served the island's one empty document, on a host that draws
@@ -2359,14 +2369,15 @@ function ReviewTargetIsland({
     empty: false,
   });
   if (load.identity !== identity) {
-    setLoad({ identity, attempt: 0, loaded: false, timedOut: false, ready: false, progress: 0, empty: false });
+    setLoad({ identity, attempt: 0, loaded: false, timedOut: false, ready: false, seen: false, progress: 0, empty: false });
   }
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const protocolClock = useRef({ navigation: 0, progress: 0 });
   // The callback runs when React assigns this mounted frame and its src,
   // including a lazy frame. An effect may run later; it must not grant another
-  // twelve seconds after navigation has already begun.
+  // twelve seconds after navigation has already begun. A lazy frame moves this
+  // start to the moment it comes into view (below).
   const attachFrame = useCallback((node: HTMLIFrameElement | null) => {
     frameRef.current = node;
     if (node) protocolClock.current.navigation = Date.now();
@@ -2419,10 +2430,29 @@ function ReviewTargetIsland({
     return () => window.removeEventListener("message", onMessage);
   }, [islandOrigin, load.attempt]);
 
+  // A LAZY FRAME NOT YET IN VIEW has no running bound: the browser may not have
+  // requested it. The first intersection of an attempt starts its clock, once;
+  // leaving the view and coming back does not start it again. A frame that
+  // answers before that (`island-ready` or `load`) needs no start.
+  const unseen =
+    !credentialed && !refused && !waits && !load.seen && !load.ready && !load.loaded;
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!unseen || !frame || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      protocolClock.current.navigation = Date.now();
+      setLoad((current) => ({ ...current, seen: true }));
+    });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [unseen, load.identity, load.attempt]);
+
   // THE TWO BOUNDS, as one restarting timer (cinatra#3334). Before
   // `island-ready` it is the INITIAL-RESPONSE bound, running from the moment
-  // the card pointed the frame at the island — a lazy frame included, which is
-  // the known residual above. `island-ready` cancels it and starts the
+  // the card pointed the frame at the island, or for a lazy frame from the
+  // moment it came into view. `island-ready` cancels it and starts the
   // IDLE-PROGRESS bound in its place, and every `panel-mounted` restarts that
   // one. The plate is painted ONLY when a bound expires, and the frame's own
   // `load` still cancels whichever is running and heals the plate. An island
@@ -2431,6 +2461,7 @@ function ReviewTargetIsland({
   const bound = load.ready ? ISLAND_IDLE_PROGRESS_TIMEOUT_MS : ISLAND_LOAD_TIMEOUT_MS;
   useEffect(() => {
     if (load.loaded || refused) return;
+    if (unseen && typeof IntersectionObserver !== "undefined") return;
     const started = waits
       ? Date.now()
       : load.ready
@@ -2443,7 +2474,7 @@ function ReviewTargetIsland({
       );
     }, remaining);
     return () => clearTimeout(timer);
-  }, [load.identity, load.attempt, load.loaded, load.ready, load.progress, bound, refused, waits]);
+  }, [load.identity, load.attempt, load.loaded, load.ready, load.progress, bound, refused, waits, unseen]);
 
   // THE HEIGHT THE ISLAND REPORTED, KEYED BY THE TARGET — the same identity the
   // load bag is keyed on, and for the same reason: a palette repaint is the SAME
@@ -2688,6 +2719,7 @@ function ReviewTargetIsland({
                   // A fresh frame is a fresh protocol: the new attempt has not
                   // answered yet, and the old one's messages no longer name it.
                   ready: false,
+                  seen: false,
                   progress: 0,
                   empty: false,
                 }));

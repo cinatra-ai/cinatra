@@ -9,6 +9,7 @@ export type {
   LlmUsageOperation,
   ApolloUsageEvent,
   GraphitiUsageEvent,
+  ServiceUsageEvent,
 } from "@cinatra-ai/metric-contracts";
 export { emitUsageEvent, onUsageEvent } from "@cinatra-ai/metric-contracts";
 

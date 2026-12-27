@@ -397,9 +397,9 @@ These are not read. The first one is a next stage; the others are limits of this
   through the component loader and mounted by a screen) draws a field with neither the
   registry nor the surface renderer. On main no run screen does so: the component loader is
   reached behind the registry (the extension field renderer wrapper that the registry
-  returns), and directly only by a design fixture
-  (`src/app/design-fixtures/conformance/gate-field-fixtures.tsx`, a lazy component over the
-  generated component map), which draws no run. It is not read yet. Next stage.
+  returns). The one design fixture that mounted a field component straight from the
+  generated component map left with the email step screens (cinatra#3828), so no screen
+  does so on main today; a mount of that kind added later is not read yet. Next stage.
 - **One step of mounts.** A component that mounts a resolving component of another file is
   not itself derived: a screen that mounts it has no item, the item is at the first mount
   outside the resolving file (for example the setup completion watcher has the item for the

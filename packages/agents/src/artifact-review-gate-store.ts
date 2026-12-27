@@ -97,6 +97,7 @@ import {
   reviewTargetKey,
   MAX_REVIEW_TARGETS,
   type ArtifactReviewTarget,
+  type ReviewAnswerEntry,
 } from "@/lib/artifacts/artifact-review-target";
 import type {
   GatePinnedOutcome,
@@ -228,7 +229,7 @@ export async function emitArtifactReviewGate(input: {
    *  checked under the run row's share lock in the gate's own transaction; a lost token writes nothing and throws
    *  SendFenceLostError. */
   sendFence?: import("./run-status").SendFence;
-}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan): Promise<EmitReviewGateResult> {
+}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan, answerOrder?: readonly ReviewAnswerEntry[]): Promise<EmitReviewGateResult> {
   const normalized = normalizeReviewTargets(input.targets);
   if (!normalized.ok) {
     throw new ArtifactReviewGateError("invalid-targets", normalized.error);
@@ -242,7 +243,8 @@ export async function emitArtifactReviewGate(input: {
         reviewTargetKey(pinned[0]) !== reviewTargetKey(leg.targets[0])) {
       throw new ArtifactReviewGateError("invalid-targets", "The declared review plan does not bind this exact gate.");
     }
-    Object.assign(pinned[0], { declaredReviewPlan: canonical });
+    // cinatra#6846: a waived artifact opens no gate, so the step's own gates record what the answer states.
+    Object.assign(pinned[0], { declaredReviewPlan: canonical, ...(answerOrder ? { answerOrder } : {}) });
   }
   // Only NEW gates must be singleton. An exact replay of a grandfathered gate
   // is a read, not a mint: keep its original pins, status and decision untouched.
@@ -364,16 +366,24 @@ async function publishCallInFlight(tx: GateStoreExecutor, runId: string): Promis
 
 /** All required singleton rows become visible together. A later refusal or
  * crash rolls back the earlier inserts using the store's existing transaction.
- * Replays cannot change a previously frozen plan or accept a different revision. */
+ * Replays cannot change a previously frozen plan or accept a different revision,
+ * and the answer order stays the one recorded when the rows were inserted. */
 export async function emitDeclaredReviewGateFamily(input: {
   runId: string; orgId: string; reviewTaskId: string; targets: unknown;
   /** cinatra#4762: the raising attempt's reset generation; every leg carries it (see emitArtifactReviewGate). */
   runGeneration?: number | null;
   /** cinatra#5983: every leg carries the sender's token (see emitArtifactReviewGate). */
   sendFence?: import("./run-status").SendFence;
+  /** cinatra#6846: what the step's answer states, when a review of the step is waived; every leg records it. */
+  answerOrder?: readonly ReviewAnswerEntry[];
 }): Promise<void> {
   const plan = declaredReviewPlan(input);
   if (!plan) throw new ArtifactReviewGateError("invalid-targets", "The declared review set cannot form exact singleton legs.");
+  // Beside the waived artifacts the answer states exactly the plan's legs, in their order.
+  const reviewed = input.answerOrder?.filter((entry) => !entry.waived).map(reviewTargetKey);
+  if (reviewed && JSON.stringify(reviewed) !== JSON.stringify(plan.legs.map((leg) => reviewTargetKey(leg.targets[0])))) {
+    throw new ArtifactReviewGateError("invalid-targets", "The answer order does not name the reviews of this step.");
+  }
   await db.transaction(async tx => {
     // Read before any insert; extra or mismatched historical slots cannot be
     // reinterpreted as the current pause's exact required membership.
@@ -389,7 +399,7 @@ export async function emitDeclaredReviewGateFamily(input: {
       }
     }
     for (const leg of plan.legs) {
-      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan);
+      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan, input.answerOrder);
     }
   });
 }
@@ -581,6 +591,8 @@ export async function listReviewGatesForRun(runId: string, executor: GateStoreEx
 
 /** cinatra#5649 — one review of a revision, as the publish fence reads it (personApproved and the settled outcome). */
 export type ReviewOfRevision = {
+  /** The run whose review it is. */
+  runId: string;
   status: string;
   disposition: string | null;
   fingerprint: string | null;
@@ -607,6 +619,7 @@ export async function listReviewsOfRevisionsInOrg(
     sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: t.artifactId, representationRevisionId: t.representationRevisionId }])}::jsonb`);
   const rows = await executor
     .select({
+      runId: artifactReviewGates.runId,
       orgId: artifactReviewGates.orgId,
       status: artifactReviewGates.status,
       pinnedTargets: artifactReviewGates.pinnedTargets,
@@ -625,6 +638,7 @@ export async function listReviewsOfRevisionsInOrg(
           (p as PinnedReviewTargetRow).artifactId === t.artifactId &&
           (p as PinnedReviewTargetRow).representationRevisionId === t.representationRevisionId))
       .map((row) => ({
+        runId: row.runId,
         status: row.status,
         disposition: row.disposition ?? null,
         fingerprint: row.fingerprint ?? null,

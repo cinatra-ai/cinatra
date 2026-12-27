@@ -133,7 +133,7 @@ export default defineConfig({
       // loadVerdaccioConfigAsync with the host-app's identity reader +
       // decryptor; the stub re-exports loadVerdaccioConfigAsync directly so
       // tests that mock @cinatra-ai/registries automatically intercept the
-      // wrapper path too. publishToRegistry tests rely on this cascade.
+      // wrapper path too.
       "@/lib/verdaccio-config": path.join(
         __dirname,
         "src/__tests__/__mocks__/verdaccio-config.ts",
@@ -252,6 +252,7 @@ export default defineConfig({
       //                 `src/lib/__tests__/sealed-room-inheritance.test.ts` mocks
       //                 both specifiers onto one storage for exactly this reason.
       "@cinatra-ai/mcp-server/request-context": path.join(__dirname, "src/__tests__/__mocks__/mcp-server.ts"),
+      "@cinatra-ai/mcp-server/auth-plugins": path.join(root, "packages/mcp-server/src/auth-plugins.ts"),
       "@cinatra-ai/mcp-server/capability-plan": path.join(
         root,
         "packages/mcp-server/src/capability-plan.ts",
@@ -405,6 +406,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: [path.join(root, "vitest/setup-focus-scope-timer.ts")],
     // Several suites do an in-body `await import("../mcp/handlers")` (deferred so
     // `vi.mock(...)` is set up first). That dynamic import pulls the heavy agents
     // MCP module graph; on a loaded CI runner the FIRST such import can exceed the

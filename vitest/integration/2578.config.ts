@@ -53,11 +53,10 @@ export default defineConfig({
     hookTimeout: 120_000,
     include: ["src/__tests__/integration/usage-ledger-capture.integration.test.ts"],
     exclude: ["**/node_modules/**"],
-    // SUPABASE_DB_URL / SUPABASE_SCHEMA flow through from the runner's process
-    // env. `packages/metric-cost-api/src/schema.ts` reads SUPABASE_SCHEMA at
-    // MODULE LOAD, so the lane schema has to be in the environment before the
-    // test file imports it — which is why it is not set from inside the suite.
+    // SUPABASE_DB_URL=<scratch-database-url> pnpm test:usage-ledger
     env: {
+      // The suite creates and drops this schema. It must not already exist.
+      SUPABASE_SCHEMA: "lane_2578_suite",
       // Set ONLY here. The suite skips without a live database (a DB-integration
       // tier must not red an ordinary unit run), and a suite whose only failure
       // mode is "skipped" reports success by doing nothing. This flag says "you

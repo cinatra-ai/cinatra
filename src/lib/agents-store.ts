@@ -33,6 +33,7 @@ type AssignedSkillsActorContext = {
 };
 import {
   readSkillsCatalog,
+  readSkillsCatalogSnapshot,
   resolveEffectiveSkillAccessPolicy,
   skillMatchesStore,
   filterMatchRowsByVisibility,
@@ -804,14 +805,17 @@ export async function matchAgentsToSkills() {
  * `addAgentSkillMatchAction`) MUST pass `{ throwOnError: true }` so a transient
  * read failure aborts the mutation instead of counting a false-empty set and
  * writing past the limit.
+ *
+ * `snapshot: true` takes the persisted catalog as it is, so the read writes no
+ * row and queues no job.
  */
 export async function readAgentSkillMatches(
-  options: { throwOnError?: boolean } = {},
+  options: { throwOnError?: boolean; snapshot?: boolean } = {},
 ): Promise<{ matches: AgentSkillMatch[]; matchedAt: string }> {
   try {
     const [agents, skillCatalog, matchedRows] = await Promise.all([
       readAgentsForSkillMatching(options),
-      readSkillsCatalog(),
+      options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog(),
       skillMatchesStore.readAllMatched(),
     ]);
     const liveSkillIds = new Set(skillCatalog.skills.map((s) => s.id));
@@ -972,6 +976,9 @@ export async function getAssignedSkillIdsForAgent(
   agentId: string,
   actor?: AssignedSkillsActorContext,
   runScope?: AssignedSkillDeliveryScope,
+  // `snapshot: true` takes the persisted catalog as it is, so the resolution
+  // writes no row and queues no job.
+  options: { snapshot?: boolean } = {},
 ) {
   // cinatra#2815 S3 (epic #2812) — WHICH assigned skills this resolution
   // receives is decided by the scopes the run FROZE at creation. The surface
@@ -1090,7 +1097,7 @@ export async function getAssignedSkillIdsForAgent(
     // slug like `web-scrape-agent` cannot resolve to `@cinatra-ai/web-scrape-agent`
     // and skill_matches lookups miss rows keyed by packageId.
     [catalog, agents] = await Promise.all([
-      readSkillsCatalog() as Promise<typeof catalog>,
+      (options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog()) as Promise<typeof catalog>,
       readAgentsForSkillMatching(),
     ]);
   } catch (err) {

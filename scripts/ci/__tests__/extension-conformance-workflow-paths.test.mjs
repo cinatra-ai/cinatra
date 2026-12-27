@@ -41,6 +41,7 @@ const REQUIRED_PATHS = [
   "packages/sdk-ui/package.json",
   "scripts/audit/lib/strip-comments.mjs",
   "scripts/audit/connector-access-config-gate.mjs",
+  "packages/extensions/check/**",
   "packages/sdk-extensions/src/chat-views-contract.ts",
   "packages/sdk-extensions/src/llm-provider-contract.ts",
   "packages/sdk-extensions/src/artifact-client-bundle.ts",

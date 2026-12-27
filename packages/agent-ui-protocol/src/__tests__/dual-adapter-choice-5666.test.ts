@@ -63,7 +63,7 @@ describe("cinatra#5666 — a paused choice step publishes its surface through th
     expect(failed.messages).toHaveLength(3);
     expect((failed.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: "one", read: "failed", rows: [] });
     const texts = (failed.messages[1] as { updateComponents: { components: Array<{ text?: string }> } }).updateComponents.components.map((c) => c.text);
-    expect(texts).toContain("Plinths unreadable.");
+    expect(texts).toContain("This list could not be read.");
   });
 
   it("a minimum above the rows delivered gives the error state, never nothing", async () => {

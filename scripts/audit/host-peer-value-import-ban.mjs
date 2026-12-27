@@ -46,9 +46,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // and regex literals. The unit tests assert form-coverage parity with the core.
 import ts from "typescript";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(__dirname, "host-peer-value-import-ban.baseline.json");
+const BASELINE_REL = "scripts/audit/host-peer-value-import-ban.baseline.json";
 
 // The CANONICAL host-internal SDK peer set — MUST stay in sync with
 // `HOST_PROVIDED_PACKAGES` in src/lib/extension-package-store-core.ts and the
@@ -509,22 +511,20 @@ async function main() {
       );
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync(
-        "git",
-        ["show", `${baseRef}:scripts/audit/host-peer-value-import-ban.baseline.json`],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      );
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // The merge base when the base moved and the change left the baseline as it was.
+    const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+    const base = readBaseFloor(repoRoot, ref, BASELINE_REL, "object");
+    if (base.problem !== undefined) {
+      console.error(`[host-peer-value-import-ban] FAIL — ${base.problem}. Failing closed.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText), baseline);
+    // absent: the base has no baseline file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const grew = baselineGrowth(base.value, baseline);
       if (grew.length) {
         console.error(
           "[host-peer-value-import-ban] FAIL — the committed baseline GREW vs " +
-            baseRef +
+            ref +
             " (the host-peer value-import surface may only shrink; you cannot baseline a new value import):",
         );
         for (const g of grew) console.error("  + " + g);

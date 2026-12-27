@@ -28,18 +28,6 @@ const RECIPIENTS_TYPES = new Set<string>([
   "@cinatra-ai/campaigns:recipients",
   "@cinatra-ai/dynamic:email-recipients-bundle",
 ]);
-const DRAFT_TYPES = new Set<string>([
-  "@cinatra-ai/campaigns:email-draft-bundle", // canonical
-  "@cinatra-ai/campaigns:drafts", // legacy standalone-agent variant (back-compat read)
-  "@cinatra-ai/dynamic:email-drafts-bundle", // legacy embedded variant (back-compat read)
-  "@cinatra-ai/dynamic:approved-email-draft-bundle", // reviewer output (back-compat read)
-]);
-const FOLLOWUP_TYPES = new Set<string>([
-  "@cinatra-ai/campaigns:email-followup-bundle", // canonical
-  "@cinatra-ai/campaigns:followups", // legacy standalone-agent variant (back-compat read)
-  "@cinatra-ai/dynamic:email-followup-bundle", // legacy embedded variant (back-compat read)
-  "@cinatra-ai/dynamic:approved-email-followup-bundle", // reviewer output (back-compat read)
-]);
 
 const asArr = (v: unknown): Record<string, unknown>[] | null =>
   Array.isArray(v) ? (v as Record<string, unknown>[]) : null;
@@ -52,22 +40,6 @@ function isDraftShapedRecipients(data: Record<string, unknown>): boolean {
 function looksLikeRecipients(o: ObjEnvelope): boolean {
   // type match AND NOT draft-shaped (the SQL's `AND NOT (...)`).
   return RECIPIENTS_TYPES.has(o.type) && !isDraftShapedRecipients(o.data);
-}
-function looksLikeInitialDraft(o: ObjEnvelope): boolean {
-  if (DRAFT_TYPES.has(o.type)) return true;
-  const d = asArr(o.data.drafts);
-  if (d && d.length > 0 && "body" in d[0]) return true;
-  const cr = asArr(o.data.confirmedRecipients);
-  return !!cr && cr.length > 0 && "body" in cr[0] && "subject" in cr[0] && !("step" in cr[0]);
-}
-function looksLikeFollowup(o: ObjEnvelope): boolean {
-  if (FOLLOWUP_TYPES.has(o.type)) return true;
-  const seq = asArr(o.data.sequence);
-  if (seq && seq.length > 0 && "step" in seq[0]) return true;
-  const fu = asArr(o.data.followups);
-  if (fu && fu.length > 0 && "body" in fu[0]) return true;
-  const cr = asArr(o.data.confirmedRecipients);
-  return !!cr && cr.length > 0 && "step" in cr[0];
 }
 function pickLatest(items: ObjEnvelope[]): ObjEnvelope | null {
   if (items.length === 0) return null;
@@ -161,65 +133,6 @@ const createEmailOutreachPrimitiveHandlers = () => ({
   email_outreach_campaign_async_operation_status: async (_req: unknown) => ({ status: "idle" }),
   // Missing stubs added — safe-empty values; primary data path is fetchChildInterruptOutput()
   email_outreach_recipients_clear: async (_req: unknown) => ({ ok: true }),
-  // Drafts list: reads from the objects table where drafts-draft LLM persists
-  // draft bundle via objects_save with typeHint @cinatra-ai/dynamic:email-drafts-bundle.
-  // Accepts either runId (direct) or campaignId (context object ID — resolved to
-  // run_id via a join). The classifier sometimes maps the typeHint to a different
-  // registered type, so we scan all objects for this run_id that have a data.drafts
-  // array regardless of stored type.
-  email_outreach_initial_drafts_list: async (req: unknown) => {
-    const input = (req as { input?: { runId?: string; campaignId?: string; xRenderer?: string } } | null)?.input;
-    const runId = input?.runId;
-    const campaignId = input?.campaignId;
-    const isFollowups = input?.xRenderer?.includes("followups");
-    if (!runId && !campaignId) return { items: [], total: 0 };
-    try {
-      // Resolve run_id: prefer direct runId, else resolve via campaignId (a
-      // context object id whose canonical envelope actor.runId IS the agent run
-      // id). objects_get applies authz; falls back to campaignId as run id.
-      let resolvedRunId = runId;
-      if (!resolvedRunId && campaignId) {
-        const actor = await requireActorContext();
-        const client = createSessionObjectsClient(actor);
-        const got = (await client.get(campaignId)) as {
-          object?: { actor?: { runId?: string | null } } | null;
-        };
-        resolvedRunId = got.object?.actor?.runId ?? campaignId;
-      }
-      if (!resolvedRunId) return { items: [], total: 0 };
-      const runObjects = await listRunObjects(resolvedRunId);
-      // Route to follow-up or initial-draft selection client-side over the
-      // canonical run objects (replaces the dual raw-SQL type-OR + JSONB-shape
-      // probes + ORDER BY created_at DESC LIMIT 1).
-      const candidate = pickLatest(
-        runObjects.filter(isFollowups ? looksLikeFollowup : looksLikeInitialDraft),
-      );
-      if (!candidate) return { items: [], total: 0 };
-      const raw = candidate.data as {
-        drafts?: Array<Record<string, unknown>>;
-        sequence?: Array<Record<string, unknown>>;
-        confirmedRecipients?: Array<Record<string, unknown>>;
-        followups?: Array<Record<string, unknown>>;
-      };
-      // sequence: approved-email-followup-bundle reviewer output
-      // followups / drafts: legacy formats; confirmedRecipients: oldest format
-      const drafts = raw.sequence ?? raw.followups ?? raw.drafts ?? raw.confirmedRecipients ?? [];
-      const objectId = candidate.id;
-      const items: StageDraft[] = drafts.map((d, i) => ({
-        id: String(d.id ?? `${objectId}-${i}`),
-        recipientId: String(d.recipientEmail ?? d.step ?? d.recipientId ?? i),
-        recipientEmail: (d.recipientEmail ?? d.email) as string | null ?? null,
-        subject: String(d.subject ?? ""),
-        body: String(d.body ?? ""),
-        status: String(d.status ?? "draft"),
-      }));
-      return { items, total: items.length };
-    } catch (err) {
-      console.warn("[email_outreach_initial_drafts_list] DB query failed:", err instanceof Error ? err.message : String(err));
-      return { items: [], total: 0 };
-    }
-  },
-  email_outreach_initial_drafts_update: async (_req: unknown) => ({ ok: true }),
 });
 
 // ---------------------------------------------------------------------------
@@ -270,15 +183,6 @@ export type StageRecipient = {
    * in Twenty, reached via the `crm_*` MCP facade — not in cinatra UI).
    */
   contactId?: string | null;
-};
-
-export type StageDraft = {
-  id: string;
-  recipientId: string;
-  recipientEmail?: string | null;
-  subject: string;
-  body: string;
-  status?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -365,37 +269,5 @@ export async function removeEmailOutreachRecipients(input: {
   await callPrimitive("email_outreach_recipients_clear", {
     campaignId: input.campaignId,
     startupIds: input.startupIds,
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Drafts
-// ---------------------------------------------------------------------------
-
-export async function fetchInitialDrafts(
-  campaignId: string | undefined,
-  runId?: string,
-  xRenderer?: string,
-): Promise<{ items: StageDraft[]; total: number }> {
-  const result = await callPrimitive<{ items: StageDraft[]; total: number }>(
-    "email_outreach_initial_drafts_list",
-    { campaignId, runId, xRenderer },
-  );
-  return result;
-}
-
-export async function updateInitialDraft(input: {
-  campaignId: string;
-  draftId: string;
-  subject: string;
-  body: string;
-  status?: string;
-}): Promise<void> {
-  await callPrimitive("email_outreach_initial_drafts_update", {
-    campaignId: input.campaignId,
-    draftId: input.draftId,
-    subject: input.subject,
-    body: input.body,
-    status: input.status ?? "draft",
   });
 }
