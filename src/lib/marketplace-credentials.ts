@@ -23,7 +23,7 @@
 //      submission lifecycle (PRINCIPAL_VENDOR).
 //
 //   3. Sync-worker bearer: environment-only, NEVER stored in the identity
-//      row. Used by the vendor-application reconcile job (PRINCIPAL_SYNC_WORKER).
+//      row. Used by the catalog-sync BullMQ worker (PRINCIPAL_SYNC_WORKER).
 //      STRICTLY PARTITIONED — `resolveMarketplaceSyncWorkerToken` will
 //      never read from consumerAttachment or tokenCiphertext, even as a
 //      fallback. This is the catalog-poisoning guard: a leaked consumer
@@ -317,8 +317,8 @@ export function resolveMarketplaceAdminToken(): string {
 }
 
 /**
- * Resolve the marketplace MCP bearer used by the vendor-application
- * reconcile job. ENV-ONLY. Never reads from the identity row.
+ * Resolve the marketplace MCP bearer used by the catalog-sync BullMQ
+ * worker. ENV-ONLY. Never reads from the identity row.
  *
  * @throws {VendorCredentialsMissingError} when the env var is absent.
  */
@@ -326,8 +326,8 @@ export function resolveMarketplaceSyncWorkerToken(): string {
   const token = process.env.MARKETPLACE_SYNC_WORKER_TOKEN?.trim();
   if (!token || token.length === 0) {
     throw new VendorCredentialsMissingError(
-      "MARKETPLACE_SYNC_WORKER_TOKEN env var is not set. The vendor-application " +
-        "reconcile job requires its own bearer — it MUST NOT fall back to the " +
+      "MARKETPLACE_SYNC_WORKER_TOKEN env var is not set. The catalog-sync " +
+        "worker requires its own bearer — it MUST NOT fall back to the " +
         "consumer or vendor token (catalog-poisoning guard).",
       "SYNC_WORKER_TOKEN_MISSING",
     );

@@ -30,6 +30,11 @@ describe("CURRENT_ALLOWLIST", () => {
     // migrates each one.
     expect([...CURRENT_ALLOWLIST]).toContain("src/app/configuration/environment/marketplace-publish-actions.ts");
   });
+
+  // red-first-expect: to deeply equal []
+  it("lists no file of the job that keeps the newest versions: it calls no function of the marketplace", () => {
+    expect(CURRENT_ALLOWLIST.filter((file) => file.startsWith("packages/marketplace-sync/"))).toEqual([]);
+  });
 });
 
 describe("scan() — passes when only allowlisted files reference the banned name", () => {
