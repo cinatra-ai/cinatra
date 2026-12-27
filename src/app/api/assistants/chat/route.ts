@@ -29,6 +29,7 @@ import {
 } from "@/lib/assistant-selector-audience";
 import {
   resolveWidgetStreamAgentUnion,
+  widgetSiteAgentPackage,
   widgetStreamRequestSource,
   reassertWidgetStreamGrantBeforeOboRun,
 } from "@/lib/widget-stream-agents.server";
@@ -635,6 +636,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       // answer, losing the layers somebody granted the conversation.
       sessionId: parsed.data.threadId,
       widgetPrincipal,
+      widgetSiteAgent: () => widgetSiteAgentPackage(binding.agentSlug),
       // cinatra#2932 — the bound-card claim, re-checked inside the runtime under
       // this person's own standing. The widget is on the same road as the chat
       // page and carries it the same way.

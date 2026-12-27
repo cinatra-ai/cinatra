@@ -105,11 +105,8 @@ vi.mock("@cinatra-ai/llm", () => ({
   buildLlmMcpServerToolForWidget: vi.fn(async () => ({ type: "mcp", name: "cinatra" })),
 }));
 
-const { widgetDispatch, widgetSiteAgentPackage } = vi.hoisted(() => ({
-  widgetDispatch: vi.fn(async () => "{}"),
-  widgetSiteAgentPackage: vi.fn(async (): Promise<string | null> => "@cinatra-ai/site-agent"),
-}));
-vi.mock("@/lib/widget-stream-agents.server", () => ({ widgetSiteAgentPackage }));
+const widgetDispatch = vi.fn(async () => "{}");
+const widgetSiteAgent = vi.fn(async (): Promise<string | null> => "@cinatra-ai/site-agent");
 const { chatDispatchScript, createChatDispatchSpy } = vi.hoisted(() => {
   const chatDispatchScript = {
     /** What the "real" primitive answers, keyed by tool name. */
@@ -195,6 +192,7 @@ function argsWith(
     // cinatra#2240 — required turn/run identity (see runtime RunChatTurnArgs).
     turnIdentity: { turnId: "turn-widget", runId: "run-widget" },
     widgetPrincipal,
+    widgetSiteAgent,
   };
 }
 
@@ -215,7 +213,7 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     resolveBoundDefaultAdapter.mockClear();
     stream.mockClear();
     widgetDispatch.mockClear();
-    widgetSiteAgentPackage.mockClear();
+    widgetSiteAgent.mockClear();
   });
 
   it("dispatches the bound site's named start without resolving an adapter", async () => {
@@ -237,7 +235,7 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     expect(text).toContain(UAT_SENTINEL);
     // No "No LLM provider configured." error frame.
     expect(frames.some((f) => f.event === "error")).toBe(false);
-    expect(widgetSiteAgentPackage).toHaveBeenCalledWith("wordpress-content-editor");
+    expect(widgetSiteAgent).toHaveBeenCalledTimes(1);
     expect(widgetDispatch).toHaveBeenCalledExactlyOnceWith({
       name: "agent_named_start",
       args: { packageName: "@cinatra-ai/site-agent", inputParams: "{}" },
@@ -252,7 +250,7 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     { prompt: "Hello, what can you do here?", sitePackage: "@cinatra-ai/site-agent" },
     { prompt: "Rewrite the title.", sitePackage: null },
   ])("streams only text for $prompt with site package $sitePackage", async ({ prompt, sitePackage }) => {
-    widgetSiteAgentPackage.mockResolvedValueOnce(sitePackage);
+    widgetSiteAgent.mockResolvedValueOnce(sitePackage);
     process.env.CINATRA_TEST_LLM_PROVIDER = "scripted";
     process.env.CINATRA_RUNTIME_MODE = "development";
 
@@ -279,6 +277,7 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     );
     // Adapter resolution is UNCHANGED — it ran, and (no adapter) produced the
     // canonical error frame; the scripted branch did NOT leak into prod.
+    expect(widgetSiteAgent).not.toHaveBeenCalled();
     expect(resolveDefaultAdapter).toHaveBeenCalledTimes(1);
     expect(frames).toContainEqual({ event: "error", data: { message: "No LLM provider configured." } });
   });
@@ -350,6 +349,7 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     // An edit request is not a lifecycle question, so the @cinatra path resolves
     // the adapter as usual (host stream() owns its own scripted seam) — neither
     // short-circuit fired, and no chat dispatcher was even built.
+    expect(widgetSiteAgent).not.toHaveBeenCalled();
     expect(resolveDefaultAdapter).toHaveBeenCalledTimes(1);
     expect(createChatDispatchSpy).not.toHaveBeenCalled();
     expect(frames.some((f) => f.event === "text")).toBe(false);

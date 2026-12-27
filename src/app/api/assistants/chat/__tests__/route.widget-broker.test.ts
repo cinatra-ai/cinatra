@@ -33,6 +33,7 @@ const runAssistantTurn = vi.fn();
 const authorizeThreadForTurn = vi.fn();
 const streamAgUiChatTurn = vi.fn();
 const resolveWidgetStreamAgentUnion = vi.fn();
+const widgetSiteAgentPackage = vi.fn();
 const widgetStreamRequestSource = vi.fn();
 const reassertWidgetStreamGrantBeforeOboRun = vi.fn();
 const resolveWidgetStreamOrigin = vi.fn();
@@ -74,6 +75,7 @@ vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", () => ({
   streamAgUiChatTurn: (...a: unknown[]) => streamAgUiChatTurn(...a),
 }));
 vi.mock("@/lib/widget-stream-agents.server", () => ({
+  widgetSiteAgentPackage: (slug: string) => widgetSiteAgentPackage(slug),
   resolveWidgetStreamAgentUnion: (...a: unknown[]) => resolveWidgetStreamAgentUnion(...a),
   widgetStreamRequestSource: (...a: unknown[]) => widgetStreamRequestSource(...a),
   reassertWidgetStreamGrantBeforeOboRun: (...a: unknown[]) =>
@@ -241,6 +243,10 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     await producer(send, undefined);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     const [cfg, args] = runAssistantTurn.mock.calls[0];
+    expect(widgetSiteAgentPackage).not.toHaveBeenCalled();
+    widgetSiteAgentPackage.mockResolvedValueOnce("@cinatra-ai/wordpress-agent");
+    await expect(args.widgetSiteAgent()).resolves.toBe("@cinatra-ai/wordpress-agent");
+    expect(widgetSiteAgentPackage).toHaveBeenCalledExactlyOnceWith("wordpress-content-editor");
     expect(cfg).toEqual({ systemSkillId: "@cinatra-ai/chat:wordpress-authoring-core" });
     expect(args.platformRole).toBe("member");
     expect(args.userId).toBe("user-7");

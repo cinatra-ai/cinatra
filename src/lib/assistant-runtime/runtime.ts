@@ -111,7 +111,6 @@ import {
   type ChatSystemPromptFragments,
 } from "./chat-system-prefix";
 import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
-import { resolveAssistantWidgetBinding } from "@/lib/assistant-widget-handles";
 // The scripted widget turn's REAL self-MCP dispatcher (cinatra#2683). Imported
 // unconditionally (a module, not a side effect); CONSTRUCTED only inside the
 // scripted branch, which is fenced to an explicit development runtime.
@@ -256,6 +255,8 @@ export type RunChatTurnArgs = {
    * is threaded now so the type contract is stable for both waves.
    */
   widgetPrincipal?: WidgetPrincipal | null;
+  /** Resolve the verified binding's site agent only for scripted widget turns. */
+  widgetSiteAgent?: () => Promise<string | null>;
 };
 
 export { describeLlmRuntimeUnavailability };
@@ -945,12 +946,12 @@ export async function runAssistantTurn(
       turnRunId: args.turnIdentity.runId,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
-    const binding = resolveAssistantWidgetBinding(widgetPrincipal.assistantHandle);
-    const siteAgentPackage = binding
-      ? await import("@/lib/widget-stream-agents.server")
-          .then(({ widgetSiteAgentPackage }) => widgetSiteAgentPackage(binding.agentSlug))
-          .catch(() => null)
-      : null;
+    let siteAgentPackage: string | null;
+    try {
+      siteAgentPackage = (await args.widgetSiteAgent?.()) ?? null;
+    } catch {
+      siteAgentPackage = null;
+    }
     await runScriptedWidgetAssistantTurn({
       siteAgentPackage,
       instructions,
