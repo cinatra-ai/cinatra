@@ -229,6 +229,97 @@ function enforceContextAttestation(input: {
   }
 }
 
+/**
+ * For whom a run chooses and reads context: the run's person with their LIVE
+ * standing, narrowed by the scope of the run. Null when that person has none.
+ *
+ * The ONE derivation for both. The context routes offer what this actor may
+ * see, and the reader of a picked item (`./context-item-read`, cinatra#7745)
+ * asks it again at every reading.
+ */
+export async function deriveContextActorForRun(
+  run: AgentRunRecord,
+  template: Awaited<ReturnType<typeof readAgentTemplateById>>,
+): Promise<ActorContext | null> {
+  if (!run.orgId || !run.runBy) return null;
+  // The run-user actor with team + project visibility (canonical agent-run
+  // actor pattern; mirrors packages/agents mcp/handlers.ts).
+  // resolveAgentRunMcpActor returns null for a non-member/demoted run user —
+  // fail CLOSED (never default to org-scoped "member").
+  const mcpActor = await resolveAgentRunMcpActor({
+    runId: run.id,
+    runBy: run.runBy,
+    orgId: run.orgId,
+    sourceType: run.sourceType,
+  });
+  if (!mcpActor) return null;
+  const teamIds = (await readTeamsForUser(run.runBy, run.orgId)).map((t) => t.id);
+  const projectGrants = await readProjectGrantsForUser(run.runBy, run.orgId, {
+    teamIds,
+  });
+  const actor = buildActorContextFromPrimitive(
+    {
+      actorType: "human",
+      source: "agent",
+      userId: run.runBy,
+    } as Parameters<typeof buildActorContextFromPrimitive>[0],
+    run.orgId,
+    {
+      platformRole: mcpActor.platformRole,
+      actorOrganizationId: run.orgId,
+      teamIds,
+      projectGrants,
+    },
+  ) as unknown as ActorContext;
+
+  // Carry the agent's OBO scope-ceiling on this actor (same derivation as the
+  // bridge mint path). Re-derive from the run's LOCKED template anchor + project
+  // launch; prefer the run's PERSISTED chain when it contains the re-derived
+  // elements (superset-safe for composed-child parent elements), else the fresh
+  // derivation. A corrupt anchor derives null → no ceiling carried. No surface
+  // enforces it yet; this path attaches (never hard-fails on this internal
+  // context-resolution seam).
+  const recomputedCeiling = deriveOboCeilingChain({
+    ownerLevel: template?.ownerLevel ?? null,
+    ownerId: template?.ownerId ?? null,
+    orgId: run.orgId,
+    projectId: run.projectId,
+  });
+  if (recomputedCeiling) {
+    actor.oboCeiling =
+      run.oboCeiling && oboCeilingContains(run.oboCeiling, recomputedCeiling)
+        ? run.oboCeiling
+        : recomputedCeiling;
+  }
+
+  // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
+  //
+  // The actor above is built from `run.runBy`, which is durable OWNERSHIP and
+  // not evidence that a person started THIS run: a schedule, a trigger or an
+  // orchestrator child all keep a human owner. So a headless run was handed its
+  // owner's own user axis, and the ownership filter then admitted that person's
+  // PRIVATE artifacts into a run nobody was watching.
+  //
+  // The run's frozen snapshot is the authority on whether a person started it,
+  // exactly as it is for assigned skills. When it names no originating human,
+  // or names a different one, the user axis is REMOVED. Only that axis moves:
+  // the team, project, organization and platform-role axes are what the run
+  // legitimately carries, and the OBO ceiling above still narrows all of them.
+  //
+  // The filter binds `principalId ?? null`, and `owner_id = NULL` matches no
+  // row, so an absent axis contributes nothing rather than matching something
+  // else. This actor resolves the candidates and reads the picked items; the
+  // audit rows take their creator from the run, not from here.
+  const originatingHumanUserId = resolveAssignmentScopeChain({
+    snapshot: run.assignmentScopeSnapshot,
+    durableOrgId: run.orgId,
+  }).snapshot.originatingHumanUserId;
+
+  return originatingHumanUserId && originatingHumanUserId === run.runBy
+    ? actor
+    : ({ ...actor, principalId: undefined } as unknown as ActorContext);
+}
+
 /** Authorize the request, resolve the parent run (preferring the auth-injected
  *  context-id over the body, like /api/llm-bridge), build the run-user actor,
  *  and reject any caller-supplied parentPackageName that disagrees with the
@@ -432,88 +523,15 @@ export async function deriveContextRouteContext(
   // Actor + audit-store scoping stays on the RUN package; slot loading uses the
   // verified owner (trustedSlotPackageName), never the raw body.
   const trustedPackageName = runPackageName;
-  // 4. Build the run-user actor with team + project visibility (canonical
-  //    agent-run actor pattern; mirrors packages/agents mcp/handlers.ts).
-  //    resolveAgentRunMcpActor returns null for a non-member/demoted run user
-  //    — fail CLOSED (never default to org-scoped "member").
-  const mcpActor = await resolveAgentRunMcpActor({
-    runId: run.id,
-    runBy: run.runBy,
-    orgId: run.orgId,
-  });
-  if (!mcpActor) {
+  // 4. The run-user actor, or a refusal when that person has no standing.
+  const contextActor = await deriveContextActorForRun(run, template);
+  if (!contextActor) {
     throw new ContextRouteError(
       403,
       "actor_unresolved",
       "run user is not a current member of the run org — refusing context resolution",
     );
   }
-  const teamIds = (await readTeamsForUser(run.runBy, run.orgId)).map((t) => t.id);
-  const projectGrants = await readProjectGrantsForUser(run.runBy, run.orgId, {
-    teamIds,
-  });
-  const actor = buildActorContextFromPrimitive(
-    {
-      actorType: "human",
-      source: "agent",
-      userId: run.runBy,
-    } as Parameters<typeof buildActorContextFromPrimitive>[0],
-    run.orgId,
-    {
-      platformRole: mcpActor.platformRole,
-      actorOrganizationId: run.orgId,
-      teamIds,
-      projectGrants,
-    },
-  ) as unknown as ActorContext;
-
-  // Carry the agent's OBO scope-ceiling on this actor (same derivation as the
-  // bridge mint path). Re-derive from the run's LOCKED template anchor + project
-  // launch; prefer the run's PERSISTED chain when it contains the re-derived
-  // elements (superset-safe for composed-child parent elements), else the fresh
-  // derivation. A corrupt anchor derives null → no ceiling carried. No surface
-  // enforces it yet; this path attaches (never hard-fails on this internal
-  // context-resolution seam).
-  const recomputedCeiling = deriveOboCeilingChain({
-    ownerLevel: template?.ownerLevel ?? null,
-    ownerId: template?.ownerId ?? null,
-    orgId: run.orgId,
-    projectId: run.projectId,
-  });
-  if (recomputedCeiling) {
-    actor.oboCeiling =
-      run.oboCeiling && oboCeilingContains(run.oboCeiling, recomputedCeiling)
-        ? run.oboCeiling
-        : recomputedCeiling;
-  }
-
-  // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
-  //
-  // The actor above is built from `run.runBy`, which is durable OWNERSHIP and
-  // not evidence that a person started THIS run: a schedule, a trigger or an
-  // orchestrator child all keep a human owner. So a headless run was handed its
-  // owner's own user axis, and the ownership filter then admitted that person's
-  // PRIVATE artifacts into a run nobody was watching.
-  //
-  // The run's frozen snapshot is the authority on whether a person started it,
-  // exactly as it is for assigned skills. When it names no originating human,
-  // or names a different one, the user axis is REMOVED. Only that axis moves:
-  // the team, project, organization and platform-role axes are what the run
-  // legitimately carries, and the OBO ceiling above still narrows all of them.
-  //
-  // The filter binds `principalId ?? null`, and `owner_id = NULL` matches no
-  // row, so an absent axis contributes nothing rather than matching something
-  // else. This actor is used for candidate resolution only; the audit rows take
-  // their creator from the run, not from here.
-  const originatingHumanUserId = resolveAssignmentScopeChain({
-    snapshot: run.assignmentScopeSnapshot,
-    durableOrgId: run.orgId,
-  }).snapshot.originatingHumanUserId;
-
-  const contextActor: ActorContext =
-    originatingHumanUserId && originatingHumanUserId === run.runBy
-      ? actor
-      : ({ ...actor, principalId: undefined } as unknown as ActorContext);
 
   // THE RUN'S FROZEN SCOPES DECIDE THE PROJECT (cinatra#2815 S3, epic #2812).
   //
