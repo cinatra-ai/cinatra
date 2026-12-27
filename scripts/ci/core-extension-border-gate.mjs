@@ -6444,6 +6444,7 @@ export function scanRepository({
   vendorShortNames = null,
   providerShortNames = null,
   connectionKeyShortNames = null,
+  connectorManifests = null,
   flowShapeRule = null,
   fieldNameRule = null,
 } = {}) {
@@ -6502,10 +6503,10 @@ export function scanRepository({
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
-  // cinatra#7772: read where the vendor rule runs. A fixture tree that passes `vendorShortNames` may
-  // hold no extension tree; the real run never sets it, so there a missing manifest fails closed.
-  const readConnectors = vendors && (!vendorShortNames || existsSync(join(repoRoot, "extensions")));
-  const addresses = { names: connectorDeclaredNames(readConnectors ? readPinnedManifests(repoRoot, pinnedPacks) : new Map()), occurrenceDetail };
+  // cinatra#7772: read where the vendor rule runs. A fixture tree that passes `vendorShortNames` passes
+  // these too; the real run reads the manifest of every pinned package, and a missing one fails closed.
+  const manifests = connectorManifests ?? (!vendors || vendorShortNames ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
+  const addresses = { names: connectorDeclaredNames(manifests), occurrenceDetail };
   // cinatra#5481, stage 5: the host port names the SDK declares, read where the vendor rule runs. A
   // fixture tree that passes `vendorShortNames` and holds no SDK file reads none; the real run never
   // sets `vendorShortNames`, so there a missing declaration fails closed.

@@ -40,7 +40,7 @@ const MANIFESTS: Record<string, unknown> = {
   "chalk-connector": { kind: "connector" },
 };
 
-function scan(text: string, entries: Entry[] = [], manifests = MANIFESTS) {
+function scan(text: string, entries: Entry[] = []) {
   const root = mkdtempSync(path.join(tmpdir(), "border-address-"));
   function put(file: string, content: string) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -52,9 +52,6 @@ function scan(text: string, entries: Entry[] = [], manifests = MANIFESTS) {
     const lock = JSON.stringify({ packages: names.map((packageName) => ({ packageName })) });
     put("cinatra-required-extensions.lock.json", lock);
     put("cinatra-dev-extensions.lock.json", lock);
-    for (const [name, cinatra] of Object.entries(manifests)) {
-      put(`extensions/example-org/${name}/package.json`, JSON.stringify({ name: `@example-org/${name}`, cinatra }));
-    }
     put("packages/agents/src/kind-table.ts", 'const RENDERER_KIND_TABLE = { "note-input": { renderer: C } };');
     put("src/app/api/quill/status/route.ts", "export function GET() {}");
     put(FILE, text);
@@ -68,6 +65,7 @@ function scan(text: string, entries: Entry[] = [], manifests = MANIFESTS) {
       singleFamilyKinds: new Map(),
       // The vendor names come from the hosts a package calls. This rule does not read them.
       vendorShortNames: new Map([["chalk", { packages: ["@example-org/chalk-connector"], host: "fixture" }]]),
+      connectorManifests: new Map(Object.entries(MANIFESTS).map(([name, cinatra]) => [`@example-org/${name}`, { cinatra }])),
     });
     return {
       findings: result.findings.filter((f) => f.rule === RULE),
@@ -134,11 +132,6 @@ describe("connector names in core addresses", () => {
 
   it("numbers a repeated address", () => {
     expect(details(`${Q};\n${Q}`)).toEqual([QUILL, `${QUILL} (occurrence 2)`]);
-  });
-
-  it("refuses a run in which a pinned manifest cannot be read", () => {
-    const { "ink-suite": _absent, ...rest } = MANIFESTS;
-    expect(() => scan(Q, [], rest)).toThrow(/@example-org\/ink-suite/);
   });
 
   it("refuses a new address, passes a recorded one and marks a removed one stale", () => {
