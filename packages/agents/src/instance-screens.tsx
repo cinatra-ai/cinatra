@@ -2269,7 +2269,8 @@ export async function SetupScreen({
   const runReviewSlot = run ? await readRunReviewSlot(run.id) : null;
   const initialReviewGate = run
     ? {
-        ref: runReviewSlot?.reviewTaskId
+        // After "Allow" the end of the run is drawn, not the review decided before it (cinatra#7954).
+        ref: runReviewSlot?.reviewTaskId && !runReviewSlot.endedAfterAllow
           ? encodeLifecycleGateRef({
               runId: run.id,
               reviewTaskId: runReviewSlot.reviewTaskId,

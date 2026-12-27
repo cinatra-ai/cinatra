@@ -148,6 +148,11 @@ vi.mock("../pending-call-actions", () => ({
   listPendingToolConfirmations: async () => ({ rows: [] }),
   decidePendingToolCall: async () => ({ ok: true }),
 }));
+const publishState = vi.hoisted(() => ({ value: { state: "none" } as Record<string, unknown> }));
+vi.mock("../../../agents/src/publish-decision-card-actions", () => ({
+  getPublishDecisionCardStateAction: async () => publishState.value,
+  decidePublishDecisionCardAction: vi.fn(),
+}));
 vi.mock("../undo-actions", () => ({
   recentUndoableChangeSetForRunAction: async () => null,
 }));
@@ -219,6 +224,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  publishState.value = { state: "none" };
   globalThis.fetch = restoreFetch;
 });
 
@@ -387,6 +393,25 @@ describe("criterion 2 — the agent's own next screen keeps its own place", () =
     expect(
       container.querySelector(`[data-agent-run-screen-slot="${RUN_ID}"]`)?.contains(screen!),
     ).toBe(true);
+  });
+});
+
+// cinatra#7954: after the person answered the publish card, a scheduled run's turn goes on like any other: the closed
+// card, and directly under it the run's box.
+describe("a scheduled run after its publish card was answered", () => {
+  it("draws the run's box directly under the closed card, inside the turn", async () => {
+    publishState.value = { state: "approved", runId: RUN_ID, agentName: "Q3 cohort sweep", rows: [], deciderName: "Ana" };
+    const { container } = await mountScheduleTurn();
+    await waitFor(() => {
+      if (container.querySelector('[data-conformance-id="publish-card-approved"]') === null) throw new Error("no closed card");
+    });
+    const cards = container.querySelectorAll('[data-lifecycle-card="publish_decision"]');
+    const panel = container.querySelector('[data-testid="inline-run-panel"]')!;
+    // red-first-expect: The run's box is not drawn under the closed card
+    expect(drawn(panel), "The run's box is not drawn under the closed card").toBe(true);
+    expect(cards).toHaveLength(1);
+    expect(turnContainer(container)!.contains(cards[0]!)).toBe(true);
+    expect(cards[0]!.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 

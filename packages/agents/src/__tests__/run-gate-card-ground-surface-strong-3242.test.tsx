@@ -95,6 +95,12 @@ const recommendationPark = vi.hoisted(() => ({
 const reviewSlot = vi.hoisted(() => ({
   awaiting: false,
   reviewTaskId: null as string | null,
+  endedAfterAllow: false,
+}));
+const publishState = vi.hoisted(() => ({ value: { state: "none" } as Record<string, unknown> }));
+vi.mock("../publish-decision-card-actions", () => ({
+  getPublishDecisionCardStateAction: vi.fn(async () => publishState.value),
+  decidePublishDecisionCardAction: vi.fn(),
 }));
 
 /**
@@ -265,6 +271,7 @@ vi.mock("../artifact-review-gate-store", async () => {
     readRunReviewSlot: vi.fn(async () => ({
       reviewTaskId: reviewSlot.reviewTaskId,
       awaiting: reviewSlot.awaiting,
+      ...(reviewSlot.endedAfterAllow ? { endedAfterAllow: true } : {}),
     })),
     readVerificationRecordsForGates: vi.fn(async () => []),
     isParkedOnProducedReview: hold.isParkedOnProducedReview,
@@ -335,6 +342,7 @@ vi.mock("../run-recommendation-core", () => ({
 
 import { SetupScreen, TriggerScreen } from "../instance-screens";
 import { AgenticRunPanel } from "../agentic-run-panel";
+import { readRunOutputEvidence } from "../run-actions";
 import { encodeLifecycleGateRef } from "@/lib/lifecycle/lifecycle-card-ref";
 
 /**
@@ -391,13 +399,15 @@ beforeEach(() => {
   recommendationPark.row = null;
   recommendationPark.holdState = { state: "none" };
   reviewSlot.awaiting = false;
+  reviewSlot.endedAfterAllow = false;
+  publishState.value = { state: "none" };
   reviewSlot.reviewTaskId = "task-review-1";
   reviewGates.rows = [];
   triggerRow.row = null;
   resolveReading.value = { kind: "artifact_review_gate", state: { state: "pending", canDecide: true, canComment: true }, body: null };
   vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
     const url = String(input);
-    const data = url.includes("/api/agents/runs/") ? { status: row.status, error: null, startedAt: null, completedAt: null, messages: [], hitlContext: null, reviewGate: { ref: reviewSlot.reviewTaskId ? encodeLifecycleGateRef({ runId: RUN_ID, reviewTaskId: reviewSlot.reviewTaskId }) : null, awaiting: reviewSlot.awaiting, producedReviewPark: row.producedReviewPark !== null } } : resolveReading.value;
+    const data = url.includes("/api/agents/runs/") ? { status: row.status, error: null, startedAt: null, completedAt: null, messages: [], hitlContext: null, reviewGate: { ref: reviewSlot.reviewTaskId && !reviewSlot.endedAfterAllow ? encodeLifecycleGateRef({ runId: RUN_ID, reviewTaskId: reviewSlot.reviewTaskId }) : null, awaiting: reviewSlot.awaiting, producedReviewPark: row.producedReviewPark !== null } } : resolveReading.value;
     return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
   }));
 });
@@ -607,4 +617,29 @@ it("gives the internal produced-review wait one strong frame before its ref exis
   const slot = document.querySelector<HTMLElement>('[data-run-review-slot="working"]')!;
   singleSlotFrame(slot);
   expect(slot.querySelector('[data-conformance-id="review-gate-placeholder"]')).not.toBeNull();
+});
+
+// cinatra#7954: after "Allow" the run page shows how the run ended, with and without a step list, and not the review
+// that was decided before it. The server page is mounted as a reload mounts it.
+it.each(["external", "internal"] as const)("draws the end of an allowed run and not its review (%s template)", async (sourceType) => {
+  row.templateSourceType = sourceType;
+  row.status = "completed";
+  triggerRow.row = { triggerType: "immediate", releasedAt: new Date("2026-01-01") };
+  reviewSlot.endedAfterAllow = true;
+  resolveReading.value = { kind: "artifact_review_gate", state: { state: "settled", outcome: "approved" }, body: null };
+  publishState.value = { state: "approved", runId: RUN_ID, agentName: "Blog Idea Generator", rows: [], deciderName: "Ana" };
+  vi.mocked(readRunOutputEvidence).mockResolvedValue({
+    ok: true, outputs: [{ id: "artifact-1", title: "Spring launch" }], hasTranscript: false, hasStepResults: true,
+    outputsUnavailable: false, unlinkableOutputs: 0,
+  } as never);
+  await runPage();
+  await waitFor(() => expect(document.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  // red-first-expect: The end of an allowed run is drawn in place of its review
+  expect({
+    review: document.querySelectorAll("[data-run-review-slot]").length,
+    end: document.querySelectorAll("[data-run-completion]").length,
+  }, "The end of an allowed run is drawn in place of its review").toEqual({ review: 0, end: 1 });
+  expect(document.querySelector("[data-run-completion]")!.textContent).toContain("Run complete");
+  await waitFor(() => expect(document.querySelector('[data-run-output-link="artifact-1"]')?.getAttribute("href")).toBe("/artifacts/artifact-1"));
 });
