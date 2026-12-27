@@ -920,7 +920,7 @@ describe("/api/llm-bridge media-input branch", () => {
   });
 });
 
-describe("/api/llm-bridge media-input branch: a declared failure ends the step failed", () => {
+describe("/api/llm-bridge media-input branch: step outcomes", () => {
   const FAILURE_ANSWER = JSON.stringify({
     transcript: "",
     error: { code: "read_failed", message: "The media could not be read." },
@@ -965,6 +965,45 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
   });
   afterEach(() => {
     nativeFetchSpy?.mockRestore();
+  });
+
+  describe.each([
+    { road: "provider-read URL", url: "https://media.example.com/watch?v=abc", method: "generate" },
+    { road: "uploaded file", url: "https://example.com/clip.mp3", method: "generateFromMediaFile" },
+  ] as const)("$road", ({ url, method }) => {
+    const schema = { type: "object", properties: { text: { type: "string" } }, required: ["text"] };
+
+    function transcribe(text: string, extra?: Record<string, unknown>) {
+      if (method === "generateFromMediaFile") {
+        nativeFetchSpy?.mockImplementation(async () => streamingResponse([512], { "content-type": "audio/mpeg" }));
+      }
+      adapterMock[method].mockResolvedValueOnce(modelResult(text));
+      return POST(mediaReq(url, extra));
+    }
+
+    it("allows empty text without declared outputs", async () => {
+      const res = await transcribe("");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ text: "" });
+    });
+
+    describe.each(["output_schema", "open_output_schema"])("required text in %s", (field) => {
+      it.each(["", "  \n\t"])("stops on an empty or blank transcript %j", async (text) => {
+        const res = await transcribe(text, { [field]: schema });
+        expect(res.status).toBe(422);
+        expect(await res.json()).toEqual({
+          error: "The step's answer does not hold its declared outputs",
+          code: "STEP_OUTPUT_MISMATCH",
+          message: "The step stopped: the model gave an empty answer.",
+        });
+      });
+
+      it("passes the transcript through as text", async () => {
+        const res = await transcribe("Hello there.", { [field]: schema });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ text: "Hello there." });
+      });
+    });
   });
 
   it("NATIVE-URL-PATH: answers 422 STEP_DECLARED_FAILURE on an unlisted error.code", async () => {
