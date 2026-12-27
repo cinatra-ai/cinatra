@@ -2994,7 +2994,7 @@ describe("renewUserWidgetToken — the frame's token renewal (cinatra#4217)", ()
     if (!renewed.ok) return;
     expect(renewed.userId, "the verified claim's user id").toBe("user-1");
     expect(Object.keys(renewed).sort()).toEqual(
-      ["expiresIn", "ok", "scope", "sessionExpiresIn", "token", "tokenType", "userId"],
+      ["expiresIn", "ok", "orgId", "scope", "sessionExpiresIn", "token", "tokenType", "userId"],
     );
   });
 

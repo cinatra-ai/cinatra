@@ -40,14 +40,20 @@ afterAll(async () => {
 });
 
 const client = "wordpress";
-async function exchange(widgetOrigin: string, admin: typeof admins[number]) {
+async function mint(widgetOrigin: string, admin: typeof admins[number]) {
   const grant = await mintInstallCode({ client, widgetOrigin, adminUserId: admin.userId });
   if (!grant.ok) throw new Error(grant.reason);
+  return grant.installCode;
+}
+async function redeem(installCode: string) {
   const result = await exchangeInstallCode({
-    client, installCode: grant.installCode, webhookSecret: "test-placeholder", tokenBrokerAvailable: false,
+    client, installCode, webhookSecret: "test-placeholder", tokenBrokerAvailable: false,
   });
   if (!result.ok) throw new Error("exchange refused");
   return result.response;
+}
+async function exchange(widgetOrigin: string, admin: typeof admins[number]) {
+  return redeem(await mint(widgetOrigin, admin));
 }
 function accepts(requestOrigin: string, credential: string) {
   return validateConnectServerCredential({ credential, expectedClient: client, requestOrigin }) !== null;
@@ -72,7 +78,8 @@ it("rotates the workspace site across administrators and lists it for page captu
 it("leaves exactly one accepted credential when exchanges race", async () => {
   const origin = "https://race.test";
   const spy = vi.spyOn(bridge, "runPostgresQueriesSync");
-  const pair = await Promise.all(admins.map((admin) => exchange(origin, admin)));
+  const codes = [await mint(origin, admins[0]), await mint(origin, admins[1])];
+  const pair = await Promise.all(codes.map(redeem));
   const writes = spy.mock.calls.flatMap(([input]) => input.queries)
     .filter((q) => q.text.includes("INSERT INTO") && q.text.includes(".connect_sites"));
   spy.mockRestore();
