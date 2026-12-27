@@ -50,8 +50,6 @@ describe("cinatra.llmProvider leaf ↔ host model — vocabulary parity", () => 
     expect([...LEAF_STATUSES]).toEqual([...HOST_STATUSES]);
     expect([...LEAF_APPROVALS]).toEqual([...HOST_APPROVALS]);
   });
-  // Before the lists exist this test fails on the missing list:
-  // red-first-expect: LLM_SKILL_DELIVERY_TRANSPORTS is not iterable
   it("the skill delivery transport names are identical (cinatra#5112)", () => {
     expect([...LEAF_TRANSPORTS]).toEqual([...HOST_TRANSPORTS]);
   });

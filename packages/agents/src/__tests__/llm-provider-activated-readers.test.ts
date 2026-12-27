@@ -103,6 +103,7 @@ describe("installation shapes — the readers answer from the activated declarat
   it("records a made-up provider and its models without offering it or accepting it in agent JSON", async () => {
     const provider = "made-up-provider";
     const models = ["made-up-model", "another-model"];
+    expect(() => madeUpLlmProviderDeclaration(provider), "the schema accepts the made-up provider").not.toThrow();
     const declaration = madeUpLlmProviderDeclaration(provider, {
       models,
       defaultCapable: true,
