@@ -113,7 +113,26 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
      is seeded once. `core-app-file-imports-vendor-named-module` reads, the
      same way, the product code files under `src/app` that are no route entry
-     file. Its tests run in the job "Canonical
+     file.
+
+     `vendor-short-name-key-in-core` reads vendor keys in declared identity
+     tables. Without a declared table type, it looks for a computed read in
+     the same file, such as `NAME[id]` or `this.table[id]`, and for one member
+     level: `NAME.inner[id]` or `NAME["inner"][id]`, where NAME is a variable
+     without a declared type, its initializer is an object literal as written,
+     and the member is written there as an object literal as written. The
+     table is named `NAME.inner`. On a table read by its own name, string
+     literal indices and tag operands do not establish a vendor lookup. On the
+     member form only what is written at the place counts: one string or number
+     literal is a fixed key, every other key (a tag operand, a name of a number
+     or literal type, a calculation) is a computed read. Host port names stay
+     exempt on this path. `vendor-connection-key-name-in-core` reuses this
+     reading for connection keys with its own tag handling.
+     Next stage (cinatra#7325): a declared type or a wrapper on either object,
+     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
+     literal keys in type arguments.
+
+     Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
