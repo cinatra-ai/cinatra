@@ -30,6 +30,7 @@ export function triggerSchemaQueries(schemaName: string): { text: string }[] {
       enabled boolean NOT NULL DEFAULT true,
       released_at timestamptz,
       last_fired_at timestamptz,
+      missed_start jsonb,
       stopped_at timestamptz,
       job_scheduler_id text,
       created_at timestamptz NOT NULL DEFAULT now(),
@@ -49,6 +50,7 @@ export function triggerSchemaQueries(schemaName: string): { text: string }[] {
     // recurring tick would open the schedule-defining run's OWN side-effect
     // gate, which is the one thing a tick must never do.
     { text: `ALTER TABLE "${s}"."agent_run_triggers" ADD COLUMN IF NOT EXISTS last_fired_at timestamptz` },
+    { text: `ALTER TABLE "${s}"."agent_run_triggers" ADD COLUMN IF NOT EXISTS missed_start jsonb` },
     // stopped_at — the stamp **Cancel schedule** writes (cinatra#2972). Plan (A)
     // §7.2 as amended 2026-08-25: it "stops the recurring schedule and then
     // makes the scheduler non-editable".

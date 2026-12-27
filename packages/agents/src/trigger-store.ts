@@ -1,5 +1,7 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
+import { z } from "zod";
+import { firstScheduleId } from "./trigger-job-id";
 import { db } from "./db";
 import { agentRunTriggers } from "./schema";
 
@@ -12,6 +14,12 @@ import { agentRunTriggers } from "./schema";
 
 export type TriggerType = "immediate" | "scheduled" | "recurring";
 
+const missedStartSchema = z.strictObject({
+  at: z.iso.datetime({ offset: true }),
+  reason: z.enum(["connection", "setup", "access"]),
+});
+export type MissedStart = z.infer<typeof missedStartSchema>;
+
 export type TriggerRecord = {
   runId: string;
   triggerType: TriggerType;
@@ -20,6 +28,7 @@ export type TriggerRecord = {
   timezone: string;
   enabled: boolean;
   releasedAt: Date | null;
+  missedStart?: MissedStart | null;
   /** The last time a RECURRING tick actually fired this schedule
    *  (cinatra#2972). Null for a schedule that has never fired, and null for
    *  every one-off — a one-off's firing is `releasedAt`. */
@@ -58,6 +67,7 @@ function deserialize(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
     timezone:       row.timezone,
     enabled:        row.enabled,
     releasedAt:     row.releasedAt,
+    missedStart:    missedStartSchema.safeParse(row.missedStart).data ?? null,
     lastFiredAt:    row.lastFiredAt,
     stoppedAt:      row.stoppedAt,
     jobSchedulerId: row.jobSchedulerId,
@@ -102,6 +112,7 @@ export async function createOrUpdateRunTrigger(
     enabled:        input.enabled ?? true,
     jobSchedulerId: input.jobSchedulerId ?? null,
     updatedAt:      now,
+    missedStart:    null,
   };
 
   // Only include releasedAt in the SET clause when explicitly provided.
@@ -149,6 +160,32 @@ export async function readRunTriggerByRunId(
   return row ? deserialize(row) : null;
 }
 
+/** The first job can arrive before the install records its id (see rowNamesJob). */
+export async function recordMissedStart(
+  trigger: TriggerRecord, scheduleId: string, missedStart: MissedStart,
+): Promise<boolean> {
+  const t = agentRunTriggers;
+  const [written] = await db.update(t).set({ missedStart }).where(and(
+    eq(t.runId, trigger.runId),
+    eq(t.enabled, true),
+    isNull(t.stoppedAt),
+    eq(t.triggerType, trigger.triggerType),
+    // A project tool can move the time without replacing the job id.
+    trigger.scheduledAt ? eq(t.scheduledAt, trigger.scheduledAt) : undefined,
+    trigger.cronExpression ? eq(t.cronExpression, trigger.cronExpression) : undefined,
+    or(
+      eq(t.jobSchedulerId, scheduleId),
+      scheduleId === firstScheduleId(trigger.runId) ? isNull(t.jobSchedulerId) : undefined,
+    ),
+  )).returning({ runId: t.runId });
+  return !!written;
+}
+
+export async function clearArmedMissedStart(runId: string): Promise<void> {
+  const t = agentRunTriggers;
+  await db.update(t).set({ missedStart: null }).where(and(eq(t.runId, runId), eq(t.triggerType, "scheduled")));
+}
+
 export async function deleteRunTriggerByRunId(runId: string): Promise<void> {
   await db.delete(agentRunTriggers).where(eq(agentRunTriggers.runId, runId));
 }
@@ -157,7 +194,7 @@ export async function markTriggerReleasedInDb(runId: string): Promise<void> {
   const now = new Date();
   await db
     .update(agentRunTriggers)
-    .set({ releasedAt: now, updatedAt: now })
+    .set({ missedStart: null, releasedAt: now, updatedAt: now })
     .where(eq(agentRunTriggers.runId, runId));
 }
 
@@ -174,7 +211,7 @@ export async function markTriggerFiredInDb(runId: string): Promise<void> {
   const now = new Date();
   await db
     .update(agentRunTriggers)
-    .set({ lastFiredAt: now, updatedAt: now })
+    .set({ missedStart: null, lastFiredAt: now, updatedAt: now })
     .where(eq(agentRunTriggers.runId, runId));
 }
 
@@ -215,6 +252,6 @@ export async function stopRunTriggerInDb(runId: string): Promise<void> {
   const now = new Date();
   await db
     .update(agentRunTriggers)
-    .set({ stoppedAt: now, enabled: false, updatedAt: now })
+    .set({ missedStart: null, stoppedAt: now, enabled: false, updatedAt: now })
     .where(eq(agentRunTriggers.runId, runId));
 }

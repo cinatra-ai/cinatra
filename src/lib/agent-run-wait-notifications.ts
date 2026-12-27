@@ -354,7 +354,7 @@ function isRunWaitStatus(status: string | undefined): boolean {
  * next person's notification nor the run.
  */
 async function tellRunOwner(
-  owner: { runId: string; userId: string; asStarter: boolean; status?: "pending_approval" | "pending_input" },
+  owner: { runId: string; userId: string; asStarter: boolean; missedStartAt?: string; status?: "pending_approval" | "pending_input" },
   input: NotificationInput,
 ): Promise<void> {
   try {
@@ -392,6 +392,8 @@ async function readOtherOwnerIds(
   }
 }
 
+const missedStartKey = (runId: string) => `run-start-missed:${runId}`;
+
 /**
  * The host `RunWaitNotifier` implementation injected at boot. Emit-on-enter /
  * clear-on-leave, both best-effort.
@@ -403,6 +405,30 @@ async function readOtherOwnerIds(
  * pull the notifications service graph onto a cold import graph.
  */
 export const runWaitNotifier: RunWaitNotifier = {
+  async onStartMissed({ runId, at, reason, connections }) {
+    await import("@/lib/notifications-host");
+    const { readAgentRunById } = await import("@cinatra-ai/agents");
+    const run = await readAgentRunById(runId);
+    if (!run?.runBy) return;
+    const { resolveAgentRunHref } = await import("@cinatra-ai/notifications/server");
+    const href = await resolveAgentRunHref({ runId, step: "schedule" });
+    const name = run.title?.trim();
+    await tellRunOwner({ runId, userId: run.runBy, asStarter: true, missedStartAt: at }, {
+      title: name ? `"${name}" did not start` : "A run did not start",
+      body: reason === "connection" ? `Missing connection: ${connections.join(", ")}.`
+        : reason === "setup" ? "The setup is not finished." : "You can't start this agent.",
+      kind: "warning",
+      href,
+      dedupeKey: missedStartKey(runId),
+    });
+  },
+
+  async onStartMissedOver({ runId }) {
+    await import("@/lib/notifications-host");
+    const { deleteNotificationsByDedupeKeyForEveryoneAsync } = await import("@cinatra-ai/notifications/server");
+    await deleteNotificationsByDedupeKeyForEveryoneAsync({ dedupeKey: missedStartKey(runId) });
+  },
+
   async onEnterHumanWait({ runId, reason }) {
     try {
       await import("@/lib/notifications-host");

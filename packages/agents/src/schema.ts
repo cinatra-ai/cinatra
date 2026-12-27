@@ -1665,6 +1665,7 @@ export const agentRunTriggers = cinatraSchema.table("agent_run_triggers", {
   timezone:       text("timezone").notNull().default("UTC"),
   enabled:        boolean("enabled").notNull().default(true),
   releasedAt:     timestamp("released_at", { withTimezone: true }),
+  missedStart:    jsonb("missed_start"),
   // cinatra#2972 — the recurring schedule's "has fired once" stamp. See the
   // DDL leaf (src/lib/trigger-schema.ts) for why it is not `released_at`.
   lastFiredAt:    timestamp("last_fired_at", { withTimezone: true }),

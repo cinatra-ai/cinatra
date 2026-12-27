@@ -201,6 +201,7 @@ export async function resolveAgentRunHref(
     // path and not at all on another, and a guessed gate would open the wrong
     // one. A blank or non-string value is no gate and keeps the run's own
     // address.
+    if ((jobData as { step?: unknown }).step === "schedule") return buildRunStepPathCopy(runPath, "schedule");
     const reviewTaskId = (jobData as Record<string, unknown>).reviewTaskId;
     if (typeof reviewTaskId !== "string" || reviewTaskId.trim().length === 0) {
       return runPath;

@@ -39,10 +39,13 @@ import "server-only";
 // window where a one-shot fire can be lost. The drain arms first.
 // ---------------------------------------------------------------------------
 
+import { notifyStartMissedOver } from "./run-wait-notifier";
+import { runSetupIsOpen } from "./run-waits-for-schedule";
 import { agentStartRefusalSentence } from "./auth-policy";
 import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
+  readableRunAt,
   buildCron,
   describeRecurrence,
   mayChangeRunSchedule,
@@ -577,6 +580,7 @@ export async function installScheduleForIntent(
       jobSchedulerId: scheduled.jobSchedulerId,
     });
 
+    await notifyStartMissedOver(intent.runId);
     await markInstallIntentDone(intent.runId, leaseToken);
     return "installed";
   } catch (err) {
@@ -1516,6 +1520,21 @@ async function settledSaveState(input: {
   if (overWithTheRun) return { ...unavailable, saveRefusal: overWithTheRun };
 
   if (!input.mayAct) return { canSave: false, saveRefusal: SAVE_SCHEDULE_REFUSALS.notYours };
+  if (trigger.triggerType === "recurring" && trigger.enabled && trigger.missedStart) {
+    const { at, reason } = trigger.missedStart;
+    const when = readableRunAt(naiveWallClockIn(new Date(at), trigger.timezone));
+    const prefix = `The run on ${when} did not start. `;
+    let message = "It tries again at the next time.";
+    if (reason === "connection") {
+      const names = await missingConnections(input);
+      if (names) message = `Missing connection: ${names}. Connect it, and it starts again at the next time.`;
+    } else if (reason === "setup" && runSetupIsOpen(run)) {
+      message = "The setup is not finished. Finish it, and it starts again at the next time.";
+    } else if (reason === "access") {
+      message = "The person who set the schedule was not allowed to start this agent. It tries again at the next time.";
+    }
+    return { canSave: true, saveRefusal: prefix + message };
+  }
   const elapsed =
     run.status === "armed" && trigger.triggerType === "scheduled" && trigger.enabled && trigger.scheduledAt
       ? Date.now() - trigger.scheduledAt.getTime()
@@ -1532,25 +1551,32 @@ async function missedStartReason(input: {
   packageName: string | null;
   runOwnerId: string | null;
 }, elapsed: number): Promise<string | null> {
-  const { packageName } = input;
-  const notice = elapsed > MISSED_START_GRACE_MS
+  const shown = await missingConnections(input);
+  if (shown !== null) return `This run did not start at its set time. Missing connection: ${shown}. Connect it, then set a new time.`;
+  return elapsed > MISSED_START_GRACE_MS
     ? "This run did not start at its set time. Set a new time."
     : null;
-  if (!packageName) return notice;
+}
+
+async function missingConnections(input: {
+  packageName: string | null;
+  runOwnerId: string | null;
+}): Promise<string | null> {
+  const { packageName } = input;
+  if (!packageName) return null;
   try {
     const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
     const block = await assertAgentRunReadyByPackage(packageName, packageName, {
       userId: input.runOwnerId,
     });
-    if (!block) return notice;
+    if (!block) return null;
     const names = block.unconfiguredConnectors.map((c) => c.displayName).join(", ");
     // The card's schema takes at most 400 characters.
-    const shown = names.length > 240 ? `${names.slice(0, 239)}…` : names;
-    return `This run did not start at its set time. Missing connection: ${shown}. Connect it, then set a new time.`;
+    return names.length > 240 ? `${names.slice(0, 239)}…` : names;
   } catch (err) {
     // The card still draws, and still takes a new time.
     console.warn("[trigger-schedule] could not read the connections of a missed start:", err);
-    return notice;
+    return null;
   }
 }
 

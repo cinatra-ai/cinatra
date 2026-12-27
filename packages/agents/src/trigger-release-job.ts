@@ -1,4 +1,6 @@
 import "server-only";
+import { agentStartRefusalSentence } from "./auth-policy";
+import { getRunWaitNotifier, notifyStartMissedOver } from "./run-wait-notifier";
 import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
@@ -9,6 +11,8 @@ import {
   createOrUpdateRunTrigger,
   markTriggerFiredInDb,
   deleteRunTriggerByRunId,
+  recordMissedStart,
+  type MissedStart,
   type TriggerRecord,
 } from "./trigger-store";
 // cinatra#2981 — the ONE serialization stop, save and this job share. See the
@@ -50,6 +54,26 @@ import { mintTriggerReleaseAuthority } from "@/lib/org-write/agent-run-authority
 // any fire side-effect (routing/UX only — the kernel's run.execute ruling on
 // the guarded create/transition below is the enforcement point).
 import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
+
+async function missedStart(
+  trigger: TriggerRecord, jobId: string, reason: MissedStart["reason"], connections: string[] = [],
+): Promise<void> {
+  const { runId } = trigger;
+  const scheduleId = scheduleIdOfJob(runId, jobId);
+  if (!scheduleId || trigger.triggerType === "immediate") return;
+  const millis = jobId.slice(jobId.lastIndexOf(":") + 1);
+  const due = trigger.triggerType === "scheduled" ? trigger.scheduledAt
+    : jobId.startsWith("repeat:") && /^\d+$/.test(millis) ? new Date(Number(millis)) : null;
+  if (!due || !Number.isFinite(due.getTime())) return;
+  const at = due.toISOString();
+  try {
+    if (await recordMissedStart(trigger, scheduleId, { at, reason })) {
+      await getRunWaitNotifier()?.onStartMissed?.({ runId, at, reason, connections });
+    }
+  } catch (err) {
+    console.warn("[trigger-release] could not report missed start:", err);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // runAgentRunTriggerReleaseJob
@@ -198,6 +222,7 @@ export async function runAgentRunTriggerReleaseJob(
   if (runForFire) {
     const fireBlock = await agentRunConfigBlockForTrigger(runForFire);
     if (fireBlock) {
+      await missedStart(trigger, jobId, "connection", fireBlock.unconfiguredConnectors.map((c) => c.displayName));
       console.warn(
         `[trigger-release] run ${data.runId} NOT fired — required connections unconfigured: ${fireBlock.unconfiguredConnectors
           .map((c) => c.displayName)
@@ -279,7 +304,7 @@ export async function runAgentRunTriggerReleaseJob(
     const releaseAuthority = mintTriggerReleaseAuthority(sourceRun.orgId);
     try {
       await withTriggerClaim(data.runId, async (stillLive) => {
-        const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId);
+        const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId, jobId);
         if (!source) return;
         // A RECURRING TICK IS A LAUNCH, not a release (cinatra#2928): each tick is a
         // FRESH copy of the run, so it goes through the coordinator's launch entry
@@ -305,6 +330,9 @@ export async function runAgentRunTriggerReleaseJob(
             kind: "await_trigger",
             why: "the copy is armed as immediate and its gate opened below before it is enqueued",
           },
+        }).catch(async (err) => {
+          if (agentStartRefusalSentence(err) !== null) await missedStart(trigger, jobId, "access");
+          throw err;
         });
         if (launched.carrier.kind !== "run") {
           throw new Error("the recurring tick's launch answered with a carrier that is not a run");
@@ -367,6 +395,7 @@ export async function runAgentRunTriggerReleaseJob(
             err,
           );
         }
+        await notifyStartMissedOver(data.runId);
         console.log(
           `[trigger-release] recurring tick — created new run ${newRun.id} from ${data.runId}`,
         );
@@ -431,6 +460,7 @@ export async function runAgentRunTriggerReleaseJob(
         return false;
       }
       await markTriggerReleased(data.runId);
+      if (live.triggerType === "scheduled") await notifyStartMissedOver(data.runId);
       return true;
     });
   } catch (err) {
@@ -590,7 +620,7 @@ export async function runAgentRunTriggerReleaseJob(
  * The one place where a tick decides that under the trigger claim: it answers the run
  * the copy is made from, as it is now, or `null` when this time starts nothing.
  */
-async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | null, scheduleId: string | null) {
+async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | null, scheduleId: string | null, jobId: string) {
   // THE CLAIMED ROW DECIDES, INCLUDING ITS KIND (cinatra#2981). This
   // tick chose the recurring branch from the row
   // it read at the top of the job; a save can have replaced that schedule
@@ -635,7 +665,9 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
   // open, a copy would carry unfinished inputs and ask its own setup of nobody:
   // this time starts nothing, and the schedule stays for the next one.
   const source = await readAgentRunById(runId);
-  if (!source || runSetupIsOpen(source)) {
+  if (!source) return null;
+  if (runSetupIsOpen(source)) {
+    await missedStart(stillLive, jobId, "setup");
     console.log(
       `[trigger-release] the setup of recurring source run ${runId} is not finished — skipping tick`,
     );
@@ -750,7 +782,7 @@ async function agentRunConfigBlockForTrigger(run: {
 /**
  * The trigger row's own revision stamp (cinatra#2981).
  *
- * Every writer of this row moves `updated_at` — the save's upserts, the stop,
+ * Every schedule change moves `updated_at` — the save's upserts, the stop,
  * the released and fired stamps — so an UNCHANGED stamp is the cheapest true
  * answer to "did anybody change this schedule while we were away?", and it
  * needs no new column. `null` when the row is absent or carries no stamp; two
@@ -825,6 +857,7 @@ async function checkPmStateBeforeFire(
             });
           }
           await deleteRunTriggerByRunId(runId);
+          await notifyStartMissedOver(runId);
           await deletePmLinkByRunId(runId);
         // Mirror the local-delete path (deleteRunTriggerForActor): a deleted
         // schedule must not leave the run stuck in `armed` with no trigger row
@@ -917,6 +950,7 @@ async function checkPmStateBeforeFire(
               enabled: true,
               jobSchedulerId: result.jobSchedulerId,
             });
+            await notifyStartMissedOver(runId);
             return true;
           });
           if (!refreshed) {
@@ -978,6 +1012,7 @@ async function checkPmStateBeforeFire(
             jobSchedulerId: live.jobSchedulerId,
             releasedAt: null,
           });
+          await notifyStartMissedOver(runId);
           return true;
         });
         if (!persisted) {

@@ -214,6 +214,7 @@ import {
   type LifecycleCardAuth,
 } from "./lifecycle-card-runtime";
 import {
+  readableRunAt,
   MONTH_LABELS,
   NTH_LABELS,
   WEEKDAY_LABELS,
@@ -1863,51 +1864,6 @@ function defaultRunAt(): string {
   const t = new Date(Date.now() + 60 * 60 * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}T${pad(t.getHours())}:${pad(t.getMinutes())}`;
-}
-
-
-/**
- * THE MOMENT, STILL LEGIBLE (§VI, the fired one-off).
- *
- * The wire carries a timezone-NAIVE wall clock ("2026-07-14T09:00") because
- * that is what the form's `datetime-local` emits and what the schema accepts.
- *
- * THE FORMAT IS THE DRAWING'S, NOT THE USER AGENT'S (cinatra#3282). This
- * reading used to be handed to `toLocaleString`, so one reader met the armed
- * moment as "Jul 14, 2026, 9:00 AM" and another as "14/07/2026, 09:00", while
- * the recurring reading in the same card family read a 24-hour "Every day at
- * 05:12" beside it — two clocks in one card. §VI draws one reading for every
- * reader: its fired example is "Run at 14.07.2026, 09:00 · Timezone
- * Europe/Berlin", and no picture in the section draws a 12-hour clock
- * anywhere. So the components are written out as DD.MM.YYYY, HH:mm exactly as
- * they were armed, and NO timezone conversion is applied — the clock is the
- * one that was armed, and the Timezone row beside it names the zone it is
- * stated in.
- *
- * A value this cannot read is returned untouched: a reading is never blanked
- * for being unfamiliar.
- */
-function readableRunAt(runAt: string): string {
-  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(runAt);
-  if (parts === null) return runAt;
-  const [year, month, day, hour, minute] = parts.slice(1).map(Number);
-  const at = new Date(year, month - 1, day, hour, minute);
-  if (Number.isNaN(at.getTime())) return runAt;
-  // AND ONLY WHERE THE CLOCK SURVIVES THE ROUND TRIP (converge round). The wire
-  // schema accepts any digit-shaped value, and the component constructor
-  // OVERFLOWS the ones that are not real moments — "2026-02-31T09:00" becomes
-  // the third of March, "2026-07-14T29:00" the next day — so an unreadable
-  // value would be redrawn as a DIFFERENT schedule rather than left alone.
-  // Reading the components back is what separates the two.
-  const roundTrips =
-    at.getFullYear() === year &&
-    at.getMonth() === month - 1 &&
-    at.getDate() === day &&
-    at.getHours() === hour &&
-    at.getMinutes() === minute;
-  if (!roundTrips) return runAt;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(day)}.${pad(month)}.${year}, ${pad(hour)}:${pad(minute)}`;
 }
 
 

@@ -15,6 +15,7 @@ import "server-only";
 // translates the session into an actor.
 // ---------------------------------------------------------------------------
 
+import { notifyStartMissedOver } from "./run-wait-notifier";
 import {
   createOrUpdateRunTrigger,
   readRunTriggerByRunId,
@@ -1189,6 +1190,7 @@ async function writeRow(next: CreateOrUpdateTriggerInput): Promise<void> {
       : row?.triggerType === "immediate" && row.releasedAt?.getTime() === next.releasedAt?.getTime();
     if (!landed) throw new RowNotWrittenError("the schedule row was not written", { cause: err });
   }
+  await notifyStartMissedOver(next.runId);
 }
 
 /** The answer to a "start now", under the claim. `null`: it is done and the row says so. */
@@ -1421,6 +1423,7 @@ export async function deleteRunTriggerForActor(
         );
       }
       await deleteRunTriggerByRunId(args.runId);
+      await notifyStartMissedOver(args.runId);
       // THE STATUS FLIP BELONGS INSIDE THE CLAIM (cinatra#3054, convergence
       // round). It used to run after the claim was released, which left the arm
       // path a window it cannot see: an arm that had already settled the run
@@ -1611,6 +1614,7 @@ export async function stopRecurringTriggerForActor(
       // cancel.
       if (live?.stoppedAt) return;
       await stopRunTriggerInDb(args.runId);
+      await notifyStartMissedOver(args.runId);
       try {
         await cancelTriggerSchedule({
           jobSchedulerId: live?.jobSchedulerId ?? trigger.jobSchedulerId,

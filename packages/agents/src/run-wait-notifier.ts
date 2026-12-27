@@ -23,6 +23,7 @@
 // drift from the run lifecycle.
 // ---------------------------------------------------------------------------
 
+import type { MissedStart } from "./trigger-store";
 import type { AgentRunStatus } from "./store";
 
 /**
@@ -46,6 +47,8 @@ export type RunHumanWaitReason = "pending_approval" | "pending_input";
  * host impl; this seam adds a second backstop (see `dispatchRunWaitTransition`).
  */
 export interface RunWaitNotifier {
+  onStartMissed?(input: MissedStart & { runId: string; connections: string[] }): void | Promise<void>;
+  onStartMissedOver?(input: { runId: string }): void | Promise<void>;
   /**
    * A run parked on a human gate — mint/refresh the durable notification.
    *
@@ -187,6 +190,14 @@ export function getRunWaitNotifier(): RunWaitNotifier | null {
   return notifierHolder().notifier;
 }
 
+export async function notifyStartMissedOver(runId: string): Promise<void> {
+  try {
+    await getRunWaitNotifier()?.onStartMissedOver?.({ runId });
+  } catch (err) {
+    console.warn("[run-wait-notifier] could not clear missed start:", err);
+  }
+}
+
 /**
  * PURE. Classify a run status transition against the human-wait lifecycle.
  *
@@ -244,6 +255,7 @@ export async function dispatchRunWaitTransition(args: {
   to: AgentRunStatus;
   humanWaitGate: boolean;
 }): Promise<void> {
+  if (args.from === "armed" && args.to === "stopped") await notifyStartMissedOver(args.runId);
   const classification = classifyRunWaitTransition(
     args.from,
     args.to,
@@ -582,10 +594,11 @@ export function buildRunOwnerNotificationFence(input: {
   userId: string;
   asStarter: boolean;
   status?: RunHumanWaitReason;
+  missedStartAt?: string;
 }): AutoGateFenceSql {
   const schema = `"${input.schema.replaceAll('"', '""')}"`;
   return {
-    values: [input.runId, input.userId],
+    values: [input.runId, input.userId, ...(input.missedStartAt ? [input.missedStartAt] : [])],
     guard:
       `SELECT run.id FROM ${schema}."agent_runs" run ` +
       `JOIN public."member" org_member ON org_member."organizationId" = run.org_id ` +
@@ -595,10 +608,13 @@ export function buildRunOwnerNotificationFence(input: {
         : `JOIN ${schema}."run_co_owners" own ON own.run_id = run.id AND own.user_id = $2 ` +
           `JOIN ${schema}."extension_co_owners" shared ON shared.resource_kind = 'agent_run' ` +
           `AND shared.resource_id = run.id AND shared.user_id = $2 `) +
+      (input.missedStartAt
+        ? `JOIN ${schema}."agent_run_triggers" schedule ON schedule.run_id = run.id AND schedule.missed_start->>'at' = $3 `
+        : "") +
       `WHERE run.id = $1 ` +
       (input.asStarter ? `AND run.run_by = $2 ` : "") +
       (input.status ? `AND run.status = '${input.status}' ` : "") +
-      `LIMIT 1 FOR SHARE OF run ` +
+      `LIMIT 1 FOR SHARE OF run${input.missedStartAt ? ", schedule" : ""} ` +
       `FOR KEY SHARE OF org_member${input.asStarter ? "" : ", own, shared"} SKIP LOCKED`,
   };
 }

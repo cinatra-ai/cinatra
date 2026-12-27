@@ -13,6 +13,7 @@ import "server-only";
 // failure, whatever can be read afterwards. Every call that finds a run says
 // what is stored for it, and changes nothing.
 
+import { notifyStartMissedOver } from "./run-wait-notifier";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
@@ -204,6 +205,7 @@ async function setSchedule(runId: string, at: Date, input: LaterStart): Promise<
 async function takeRowAway(runId: string, jobId: string): Promise<void> {
   try {
     await deleteRunTriggerByRunId(runId);
+    await notifyStartMissedOver(runId);
     await cancelTriggerSchedule({ jobSchedulerId: jobId, triggerType: "scheduled" });
   } catch (err) {
     console.error("[agent_run] the failed schedule of a later start could not be taken away whole, for run", runId, err);

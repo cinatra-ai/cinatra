@@ -53,6 +53,7 @@ vi.mock("../trigger-store", () => ({
   },
   deleteRunTriggerByRunId: async () => void (state.trigger = null),
   markTriggerReleasedInDb: async () => void Object.assign(state.trigger!, { releasedAt: new Date() }),
+  recordMissedStart: async () => false,
   markTriggerFiredInDb: async () => undefined,
   stopRunTriggerInDb: async () => undefined,
 }));

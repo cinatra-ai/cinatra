@@ -1292,6 +1292,14 @@ export async function transitionRunStatus(
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
   if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
+  if (from === "armed" && to === "stopped") {
+    try {
+      const { clearArmedMissedStart } = await import("./trigger-store");
+      await clearArmedMissedStart(runId);
+    } catch (err) {
+      console.warn("[run-transition] could not clear missed start:", err);
+    }
+  }
   await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
 }
 
