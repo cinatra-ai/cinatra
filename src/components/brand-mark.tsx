@@ -56,7 +56,9 @@ export function BrandMark({ tone = "ink", size = 28, className, ariaLabel = "Cin
       viewBox={CINATRA_LOCKUP.viewBox}
       fill="currentColor"
       fillRule={CINATRA_LOGO.fillRule}
-      className={cn("inline-block align-middle", TONE_CLASS[tone], className)}
+      // The last letter ends at the edge of the box, and the browser cuts an
+      // svg at a whole pixel: without the class it loses up to half a pixel.
+      className={cn("inline-block overflow-visible align-middle", TONE_CLASS[tone], className)}
     >
       <path d={CINATRA_LOGO.mark} transform={CINATRA_LOCKUP.markTransform} />
       <path d={CINATRA_WORDMARK.path} transform={CINATRA_LOCKUP.wordmarkTransform} />

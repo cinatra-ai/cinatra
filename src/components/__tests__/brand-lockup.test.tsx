@@ -148,6 +148,11 @@ describe("BrandMark", () => {
     expectDecidedShares(drawn(<BrandMark />).shares);
   });
 
+  it("does not cut the last letter, which ends at the edge of the svg", () => {
+    const { container } = render(<BrandMark />);
+    expect([...container.querySelector("svg")!.classList]).toContain("overflow-visible");
+  });
+
   it.each([
     [28, 26.3],
     [30, 28.2],
