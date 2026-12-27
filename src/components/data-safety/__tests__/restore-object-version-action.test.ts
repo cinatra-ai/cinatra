@@ -55,6 +55,9 @@ vi.mock("@/lib/object-history", () => ({
   restoreObjectToVersion: mocks.restoreObjectToVersion,
 }));
 
+// The action reads the stored columns; the record with its defaults is not asked.
+vi.mock("@/lib/objects-store", () => ({ getObjectById: () => null }));
+
 vi.mock("@/lib/object-history/restore-access", () => ({
   enforceVersionRestoreAccess: mocks.enforceVersionRestoreAccess,
   isHidden: (error: { statusCode?: number }) => error.statusCode === 404,
