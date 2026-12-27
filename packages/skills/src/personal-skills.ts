@@ -531,7 +531,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     createdBy: ownerId,
   };
   if (target) {
-    const { PRIVATE_SKILL_CHANGED, newAutosaveTarget } = await import("./skill-packages");
+    const { PRIVATE_SKILL_CHANGED, newAutosaveTarget, runSkillGuard } = await import("./skill-packages");
     const save = (autosave: import("./skill-packages").AutosaveTarget) => upsertCustomSkill({
       ...write, ownerType: "user", ownerId, ownerOnly: true,
       agentId: autosave.skill?.agentId ?? input.agentId,
@@ -540,7 +540,11 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     try {
       return await save(target);
     } catch (err) {
-      if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+      // One route for a stale target, whatever the write answered: a check
+      // before the guard can refuse it first. Its own guard is asked.
+      const standsAsRead = !String(err).includes(PRIVATE_SKILL_CHANGED) &&
+        (await target.guardWrite().then(runSkillGuard).then(() => true, () => false));
+      if (standsAsRead) throw err;
       return save(newAutosaveTarget(ownerId));
     }
   }

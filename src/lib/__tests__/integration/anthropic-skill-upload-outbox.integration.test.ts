@@ -1001,6 +1001,34 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       }
     }, 120_000);
 
+    it.each([
+      ["has another owner", { ownerUserId: "someone-else", scope: "someone-else" }],
+      ["has no owner", { ownerUserId: undefined, scope: undefined }],
+      ["is no personal skill any more", { level: "system", isCustomSkill: false }],
+      ["is deleted", null],
+    ])("saves in a new skill if the named skill %s after it was read", async (_reason, change) => {
+      const user = "stale-" + String(_reason).replaceAll(" ", "-");
+      const id = seed(user, privateAccess.accessPolicy);
+      let changed: unknown;
+      distill.mockClear();
+      distill.mockImplementationOnce(async ({ user: prompt }: { user: string }) => {
+        const catalog = readCatalog();
+        const skills = change
+          ? catalog.skills.map((row) => (row.id === id ? { ...row, ...change } : row))
+          : catalog.skills.filter((row) => row.id !== id);
+        db.replaceSkillCatalogInDatabase({ ...catalog, skills });
+        changed = stored(id);
+        return { text: JSON.stringify({ description: "Preferences", content: prompt }) };
+      });
+      const next = await save(user, id);
+      expect(distill).toHaveBeenCalledTimes(1);
+      expect(next.id).not.toBe(id);
+      expect(stored(next.id)).toMatchObject({
+        ...privateAccess, ownerUserId: user, content: expect.stringContaining("Use metric units."),
+      });
+      expect(stored(id)).toEqual(changed);
+    }, 120_000);
+
     it("saves once in a new skill if the named skill changes before the write", async () => {
       const user = "during-save";
       const id = seed(user, privateAccess.accessPolicy);

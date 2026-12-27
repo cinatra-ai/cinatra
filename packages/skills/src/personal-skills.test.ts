@@ -127,9 +127,11 @@ vi.mock("./skills-store", () => ({
 }));
 
 const readAutosaveTarget = vi.hoisted(() => vi.fn());
+const runSkillGuard = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("./skill-packages", async (orig) => ({
   ...(await orig<typeof import("./skill-packages")>()),
   readAutosaveTarget,
+  runSkillGuard,
 }));
 
 vi.mock("./constants", () => ({
@@ -199,6 +201,28 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       },
     ]);
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
+  });
+
+  it.each([
+    ["its own guard no longer holds", new Error("not the owner"), 2],
+    ["its guard still holds", null, 1],
+  ])("answers a refused write by whether the target is stale: %s", async (_case, guardFailure, writes) => {
+    const id = "custom:personal-skills:named";
+    readAutosaveTarget.mockResolvedValue({
+      id, skill: { id, agentId: "agent-x", content: "Delta" }, guardWrite: async () => [],
+    });
+    if (guardFailure) runSkillGuard.mockRejectedValueOnce(guardFailure);
+    upsertCustomSkillMock.mockRejectedValueOnce(new Error("upsertCustomSkill: refused before the guard."));
+
+    const save = createOrUpdateCustomSkillForAgent({
+      agentId: "agent-x", userId: "user-1", existingSkillId: id, skillName: "Test", automaticSave: true,
+      promptEntries: [{ id: "p", kind: "initial" as const, prompt: "Write less", savedAt: "today" }],
+    });
+    if (guardFailure) await expect(save).resolves.toBeDefined();
+    else await expect(save).rejects.toThrow("refused before the guard");
+    expect(upsertCustomSkillMock).toHaveBeenCalledTimes(writes);
+    if (guardFailure) expect(upsertCustomSkillMock.mock.calls[1][0].skillId).not.toBe(id);
+    readAutosaveTarget.mockReset();
   });
 
   it("uses the private delta only for autosave and honors the explicit update", async () => {
