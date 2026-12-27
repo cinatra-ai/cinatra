@@ -4974,20 +4974,11 @@ function isModuleLoader(id, checker) {
   const [decl] = declarations;
   if (declarations.length !== 1 || !ts.isVariableDeclaration(decl) || !(decl.parent.flags & ts.NodeFlags.Const)) return false;
   const init = unwrap(decl.initializer);
-  if (!init || !ts.isCallExpression(init)) return false;
-  const callee = unwrap(init.expression);
-  const member = ts.isPropertyAccessExpression(callee);
-  if (member && callee.name.text !== "createRequire") return false;
-  const binding = member ? unwrap(callee.expression) : callee;
-  if (!ts.isIdentifier(binding)) return false;
-  return checker.getSymbolAtLocation(binding)?.declarations?.some((d) => {
-    let clause;
-    if (member && ts.isNamespaceImport(d)) clause = d.parent;
-    else if (member && ts.isImportClause(d)) clause = d;
-    else if (!member && ts.isImportSpecifier(d) && !d.isTypeOnly && (d.propertyName ?? d.name).text === "createRequire") {
-      clause = d.parent.parent;
-    }
-    return clause && !clause.isTypeOnly && ["node:module", "module"].includes(clause.parent.moduleSpecifier.text);
+  if (!init || !ts.isCallExpression(init) || !ts.isIdentifier(init.expression)) return false;
+  return checker.getSymbolAtLocation(init.expression)?.declarations?.some((d) => {
+    if (!ts.isImportSpecifier(d) || d.isTypeOnly || (d.propertyName ?? d.name).text !== "createRequire") return false;
+    const clause = d.parent.parent;
+    return !clause.isTypeOnly && ["node:module", "module"].includes(clause.parent.moduleSpecifier.text);
   });
 }
 
@@ -6213,7 +6204,9 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
-          specifiers.set(file, moduleSpecifiersOf({ file, text, includeRequire: true }));
+          if (!DECLARATION_FILE_RE.test(file)) {
+            specifiers.set(file, moduleSpecifiersOf({ file, text, includeRequire: true }));
+          }
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {

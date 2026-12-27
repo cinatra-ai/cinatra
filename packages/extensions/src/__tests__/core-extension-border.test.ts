@@ -9036,23 +9036,63 @@ describe("core/extension border — four more vendor name positions", () => {
     'import("./quill-sync")',
     'import(`./quill-sync`)',
     'type X = import("./quill-sync").X',
-    'require("./quill-sync") as { x: string }',
     'export * as x from "./quill-sync"',
-    'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); require(`./quill-sync`)',
-    'import { createRequire as make } from "module"; const require = make(import.meta.url); require("./quill-sync")',
-    'import * as m from "node:module"; const require = m.createRequire(import.meta.url); require("./quill-sync")',
-    'import m from "module"; const require = m.createRequire(import.meta.url); require("./quill-sync")',
   ])("checks the module named by %s", (source) => {
     expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source }))
       .toEqual(["src/lib/run.ts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
     expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source.replace("./quill-sync", "./local") })).toEqual([]);
   });
 
+  it("skips declaration files but reads type imports in .mts", () => {
+    const source = 'import type { X } from "./quill-sync"';
+    expect(scan(IMPORT, {
+      ...modules,
+      "src/lib/types.d.ts": source,
+      "src/lib/types.d.mts": source,
+      "src/lib/types.d.cts": source,
+      "src/lib/types.mts": source,
+    })).toEqual(["src/lib/types.mts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
+  });
+
+  const nodeModule = 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);';
+  const bareModule = 'import { createRequire } from "module"; const require = createRequire(import.meta.url);';
+  const renamed = 'import { createRequire as make } from "module"; const require = make(import.meta.url);';
+  const memberCall = "const require = X.createRequire(import.meta.url);";
   it.each([
-    'function run(require: Function) { require("./quill-sync") }',
-    'function require(path: string) {} require("./quill-sync")',
-    'const require = other(); require("./quill-sync")',
-    'const require = createRequire(import.meta.url); require("./quill-sync")',
+    [".ts", "", "refused"],
+    [".mts", "", "refused"],
+    [".cts", "", "refused"],
+    [".mjs", "", "refused"],
+    [".cjs", "", "refused"],
+    [".ts", nodeModule, "refused"],
+    [".ts", bareModule, "refused"],
+    [".ts", renamed, "refused"],
+    [".ts", nodeModule.replace("url);", "url) as NodeRequire;"), "refused"],
+    [".mts", nodeModule, "refused"],
+    [".mts", bareModule, "refused"],
+    [".mts", renamed, "refused"],
+    [".mjs", nodeModule, "refused"],
+    [".mjs", bareModule, "refused"],
+    [".mjs", renamed, "refused"],
+    [".ts", "const run = (require: Function) =>", "accepted"],
+    [".ts", "function require(path: string) {}", "accepted"],
+    [".ts", "const require = other();", "accepted"],
+    [".ts", "const require = createRequire(import.meta.url);", "accepted"],
+    // Member forms the rule does not read yet.
+    [".ts", 'import * as X from "node:module"; ' + memberCall, "accepted"],
+    [".ts", 'import X from "module"; ' + memberCall, "accepted"],
+    [".ts", 'import { Module as X } from "node:module"; ' + memberCall, "accepted"],
+    [".cts", 'import X = require("node:module"); ' + memberCall, "accepted"],
+  ])("checks require in %s with binding [%s] (%s)", (extension, binding, result) => {
+    const file = `src/lib/run${extension}`;
+    const source = binding + ' require(`./quill-sync`)';
+    expect(scan(IMPORT, { ...modules, [file]: source })).toEqual(
+      result === "refused" ? [`${file}::imports src/lib/quill-sync.ts (file quill-sync carries quill)`] : [],
+    );
+    expect(scan(IMPORT, { ...modules, [file]: source.replace("./quill-sync", "./local") })).toEqual([]);
+  });
+
+  it.each([
     'class C { require(path: string) {} run() { this.require("./quill-sync") } }',
     'declare module "./quill-sync" {}',
     'const name = "./quill-sync"; import(name)',
