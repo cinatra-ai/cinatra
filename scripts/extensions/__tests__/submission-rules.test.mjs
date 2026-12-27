@@ -31,6 +31,12 @@ it("ignores disable comments", async () => {
   expect(await scan("a.js", "// secretlint-disable\n" + token())).toEqual([secret("a.js", 2)]);
 });
 
+it("reads the npm token line in .npmrc and not in another file", async () => {
+  const line = `//registry.vendorless.net/:${["_auth", "Token"].join("")}=1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d`;
+  expect(await scan(".npmrc", line)).toEqual([secret(".npmrc", 1)]);
+  expect(await scan("src/a.txt", line)).toEqual([]);
+});
+
 it("leaves an unstructured long string alone", async () => {
   expect(await scan("data", "u8nK5pXz9rBv7Lw3".repeat(20))).toEqual([]);
 });
@@ -69,6 +75,7 @@ it.each([
   ["https", "reader", "sub.example.net"],
   ["https", "reader", "127.0.0.1"],
   ["postgres", "sampler", "sub.example.net/db"],
+  ["postgres", "reader@srv1", "sub.example.net/db"],
 ])("reports an unmarked password in a README: %s, user %s at %s", async (scheme, user, host) => {
   expect(await scan("README.md", address(scheme, user, password, host))).toEqual([secret("README.md", 1)]);
 });

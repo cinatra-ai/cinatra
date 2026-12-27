@@ -3,9 +3,10 @@
 //
 // What is read, of the file list the caller gives:
 // - tokens and passwords: every file whose bytes are text (UTF-8 without a NUL
-//   byte, or UTF-16 with a byte order mark), with the detector's recommended
-//   rules. A comment in a file switches nothing off. In a README or a test
-//   file, a value marked as an example is not reported; in an address with a
+//   byte, or UTF-16 with a byte order mark), for the forms the detector's
+//   recommended rules know. Two npm forms are read only in the files they
+//   belong to (.npmrc, package.json, package-lock.json). A comment in a file
+//   switches nothing off. In a README (any file named readme) or a test file, a value marked as an example is not reported; in an address with a
 //   password, only the password can carry the mark.
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json.
@@ -18,6 +19,8 @@
 // Nothing is unpacked, decoded further or run. A finding names the file, the
 // line and the rule, never the value. What cannot be read throws: it is never
 // a pass.
+// The detector compares every report with every other, so one file with very
+// many tokens takes long: the caller sets the time limit.
 
 import { posix } from "node:path";
 import { lintSource } from "@secretlint/core";
@@ -59,7 +62,7 @@ function exampleFile(file) {
 function example(content, [start, stop]) {
   const match = content.slice(start, stop);
   // An address with a password: nothing but the password marks it.
-  const password = /^(?:[a-z][a-z0-9+.-]*:)+\/\/[^\/\s:@]*:([^\/\s@]*)@/i.exec(match)?.[1];
+  const password = /^(?:[a-z][a-z0-9+.-]*:)+\/\/[^\/\s:]*:([^\/\s@]*)@/i.exec(match)?.[1];
   const value = password ?? match;
   return /example|dummy|fake|sample|placeholder|xxxx/i.test(value) || /(.)\1{7}/u.test(value);
 }
