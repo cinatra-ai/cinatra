@@ -226,6 +226,12 @@ export default defineConfig({
       dependencies: ["setup"],
     },
     {
+      // cinatra#7454: opt-in, drives a started application; signs in by itself.
+      name: "stated-schedule-in-chat",
+      testMatch: /stated-schedule-in-chat\.spec\.ts/,
+      use: { ...desktopChrome, viewport: { width: 1440, height: 1100 }, timezoneId: "Europe/Berlin", locale: "en-US" },
+    },
+    {
       // Item 9 of cinatra#3080: the review floor pressed in a browser on a real
       // gate of the no-LLM marked review gate fixture, on the review page and
       // on the chat card, with the outcome read back from the store. Needs the
