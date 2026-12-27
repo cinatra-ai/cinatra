@@ -48,6 +48,7 @@ vi.mock("@/lib/database", () => ({
   },
   readDefaultLlmProviderFromDatabase: () => defaultProvider.value,
   // Only putting an earlier default back writes without the audited mutation.
+  // red-first-expect: No "writeDefaultLlmProviderToDatabase" export is defined on the "@/lib/database" mock
   restoreDefaultLlmProviderToDatabase: (p: string) => {
     defaultProvider.value = p;
   },
