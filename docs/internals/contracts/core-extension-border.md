@@ -1245,7 +1245,7 @@ a nullable `Part`, `Part` is `"ink" | "lid"`, `own` takes a `string` and `pick` 
 | Template without a placeholder | `` own(`ink`) `` | `` pick(`ink`) `` |
 | Key of a generic call, as a key of its value | None | `take(note, "ink")` with `K extends keyof T` |
 | A value, parameter or other side typed `any`, `unknown`, `string` or by an index signature | `x["ink"]`, `"ink" in x`, `raw === "ink"`, `own("ink")`, `bag["ink"]`, `name === "ink"` | None |
-| Any position whose type holds a type parameter from around the string | None | `"ink" in v`, `v["ink"]`, `const { "ink": n } = v`, `v === "ink"`, `v("ink")`, see the next table |
+| Any position whose type holds a type parameter from around the string | None, but see the limit on a constraint that is a union | `"ink" in v`, `v["ink"]`, `const { "ink": n } = v`, `v === "ink"`, `v("ink")`, see the next table |
 | Property value | None | `({ code: "ink" })` |
 | Return value | None | `return "ink"` |
 | Constructor argument | None | `new Error("ink")` |
@@ -1292,6 +1292,10 @@ Stated limits.
   string, a second comparison in that branch passes; the first one is refused.
 - The gate does not judge a string by a type that holds a type parameter from around it, also when
   the parameter stands in a part of the type that has nothing to do with the string.
+- At an element access and at a quoted key of a binding with an initializer, the compiler gives a
+  type parameter whose constraint is a union (also with `null` or `undefined`) as that constraint.
+  The gate judges the string by it, so `v?.["ink"]` with `T extends Record<string, unknown> | undefined`
+  is refused.
 - It refuses a platform name that is compared with, or passed to, a plain `string`.
 - A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
 - It refuses even valid properties without declarations, such as those created by mapped types.
