@@ -1,38 +1,16 @@
 import { createGunzip } from "node:zlib";
-import { Header, Parser } from "tar";
+import { Parser } from "tar";
 import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
 
 const BLOCK = 512;
-// Per entry one header, one block of padding and an extended header with its
-// block; plus the two end blocks.
-const expandedLimit = limits.totalBytes + (4 * limits.entries + 2) * BLOCK;
+// Per entry one header and one block of padding; plus the two end blocks.
+const expandedLimit = limits.totalBytes + (2 * limits.entries + 2) * BLOCK;
 
-// The keys of an extended header that a packer writes for a file. The parser
-// writes every key it reads onto the entry, so no other key is accepted.
-const paxKeys = new Set(["path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname", "comment", "SCHILY.dev", "SCHILY.ino", "SCHILY.nlink"]);
-
-// An extended header is whole records, "LENGTH KEY=VALUE" and a line break, the
-// length counting the bytes of the record. The parser drops what it cannot read
-// and keeps the raw header instead, so anything else is refused.
-function wholeRecords(text) {
-  const bytes = Buffer.from(text);
-  let at = 0;
-  while (at < bytes.length) {
-    const start = /^([1-9]\d{0,7}) ([^=\n]+)=/.exec(bytes.toString("utf8", at, at + 64));
-    if (!start || !paxKeys.has(start[2])) return false;
-    const next = at + Number(start[1]);
-    if (bytes.indexOf("\n", at) !== next - 1) return false;
-    at = next;
-  }
-  return bytes.length > 0;
-}
-
-// The parser may retype an entry or give it another size than its header block
-// does. Such an entry is refused: nothing here works out what was meant.
-function asItsHeaderSays(block, type, size) {
-  const flag = String.fromCharCode(block[156]);
-  if (type === "File") return (flag === "0" || flag === "\0") && new Header(block).size === size;
-  return flag === "5" && block.subarray(124, 136).every((byte) => byte === 0 || byte === 0x20 || byte === 0x30);
+// The library turns a file whose name ends in a slash into a folder, and reads
+// a folder as empty whatever its size field says. A folder therefore has to be
+// one in its header block too, with a size field of zero.
+function folderByItsHeader(block) {
+  return String.fromCharCode(block[156]) === "5" && block.subarray(124, 136).every((byte) => byte === 0 || byte === 0x20 || byte === 0x30);
 }
 
 export class TarballError extends Error {
@@ -87,30 +65,24 @@ async function scan(input, collect) {
   let closing = false;
   let eof = false;
   let current;
-  let pending = false;
   let block;
 
-  // The parser reads extended headers itself and puts their name and size on
-  // the entry, as the store's extractor does: the checks below read the entry,
-  // never the raw header. A metadata block over the parser's own limit comes
-  // as an ignored entry.
+  // A metadata block over the parser's own limit comes as an ignored entry.
   const parser = new Parser({ strict: true, zstd: false, brotli: false });
   const invalid = (_error, data = _error) => { throw broken(data?.header?.path ?? data?.entry?.path ?? current); };
   parser.on("error", invalid);
   parser.on("warn", (_code, _message, data) => invalid(data ?? {}));
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
-  // A long name or an extended header belongs to the entry after it. The parser
-  // reports each one it read; one still waiting at the end has lost its entry.
-  parser.on("meta", (text) => {
-    if (!wholeRecords(text)) throw broken(current);
-    pending = true;
+  // An extended header or a long name block would replace what the next header
+  // block says. None is read: the parser reports each one before it applies it.
+  parser.on("meta", () => {
+    throw new TarballError("extended-header", "Extended headers and long name blocks are not read. Use shorter file names in ASCII.", current);
   });
 
   function accept(entry) {
     const { path: name, size, type } = entry;
     current = name;
-    pending = false;
     if (closing) throw broken(name);
     if (++count > limits.entries) throw new TarballError("too-many-entries", "Too many entries.", name);
     const directory = type === "Directory";
@@ -118,7 +90,7 @@ async function scan(input, collect) {
       throw new TarballError("entry-type", "Only files and folders are allowed.", name);
     }
     // Events run inside the write of `block`, the header block of this entry.
-    if (!Number.isSafeInteger(size) || size < 0 || !asItsHeaderSays(block, type, size)) throw broken(name);
+    if (!Number.isSafeInteger(size) || size < 0 || (directory && !folderByItsHeader(block))) throw broken(name);
     if (size > limits.fileBytes) throw new TarballError("file-too-large", "File exceeds the size limit.", name);
     total += size;
     if (total > limits.totalBytes) throw new TarballError("total-too-large", "Files exceed the combined size limit.", name);
@@ -162,7 +134,7 @@ async function scan(input, collect) {
     // Before `end`: the parser calls an archive without entries unrecognized.
     if (eof && !count) throw noFiles();
     parser.end();
-    if (!eof || rest.length || pending) throw broken(current);
+    if (!eof || rest.length) throw broken(current);
     // Gunzip can stop at a zero byte between members.
     if (input.subarray(gzip.bytesWritten).some((byte) => byte !== 0)) throw broken();
   } catch (error) {
