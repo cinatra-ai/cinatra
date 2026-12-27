@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
 import {
-  passthroughStepRefusalText, readPassthroughStepRefusal, RUN_ACTION_REFUSED, WRITTEN_PASSTHROUGH_URL,
-} from "../agent-run-token";
+  HOST_PASSTHROUGH_URL, passthroughStepRefusalText, readPassthroughStepRefusal,
+} from "@cinatra-ai/agents/artifact-binding";
 
 const prefix = `error executing POST request to ${HOST_PASSTHROUGH_URL}: 403, `;
 const code = "passthrough_step_unverified";
@@ -10,10 +9,6 @@ const error = "The host could not verify which step of the running agent made th
 const failure = prefix + JSON.stringify({ error, code });
 
 describe("passthrough step failure text", () => {
-  it("matches the URL core writes into the flow", () => {
-    expect(WRITTEN_PASSTHROUGH_URL).toBe(HOST_PASSTHROUGH_URL);
-  });
-
   it.each([
     ["passthrough_step_unverified", "The host could not verify which step of the running agent made this call."],
     ["passthrough_step_tool_not_listed", "This step of the agent's flow does not call this tool."],
@@ -34,25 +29,25 @@ describe("passthrough step failure text", () => {
   });
 
   it.each([
-    failure.replace(HOST_PASSTHROUGH_URL, "http://app.test:3000/api/agents/passthrough"),
-    failure.replace(HOST_PASSTHROUGH_URL, "http://app.test:3000/other/api/agents/passthrough"),
-    failure.replace(HOST_PASSTHROUGH_URL, "https://other.test/api/agents/passthrough"),
-    failure.replace("/api/", "/other/api/"),
-    failure.replace("/passthrough", "/passthrough/"),
-    failure.replace("/passthrough", "/other"),
-    failure.replace("/api/", "/other?next=/api/"),
-    failure.replace("403", "500"),
-    failure.replace("POST", "GET"),
-    prefix + JSON.stringify({ error: "another sentence", code }),
-    prefix + JSON.stringify({ error, code: "unknown" }),
-    prefix + JSON.stringify({ error: RUN_ACTION_REFUSED, code: "unknown" }),
-    prefix + JSON.stringify({ error, code, extra: true }),
-    prefix + "{broken}",
-    prefix + "[]",
-    "before " + failure,
-    failure + " after",
-    failure + "\n",
-  ])("leaves %s unchanged", (text) => {
+    ["another address", failure.replace(HOST_PASSTHROUGH_URL, "http://app.test:3000/api/agents/passthrough")],
+    ["another path before the call", failure.replace(HOST_PASSTHROUGH_URL, "http://app.test:3000/other/api/agents/passthrough")],
+    ["another secure address", failure.replace(HOST_PASSTHROUGH_URL, "https://other.test/api/agents/passthrough")],
+    ["a path in front", failure.replace("/api/", "/other/api/")],
+    ["a slash at the end", failure.replace("/passthrough", "/passthrough/")],
+    ["another route", failure.replace("/passthrough", "/other")],
+    ["the path in a query", failure.replace("/api/", "/other?next=/api/")],
+    ["another status", failure.replace("403", "500")],
+    ["another method", failure.replace("POST", "GET")],
+    ["another sentence", prefix + JSON.stringify({ error: "another sentence", code })],
+    ["an unknown code", prefix + JSON.stringify({ error, code: "unknown" })],
+    ["the general sentence", prefix + JSON.stringify({ error: "The run's tool call was refused.", code: "unknown" })],
+    ["a field too many", prefix + JSON.stringify({ error, code, extra: true })],
+    ["no JSON", prefix + "{broken}"],
+    ["a list", prefix + "[]"],
+    ["words before", "before " + failure],
+    ["words after", failure + " after"],
+    ["a line break after", failure + "\n"],
+  ])("leaves a text with %s unchanged", (_what, text) => {
     expect(readPassthroughStepRefusal(text)).toBeNull();
   });
 });

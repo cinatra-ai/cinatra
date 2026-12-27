@@ -18,7 +18,7 @@
 
 import { carriesZodMarker } from "@/lib/passthrough-refusal";
 
-export { passthroughStepRefusalText, RUN_ACTION_REFUSED } from "@/lib/agent-run-token";
+export { passthroughStepRefusalText, RUN_ACTION_REFUSED } from "@cinatra-ai/agents/artifact-binding";
 
 const REFUSAL_CLASS_NAMES: ReadonlySet<string> = new Set([
   "OutwardActionRefusal", "ArtifactActionCheckRefusal", "RunStepToolPolicyRefusal",

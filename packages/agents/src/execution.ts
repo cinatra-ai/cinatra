@@ -618,7 +618,7 @@ import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIF
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507).
-import { serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { readPassthroughStepRefusal, serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   GATE_OF_REVIEW_STEP,
@@ -631,7 +631,6 @@ import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLate
 import {
   mintRunToken,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
-  readPassthroughStepRefusal,
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
