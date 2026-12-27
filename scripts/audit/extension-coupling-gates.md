@@ -92,7 +92,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      scope, taken from the two lock files); an object type id, or a namespace of
      one, that a pinned manifest claims; and a name in a core step-screen kind
      table or in a core `…TOOLS` set that carries a word run of a pinned
-     package name. For names and values that core holds for one extension family
+     package name. The `unused-step-kind` rule refuses any step-screen table key
+     absent from every pinned manifest’s `cinatra.fieldRenderers[].kind`.
+     For names and values that core holds for one extension family
      (cinatra#5354), it has four more rules: `single-family-step-kind-in-core`
      (a kind of a core step-screen kind table that only one extension family
      uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
@@ -371,31 +373,33 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      enforce and those whose caller is too old: the shared rules at the commit
      it pins lack a rule that core has had for more than 30 days. The age of the
      pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
-     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
-     readable day fails, and so does a pinned commit whose rules cannot be read.
+     of `packages/extensions/check/src/conformance-rules.mjs`. A rule without a
+     readable day fails. An unreadable caller pin or rule file fails the pack
+     unless another caller passes.
      Not caught here: a correction inside a rule the pinned commit already has,
      and a changed list in the SDK. Core's own run over the pinned extensions
-     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
-     for a pull request or a push to the default branch does not enforce. The
-     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
-     the expression; never runs), and a comparison of `github.event_name`
-     with a single-quoted string (`==` or `!=`, either way round), alone or
-     joined by `&&` and `||` when every part is such a comparison, evaluated
-     for `pull_request` and for `push`. The lexical rules are GitHub's: the
-     keywords `true` and `false`, the context name and the compared strings
-     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
-     white space is free around the operators and inside `${{ }}`; an
-     operator inside a quoted string is no operator. The YAML reader is the
-     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
-     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
-     quoted spelling are strings. Any other form (another context, an indexed
-     context such as `github['event_name']`, `!`, parentheses, a function,
-     `needs.*`, a literal mixed with a comparison, a string with an escaped
-     quote) is not read and counts as it did before: the job runs (next
-     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     catches both, because it applies core's current rules.
+
+     The gate checks for a job-level `if:` key on the job that calls the
+     shared conformance workflow. Only a caller job without that key can
+     enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
+     even if the value is `true` or empty. The gate counts only jobs in
+     workflows that run on every pull request and every push to the default
+     branch (`main`). Neither trigger may have `paths` or `paths-ignore`.
+     `pull_request` must omit `branches` and `branches-ignore` regardless of
+     value, and any `types` list must include `opened`, `synchronize` and
+     `reopened`. Any `push` branch filter must cover main. A `push` with
+     `tags` or `tags-ignore` alone does not cover main. A package passes if
+     at least one such caller job has no `if:` key, sets `enforce: true`
+     (boolean), and uses a current pin, even if another caller job has an
+     `if:` key. If all counted callers are readable and none passes,
+     the gate reports the gaps of the caller with the fewest gaps.
+
+     A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
-     schedule) is read already: it has no caller (`no-caller`). `needs` and a
-     matrix are not read. One pack that gains a gap while another loses one
+     schedule) is read already: it has no caller (`no-caller`). The gate does
+     not read `needs` or a matrix. Checking a condition on a job the caller
+     needs is a next stage. One pack that gains a gap while another loses one
      in the same change passes, because each count is a number (a stated
      limit); core keeps no list that names a pack. Each count must equal the
      recorded number, and the recorded numbers may not grow against the base.
@@ -1406,7 +1410,11 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). A count above the list fails, so a new mention in a listed file fails; a
+it). The optional `reasons` object pairs each sentence with a sorted list of
+files that have to name a pinned pack. Each file must be on the committed
+list and may have only one reason. A reason excuses no count and
+`--write-baseline` drops it when its last file goes.
+A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
 and, when a base is named, the base list's; a live count above that is refused
@@ -2701,12 +2709,15 @@ finding. The gate does not follow the table after its declaration. Code that
 defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
-Each finding names the pinned package(s) whose words it carries
-(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
-pack in the universe after it leaves the locks and the row stays until the
-kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
-gate's ledger, each naming the issue that removes it; the ledger's `rules`
-list names the rules it ratchets, a rule missing from the base's list is
+Each finding names the pinned packages whose words it carries, so a recorded
+pack stays in the universe after it leaves the locks until its kind is gone.
+A tree with no kind table fails closed. The `unused-step-kind` rule reads the
+same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
+a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
+which agents installed at runtime declare to identify setup forms, and
+`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+(cinatra#5849).
+The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an
 entry against the base. The rule set is append-only: every rule the base
 ratchets (its ledger's list, or for an older ledger the base copy of the gate

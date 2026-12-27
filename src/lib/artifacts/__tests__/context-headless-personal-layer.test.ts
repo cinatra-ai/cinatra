@@ -63,7 +63,7 @@ vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 
 const { deriveContextRouteContext } = await import("../context-route-io");
 
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 function request(): Request {
   // Run identity rides the dispatch-minted run token only (#1193).
