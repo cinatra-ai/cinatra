@@ -17,11 +17,15 @@ privileged host capability through the injected `ctx` ports — never via a
   `capabilities`, and `telemetry`.
 - **Manifest + dependency contracts** — the `cinatra.*` package-manifest shape,
   the dependency-graph types, and the package-export contract.
+  Connectors can declare `cinatra.connectionKeys` and `cinatra.outsideSystem`.
+  The latter takes a non-blank `name` and an optional boolean `ordinaryWord`
+  (default `false`) indicating whether the name is also an ordinary word.
+  The host checks and records the declaration as written.
 - **Loader / registry types** — the shared activation driver and ABI-range check.
 
 ## ABI version
 
-The SDK ABI is **`2.17.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.19.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -43,7 +47,9 @@ The ABI is semantic-versioned independently of the npm package version (see
 - **MINOR** — a backward-compatible, *additive* change: a new **optional** method
   on an existing host port. Extensions built against an older MINOR keep working
   unchanged; only those that need the new method must raise their declared range
-  (or feature-detect it).
+  (or feature-detect it). If a minor release also makes a payload field
+  mandatory, its changelog entry names the field and payload builders must
+  include it in that release.
 - **PATCH** — documentation/typing clarifications with no surface change.
 
 ### ABI changelog
@@ -155,6 +161,13 @@ The ABI is semantic-versioned independently of the npm package version (see
   not known), the unit the service bills for and the quantity. The host stores
   the cost as given under the package name of the emitting extension; it drops
   a malformed event and counts it in its log (cinatra#5066).
+- **`2.18.0`** — added the optional connector manifest field `cinatra.outsideSystem` (cinatra#7560).
+- **`2.19.0`** — added optional `describeWorkspace()` on `CrmConnector`: the
+  CRM's own id of the workspace the connection reaches now, never an address.
+  A CRM without workspaces leaves it out. `CrmPointerWritePayload` has two new
+  mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
+  must send both, using `null` for `workspaceId` when the CRM names no workspace
+  (cinatra#7129).
 
 ### ABI-evolution policy
 

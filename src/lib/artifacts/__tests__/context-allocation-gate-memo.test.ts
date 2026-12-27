@@ -70,7 +70,7 @@ function candidate(id: string) {
 const GATE = {
   actor: { organizationId: "org-1" } as never,
   runId: "run-1",
-  trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  trustedSlotPackageName: "@example/draft-writer-agent",
   projectId: undefined,
   assignmentScope: { snapshot: null, durableOrgId: "org-1" },
 };

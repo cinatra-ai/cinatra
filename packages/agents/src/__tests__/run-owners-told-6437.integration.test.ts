@@ -265,6 +265,7 @@ describe.skipIf(!HAS_DB)("cinatra#6437 — every owner of a waiting run is told,
       runId,
       nodeId: "publish",
       gateTaskId: "publish-task",
+      declaredRows: [],
       a2aContextId: null,
       surfacedValues: {},
     });

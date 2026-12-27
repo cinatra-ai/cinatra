@@ -308,34 +308,32 @@ export async function setExtensionInstalledBy(
   resourceKind: ExtensionKind,
   resourceId: string,
   installedByUserId: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  // If no policy row exists yet, seed one with a permissive default so the
-  // install_by pointer has somewhere to land. The default is "owner"
-  // visibility + sharing enabled — same defaults the loader applies for
-  // resources without a stored policy.
-  // Multi-scope W1: seed the default in array form (all writes are arrays).
-  const defaultPolicy = JSON.stringify({
-    runListVisibility: ["owner"],
-    runDataVisibility: ["owner"],
-    runExecuteVisibility: ["owner"],
-    allowRunSharing: true,
-  });
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."extension_access_policy"`;
+  // Only a policy save or install can create both agent policy records together.
+  const query = resourceKind === "agent_template"
+    ? {
+        text: `UPDATE ${table} SET installed_by_user_id = $3
+               WHERE resource_kind = $1 AND resource_id = $2`,
+        values: [resourceKind, resourceId, installedByUserId],
+      }
+    : {
+        text: `INSERT INTO ${table}
                  (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
                VALUES ($1, $2, $3::jsonb, $4, now())
                ON CONFLICT (resource_kind, resource_id) DO UPDATE
                  SET installed_by_user_id = EXCLUDED.installed_by_user_id,
                      updated_at = now()`,
-        values: [resourceKind, resourceId, defaultPolicy, installedByUserId],
-      },
-    ],
-  });
+        values: [resourceKind, resourceId, JSON.stringify({
+          runListVisibility: ["owner"],
+          runDataVisibility: ["owner"],
+          runExecuteVisibility: ["owner"],
+          allowRunSharing: true,
+        }), installedByUserId],
+      };
+  const [result] = runPostgresQueriesSync({ connectionString, queries: [query] });
+  return result.rowCount > 0;
 }
 
 export async function addExtensionCoOwner(

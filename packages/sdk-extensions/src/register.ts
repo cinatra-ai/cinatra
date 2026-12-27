@@ -81,8 +81,15 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#5121).
  * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
  *   `source: "service"`: an extension reports a billed call together with its
- *   cost, and the host stores that cost as given (cinatra#5066). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
+ *   cost, and the host stores that cost as given (cinatra#5066).
+ * 2.18.0: added the optional connector manifest field `cinatra.outsideSystem`
+ *   to name the system the connector connects to (cinatra#7560).
+ * 2.19.0: added optional `describeWorkspace` on `CrmConnector` — the CRM's own
+ *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
+ *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
+ *   the payload must send both, using `null` for `workspaceId` when the CRM
+ *   names no workspace (cinatra#7129). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.19.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
