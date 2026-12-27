@@ -9,6 +9,8 @@ import {
   type LlmToolAnswerPart,
 } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 
+// On the base branch the contract has no such functions, so every call fails here:
+// red-first-expect: is not a function
 const text = (text: string) => ({ type: "text" as const, text });
 const image = { type: "image", name: "cat.png", mimeType: "Image/PNG", bytes: new Uint8Array([1]) } as const;
 const file = { type: "file", name: "book.pdf", mimeType: "application/pdf", bytes: new Uint8Array([2]) } as const;
