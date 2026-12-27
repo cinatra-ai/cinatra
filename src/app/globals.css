@@ -908,3 +908,18 @@ textarea:focus::placeholder {
   top: 4rem;
   height: auto;
 }
+
+/* Sidebar edge of the host. The dim ground of a dialog, an alert dialog and a
+   side panel starts beside the left sidebar, in each pack. The ground stands
+   outside the sidebar's wrapper, so it cannot read `--sidebar-width` or
+   `--sidebar-width-icon`. It takes the edge of the panel that is drawn with
+   them, and so follows it when the sidebar opens or folds. Where no sidebar is
+   drawn (a phone, a page without one) the ground has the full width. */
+[data-slot="sidebar-container"]:where([data-side="left"]) {
+  anchor-name: --app-sidebar;
+}
+[data-slot="dialog-overlay"],
+[data-slot="alert-dialog-overlay"],
+[data-slot="sheet-overlay"] {
+  left: anchor(--app-sidebar right, 0px);
+}

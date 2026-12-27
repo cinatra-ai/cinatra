@@ -81,6 +81,14 @@ const HEADER_BAND = [
 const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
 
 /**
+ * The sidebar edge of the host: the panel of the left sidebar names its edge,
+ * and the scrims start at it. That is geometry of the application, so it holds
+ * in each pack.
+ */
+const SIDEBAR_EDGE = '[data-slot="sidebar-container"]:where([data-side="left"])';
+const SCRIMS = '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]';
+
+/**
  * The placement rules of the host: the sign-in form of the auth library
  * renders the link "Forgot your password?" in the label row, and the host
  * places the link below the field before the script moves it. Each rule
@@ -165,7 +173,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
-      if (part === BANNER) continue;
+      if (part === BANNER || part === SIDEBAR_EDGE) continue;
       if (part.includes(PLACED)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
@@ -234,6 +242,17 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(body).toBe(
       "top: var(--banner-height, 0px) !important; height: calc(100svh - var(--banner-height, 0px)) !important;",
     );
+  });
+
+  // red-first-expect: holds no rule for
+  it("the sidebar edge rules of the host hold the name of the edge and the left offset, and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    for (const [rule, body] of [
+      [SIDEBAR_EDGE, "anchor-name: --app-sidebar;"],
+      [SCRIMS, "left: anchor(--app-sidebar right, 0px);"],
+    ]) {
+      expect(css, `${HOST} holds no rule for ${rule}`).toContain(`} ${rule} { ${body} }`);
+    }
   });
 
   it("a placement rule of the host holds the display or the order, and nothing more", () => {

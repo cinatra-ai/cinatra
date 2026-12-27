@@ -2,11 +2,21 @@ import type { Metadata } from "next";
 
 import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
   Select,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 
 export const metadata: Metadata = {
   title: "Design Fixtures — Overlay header band — Cinatra",
@@ -35,6 +45,11 @@ export const metadata: Metadata = {
  * below the real header's bottom edge, in the light theme and the dark theme,
  * and that every option is still reachable inside the bounded panel.
  *
+ * The same page mounts a dialog, an alert dialog and a side panel, so
+ * tests/e2e/design/conformance/overlay-beside-sidebar.spec.ts can measure that
+ * the dim ground of each starts below that header and beside the real sidebar
+ * (cinatra#7866).
+ *
  * Kept OFF the pixel-diffed /design-fixtures index (same convention as the
  * header-rule fixture) so the committed pixel baselines stay untouched;
  * coverage here is geometry assertion, not snapshot.
@@ -49,7 +64,30 @@ export default function OverlayHeaderBandFixturePage() {
     <main className="px-8 pb-[120vh]">
       {/* Push the trigger low in the viewport, so a list this long has to
           resolve upward — the case that used to cross the header. */}
-      <div className="h-[70vh]" />
+      <div className="flex h-[70vh] items-start gap-2 pt-4">
+        <Dialog>
+          <DialogTrigger data-testid="fixture-dialog-trigger">Dialog</DialogTrigger>
+          <DialogContent>
+            <DialogTitle>Dialog</DialogTitle>
+            <DialogDescription>A dialog of the fixture.</DialogDescription>
+          </DialogContent>
+        </Dialog>
+        <AlertDialog>
+          <AlertDialogTrigger data-testid="fixture-alert-dialog-trigger">Alert dialog</AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogTitle>Alert dialog</AlertDialogTitle>
+            <AlertDialogDescription>An alert dialog of the fixture.</AlertDialogDescription>
+            <AlertDialogCancel>Close</AlertDialogCancel>
+          </AlertDialogContent>
+        </AlertDialog>
+        <Sheet>
+          <SheetTrigger data-testid="fixture-sheet-trigger">Side panel</SheetTrigger>
+          <SheetContent>
+            <SheetTitle>Side panel</SheetTitle>
+            <SheetDescription>A side panel of the fixture.</SheetDescription>
+          </SheetContent>
+        </Sheet>
+      </div>
       <div data-testid="fixture-select-field" className="max-w-sm">
         <Select>
           <SelectTrigger data-testid="fixture-select-trigger" className="w-full">
