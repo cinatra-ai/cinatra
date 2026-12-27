@@ -305,6 +305,12 @@ export function useRunStepSelection(): RunStepSelectionHandle | null {
   return useContext(RunStepSelectionContext);
 }
 
+/** What stands beside the step panel leaves the page while a finished step is open (cinatra#7474). */
+export function HiddenWhileStepReplayOpen({ children }: { children: ReactNode }) {
+  const chosen = useRunStepSelection()?.selected;
+  return chosen?.startsWith("step:") ? null : <>{children}</>;
+}
+
 
 // ---------------------------------------------------------------------------
 // The NON-STEP rail rows — gates ("Review"), verifications ("Audit")

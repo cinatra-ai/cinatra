@@ -112,7 +112,7 @@ import { canRespondInRunWindow } from "@/lib/lifecycle/run-window-turn";
 import { TriggerStepWatcher } from "./trigger-step-watcher";
 import { type SerializedAgentRunMessage } from "./agentic-run-panel";
 import { AgentPageLayout, AgentPanelBody } from "./agent-page-layout";
-import { OrchestratorStepperPanel, ReadOnlyHitlReplay, type StepperStep } from "./orchestrator-stepper-panel";
+import { OrchestratorStepperPanel, type StepperStep, type DeclaredStepReplay } from "./orchestrator-stepper-panel";
 import { TriggerScreenClient } from "./trigger-screen-client";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 // §VI's card on the `run_card` host (cinatra#2788, epic #2784 S9d), reached
@@ -156,7 +156,7 @@ import {
 } from "./run-surface-rail-step";
 // cinatra#6415: the steps a run's agents declared optional that failed and were skipped.
 import { readOptionalStepFailuresForRun } from "./optional-step-failure-store";
-import { OptionalStepFailureDetail } from "./run-step-rail-extra-entry";
+import { HiddenWhileStepReplayOpen, OptionalStepFailureDetail } from "./run-step-rail-extra-entry";
 import { buildSetupRailSteps, type SetupRailStep } from "./setup-run-surface-steps";
 // The labels come from a module with NO "use client" directive, deliberately:
 // this screen is a server component, and a constant imported from the rail's own
@@ -604,11 +604,10 @@ export function buildDeclaredStepReplays(
   steps: readonly StepperStep[],
   submissions: SubmissionMapEntries,
   results: readonly unknown[],
-  runId: string,
-  templateId: string,
 ) {
   const answers = new Map(submissions);
   const selections: RunSurfaceRailStep[] = [];
+  const replays: Record<string, DeclaredStepReplay> = {};
   const rows = entries.map((entry) => {
     if (entry.kind !== "step" || entry.status !== "completed") return entry;
     const step = steps[entry.ordinal - 1];
@@ -619,28 +618,18 @@ export function buildDeclaredStepReplays(
     const schema = answer?.schemaSnapshot ?? undefined;
     const renderer = schema?.["x-renderer"];
     const replayKey = `step:${step.stepNumber}` as const;
-    selections.push({
-      key: replayKey,
-      row: null,
-      reached: true,
-      settled: true,
-      surface: (
-        <ReadOnlyHitlReplay
-          key={entry.key}
-          submittedValues={values}
-          replayFacts={answer?.replayFacts}
-          schema={schema}
-          xRenderer={typeof renderer === "string" ? renderer : step.xRenderer}
-          isLoading={false}
-          error={null}
-          runId={runId}
-          templateId={templateId}
-        />
-      ),
-    });
+    // No surface of its own: the frame keeps the run detail, and the step panel
+    // there draws this replay while the step is the selected one.
+    selections.push({ key: replayKey, row: null, reached: true, settled: true, surface: undefined });
+    replays[replayKey] = {
+      submittedValues: values,
+      replayFacts: answer?.replayFacts,
+      schema,
+      xRenderer: typeof renderer === "string" ? renderer : step.xRenderer,
+    };
     return { ...entry, replayKey };
   });
-  return { rows, selections };
+  return { rows, selections, replays };
 }
 
 /**
@@ -2456,16 +2445,6 @@ export async function SetupScreen({
       />
     ),
   }));
-  const { rows: pageRailEntries, selections: declaredSelectionSteps } = run
-    ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults, run.id, template.id)
-    : { rows: rail.entries, selections: [] };
-  const reviewSelectionSteps: RunSurfaceRailStep[] = [
-    ...settledGateSelectionSteps,
-    ...auditSelectionSteps,
-    ...optionalStepFailureSelectionSteps,
-    // The finished declared steps follow the same rule: the page's rail draws their rows.
-    ...declaredSelectionSteps,
-  ];
   // cinatra#2739 — the merged rail's NON-SPINE entries: review gates, their
   // verifications, lifecycle policy decisions, and any surplus stepResult row
   // past the policy spine. On the stepper branch the panel's own LIVE column is
@@ -2531,6 +2510,23 @@ export async function SetupScreen({
     held: recommendationHeld,
   });
   const hasRecommendationStep = recommendationEntry !== "none";
+
+  // THE FINISHED DECLARED STEPS (cinatra#7474). Only the step panel can draw
+  // their stored answer, so no other panel gets a row that opens.
+  const {
+    rows: pageRailEntries,
+    selections: declaredSelectionSteps,
+    replays: stepReplays,
+  } = run && runDetailPanel === "stepper"
+    ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults)
+    : { rows: rail.entries, selections: [], replays: {} };
+  const reviewSelectionSteps: RunSurfaceRailStep[] = [
+    ...settledGateSelectionSteps,
+    ...auditSelectionSteps,
+    ...optionalStepFailureSelectionSteps,
+    // The finished declared steps follow the same rule: the page's rail draws their rows.
+    ...declaredSelectionSteps,
+  ];
 
   /**
    * IS THE TWO-COLUMN RUN FRAME DRAWN BESIDE THE DETAIL COLUMN?
@@ -2941,6 +2937,8 @@ export async function SetupScreen({
                   One per verification record this run carries; none at all when
                   it carries none, and none for a reader the resolver answers
                   `absent`. */}
+              {/* An opened finished step is a page of its own (cinatra#7474). */}
+              <HiddenWhileStepReplayOpen>
               {verificationCardRefs.length > 0 ? (
                 <LifecycleCardSurfaceProvider host="run_card">
                   {verificationCardRefs.map((entry) => (
@@ -2971,6 +2969,7 @@ export async function SetupScreen({
                   shown with it — a run that has not executed has no progress to
                   show. It declares its own body role: a single column of form
                   controls is Narrow (Agents §III). */}
+              </HiddenWhileStepReplayOpen>
               {runDetailPanel === "trigger" ? (
                 <AgentPanelBody role="narrow">
                   <TriggerScreenClient
@@ -3034,6 +3033,7 @@ export async function SetupScreen({
                     templateId={template.id}
                     templateName={template.name}
                     submissionMap={submissionMap}
+                    stepReplays={stepReplays}
                     initialReviewGate={initialReviewGate}
                     policySteps={policySteps as ReadonlyArray<{ stepNumber: number; gateCount?: number; hitlOwnedBy?: string; xRenderer?: string; firesRendererGate?: boolean }>}
                     // cinatra#2739: this panel's column is THE step rail on this

@@ -191,6 +191,7 @@ import {
   RUN_PAGE_RAIL_TITLE_COLOUR_CLASS,
   splitRailExtrasAtSpine,
   useRunSurfaceRailFrame,
+  useRunStepSelection,
 } from "./run-step-rail-extra-entry";
 
 // Inlined to avoid importing ./orchestrator-execution (server-only chain:
@@ -345,6 +346,8 @@ export type OrchestratorStepperPanelProps = {
    * this states — the same handover `embedMode` makes, for the same reason.
    */
   railDrawsTheFrame?: boolean;
+  /** The finished steps the page's rail opens, by selection key (cinatra#7474). */
+  stepReplays?: Record<string, DeclaredStepReplay>;
 };
 
 // ---------------------------------------------------------------------------
@@ -2233,6 +2236,14 @@ function StepperColumn({
 // Copy strings are LOCKED — do not edit without design sign-off.
 // ---------------------------------------------------------------------------
 
+/** The stored answer or result of one finished step, ready to draw (cinatra#7474). */
+export type DeclaredStepReplay = {
+  submittedValues: Record<string, unknown>;
+  replayFacts?: Record<string, string>;
+  schema: Record<string, unknown> | undefined;
+  xRenderer: string | undefined;
+};
+
 export function ReadOnlyHitlReplay(props: {
   replayFacts?: Record<string, string>;
   submittedValues: Record<string, unknown> | null;
@@ -2452,8 +2463,12 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     canRespondInWindow,
     inputStepInRail = false,
     railDrawsTheFrame = false,
+    stepReplays,
     launchBase,
   } = props;
+  // The step the reader opened on the page's rail, when it has a stored answer.
+  const chosenStep = useRunStepSelection()?.selected;
+  const openedStep = chosenStep ? stepReplays?.[chosenStep] : undefined;
 
   // THE RAIL THIS PANEL DRAWS, AND WHEN IT DOES NOT (cinatra#3478).
   //
@@ -3780,7 +3795,22 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // follow the server render. Dev controls, tooltips and the pause glyph
   // stay in the local column.
   if (railFrameDrawsTheRail) {
-    return <div className="flex min-w-0 flex-1 flex-col gap-6">{rightColumn}</div>;
+    return (
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
+        {openedStep ? (
+          <ReadOnlyHitlReplay
+            key={chosenStep}
+            {...openedStep}
+            isLoading={false}
+            error={null}
+            runId={runId}
+            templateId={templateId}
+          />
+        ) : (
+          rightColumn
+        )}
+      </div>
+    );
   }
 
   return (

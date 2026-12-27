@@ -37,6 +37,8 @@ import { ensureDefaultFieldRenderersRegistered } from "../register-default-rende
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
 import { RunSurfaceRail } from "../run-surface-rail";
+import { useRunStepSelection } from "../run-step-rail-extra-entry";
+import { ReadOnlyHitlReplay } from "../orchestrator-stepper-panel";
 import { buildRunInputRailSteps } from "../run-input-rail-steps";
 import type { RunInputStep } from "../run-input-steps";
 import { parseRunStepSelection } from "../run-surface-rail-step";
@@ -244,7 +246,7 @@ describe("finished steps in the run frame", () => {
       { output: "withheld" },
     ];
     const rail = buildRunStepRail({ templateSteps, stepResults, submissions: [{ stepIndex: 1, answered: true }] });
-    const { rows, selections } = buildDeclaredStepReplays(rail.entries, templateSteps, [
+    const { rows, selections, replays } = buildDeclaredStepReplays(rail.entries, templateSteps, [
       [1, {
         stepKey: "step-10",
         submittedValues: { note: "Proceed" },
@@ -255,12 +257,21 @@ describe("finished steps in the run frame", () => {
         },
       }],
       [4, { stepKey: "step-40", submittedValues: null, schemaSnapshot: null }],
-    ], stepResults, RUN_ID, "template");
+    ], stepResults);
+    // The run detail of this harness draws as the step panel does: the replay of
+    // the selected step, else the run detail.
+    function Detail() {
+      const chosen = useRunStepSelection()?.selected;
+      const opened = chosen ? replays[chosen] : undefined;
+      return opened
+        ? <ReadOnlyHitlReplay key={chosen} {...opened} isLoading={false} error={null} runId={RUN_ID} templateId="template" />
+        : DETAIL;
+    }
     return (
       <RunSurfaceRail
         steps={selections}
         initialSelection={parseRunStepSelection(address) ?? "detail"}
-        detail={DETAIL}
+        detail={<Detail />}
         rail={<RunStepRailPanel entries={rows} activeOrdinal={rail.activeOrdinal} reviewHrefBase=""
           runPaused={status === "pending_approval"} runRunning={status === "running"} />}
       />
@@ -309,7 +320,7 @@ describe("finished steps in the run frame", () => {
     const templateSteps = [{ index: 1, stepNumber: 10, label: "Decide" }];
     const stepResults = [result];
     const rail = buildRunStepRail({ templateSteps, stepResults });
-    const { rows, selections } = buildDeclaredStepReplays(rail.entries, templateSteps, [], stepResults, RUN_ID, "template");
+    const { rows, selections } = buildDeclaredStepReplays(rail.entries, templateSteps, [], stepResults);
     expect(rows[0]).toMatchObject({ status: "completed", openable: false });
     expect(selections).toHaveLength(0);
   });

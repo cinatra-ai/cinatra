@@ -264,3 +264,27 @@ describe("completed questions", () => {
     expect(view.getByDisplayValue("Saved").closest("fieldset")?.disabled).toBe(true);
   });
 });
+
+describe("OrchestratorStepperPanel - a finished step opened on the page's rail (cinatra#7474)", () => {
+  it("draws the step's stored answer in place of the run detail, and gives it back", async () => {
+    const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
+    const { RunStepSelectionProvider } = await import("../run-step-rail-extra-entry");
+    const at = (selected: "detail" | "step:0") => (
+      <RunStepSelectionProvider
+        value={{ selected, select: () => {}, skillsReleased: false, releaseSkills: () => {}, releasedInputStep: null }}
+      >
+        <OrchestratorStepperPanel
+          {...baseProps()}
+          railDrawsTheFrame
+          stepReplays={{ "step:0": { submittedValues: { note: "Proceed" }, schema: undefined, xRenderer: undefined } }}
+        />
+      </RunStepSelectionProvider>
+    );
+    const view = render(at("detail"));
+    expect(view.queryByText("Proceed")).toBeNull();
+    view.rerender(at("step:0"));
+    expect(view.getByText("Proceed")).toBeTruthy();
+    view.rerender(at("detail"));
+    expect(view.queryByText("Proceed")).toBeNull();
+  });
+});

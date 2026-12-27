@@ -114,7 +114,7 @@ describe("the step-result rail row (cinatra#3002)", () => {
     const stepResults = [{ ok: true }, { output: "four findings" }];
     const rail = buildRunStepRail({ templateSteps, stepResults });
     const { rows, selections } = buildDeclaredStepReplays(
-      rail.entries, templateSteps, [], stepResults, "run", "template",
+      rail.entries, templateSteps, [], stepResults,
     );
     expect(rows[0].openable).toBe(false);
     expect(rows[1].replayKey).toBe("step:20");
