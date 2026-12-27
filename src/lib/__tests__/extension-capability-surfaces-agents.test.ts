@@ -1,14 +1,12 @@
 /**
  * Capability-surface consumption tests for the packages/agents connector
- * edges (cinatra#151 Stage 4): the agent-builder list picker, the HITL
- * field-renderer-context loader, and the CTA appointment-schedules action
- * resolve connector-registered capability surfaces (`crm-list-reader`,
- * `email-sender-identities`, `appointment-schedules`) from the REAL
- * cross-compilation registry — never by value-importing crm/gmail/
- * google-calendar connector packages.
+ * edges (cinatra#151 Stage 4). The HITL field-renderer-context loader and
+ * the CTA appointment-schedules action resolve `email-sender-identities`
+ * and `appointment-schedules` from the REAL cross-compilation registry
+ * without importing the Gmail or Google Calendar connector packages.
  *
  * Pinned here:
- *   - empty registry -> null reader / empty contributions (the connectors are
+ *   - empty registry -> empty contributions (the connectors are
  *     acquirable-on-demand, NOT required — absence is a normal state);
  *   - structural validation (non-conforming impls skipped; malformed rows
  *     dropped);
@@ -23,11 +21,9 @@ import {
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import {
-  CRM_LIST_READER_CAPABILITY_ID,
   EMAIL_SENDER_IDENTITIES_CAPABILITY_ID,
   APPOINTMENT_SCHEDULES_CAPABILITY_ID,
 } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { listEmailSenderIdentities } from "@/lib/email-sender-identities";
 import { listAppointmentSchedules } from "@/lib/appointment-schedules";
 
@@ -36,26 +32,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("resolveCrmListReader", () => {
-  it("returns null when no provider is registered (connector absent — degraded, not an error)", () => {
-    expect(resolveCrmListReader()).toBeNull();
-  });
-
-  it("returns the registered reader and skips non-conforming impls", () => {
-    registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-      packageName: "@test/broken-connector",
-      impl: { notSearchLists: true },
-    });
-    const searchLists = vi.fn(async () => []);
-    registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-      packageName: "@test/crm-ish-connector",
-      impl: { searchLists },
-    });
-    const reader = resolveCrmListReader();
-    expect(reader).not.toBeNull();
-    void reader?.searchLists({ query: "", objectType: "contact" });
-    expect(searchLists).toHaveBeenCalledWith({ query: "", objectType: "contact" });
-  });
+it("core no longer offers the agent builder a CRM list reader", async () => {
+  const providers = await import("@/lib/crm-integration-providers");
+  expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
 describe("listEmailSenderIdentities", () => {
