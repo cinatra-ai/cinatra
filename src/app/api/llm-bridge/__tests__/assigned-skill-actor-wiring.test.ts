@@ -3,9 +3,22 @@
  * the verified run context, into assigned-skill resolution so ownership-scoped
  * (team/org/project/workspace) custom-skill assignments reach agent runs.
  *
- * The bridge passes the vetted run to resolveAssignedSkillIdsForRun.
- * The real resolver combines its frozen scope with the verified owner's actor.
- * Membership and actor expansion are fixtures here. Gate tests live in
+ * This suite drives the ROUTE and pins the FORWARDING contract at the route
+ * boundary: the route derives the actor by handing the vetted `runForPorts` to
+ * `resolveAssignedSkillsActorForRun` (never a caller-supplied id), then passes
+ * the result to `getAssignedSkillIdsForAgent`:
+ *
+ *   - VERIFIED run (real human `runBy` + `orgId`, selected via the run-token or
+ *     context-id spine) ⇒ the resolver is called with THAT run and its result
+ *     is passed as the 2nd argument (acceptance #1 / #4);
+ *   - resolver returns `undefined` (its fail-closed contract — no run, nonmember
+ *     owner, worker run, or a build failure) ⇒ the resolver is called
+ *     ACTOR-LESS (arity 1), byte-identical to today's delivery (acceptance #2);
+ *   - a caller-supplied `body.agent_run_id` alone never promotes a run, so the
+ *     resolver is handed `null`.
+ *
+ * The resolver's OWN gating (live membership, cinatra#408 suppression,
+ * fail-closed) is unit-tested in
  * src/lib/__tests__/agent-run-actor-resolve.test.ts. Topology mirrors
  * personal-skill-resolution.test.ts; the personal-delta path is untouched here.
  */
@@ -15,7 +28,7 @@ const {
   runResolvedSkillAwareDeterministicLlmTaskMock,
   getCustomSkillForCurrentUserAndAgentMock,
   getAssignedSkillIdsForAgentMock,
-  buildActorContextFromRunMock,
+  resolveAssignedSkillsActorForRunMock,
   resolveAgentRunMcpActorMock,
   getLlmMcpCredentialsMock,
   readAgentRunByContextIdMock,
@@ -32,7 +45,7 @@ const {
   getAssignedSkillIdsForAgentMock: vi.fn(async () => [
     "@cinatra-ai/asset-blog:generate-blog-ideas",
   ]),
-  buildActorContextFromRunMock: vi.fn(),
+  resolveAssignedSkillsActorForRunMock: vi.fn(),
   resolveAgentRunMcpActorMock: vi.fn(async () => null),
   getLlmMcpCredentialsMock: vi.fn(
     (): { clientId: string; clientSecret: string } | null => ({
@@ -95,10 +108,13 @@ vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: getAssignedSkillIdsForAgentMock,
 }));
 
-// Keep the assignment resolver real and stub the separate MCP token lookup.
+// The assignment resolver is real. Its mock stands at the resolver's last step, the
+// build of the actor for the vetted run of a live member; no actor is a failed build.
+// The MCP token lookup is a stub.
 vi.mock("@/lib/better-auth-db", () => import("../../../../../tests/__stubs__/run-owner-membership"));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
-  buildActorContextFromRun: buildActorContextFromRunMock,
+  buildActorContextFromRun: async (run: unknown) =>
+    (await resolveAssignedSkillsActorForRunMock(run)) ?? Promise.reject(new Error("no actor")),
 }));
 vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -202,7 +218,7 @@ beforeEach(async () => {
     "@cinatra-ai/asset-blog:generate-blog-ideas",
   ]);
   // Default: fail-closed (actor-less). Verified-run tests opt in to an actor.
-  buildActorContextFromRunMock.mockRejectedValue(new Error("No membership"));
+  resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined);
   resolveAgentRunMcpActorMock.mockResolvedValue(null);
   readAgentRunByContextIdMock.mockResolvedValue(null);
   readAgentRunByIdMock.mockResolvedValue(null);
@@ -244,12 +260,12 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
   it("hands the vetted run to the resolver and forwards its actor (token-first channel)", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
+    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
     await POST(makeRequestH({ user: "hi", agent_id: "agent-x" }, { "x-cinatra-run-token": RUN_TOKEN }));
 
     // The resolver receives the VETTED run (not a caller-supplied id) — #4.
-    expect(buildActorContextFromRunMock).toHaveBeenCalledOnce();
-    expect(buildActorContextFromRunMock).toHaveBeenCalledWith(
+    expect(resolveAssignedSkillsActorForRunMock).toHaveBeenCalledOnce();
+    expect(resolveAssignedSkillsActorForRunMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: "run-1", runBy: "user-1", orgId: "org-1" }),
     );
     // Its actor is passed to the resolver as the 2nd argument.
@@ -269,9 +285,9 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
     // token there is no server-verified run, so the contract never asks for a
     // scope-aware actor and delivery falls back to arity 1.
     readAgentRunByContextIdMock.mockResolvedValue(VERIFIED_RUN);
-    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
+    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
     await POST(makeRequestH({ user: "hi", agent_id: "agent-x" }, { "x-cinatra-a2a-context-id": "ctx-1" }));
-    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
+    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
     expect(firstAssignedCall()).toEqual([
       "agent-x",
       undefined,
@@ -281,21 +297,12 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — VERIFIED run"
 });
 
 describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed / actor-less", () => {
-  it("keeps the frozen scope without an actor on an ownerless run", async () => {
-    const snapshot = { projectId: "project-1" };
-    readAgentRunByTokenHashMock.mockResolvedValue({ ...PROBE, runBy: null });
-    readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, runBy: null, assignmentScopeSnapshot: snapshot });
-    await POST(makeRequestH({ user: "hi", agent_id: "agent-x" }, { "x-cinatra-run-token": RUN_TOKEN }));
-    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
-    expect(firstAssignedCall()).toEqual(["agent-x", undefined, { snapshot, durableOrgId: "org-1" }]);
-  });
-
-  it("uses the actor-less list when owner expansion fails", async () => {
+  it("resolver returns undefined (fail-closed) ⇒ resolver called ACTOR-LESS (arity 1)", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    buildActorContextFromRunMock.mockRejectedValue(new Error("No membership")); // e.g. nonmember / build failure
+    resolveAssignedSkillsActorForRunMock.mockResolvedValue(undefined); // e.g. nonmember / build failure
     await POST(makeRequestH({ user: "hi", agent_id: "agent-x" }, { "x-cinatra-run-token": RUN_TOKEN }));
-    expect(buildActorContextFromRunMock).toHaveBeenCalledOnce();
+    expect(resolveAssignedSkillsActorForRunMock).toHaveBeenCalledOnce();
     expect(firstAssignedCall()).toEqual([
       "agent-x",
       undefined,
@@ -309,7 +316,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
     // even ask for a scope-aware actor — the assignment resolves actor-less
     // (arity 1), which is the SAME delivery this pinned, reached one step
     // earlier and strictly more fail-closed.
-    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
+    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
     expect(firstAssignedCall()).toEqual([
       "agent-x",
       undefined,
@@ -324,7 +331,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
     );
     expect(res.status).toBe(403);
     expect(readAgentRunByIdMock).not.toHaveBeenCalled();
-    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
+    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
   });
 
   it("forged/unresolvable run token (suppresses a co-present context-id) ⇒ resolver handed null", async () => {
@@ -340,7 +347,7 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
     // even ask for a scope-aware actor — the assignment resolves actor-less
     // (arity 1), which is the SAME delivery this pinned, reached one step
     // earlier and strictly more fail-closed.
-    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
+    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
     expect(firstAssignedCall()).toEqual([
       "agent-x",
       undefined,
@@ -353,6 +360,6 @@ describe("/api/llm-bridge assigned-skills actor wiring (#1401) — fail-closed /
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
     await POST(makeRequestH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
     expect(getAssignedSkillIdsForAgentMock).not.toHaveBeenCalled();
-    expect(buildActorContextFromRunMock).not.toHaveBeenCalled();
+    expect(resolveAssignedSkillsActorForRunMock).not.toHaveBeenCalled();
   });
 });
