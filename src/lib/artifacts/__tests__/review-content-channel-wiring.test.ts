@@ -43,8 +43,8 @@ const DRAFT = "# The draft\n\nA paragraph the agent wrote.\n";
 function fakeArtifact(id: string): ArtifactSummary {
   return {
     artifactId: id,
-    objectType: "@cinatra-ai/blog-post-artifact:post",
-    effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/blog-post-artifact" },
+    objectType: "@example/field-note-artifact:post",
+    effectiveIdentity: { kind: "extension", extension: "@example/field-note-artifact" },
   } as unknown as ArtifactSummary;
 }
 
@@ -57,7 +57,7 @@ function propsWith(content: ArtifactRendererProps["content"]): ArtifactRendererP
     artifact: {
       id: "art",
       title: "The draft",
-      objectType: "@cinatra-ai/blog-post-artifact:post",
+      objectType: "@example/field-note-artifact:post",
       mime: "text/markdown",
       size: DRAFT.length,
       createdAt: "",
@@ -68,7 +68,7 @@ function propsWith(content: ArtifactRendererProps["content"]): ArtifactRendererP
     },
     representation: { revisionId: "rev-1", mime: "text/markdown" },
     urls: { preview: "/p", download: "/d" },
-    identity: { kind: "extension", extension: "@cinatra-ai/blog-post-artifact" },
+    identity: { kind: "extension", extension: "@example/field-note-artifact" },
     actions: { download: "/d", openInSource: null },
     content,
   };
