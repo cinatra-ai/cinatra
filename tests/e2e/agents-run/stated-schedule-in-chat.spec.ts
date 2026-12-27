@@ -1,7 +1,7 @@
 /**
  * A run started in the chat (cinatra#7454): the form shows what the person
  * said, the schedule step opens on the stated time, and only Confirm arms it.
- * When the message gives every input, no form is drawn.
+ * When the message gives every input, the form comes once, filled in.
  *
  * Opt-in, like trigger-step-after-approval.spec.ts: it needs a started
  * application whose assistant starts the agent for the message.
@@ -9,7 +9,7 @@
  *   E2E_STATED_SCHEDULE_MESSAGE  what the person writes
  *   E2E_STATED_SCHEDULE_GIVEN    JSON, label to value: fields the form shows filled
  *   E2E_STATED_SCHEDULE_FILL     JSON, label to value: fields the test fills
- *                                (neither: the message gives every input)
+ *                                (none: the message gives every input)
  *   E2E_STATED_SCHEDULE_OPTION   "recurring" (Monday at 9:00) or "immediate"
  */
 import { expect, test, type Locator } from "@playwright/test";
@@ -68,26 +68,24 @@ test.describe("a run started in the chat :: cinatra#7454", () => {
     const schedule = page.locator(SCHEDULE);
     const confirm = schedule.getByRole("button", { name: "Confirm", exact: true });
 
-    if (GIVEN.length + FILL.length > 0) {
-      const next = form.getByRole("button", { name: "Continue", exact: true });
-      await expect(next).toBeVisible(STEP);
-      await expect(page.getByText("The run is waiting for your input.")).toBeVisible();
-      await expect(schedule).toHaveCount(0);
-      for (const [label, value] of GIVEN) {
-        await expect(form.getByLabel(label)).toHaveValue(value);
-      }
-      for (const [label] of FILL) await expect(form.getByLabel(label)).toHaveValue("");
-      for (const [label] of [...GIVEN, ...FILL]) {
-        const box = await form.getByLabel(label).boundingBox();
-        expect(box!.width).toBeLessThanOrEqual(INSET_WIDTH);
-      }
-      await picture("1-form", form);
-      for (const [label, value] of FILL) {
-        await form.getByLabel(label).fill(value, { timeout: 30_000 });
-      }
-      await picture("2-form-complete", form);
-      await next.click();
+    const next = form.getByRole("button", { name: "Continue", exact: true });
+    await expect(next).toBeVisible(STEP);
+    await expect(page.getByText("The run is waiting for your input.")).toBeVisible();
+    await expect(schedule).toHaveCount(0);
+    for (const [label, value] of GIVEN) {
+      await expect(form.getByLabel(label)).toHaveValue(value);
     }
+    for (const [label] of FILL) await expect(form.getByLabel(label)).toHaveValue("");
+    for (const [label] of [...GIVEN, ...FILL]) {
+      const box = await form.getByLabel(label).boundingBox();
+      expect(box!.width).toBeLessThanOrEqual(INSET_WIDTH);
+    }
+    await picture("1-form", form);
+    for (const [label, value] of FILL) {
+      await form.getByLabel(label).fill(value, { timeout: 30_000 });
+    }
+    if (FILL.length > 0) await picture("2-form-complete", form);
+    await next.click();
 
     await expect(confirm).toBeEnabled(STEP);
     await expect(form).toHaveCount(0);
